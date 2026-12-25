@@ -141,10 +141,27 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     // release operand.
     let flags: String = mode.chars().skip(1).collect();
     let complete = flags.contains('c');
+    // `d`: operand 1 is a string replacing `prefix` (a variadic value unpacked at run time,
+    // whose argument number is only known then); the released operands follow it. The prefix
+    // is never released, and with a receiver table it names only the method the call names:
+    // a selected override refuses with its group's own prefix.
+    let dynamic_prefix = if flags.contains('d') {
+        Some(*inst.operands.get(1).ok_or_else(|| {
+            CodegenIrError::unsupported("scalar_param_guard without its message prefix".to_string())
+        })?)
+    } else {
+        None
+    };
     let receiver_operand = crate::ir::scalar_param_guard_reads_receiver(&encoded);
+    let first_release = 1 + usize::from(dynamic_prefix.is_some());
+    let end = inst.operands.len() - usize::from(receiver_operand);
+    if end < first_release {
+        return Err(CodegenIrError::unsupported(
+            "scalar_param_guard with fewer operands than its flags name".to_string(),
+        ));
+    }
     let releases: Vec<crate::ir::ValueId> = if flags.contains('r') {
-        let end = inst.operands.len() - usize::from(receiver_operand);
-        inst.operands[1..end].to_vec()
+        inst.operands[first_release..end].to_vec()
     } else {
         Vec::new()
     };
@@ -152,6 +169,11 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
 
     // Constant folding can retype the operand under the guard; a raw value is decided now.
     let loaded = ctx.load_value_to_result(value)?.codegen_repr();
+    if dynamic_prefix.is_some() && !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
+        return Err(CodegenIrError::unsupported(
+            "scalar_param_guard with a run-time prefix on an unboxed operand".to_string(),
+        ));
+    }
     if !matches!(loaded, PhpType::Mixed | PhpType::Union(_)) {
         if rule.accepts_static(&loaded) {
             if let Some((target, _)) = numeric {
@@ -215,7 +237,9 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             None => Vec::new(),
         };
         // -- the method the call names (and every receiver class that selects it) --
-        emit_refusal_check(ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete)?;
+        emit_refusal_check(
+            ctx, inst, value, rule, numeric, &done, (&prefix, dynamic_prefix), &suffix, &releases, complete,
+        )?;
         for (group, label) in dispatch.iter().flat_map(|dispatch| &dispatch.groups).zip(&labels) {
             ctx.emitter.label(label);
             if group.accept {
@@ -229,7 +253,8 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
                 site_inst.span = group.site;
             }
             emit_refusal_check(
-                ctx, &site_inst, value, rule, numeric, &done, &group.prefix, &suffix, &releases, complete,
+                ctx, &site_inst, value, rule, numeric, &done, (&group.prefix, None), &suffix, &releases,
+                complete,
             )?;
         }
         Ok(())
@@ -240,7 +265,8 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     Ok(())
 }
 
-/// Emits the cold-path check (conversion, acceptance or `TypeError`) for one message prefix.
+/// Emits the cold-path check (conversion, acceptance or `TypeError`) for one message prefix,
+/// static or (`d` guard) the string SSA value read when the message is built.
 #[allow(clippy::too_many_arguments)]
 fn emit_refusal_check(
     ctx: &mut FunctionContext<'_>,
@@ -249,7 +275,7 @@ fn emit_refusal_check(
     rule: Rule,
     numeric: Option<(Numeric, bool)>,
     done: &str,
-    prefix: &str,
+    prefix: (&str, Option<crate::ir::ValueId>),
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
@@ -1124,7 +1150,7 @@ fn emit_numeric_cold_check(
     target: Numeric,
     strict: bool,
     done: &str,
-    prefix: &str,
+    prefix: (&str, Option<crate::ir::ValueId>),
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
@@ -1212,7 +1238,7 @@ fn emit_numeric_cold_check(
     ctx.emitter.label(&refuse);
     emit_unlink_operand_owners(ctx, protected.len());
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, releases, complete)?;
+    emit_throw_with_name_prefixed(ctx, prefix, suffix, releases, complete)?;
     Ok(())
 }
 
@@ -1341,7 +1367,7 @@ fn emit_cold_check(
     value: crate::ir::ValueId,
     rule: Rule,
     done: &str,
-    prefix: &str,
+    prefix: (&str, Option<crate::ir::ValueId>),
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
@@ -1380,7 +1406,7 @@ fn emit_cold_check(
     }
     ctx.emitter.label(&name_label);
     emit_rejected_type_name(ctx, value, &null_label)?;
-    emit_throw_with_name(ctx, prefix, suffix, releases, complete)?;
+    emit_throw_with_name_prefixed(ctx, prefix, suffix, releases, complete)?;
     Ok(())
 }
 
@@ -1519,6 +1545,18 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
     releases: &[crate::ir::ValueId],
     complete: bool,
 ) -> Result<()> {
+    emit_throw_with_name_prefixed(ctx, (prefix, None), suffix, releases, complete)
+}
+
+/// [`emit_throw_with_name`], whose prefix is either static or a string SSA value read when
+/// the message is built (`dynamic_prefix`, from a `d` guard).
+fn emit_throw_with_name_prefixed(
+    ctx: &mut FunctionContext<'_>,
+    (prefix, dynamic_prefix): (&str, Option<crate::ir::ValueId>),
+    suffix: &str,
+    releases: &[crate::ir::ValueId],
+    complete: bool,
+) -> Result<()> {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let (second_ptr, second_len) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x3", "x4"),
@@ -1545,9 +1583,14 @@ pub(in crate::codegen::lower_inst) fn emit_throw_with_name(
         return Ok(());
     }
     // -- message: prefix . type name . suffix, persisted, then thrown as TypeError --
-    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    if let Some(dynamic_prefix) = dynamic_prefix {
+        // The prefix string loads into the same string result registers the static one uses.
+        ctx.load_value_to_result(dynamic_prefix)?;
+    } else {
+        let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
+        abi::emit_symbol_address(ctx.emitter, ptr_reg, &prefix_label);
+        abi::emit_load_int_immediate(ctx.emitter, len_reg, prefix_len as i64);
+    }
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_ptr, 0);
     abi::emit_load_temporary_stack_slot(ctx.emitter, second_len, 8);
     abi::emit_call_label(ctx.emitter, "__rt_concat");

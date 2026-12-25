@@ -60,6 +60,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
             php_return_status: false,
             defaults: &defaults,
             scalar_guards: None,
+            collector_check: None,
         };
         // Out of line, not spliced into the function that first needed it: see
         // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -84,6 +85,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         php_return_status: false,
         defaults: &defaults,
         scalar_guards: None,
+        collector_check: None,
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
@@ -167,6 +169,9 @@ fn emit_runtime_callable_invoker_named(
         php_return_status,
         defaults: &defaults,
         scalar_guards,
+        collector_check: super::super::runtime_callable_invoker::list_collector::class_check(
+            ctx.module, sig,
+        ),
     };
     // Out of line, not spliced into the function that first needed it: see
     // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.

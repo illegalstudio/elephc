@@ -121,6 +121,9 @@ impl Checker {
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
             let view_denials_before_pass = self.promotable_view_denied.len();
+            // Likewise a collector promoted by a call in a later body: `mixed ...$x` keeps its
+            // stored type, so `self.classes` does not show that its body must be walked again.
+            let exact_collectors_before_pass = self.exact_collectors_wanted.len();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -249,6 +252,11 @@ impl Checker {
                             .and_then(|p| p.get(method.params.len()))
                             .map(|(_, t)| t.clone())
                             .unwrap_or(fallback_ty);
+                        let ty = if method.variadic_by_ref {
+                            ty
+                        } else {
+                            self.exact_collector_body_type(&format!("{}::{method_key}", class.name), ty)
+                        };
                         method_env.insert(variadic_name.clone(), ty);
                     }
                     if method_key == "__construct" {
@@ -320,10 +328,14 @@ impl Checker {
                     self.end_promotable_walk(&method_scope);
                     body_walk?;
                     let method_has_errors = !method_errors.is_empty();
+                    let errors_before_method = pass_errors.len();
                     pass_errors.extend(method_errors);
 
                     if !method_has_errors {
                         self.update_method_return_type(class, method, &method_env, &mut pass_errors);
+                    }
+                    if pass_errors.len() != errors_before_method {
+                        self.note_exact_collector_error(&format!("{}::{method_key}", class.name));
                     }
                     self.current_class = None;
                     self.current_method = None;
@@ -334,9 +346,11 @@ impl Checker {
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // A pass that denied a view or promoted a collector is never the kept one, and it does
+            // not spend the class stability budget: both only grow, so these passes are bounded.
+            if self.promotable_view_denied.len() != view_denials_before_pass
+                || self.exact_collectors_wanted.len() != exact_collectors_before_pass
+            {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

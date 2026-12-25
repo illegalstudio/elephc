@@ -108,6 +108,7 @@ impl Checker {
             self.validate_reflection_owner_constructor(&class_name, args, expr, env)?;
             return Ok(PhpType::Object(class_name));
         }
+        self.promote_method_variadic_for_unpack(&class_name, "__construct", args, env);
         if let Some(class_info) = self.classes.get(class_name.as_str()) {
             if class_info.is_abstract {
                 return Err(CompileError::new(

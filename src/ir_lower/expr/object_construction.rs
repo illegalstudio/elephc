@@ -764,12 +764,14 @@ pub(super) fn lower_planned_guarded_static_new(
     Some(object)
 }
 
-/// Constructs `new static(...$args)` through fixed-class branches when `$args` is only known at
-/// run time.
+/// Constructs `new static(...$args)` through fixed-class branches.
 ///
 /// The late-bound opcode passes one operand per argument expression, so it would hand the array
 /// itself to the constructor. Each class of `fallback`'s subtree binds the elements to its own
 /// constructor instead, as `new B(...$args)` does.
+///
+/// A class the run-time binder does not handle (a variadic of objects, or a typed list to
+/// unpack) takes the generic opcode, whose invoker binds an argument container.
 fn lower_unpacked_static_new(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: LoweredValue,
@@ -788,9 +790,6 @@ fn lower_unpacked_static_new(
         .filter(|(name, _)| super::dynamic_constructors::dynamic_new_constructor_is_accessible(ctx, name))
         .map(|(name, _)| name.clone())
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
-        return None;
-    }
     candidates.sort();
     let mixed = lower_new_dynamic_planned_value(ctx, class_name, &candidates, args, expr, Some(fallback));
     let ty = PhpType::Object(fallback.to_string());

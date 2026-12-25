@@ -98,3 +98,17 @@ echo "\n";
 $row = ["Ada", 36];
 printf("%s is %d\n", ...$row);
 var_dump(...$row);
+
+// Unpacking an array only known at run time into a typed variadic: each value is
+// checked and converted like a direct argument.
+function average_of(array $values): int {
+    return average(...$values);
+}
+echo "average_of([3, \"5\"]) = " . average_of([3, "5"]) . "\n";
+
+// A generator (any Traversable) unpacks into a call, in argument order.
+function ports() {
+    yield 80;
+    yield 443;
+}
+labeled_pair(...ports());

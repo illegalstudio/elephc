@@ -17,9 +17,15 @@
 //!   rooted slots across later evaluation and throws.
 //! - A variadic builtin collects its surplus values like a hidden collector, but reports unknown
 //!   names and missing arguments with PHP's internal-function errors.
+//! - A user callee's declared variadic collects its surplus values and unknown names here; a
+//!   declared scalar checks them after the fixed parameters (`variadic_tail`).
 //! - Logical read nullability does not make a native unpack source use this boxed binder.
 
 use super::*;
+
+mod variadic_tail;
+use variadic_tail::*;
+pub(super) use variadic_tail::{require_convertible_tail, require_no_unpacked_names};
 
 /// Tracks runtime parameter occupancy separately from the next positional argument index.
 struct SpreadBindings {
@@ -32,8 +38,11 @@ struct SpreadBindings {
     /// Surplus positional values: a user callee ignores them and holds them until it returns, a
     /// builtin refuses them once every argument is evaluated.
     surplus: Option<String>,
-    /// Set while binding a variadic builtin: whether an unpacked name matched no parameter.
-    builtin_unknown: Option<String>,
+    /// Set for a variadic callee: the unpacked names that match no parameter. A user callee
+    /// collects them, a builtin refuses them once its parameters were checked.
+    unknown: Option<UnknownNames>,
+    /// Set for a user callee whose own variadic parameter collects the surplus.
+    tail: Option<VariadicTail>,
     span: Span,
 }
 
@@ -81,6 +90,41 @@ pub(super) fn lower_boxed_spread_args(
     bind_boxed_spread_args(ctx, sig, args, builtin, preserve_values, SpreadCallee::Builtin)
 }
 
+/// Binds a user call that unpacks a `Traversable` on a surface that lowers its arguments from
+/// the signature alone.
+pub(super) fn lower_traversable_spread_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> Option<Vec<ValueId>> {
+    bind_boxed_spread_args(ctx, sig, args, "", false, SpreadCallee::User)
+}
+
+/// Returns true for an unpack source that can only be an object, which only this binder and the
+/// descriptor walk can iterate.
+pub(super) fn traversable_spread_source(ctx: &LoweringContext<'_, '_>, source: &Expr) -> bool {
+    matches!(
+        spread_source_storage_type_for_ir(ctx, source).codegen_repr(),
+        PhpType::Object(_) | PhpType::Iterable
+    )
+}
+
+/// Returns true when a call unpacks a [`traversable_spread_source`].
+pub(super) fn has_traversable_spread(ctx: &LoweringContext<'_, '_>, args: &[Expr]) -> bool {
+    args.iter().any(|arg| matches!(&arg.kind,
+        ExprKind::Spread(source) if traversable_spread_source(ctx, source)))
+}
+
+/// Reports a `Traversable` unpack into a call surface whose lowering cannot iterate it.
+pub(super) fn refuse_traversable_spread(args: &[Expr]) {
+    if let Some(arg) = args.iter().find(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        crate::ir_lower::diagnostics::refuse(
+            arg.span,
+            "Unpacking a Traversable into this call is not supported yet; unpack an array",
+        );
+    }
+}
+
 /// Binds a by-value variadic builtin's arguments at run time.
 ///
 /// Returns one operand per fixed parameter, then the surplus values as one `array<mixed>`.
@@ -111,17 +155,44 @@ fn unpacks_at_run_time(
     user_callee: bool,
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
-    !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
-        || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
+    let tail = user_variadic_element(ctx, sig, user_callee);
+    let has_defaults = sig.defaults.iter().any(Option::is_some);
+    // Which trailing defaults a run-time array omits is only known here.
+    let builtin_defaults = !hidden && !preserve_values && !user_callee && has_defaults;
+    !(sig.variadic.is_some() && !hidden && tail.is_none()
+        || sig.ref_params.iter().any(|by_ref| *by_ref)
+        || builtin_defaults && !boxed_slots_reach_builtin_params(sig)
         || crate::func_args::sig_has_hidden_argc_param(sig)
+        || tail == Some(PhpType::Mixed) && slices_untyped_tail(ctx, sig, args)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
+                let storage = spread_source_storage_type_for_ir(ctx, source).codegen_repr();
                 hidden || preserve_values
-                    || spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
+                    || storage == PhpType::Mixed
                     || nested_spread_assoc_literal(source)
+                    || builtin_defaults && matches!(storage, PhpType::AssocArray { .. })
+                        && !matches!(source.kind, ExprKind::ArrayLiteralAssoc(_))
+                    || traversable_spread_source(ctx, source)
+                    // The positional lowering slices a list as it is; other values must convert.
+                    || matches!((&tail, &storage), (Some(declared), PhpType::Array(element))
+                        if *declared != PhpType::Mixed && element.codegen_repr() != *declared)
+                        && !matches!(source.kind, ExprKind::ArrayLiteral(_))
+                        && !super::int_keyed_hash_adapters::is_unpacked_value_list(ctx, source)
             }
             _ => false,
         }))
+}
+
+/// Returns true when every parameter of a builtin is a scalar, or a union of scalars and `null`,
+/// which a bound box reaches through the ordinary scalar coercion.
+///
+/// Any other parameter needs the operand the positional spread lowering passes: a typed array or
+/// resource (`fputcsv($h, $fields, ...$controls)`), or one whose signature only says `mixed`
+/// while its backend reads a scalar (`json_encode()`'s `$depth`).
+fn boxed_slots_reach_builtin_params(sig: &FunctionSig) -> bool {
+    let scalar = |ty: &PhpType| matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool);
+    sig.params.iter().all(|(_, ty)| scalar(&ty.codegen_repr()) || matches!(ty, PhpType::Union(members)
+        if members.iter().all(|member| scalar(member) || matches!(member, PhpType::Void))))
 }
 
 /// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
@@ -132,7 +203,7 @@ pub(super) fn binds_user_call_at_run_time(
     args: &[Expr],
 ) -> bool {
     unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, true).is_ok()
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -151,14 +222,21 @@ fn bind_boxed_spread_args(
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, user_callee).ok()?;
+    let tail_element = user_variadic_element(ctx, sig, user_callee);
+    // A builtin nested in a user call's arguments must not report that call's name.
+    let builtin = php_symbol_key(builtin.trim_start_matches('\\'));
+    let builtin = builtin.as_str();
+    let named_builtin = !user_callee && !builtin.is_empty();
+    let enclosing_description = if named_builtin { ctx.call_description.take() } else { None };
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
-    let surplus = (!hidden).then(|| initialize_owned_slot(
+    let surplus = (!hidden && tail_element.is_none()).then(|| initialize_owned_slot(
         ctx,
         PhpType::Array(Box::new(PhpType::Mixed)),
         &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
     ));
+    let tail = tail_element.map(|element| VariadicTail::new(ctx, sig, element, span));
     let mut state = SpreadBindings {
         slots: Vec::new(), filled: Vec::new(),
         next: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
@@ -167,11 +245,11 @@ fn bind_boxed_spread_args(
         collector: hidden.then(|| initialize_owned_slot(ctx, variadic_array_type(sig),
             &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
                 vec![Expr::new(ExprKind::IntLiteral(0), span)]
-            } else { Vec::new() }), span))),
+            } else { Vec::new() }), span)))
+            .or_else(|| tail.as_ref().map(|tail| tail.values.clone())),
         surplus,
-        builtin_unknown: variadic_builtin.then(|| {
-            initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
-        }),
+        unknown: (variadic_builtin || tail.is_some()).then(|| UnknownNames::new(ctx, span)),
+        tail,
         span,
     };
     for _ in 0..crate::types::call_args::regular_param_count(sig) {
@@ -195,10 +273,13 @@ fn bind_boxed_spread_args(
                 source
             }
             ExprKind::NamedArg { name, value } => {
-                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name)
-                    .expect("shared planner validated fixed named argument");
+                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name);
                 let value = root_value(ctx, value);
-                bind_named(ctx, sig, &state, index, &value);
+                match (index, &state.unknown) {
+                    (Some(index), _) => bind_named(ctx, sig, &state, index, &value),
+                    (None, Some(unknown)) => unknown.bind(ctx, Expr::string_lit(name), &value, span),
+                    (None, None) => unreachable!("shared planner validated fixed named argument"),
+                }
                 value
             }
             _ => {
@@ -213,25 +294,25 @@ fn bind_boxed_spread_args(
     // PHP requires every parameter up to the last one without a default.
     let required = sig.defaults.iter().take(state.slots.len())
         .rposition(Option::is_none).map_or(0, |last| last + 1);
-    let internal_method = ctx.call_description.clone().filter(|callee| user_callee
-        && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
-    if !hidden && (!user_callee || internal_method.is_some()) {
+    // The callee PHP words its errors for as an internal function: a compiler-internal class's
+    // method or a builtin.
+    let internal_callee = if named_builtin {
+        Some(builtin.to_string())
+    } else {
+        ctx.call_description.clone().filter(|callee| user_callee
+            && super::scalar_param_guards::is_internal_class_callee(ctx, callee))
+    };
+    if let (Some(callee), false, None) = (&internal_callee, hidden, &state.tail) {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
-        match &internal_method {
-            Some(callee) => {
-                let message = internal_arity_message(
-                    callee, required, state.slots.len(), false, &state.next, span,
-                );
-                require_expression(ctx, valid, "ArgumentCountError", message, span);
-            }
-            None => require(ctx, valid, "ArgumentCountError",
-                &format!("{builtin}(): Too many arguments for unpacked call"), span),
-        }
+        let message =
+            internal_arity_message(callee, required, state.slots.len(), false, &state.next, span);
+        require_expression(ctx, valid, "ArgumentCountError", message, span);
     }
     if variadic_builtin {
         emit_builtin_arity_checks(ctx, sig, &state, builtin);
+        emit_builtin_string_checks(ctx, sig, &state, builtin);
     }
     // A fixed user signature binds its parameters in PHP's order: a parameter skipped before a
     // bound one fails first ("not passed"), then each parameter is either missing (too few
@@ -241,13 +322,15 @@ fn bind_boxed_spread_args(
     let mut converted: Vec<Option<ValueId>> = vec![None; state.slots.len()];
     let mut object_checked = vec![false; state.slots.len()];
     let mut string_slots: Vec<Option<String>> = vec![None; state.slots.len()];
-    let bound = check_in_order.then(|| emit_unpassed_parameter_checks(ctx, sig, &state, required, span));
+    let described = internal_callee.clone().or_else(|| ctx.call_description.clone());
+    let bound = (check_in_order || named_builtin && !variadic_builtin)
+        .then(|| emit_unpassed_parameter_checks(ctx, sig, &state, required, described.as_deref(), span));
     if let (true, Some(bound)) = (user_callee, &bound) {
         fill_skipped_defaults(ctx, sig, &state, required, bound);
     }
     // Its binder deprecates a null slot as PHP does a passed `null`: an omitted optional
     // parameter gets its default instead.
-    let defaults_omitted = hidden || user_callee
+    let defaults_omitted = hidden || user_callee || !preserve_values
         || preserve_values && super::function_calls::builtin_binds_arguments_at_runtime(builtin);
     for (index, filled) in state.filled.iter().enumerate() {
         let mut defaulted = false;
@@ -272,9 +355,9 @@ fn bind_boxed_spread_args(
             continue;
         }
         let ready = ctx.load_local(filled, Some(span));
-        match (&bound, ctx.call_description.clone()) {
+        match (&bound, described.clone()) {
             _ if defaulted => {}
-            (Some(bound), Some(callee)) if internal_method.is_some() => {
+            (Some(bound), Some(callee)) if internal_callee.is_some() => {
                 let message = internal_arity_message(
                     &callee, required, state.slots.len(), true, bound, span,
                 );
@@ -342,6 +425,9 @@ fn bind_boxed_spread_args(
             }
         }
     }
+    if let (Some(tail), Some(unknown)) = (&state.tail, &state.unknown) {
+        tail.finish(ctx, unknown, state.slots.len(), span);
+    }
     if string_slots.iter().any(Option::is_some) {
         // A converted `Stringable` is no longer an operand, so releasing it can run a destructor
         // that throws. Release it here, while every slot is still published: the release clears
@@ -375,6 +461,7 @@ fn bind_boxed_spread_args(
             }, span);
             crate::ir_lower::stmt::lower_stmt(ctx, &update);
         }
+        let collector = state.tail.as_ref().map_or(collector.as_str(), VariadicTail::collected);
         let value = ctx.load_local(collector, Some(span));
         let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
@@ -387,15 +474,20 @@ fn bind_boxed_spread_args(
     for slot in &state.slots {
         retire_slot(ctx, slot, span);
     }
-    if let Some(collector) = &state.collector {
-        retire_slot(ctx, collector, span);
+    if let Some(unknown) = &state.unknown {
+        unknown.retire(ctx, span);
+    }
+    match (&state.tail, &state.collector) {
+        (Some(tail), _) => tail.retire(ctx, span),
+        (None, Some(collector)) => retire_slot(ctx, collector, span),
+        (None, None) => {}
     }
     match &state.surplus {
         Some(surplus) if user_callee => retire_slot_after_call(ctx, surplus, span),
         Some(surplus) => retire_slot(ctx, surplus, span),
         None => {}
     }
-    Some(if preserve_values { operands } else { {
+    let operands = if preserve_values { operands } else {
         // Parameters checked in order above only keep their ordinary conversion here.
         let source = if check_in_order {
             super::scalar_param_guards::GuardSource::Checked
@@ -404,7 +496,11 @@ fn bind_boxed_spread_args(
         };
         let sources = vec![source; operands.len()];
         coerce_boxed_operands_to_params(ctx, sig, operands, span, &sources, &object_checked)
-    } })
+    };
+    if named_builtin {
+        ctx.call_description = enclosing_description;
+    }
+    Some(operands)
 }
 
 /// Throws PHP's internal-function `ArgumentCountError`s once every argument is bound.
@@ -437,12 +533,64 @@ fn emit_builtin_arity_checks(
         throw_expression(ctx, "ArgumentCountError", Expr::string_lit(&arity), span);
         ctx.builder.position_at_end(ok);
     }
-    if let Some(unknown) = &state.builtin_unknown {
-        let unknown = ctx.load_local(unknown, Some(span));
+    if let Some(unknown) = &state.unknown {
+        let unknown = ctx.load_local(&unknown.any, Some(span));
         let zero = emit_i64_at_span(ctx, 0, span);
         let known = compare_ints(ctx, unknown.value, zero.value, CmpPredicate::Eq, span);
         let message = format!("{builtin}() does not accept unknown named parameters");
         require(ctx, known, "ArgumentCountError", &message, span);
+    }
+}
+
+/// Checks the bound `string` parameters of a variadic builtin (a formatter's `$format`) as PHP
+/// binds an internal function's: `strict_types` accepts only a string, coercive mode converts a
+/// scalar or `Stringable`, and `null` is a deprecated empty string there.
+///
+/// The formatter runs as its array-backed twin, so a later check would name the wrong function.
+fn emit_builtin_string_checks(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    state: &SpreadBindings,
+    builtin: &str,
+) {
+    let span = state.span;
+    for (index, slot) in state.slots.iter().enumerate() {
+        let (name, ty) = &sig.params[index];
+        if ty.codegen_repr() != PhpType::Str {
+            continue;
+        }
+        if !crate::source::current_strict_types() {
+            let value = ctx.load_local(slot, Some(span));
+            let null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
+                Op::IsNull.default_effects(), Some(span));
+            let deprecated = ctx.builder.create_named_block("spread.string.null", Vec::new());
+            let done = ctx.builder.create_named_block("spread.string.done", Vec::new());
+            conditional(ctx, null.value, deprecated, done);
+            ctx.builder.position_at_end(deprecated);
+            let message = format!(
+                "{builtin}(): Passing null to parameter #{} (${name}) of type string is deprecated",
+                index + 1,
+            );
+            lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
+                name: Name::unqualified("__elephc_builtin_deprecated"),
+                args: vec![Expr::new(ExprKind::StringLiteral(message), span)],
+            }, span));
+            store_expr_into_temp(ctx, slot, PhpType::Mixed, &Expr::string_lit(""), span);
+            branch(ctx, done);
+            ctx.builder.position_at_end(done);
+        }
+        let value = ctx.load_local(slot, Some(span));
+        let prefix = format!("{builtin}(): Argument #{} (${name}) must be of type string, ", index + 1);
+        super::scalar_param_guards::emit_scalar_guard(
+            ctx, value, &PhpType::Str, &prefix, " given", span,
+            super::scalar_param_guards::ScalarGuardEmit {
+                release_on_refusal: false,
+                also_release: Vec::new(),
+                diagnostic_span: span,
+                complete: false,
+                dispatch_receiver: None,
+            },
+        );
     }
 }
 
@@ -459,6 +607,7 @@ fn emit_unpassed_parameter_checks(
     sig: &FunctionSig,
     state: &SpreadBindings,
     required: usize,
+    callee: Option<&str>,
     span: Span,
 ) -> String {
     let count = state.filled.len();
@@ -483,7 +632,7 @@ fn emit_unpassed_parameter_checks(
         let position = emit_i64_at_span(ctx, index as i64, span);
         let last = ctx.load_local(&bound, Some(span));
         let trailing = compare_ints(ctx, position.value, last.value, CmpPredicate::Sge, span);
-        let message = match &ctx.call_description {
+        let message = match callee {
             Some(callee) => format!("{callee}(): Argument #{} (${}) not passed", index + 1, sig.params[index].0),
             None => "Too few arguments for unpacked call".to_string(),
         };
@@ -703,9 +852,9 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
-    if let Some(unknown) = &state.builtin_unknown {
-        // Reported after binding: a missing parameter takes precedence.
-        set_flag(ctx, unknown, state.span);
+    if let Some(unknown) = &state.unknown {
+        // A builtin refuses it after binding: a missing parameter takes precedence.
+        unknown.bind(ctx, key, &value_slot, state.span);
         set_flag(ctx, &state.named, state.span);
         branch(ctx, done);
     } else {
