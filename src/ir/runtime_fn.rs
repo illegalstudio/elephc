@@ -1036,6 +1036,21 @@ pub enum RuntimeFnId {
     Getdate,
     Getenv,
     Getmypid,
+    /// `getmyuid()`: the owner of the running executable, from the stat taken once per process.
+    Getmyuid,
+    /// `getmygid()`: the group of the running executable.
+    Getmygid,
+    /// `getmyinode()`: the inode of the running executable, or `false`.
+    Getmyinode,
+    /// `getlastmod()`: the modification time of the running executable, or `false`.
+    Getlastmod,
+    /// `get_current_user()`: the name of the running executable's owner, or `""`.
+    GetCurrentUser,
+    /// `getrusage()`: the resource usage of the process or of its terminated children, boxed
+    /// as php-src's seventeen-entry array, or `false`.
+    Getrusage,
+    /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
+    SysGetloadavg,
     Gmdate,
     Gmmktime,
     Header,
@@ -1638,6 +1653,16 @@ impl RuntimeFnId {
                     *type_expr = None;
                 }
             }
+            // `getrusage()` binds `$mode` the same way, and it and `sys_getloadavg()` box their
+            // `array|false`.
+            RuntimeFnId::Getrusage => {
+                sig.return_type = PhpType::Mixed;
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
+            RuntimeFnId::SysGetloadavg => sig.return_type = PhpType::Mixed,
             _ => {}
         }
     }
@@ -1653,6 +1678,7 @@ impl RuntimeFnId {
         matches!(
             self,
             RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::Getrusage
                 | RuntimeFnId::ParseIniString
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::HighlightString
@@ -2318,6 +2344,38 @@ impl RuntimeFnId {
             ),
             // `getmypid()` is not a constant: a `pcntl_fork()` child reads its own id.
             RuntimeFnId::Time | RuntimeFnId::Getmypid => crate::ir::Effects::READS_PROCESS,
+            // The script identity readers stat the executable once and keep the answer in
+            // runtime words; they box their answer, and `get_current_user()` reads the user
+            // database and copies the name.
+            RuntimeFnId::Getmyuid
+            | RuntimeFnId::Getmygid
+            | RuntimeFnId::Getmyinode
+            | RuntimeFnId::Getlastmod
+            | RuntimeFnId::GetCurrentUser => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
+            // `getrusage()` reads counters that move on every call and binds `$mode` by PHP's
+            // `int` rules: a value PHP refuses throws `TypeError`, a null or a fractional float
+            // is deprecated first. `sys_getloadavg()` reads the kernel's averages.
+            RuntimeFnId::Getrusage => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            RuntimeFnId::SysGetloadavg => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
             RuntimeFnId::Microtime | RuntimeFnId::Hrtime => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_PROCESS.bits()
@@ -3165,6 +3223,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::AssertOptions
                 | RuntimeFnId::Flush
                 | RuntimeFnId::Getmypid
+                | RuntimeFnId::Getmyuid
+                | RuntimeFnId::Getmygid
+                | RuntimeFnId::Getmyinode
+                | RuntimeFnId::Getlastmod
+                | RuntimeFnId::GetCurrentUser
+                | RuntimeFnId::Getrusage
+                | RuntimeFnId::SysGetloadavg
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3220,6 +3285,8 @@ impl RuntimeFnId {
                 )
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
+            | RuntimeFnId::Getmyuid | RuntimeFnId::Getmygid | RuntimeFnId::Getmyinode
+            | RuntimeFnId::Getlastmod | RuntimeFnId::GetCurrentUser | RuntimeFnId::SysGetloadavg
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -3241,8 +3308,10 @@ impl RuntimeFnId {
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
             // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
-            // highlighters), so a dynamically selected source of any type fits.
+            // highlighters, `getrusage()`'s `int`), so a dynamically selected source of any type
+            // fits.
             RuntimeFnId::SetTimeLimit
+            | RuntimeFnId::Getrusage
             | RuntimeFnId::ParseIniString
             | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
@@ -3853,6 +3922,16 @@ impl RuntimeFnId {
                 | RuntimeFnId::Hrtime
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
+                // The script identity readers box an integer or `false`, `get_current_user()`
+                // persists a copy of the user name, and `getrusage()` and `sys_getloadavg()`
+                // box a newly built hash or `false`.
+                | RuntimeFnId::Getmyuid
+                | RuntimeFnId::Getmygid
+                | RuntimeFnId::Getmyinode
+                | RuntimeFnId::Getlastmod
+                | RuntimeFnId::GetCurrentUser
+                | RuntimeFnId::Getrusage
+                | RuntimeFnId::SysGetloadavg
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
                 // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
@@ -4869,6 +4948,13 @@ impl RuntimeFnId {
             RuntimeFnId::Getdate => "getdate",
             RuntimeFnId::Getenv => "getenv",
             RuntimeFnId::Getmypid => "getmypid",
+            RuntimeFnId::Getmyuid => "getmyuid",
+            RuntimeFnId::Getmygid => "getmygid",
+            RuntimeFnId::Getmyinode => "getmyinode",
+            RuntimeFnId::Getlastmod => "getlastmod",
+            RuntimeFnId::GetCurrentUser => "get_current_user",
+            RuntimeFnId::Getrusage => "getrusage",
+            RuntimeFnId::SysGetloadavg => "sys_getloadavg",
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",
