@@ -31,6 +31,8 @@ use crate::names::{join_php_symbol, method_symbol, static_method_symbol};
 use crate::parser::ast::Visibility;
 use crate::types::{ClassInfo, PhpType};
 
+mod throwable_dispatch;
+
 use super::eval_ref_arg_helpers::{
     EvalRefArgSlot, eval_abi_param_types_for_refs, eval_arg_temp_slot_size,
     eval_normalized_ref_params, eval_ref_arg_slots, eval_signature_ref_params_supported,
@@ -86,41 +88,9 @@ enum EvalMethodResultSource {
     RuntimeHelper,
 }
 
-const BUILTIN_THROWABLE_METHOD_CLASSES: &[&str] = &[
-    "ErrorException",
-    "Error",
-    "TypeError",
-    "ArgumentCountError",
-    "ValueError",
-    "ArithmeticError",
-    "DivisionByZeroError",
-    "AssertionError",
-    "UnhandledMatchError",
-    "ClosedGeneratorException",
-    "CompileError",
-    "ParseError",
-    "RequestParseBodyException",
-    "Exception",
-    "LogicException",
-    "BadFunctionCallException",
-    "BadMethodCallException",
-    "DomainException",
-    "InvalidArgumentException",
-    "LengthException",
-    "OutOfRangeException",
-    "RuntimeException",
-    "OutOfBoundsException",
-    "OverflowException",
-    "RangeException",
-    "UnderflowException",
-    "UnexpectedValueException",
-    "ReflectionException",
-    "JsonException",
-    "DOMException",
-    "FiberError",
-];
 const BUILTIN_THROWABLE_GET_MESSAGE_LABEL: &str = "__elephc_eval_builtin_throwable_getmessage";
 const BUILTIN_THROWABLE_GET_CODE_LABEL: &str = "__elephc_eval_builtin_throwable_getcode";
+const BUILTIN_THROWABLE_GET_TRACE_LABEL: &str = "__elephc_eval_builtin_throwable_gettrace";
 const BUILTIN_THROWABLE_GET_PREVIOUS_LABEL: &str = "__elephc_eval_builtin_throwable_getprevious";
 const METHOD_HELPER_BASE_FRAME_SIZE: usize = 128;
 const METHOD_HELPER_HANDLER_OFFSET: usize = METHOD_HELPER_BASE_FRAME_SIZE;
@@ -144,13 +114,13 @@ pub(super) fn emit_eval_method_helpers(
     }
     let slots = collect_eval_method_slots(module);
     let static_slots = collect_eval_static_method_slots(module);
-    let builtin_throwable_class_ids = collect_builtin_throwable_method_class_ids(module);
+    let throwable_groups = throwable_dispatch::collect_groups(module);
     emit_method_call_helper(
         module,
         emitter,
         data,
         &slots,
-        &builtin_throwable_class_ids,
+        &throwable_groups,
         callable_support,
     );
     emit_static_method_call_helper(module, emitter, data, &static_slots, callable_support);
@@ -199,18 +169,6 @@ fn collect_eval_static_method_slots(module: &Module) -> Vec<EvalStaticMethodSlot
         collect_class_static_method_slots(module, class_name, class_info, &emitted_methods, &mut slots);
     }
     slots
-}
-
-/// Collects compact builtin Throwable class ids that eval can inspect directly.
-fn collect_builtin_throwable_method_class_ids(module: &Module) -> Vec<u64> {
-    let mut class_ids = BUILTIN_THROWABLE_METHOD_CLASSES
-        .iter()
-        .filter_map(|class_name| module.class_infos.get(*class_name))
-        .map(|class_info| class_info.class_id)
-        .collect::<Vec<_>>();
-    class_ids.sort_unstable();
-    class_ids.dedup();
-    class_ids
 }
 
 /// How the eval bridge reaches one method implementation.
@@ -554,7 +512,7 @@ fn emit_method_call_helper(
     emitter: &mut Emitter,
     data: &mut DataSection,
     slots: &[EvalMethodSlot],
-    builtin_throwable_class_ids: &[u64],
+    throwable_groups: &[throwable_dispatch::ThrowableDispatchGroup],
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     emitter.blank();
@@ -567,7 +525,7 @@ fn emit_method_call_helper(
                 emitter,
                 data,
                 slots,
-                builtin_throwable_class_ids,
+                throwable_groups,
                 callable_support,
             )
         }
@@ -577,7 +535,7 @@ fn emit_method_call_helper(
                 emitter,
                 data,
                 slots,
-                builtin_throwable_class_ids,
+                throwable_groups,
                 callable_support,
             )
         }
@@ -707,7 +665,7 @@ fn emit_method_call_aarch64(
     emitter: &mut Emitter,
     data: &mut DataSection,
     slots: &[EvalMethodSlot],
-    builtin_throwable_class_ids: &[u64],
+    throwable_groups: &[throwable_dispatch::ThrowableDispatchGroup],
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     let fail_label = "__elephc_eval_value_method_call_fail";
@@ -727,12 +685,7 @@ fn emit_method_call_aarch64(
     emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means the Mixed receiver is an object
     abi::emit_branch_if_not_equal_wide(emitter, fail_label);                       // non-object receivers cannot dispatch instance methods
     emitter.instruction("str x1, [sp, #16]");                                   // save the unboxed object pointer for method calls
-    emit_aarch64_builtin_throwable_method_dispatch(
-        module,
-        emitter,
-        data,
-        builtin_throwable_class_ids,
-    );
+    throwable_dispatch::emit(emitter, data, throwable_groups);
     emit_aarch64_method_dispatch(module, emitter, data, slots, fail_label);
     emitter.instruction(&format!("b {}", fail_label));                          // no supported method matched the request
     emit_aarch64_builtin_throwable_method_bodies(module, emitter, done_label, fail_label);
@@ -762,7 +715,7 @@ fn emit_method_call_x86_64(
     emitter: &mut Emitter,
     data: &mut DataSection,
     slots: &[EvalMethodSlot],
-    builtin_throwable_class_ids: &[u64],
+    throwable_groups: &[throwable_dispatch::ThrowableDispatchGroup],
     callable_support: &EvalCallableDescriptorSupport,
 ) {
     let fail_label = "__elephc_eval_value_method_call_fail_x";
@@ -785,12 +738,7 @@ fn emit_method_call_x86_64(
     emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means the Mixed receiver is an object
     emitter.instruction(&format!("jne {}", fail_label));                        // non-object receivers cannot dispatch instance methods
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // save the unboxed object pointer for method calls
-    emit_x86_64_builtin_throwable_method_dispatch(
-        module,
-        emitter,
-        data,
-        builtin_throwable_class_ids,
-    );
+    throwable_dispatch::emit(emitter, data, throwable_groups);
     emit_x86_64_method_dispatch(module, emitter, data, slots, fail_label);
     emitter.instruction(&format!("jmp {}", fail_label));                        // no supported method matched the request
     emit_x86_64_builtin_throwable_method_bodies(module, emitter, done_label, fail_label);
@@ -1011,117 +959,6 @@ fn emit_x86_64_static_class_name_compare(
     emitter.instruction("call __rt_strcasecmp");                                // compare class names with PHP case-insensitive rules
     emitter.instruction("test rax, rax");                                       // check whether the class names matched
     emitter.instruction(&format!("jne {}", next_label));                        // try the next class when names differ
-}
-
-/// Emits ARM64 class-id and method-name dispatch for compact Throwable methods.
-fn emit_aarch64_builtin_throwable_method_dispatch(
-    module: &Module,
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    class_ids: &[u64],
-) {
-    for class_id in class_ids {
-        let next_label = format!("__elephc_eval_builtin_throwable_method_next_{}", class_id);
-        emitter.instruction("ldr x9, [sp, #16]");                               // reload the unboxed object pointer before this builtin Throwable test
-        emitter.instruction("ldr x9, [x9]");                                    // load the receiver class id for builtin Throwable dispatch
-        abi::emit_load_int_immediate(emitter, "x10", *class_id as i64);
-        emitter.instruction("cmp x9, x10");                                     // compare receiver class id against this builtin Throwable class
-        emitter.instruction(&format!("b.ne {}", next_label));                   // try the next builtin Throwable class when ids differ
-        emit_aarch64_builtin_throwable_method_name_branch(
-            module,
-            emitter,
-            data,
-            "getmessage",
-            BUILTIN_THROWABLE_GET_MESSAGE_LABEL,
-        );
-        emit_aarch64_builtin_throwable_method_name_branch(
-            module,
-            emitter,
-            data,
-            "getcode",
-            BUILTIN_THROWABLE_GET_CODE_LABEL,
-        );
-        emit_aarch64_builtin_throwable_method_name_branch(
-            module, emitter, data, "getprevious", BUILTIN_THROWABLE_GET_PREVIOUS_LABEL,
-        );
-        for (method, label, _, _) in BUILTIN_THROWABLE_RUNTIME_METHODS {
-            emit_aarch64_builtin_throwable_method_name_branch(module, emitter, data, method, label);
-        }
-        emitter.label(&next_label);
-    }
-}
-
-/// Emits x86_64 class-id and method-name dispatch for compact Throwable methods.
-fn emit_x86_64_builtin_throwable_method_dispatch(
-    module: &Module,
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    class_ids: &[u64],
-) {
-    for class_id in class_ids {
-        let next_label = format!("__elephc_eval_builtin_throwable_method_next_{}_x", class_id);
-        emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                   // reload the unboxed object pointer before this builtin Throwable test
-        emitter.instruction("mov r11, QWORD PTR [r11]");                        // load the receiver class id for builtin Throwable dispatch
-        abi::emit_load_int_immediate(emitter, "r10", *class_id as i64);
-        emitter.instruction("cmp r11, r10");                                    // compare receiver class id against this builtin Throwable class
-        emitter.instruction(&format!("jne {}", next_label));                    // try the next builtin Throwable class when ids differ
-        emit_x86_64_builtin_throwable_method_name_branch(
-            module,
-            emitter,
-            data,
-            "getmessage",
-            BUILTIN_THROWABLE_GET_MESSAGE_LABEL,
-        );
-        emit_x86_64_builtin_throwable_method_name_branch(
-            module,
-            emitter,
-            data,
-            "getcode",
-            BUILTIN_THROWABLE_GET_CODE_LABEL,
-        );
-        emit_x86_64_builtin_throwable_method_name_branch(
-            module, emitter, data, "getprevious", BUILTIN_THROWABLE_GET_PREVIOUS_LABEL,
-        );
-        for (method, label, _, _) in BUILTIN_THROWABLE_RUNTIME_METHODS {
-            emit_x86_64_builtin_throwable_method_name_branch(module, emitter, data, method, label);
-        }
-        emitter.label(&next_label);
-    }
-}
-
-/// Emits one ARM64 method-name comparison for a compact Throwable method.
-fn emit_aarch64_builtin_throwable_method_name_branch(
-    _module: &Module,
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    method_key: &str,
-    target_label: &str,
-) {
-    let (label, len) = data.add_string(method_key.as_bytes());
-    emitter.instruction("ldr x1, [sp, #0]");                                    // reload requested method-name pointer
-    emitter.instruction("ldr x2, [sp, #8]");                                    // reload requested method-name length
-    abi::emit_symbol_address(emitter, "x3", &label);
-    abi::emit_load_int_immediate(emitter, "x4", len as i64);
-    emitter.instruction("bl __rt_strcasecmp");                                  // compare Throwable method names with PHP case-insensitive rules
-    abi::emit_branch_if_zero_wide(emitter, "x0", target_label);                  // dispatch to the compact Throwable method when names match
-}
-
-/// Emits one x86_64 method-name comparison for a compact Throwable method.
-fn emit_x86_64_builtin_throwable_method_name_branch(
-    _module: &Module,
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    method_key: &str,
-    target_label: &str,
-) {
-    let (label, len) = data.add_string(method_key.as_bytes());
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload requested method-name pointer
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload requested method-name length
-    abi::emit_symbol_address(emitter, "rdx", &label);
-    abi::emit_load_int_immediate(emitter, "rcx", len as i64);
-    emitter.instruction("call __rt_strcasecmp");                                // compare Throwable method names with PHP case-insensitive rules
-    emitter.instruction("test rax, rax");                                       // check whether the method names matched
-    emitter.instruction(&format!("je {}", target_label));                       // dispatch to the compact Throwable method when names match
 }
 
 /// Emits one ARM64 method-name comparison and branch to the matching body.
@@ -1353,6 +1190,7 @@ fn emit_aarch64_builtin_throwable_method_bodies(
     emitter.instruction("bl __rt_mixed_from_value");                            // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("b {}", done_label));                          // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
+    emit_builtin_throwable_trace_body(module, emitter, done_label, fail_label);
     emit_builtin_throwable_runtime_bodies(module, emitter, done_label, fail_label);
 }
 
@@ -1381,6 +1219,7 @@ fn emit_x86_64_builtin_throwable_method_bodies(
     emitter.instruction("call __rt_mixed_from_value");                          // box the Throwable code as a Mixed integer
     emitter.instruction(&format!("jmp {}", done_label));                        // return the boxed Throwable method result
     emit_builtin_throwable_previous_body(module, emitter, done_label, fail_label);
+    emit_builtin_throwable_trace_body(module, emitter, done_label, fail_label);
     emit_builtin_throwable_runtime_bodies(module, emitter, done_label, fail_label);
 }
 
@@ -1420,6 +1259,31 @@ fn emit_builtin_throwable_runtime_bodies(
         }
         abi::emit_jump(emitter, done_label);
     }
+}
+
+/// Boxes a fresh empty frame list for `getTrace()`, the value native calls return.
+///
+/// The recorded trace is text (`getTraceAsString()`); no array of frames exists behind it.
+fn emit_builtin_throwable_trace_body(
+    module: &Module,
+    emitter: &mut Emitter,
+    done_label: &str,
+    fail_label: &str,
+) {
+    emitter.label(BUILTIN_THROWABLE_GET_TRACE_LABEL);
+    // -- reject arguments before allocating the result --
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emit_aarch64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
+        }
+        Arch::X86_64 => {
+            emit_x86_64_validate_builtin_throwable_method_arg_count(module, emitter, fail_label);
+        }
+    }
+    // -- move a fresh empty array into the boxed result --
+    let trace_ty = super::lower_inst::emit_throwable_empty_trace_array(emitter);
+    emit_box_current_owned_value_as_mixed(emitter, &trace_ty);
+    abi::emit_jump(emitter, done_label);
 }
 
 /// Boxes a borrowed previous link independently so retiring the outer exception cannot invalidate it.
@@ -2750,17 +2614,6 @@ mod catalog_tests {
     use super::{
         EvalMethodResultSource, emit_box_method_result,
     };
-
-    /// Every throwable this helper can materialize is a catalogued builtin class.
-    #[test]
-    fn throwable_list_is_a_subset_of_the_class_catalog() {
-        for name in super::BUILTIN_THROWABLE_METHOD_CLASSES {
-            assert!(
-                elephc_builtin_contract::lookup_class(name).is_some(),
-                "{name} is not in the shared class catalog"
-            );
-        }
-    }
 
     /// Verifies compiled instance and static Mixed returns consume the private marker.
     #[test]
