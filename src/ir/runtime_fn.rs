@@ -1051,6 +1051,12 @@ pub enum RuntimeFnId {
     Getrusage,
     /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
     SysGetloadavg,
+    /// `time_nanosleep()`: sleeps, boxing `true`, `false` or the time left after a signal
+    /// handler interrupted it; the lowering throws the `EINVAL` `ValueError`.
+    TimeNanosleep,
+    /// `time_sleep_until()`: sleeps until a Unix timestamp; the lowering throws for a target
+    /// outside php-src's range and warns for one already past.
+    TimeSleepUntil,
     Gmdate,
     Gmmktime,
     Header,
@@ -1663,6 +1669,19 @@ impl RuntimeFnId {
                 }
             }
             RuntimeFnId::SysGetloadavg => sig.return_type = PhpType::Mixed,
+            // `time_nanosleep()` binds both `int`s and `time_sleep_until()` its `float` the same
+            // way; `time_nanosleep()` boxes its `array|bool`.
+            RuntimeFnId::TimeNanosleep | RuntimeFnId::TimeSleepUntil => {
+                if self == RuntimeFnId::TimeNanosleep {
+                    sig.return_type = PhpType::Mixed;
+                }
+                for index in 0..sig.params.len() {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1679,6 +1698,8 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::ParseIniString
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::HighlightString
@@ -1690,7 +1711,8 @@ impl RuntimeFnId {
 
     /// Returns whether this target's lowering binds every argument itself, left to right by
     /// PHP's parameter rules at run time, from the caller's values
-    /// (`BuiltinArgumentLowering::PreserveValues`).
+    /// (`BuiltinArgumentLowering::PreserveValues`, or the shared scalar guards that
+    /// `time_nanosleep()` binds its two operands with).
     ///
     /// A static callable's compile-time type guard leaves such a call to that binding, so the
     /// first argument PHP refuses is the one named, after the conversions before it ran. That
@@ -1706,6 +1728,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
         )
     }
 
@@ -2376,6 +2400,23 @@ impl RuntimeFnId {
                     | crate::ir::Effects::READS_FS.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits(),
             ),
+            // The sleepers block the process, bind their arguments by PHP's rules (a refused
+            // value throws `TypeError`, a null or a fractional value is deprecated first), throw
+            // php-src's `ValueError`s, and `time_sleep_until()` warns for a past target.
+            // `time_nanosleep()` boxes a new array when a signal handler interrupts it.
+            RuntimeFnId::TimeNanosleep | RuntimeFnId::TimeSleepUntil => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits()
+                        | crate::ir::Effects::WRITES_GLOBAL.bits()
+                        | crate::ir::Effects::READS_HEAP.bits()
+                        | crate::ir::Effects::WRITES_HEAP.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
+                        | crate::ir::Effects::READS_PROCESS.bits()
+                        | crate::ir::Effects::WRITES_PROCESS.bits()
+                        | crate::ir::Effects::MAY_WARN.bits()
+                        | crate::ir::Effects::MAY_THROW.bits(),
+                )
+            }
             RuntimeFnId::Microtime | RuntimeFnId::Hrtime => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_PROCESS.bits()
@@ -3230,6 +3271,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
                 | RuntimeFnId::SysGetloadavg
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3308,10 +3351,12 @@ impl RuntimeFnId {
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
             // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
-            // highlighters, `getrusage()`'s `int`), so a dynamically selected source of any type
-            // fits.
+            // highlighters, `getrusage()`'s `int`, `time_nanosleep()`'s two `int`s and
+            // `time_sleep_until()`'s `float`), so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::Getrusage
+            | RuntimeFnId::TimeNanosleep
+            | RuntimeFnId::TimeSleepUntil
             | RuntimeFnId::ParseIniString
             | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
@@ -3607,9 +3652,11 @@ impl RuntimeFnId {
                 // `error_clear_last()` answers nothing and `dl()` a bare `false`.
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::Dl
-                // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`.
+                // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`,
+                // `time_sleep_until()` a bare boolean.
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::TimeSleepUntil
                 // `assert()` and the zend.assertions guard answer a bare boolean.
                 | RuntimeFnId::Assert
                 | RuntimeFnId::ElephcAssertionsEnabled
@@ -3932,6 +3979,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
                 | RuntimeFnId::SysGetloadavg
+                // `time_nanosleep()` boxes `true`, `false` or a newly built array.
+                | RuntimeFnId::TimeNanosleep
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
                 // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
@@ -4955,6 +5004,8 @@ impl RuntimeFnId {
             RuntimeFnId::GetCurrentUser => "get_current_user",
             RuntimeFnId::Getrusage => "getrusage",
             RuntimeFnId::SysGetloadavg => "sys_getloadavg",
+            RuntimeFnId::TimeNanosleep => "time_nanosleep",
+            RuntimeFnId::TimeSleepUntil => "time_sleep_until",
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",

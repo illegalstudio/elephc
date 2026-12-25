@@ -404,6 +404,8 @@ mod memory_metrics;
 mod time_limit;
 #[path = "error_tests/process_info.rs"]
 mod process_info;
+#[path = "error_tests/time_sleep.rs"]
+mod time_sleep;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]

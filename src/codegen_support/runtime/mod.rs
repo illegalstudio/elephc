@@ -80,6 +80,9 @@ pub(crate) use system::GETOPT_REST_INDEX;
 /// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
 /// and `getlastmod()`.
 pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
+/// The statuses of `__rt_time_sleep_until` the lowering turns into diagnostics, and php-src's
+/// ceiling for its target.
+pub(crate) use system::{SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE};
 pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
 pub(crate) use system::{
     FLAG_BOX, FLAG_RETURN, HIGHLIGHT, HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN, KIND_FILE, KIND_SHOW,

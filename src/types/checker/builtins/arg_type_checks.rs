@@ -1,11 +1,16 @@
 //! Purpose:
-//! Static argument-type refusals for builtins whose checker hook bypasses the registry's
-//! own parameter checks.
+//! Static argument-type refusals for builtins whose checker hook or shared validator bypasses
+//! the registry's own parameter checks.
 //!
 //! Called from:
 //! - Builtin `check:` hooks (`fgetcsv`, `fputcsv`, `str_getcsv`).
+//! - Shared `validate` hooks through `reject_numeric_param_literals()` (`time_nanosleep`,
+//!   `time_sleep_until`).
 //!
 //! Key details:
+//! - `reject_numeric_param_literals()` refuses only an array or a non-numeric string literal at
+//!   an `int` or `float` parameter, and skips a call with a spread, whose arguments bind at run
+//!   time.
 //! - Arguments are resolved through the shared call-argument plan, so a named argument and a
 //!   positional one reach the same parameter, and a synthesized default is never checked.
 //! - Only statically known types are refused; mixed, unions and objects are left to the runtime.
@@ -82,6 +87,51 @@ pub(crate) fn reject_hooked_arg_type(
             given
         ),
     ))
+}
+
+/// Refuses, for a builtin validated by a shared validator, an array or a string literal that is
+/// not fully numeric at its leading numeric parameters, which PHP throws `TypeError` for.
+///
+/// `expected` names each parameter's type (`int`, `float`) in order. The arguments are the
+/// planner's normalized arguments, so named arguments already sit at their parameter's index;
+/// a call that unpacks a spread is left to the runtime binding, which sees the unpacked values.
+/// Other values are bound, converted or refused at run time.
+pub(crate) fn reject_numeric_param_literals(
+    input: &crate::builtins::semantics::BuiltinSemanticInput<'_>,
+    expected: &[&str],
+) -> Result<(), CompileError> {
+    if input.args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        return Ok(());
+    }
+    let Some(def) = crate::builtins::registry::lookup(input.name) else {
+        return Ok(());
+    };
+    for (index, ty) in expected.iter().enumerate() {
+        let (Some(arg), Some(arg_ty), Some((param, _))) =
+            (input.args.get(index), input.arg_types.get(index), def.params.get(index))
+        else {
+            continue;
+        };
+        let given = if matches!(arg_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. }) {
+            "array"
+        } else if is_non_numeric_string_literal(arg) {
+            "string"
+        } else {
+            continue;
+        };
+        return Err(CompileError::new(
+            arg.span,
+            &format!(
+                "{}(): Argument #{} (${}) must be of type {}, {} given",
+                input.name,
+                index + 1,
+                param,
+                ty,
+                given
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `arg` is a string literal php cannot bind to an `int` parameter: anything but a

@@ -403,6 +403,8 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "strtok",
     "substr_compare",
     "sys_getloadavg",
+    "time_nanosleep",
+    "time_sleep_until",
     "unpack",
     "utf8_decode",
     "utf8_encode",
