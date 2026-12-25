@@ -423,14 +423,36 @@ fn emit_string_conversion(emitter: &mut Emitter) {
 
     // -- non-string record under %s: format the payload instead of dereferencing it --
     emitter.label("__rt_sprintf_str_num_x64");
-    emitter.instruction("mov QWORD PTR [rbp - 80], -1");                        // the %s precision must not reach the numeric path
     emitter.instruction("cmp rax, 2");                                          // is the payload a double?
     emitter.instruction("jne __rt_sprintf_str_int_x64");                        // no → render it as a signed integer
-    emitter.instruction("mov QWORD PTR [rbp - 80], 14");                        // PHP renders floats with 14 significant digits
-    emitter.instruction("mov r8d, 71");                                         // reuse the 'G' float conversion
-    emitter.instruction("mov QWORD PTR [rbp - 104], r8");                       // record the substituted conversion character
-    emitter.instruction("jmp __rt_sprintf_t_flt_x64");                          // format through the float path
+    // Mirror of the AArch64 branch: coerce through PHP's own precision-14 formatter so
+    // the specifier's width and precision apply to the resulting text, and probe NAN per
+    // CONVERSION (php-src coerces at each use, so `%1$s %1$s` of a NAN warns twice).
+    if crate::codegen_support::runtime::nan_bool_coercion_warning_enabled() {
+        // A warning handler may concatenate into scratch: publish the bytes already
+        // written so nested concat users start after the partial sprintf result.
+        abi::emit_symbol_address(emitter, "r9", "_concat_buf");
+        emitter.instruction("mov rax, rbx");                                    // copy the partial-result write cursor
+        emitter.instruction("sub rax, r9");                                     // bytes already written before the warning
+        emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                    // reload the address of the global concat offset
+        emitter.instruction("mov QWORD PTR [r9], rax");                         // publish them before any handler runs
+    }
+    emitter.instruction("movq xmm0, r10");                                      // the double's bit pattern into the FP argument register
+    crate::codegen_support::runtime::emit_nan_string_coercion_probe(emitter, "__rt_sprintf_str_float_no_nan_x64");
+    emitter.instruction("lea rsi, [rbp - 672]");                                // format into the private conversion scratch
+    emitter.instruction("call __rt_ftoa_into");                                 // PHP precision-14 text, answers rax=ptr, rdx=len
+    emitter.instruction("mov r10, rax");                                        // body pointer = the coerced text
+    emitter.instruction("mov r11, rdx");                                        // body length = the coerced text length
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // the specifier's own %s precision
+    emitter.instruction("test rax, rax");                                       // was a precision given?
+    emitter.instruction("js __rt_sprintf_str_float_emit_x64");                  // no → emit the whole text
+    emitter.instruction("cmp r11, rax");                                        // is the text already within the precision?
+    emitter.instruction("jbe __rt_sprintf_str_float_emit_x64");                 // yes → emit it unchanged
+    emitter.instruction("mov r11, rax");                                        // truncate the coerced text to the precision
+    emitter.label("__rt_sprintf_str_float_emit_x64");
+    emitter.instruction("jmp __rt_sprintf_emit_x64");                           // pad and copy the coerced text
     emitter.label("__rt_sprintf_str_int_x64");
+    emitter.instruction("mov QWORD PTR [rbp - 80], -1");                        // the %s precision must not reach the numeric path
     emitter.instruction("mov r8d, 100");                                        // reuse the 'd' integer conversion
     emitter.instruction("mov QWORD PTR [rbp - 104], r8");                       // record the substituted conversion character
     emitter.instruction("jmp __rt_sprintf_t_int_x64");                          // format through the integer path
