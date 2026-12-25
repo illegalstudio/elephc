@@ -87,6 +87,17 @@ flags to print only some sections:
 phpcredits(CREDITS_GROUP | CREDITS_QA);
 ```
 
+`time_nanosleep()` sleeps once and answers the time left when a signal handler cuts the
+sleep short; `time_sleep_until()` sleeps on to its target:
+
+```php
+<?php
+// A quarter of a second, then true: no signal arrived.
+var_dump(time_nanosleep(0, 250000000));
+// Wakes half a second from now; a time already past warns and answers false.
+var_dump(time_sleep_until(microtime(true) + 0.5));
+```
+
 ## The environment and the CLI superglobals
 
 `getenv()` reads the process environment live, so a `putenv()` made earlier in the
