@@ -111,8 +111,9 @@ try { var_dump(call_user_func("cli_set_process_title", 9)); } catch (\TypeError 
 }
 
 /// Verifies run-time names, a namespaced call, a run-time spread and `eval()` reach the same
-/// routines, the title set in either being the one both read. PHP 8.5.10 prints the title
-/// lines; the `chroot()` lines follow php-src.
+/// routines, the title set in either being the one both read, and that `PHP_CLI_PROCESS_TITLE`
+/// is `true` in both on every target. PHP 8.5.10 prints the title lines; the `chroot()` lines
+/// follow php-src.
 #[test]
 fn test_core_process_title_runtime_names_namespaces_and_eval() {
     let out = compile_and_run(
@@ -128,7 +129,8 @@ try { $set(pick("x") === "x" ? [] : "y"); } catch (\TypeError $e) { echo $e->get
 try { $root("a\0b"); } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }
 var_dump($root("/definitely/missing/elephc"));
 var_dump(\cli_set_process_title(...[pick("x")]), CLI_GET_PROCESS_TITLE());
-eval('var_dump(cli_set_process_title("from eval"), cli_get_process_title()); try { chroot("a\0b"); } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }');
+var_dump(PHP_CLI_PROCESS_TITLE);
+eval('var_dump(PHP_CLI_PROCESS_TITLE, cli_set_process_title("from eval"), cli_get_process_title()); try { chroot("a\0b"); } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }');
 echo cli_get_process_title(), "\n";
 "##,
     );
@@ -146,7 +148,8 @@ echo cli_get_process_title(), "\n";
              chroot(): Argument #1 ($directory) must not contain any null bytes\n\
              2|chroot(): {missing}\nbool(false)\n\
              bool(true)\nstring(1) \"x\"\n\
-             bool(true)\nstring(9) \"from eval\"\n\
+             bool(true)\n\
+             bool(true)\nbool(true)\nstring(9) \"from eval\"\n\
              chroot(): Argument #1 ($directory) must not contain any null bytes\n\
              from eval\n"
         )
