@@ -1,12 +1,14 @@
 ---
 title: "mysqli_num_rows()"
 description: "Returns how many rows a result has."
+sidebar:
+  order: 143
 ---
 
 ## mysqli_num_rows()
 
 ```php
-function mysqli_num_rows(mixed $result): mixed
+function mysqli_num_rows(mixed $result): int
 ```
 
 Returns how many rows a result has.
@@ -14,13 +16,12 @@ Returns how many rows a result has.
 **Parameters**:
 - `$result` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

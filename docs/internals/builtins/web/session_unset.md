@@ -1,14 +1,16 @@
 ---
 title: "session_unset() - internals"
 description: "Compiler internals for session_unset(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1001
 ---
 
 ## `session_unset()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/session.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/session.rs)
-- **Lowering**: [`src/web_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs) (`session_unset`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/web_prelude/build.rs`:3069](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs#L3069) (`session_unset`)
 - **Function symbol**: `session_unset()`
 
 

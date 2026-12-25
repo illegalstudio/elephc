@@ -1,6 +1,8 @@
 ---
 title: "cairo_matrix_init_scale()"
 description: "Creates a matrix that scales by the given x and y factors."
+sidebar:
+  order: 415
 ---
 
 ## cairo_matrix_init_scale()
@@ -19,9 +21,8 @@ Creates a matrix that scales by the given x and y factors.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

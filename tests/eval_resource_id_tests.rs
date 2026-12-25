@@ -32,7 +32,7 @@
 //! the ID space shared, which is what PHP does.
 //!
 //! Called from:
-//! - `cargo test --test integration eval_resource_id_tests::` through Rust's test harness.
+//! - `cargo test --test eval_resource_id_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - EVERY expected string here was captured from reference PHP 8.5.6 with
@@ -58,9 +58,6 @@
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;
 
-#[path = "support/bounded_output.rs"]
-mod bounded_output;
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -73,11 +70,13 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
     "warning: dynamic eval was compiled without optional regex support";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -119,9 +118,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
     cmd.current_dir(dir);
     cmd.arg(&php);
@@ -144,7 +141,10 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
 /// inherit the harness's cwd (the repository root), so a program opening `"first.txt"`
 /// would read a file next to `Cargo.toml`.
 fn run_binary_in(dir: &Path, bin: &Path) -> String {
-    let output = bounded_output::output(Command::new(bin).current_dir(dir));
+    let output = Command::new(bin)
+        .current_dir(dir)
+        .output()
+        .expect("failed to run compiled binary");
     assert!(
         output.status.success(),
         "compiled binary exited non-zero ({:?}):\n{}",
@@ -168,11 +168,9 @@ fn write_fixture_files(dir: &Path) {
 fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     write_fixture_files(&dir);
-    eprintln!("fixture {prefix}: compiling");
     let bin = compile(&dir, source, prefix);
-    eprintln!("fixture {prefix}: executing");
     assert_eq!(run_binary_in(&dir, &bin), expected);
-    eprintln!("fixture {prefix}: completed");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies resources created INSIDE `eval()` are numbered 5, 6, 7, ... like PHP's.
@@ -323,6 +321,7 @@ echo get_resource_id($a), ",", get_resource_id($b), ",", get_resource_id($c), "\
     let bin = compile(&dir, source, "elephc_eval_rid_stable");
     let first = run_binary_in(&dir, &bin);
     let second = run_binary_in(&dir, &bin);
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(first, "5,6,8\n", "first run diverged from PHP 8.5.6");
     assert_eq!(second, first, "eval resource ids changed between two runs");
 }

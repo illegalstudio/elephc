@@ -39,9 +39,6 @@ thread_local! {
     /// must never carry a propagated fact. Conservative across the whole program.
     static REFERENCE_VOLATILE: std::cell::RefCell<std::collections::HashSet<String>> =
         std::cell::RefCell::new(std::collections::HashSet::new());
-    /// Reference parameters can alias one another; their names belong only to this body.
-    static REFERENCE_PARAMETERS: std::cell::RefCell<HashSet<String>> =
-        std::cell::RefCell::new(HashSet::new());
 }
 
 /// Clears the reference-volatile set before a fresh constant-propagation run.
@@ -70,78 +67,6 @@ pub(in crate::optimize) fn mark_reference_volatile(name: &str) {
 /// Returns true when `name` is bound by reference and must not carry a propagated constant.
 pub(in crate::optimize) fn is_reference_volatile(name: &str) -> bool {
     REFERENCE_VOLATILE.with(|cell| cell.borrow().contains(name))
-        || REFERENCE_PARAMETERS.with(|cell| cell.borrow().contains(name))
-}
-
-/// Collects reference parameter names without changing declaration or variadic metadata.
-pub(in crate::optimize) fn reference_parameter_names(
-    params: &[(String, Option<TypeExpr>, Option<Expr>, bool)],
-    variadic: Option<&str>, variadic_by_ref: bool,
-) -> HashSet<String> {
-    let mut names = params.iter().filter(|(_, _, _, by_ref)| *by_ref)
-        .map(|(name, _, _, _)| name.clone()).collect::<HashSet<_>>();
-    if let Some(name) = variadic.filter(|_| variadic_by_ref) { names.insert(name.to_string()); }
-    names
-}
-
-/// Identifies closure bindings that copy values instead of inheriting an outer reference.
-pub(in crate::optimize) fn closure_value_binding_names(
-    params: &[(String, Option<TypeExpr>, Option<Expr>, bool)],
-    captures: &[String], capture_refs: &[String],
-    variadic: Option<&str>, variadic_by_ref: bool,
-) -> HashSet<String> {
-    let mut names = params.iter().filter(|(_, _, _, by_ref)| !*by_ref)
-        .map(|(name, ..)| name.clone()).collect::<HashSet<_>>();
-    names.extend(captures.iter().filter(|name| !capture_refs.contains(name)).cloned());
-    if let Some(name) = variadic.filter(|_| !variadic_by_ref) { names.insert(name.to_string()); }
-    names
-}
-
-/// Restores only the reference flags shadowed by a closure's by-value bindings.
-struct ReferenceValueScope(Vec<(String, bool)>);
-
-impl Drop for ReferenceValueScope {
-    /// Keeps references discovered in unrelated bindings while restoring the enclosing values.
-    fn drop(&mut self) {
-        REFERENCE_VOLATILE.with(|cell| {
-            let mut names = cell.borrow_mut();
-            for (name, present) in &self.0 {
-                if *present { names.insert(name.clone()); } else { names.remove(name); }
-            }
-        });
-    }
-}
-
-/// Isolates by-value closure bindings from same-spelled exposed references in other scopes.
-pub(in crate::optimize) fn with_reference_value_scope<R>(
-    names: HashSet<String>, f: impl FnOnce() -> R,
-) -> R {
-    let _guard = ReferenceValueScope(REFERENCE_VOLATILE.with(|cell| {
-        let mut current = cell.borrow_mut();
-        names.into_iter().map(|name| {
-            let present = current.remove(&name);
-            (name, present)
-        }).collect()
-    }));
-    f()
-}
-
-/// Restores reference parameter names without losing globally exposed aliases discovered in a body.
-struct ReferenceParameterScope(HashSet<String>);
-
-impl Drop for ReferenceParameterScope {
-    /// Restores the enclosing function's parameters even if propagation unwinds.
-    fn drop(&mut self) {
-        REFERENCE_PARAMETERS.with(|cell| { cell.replace(std::mem::take(&mut self.0)); });
-    }
-}
-
-/// Propagates one function-like body while refusing facts about possibly aliased parameters.
-pub(in crate::optimize) fn with_reference_parameter_scope<R>(
-    by_ref_return: bool, parameters: HashSet<String>, f: impl FnOnce() -> R,
-) -> R {
-    let _guard = ReferenceParameterScope(REFERENCE_PARAMETERS.with(|cell| cell.replace(parameters)));
-    with_function_scope_mode(by_ref_return, f)
 }
 
 thread_local! {
@@ -354,14 +279,7 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         } => {
             let (index, value) = propagate_write_key_and_value(index, value, &env);
             let mut next_env = env_after_expr_side_effects(env, &[&index, &value]);
-            // `$GLOBALS['name'] = …` writes the program-global `name` through the global
-            // table (the lowering routes it to `StoreGlobal`), so every propagated binding —
-            // the named global included — must be dropped here.
-            if array == "GLOBALS" {
-                next_env.clear();
-            } else {
-                next_env.remove(&array);
-            }
+            next_env.remove(&array);
             (
                 Stmt::new(
                     StmtKind::ArrayAssign {
@@ -375,24 +293,18 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             )
         }
         StmtKind::NestedArrayAssign { target, value } => {
-            // The root names writable storage, not an ordinary read. Substituting its
-            // known literal lets later folding replace the parent by a detached scalar.
-            let mut write_env = env.clone();
-            let mut root = &target;
-            while let ExprKind::ArrayAccess { array, .. } = &root.kind { root = array; }
-            if let ExprKind::Variable(name) = &root.kind { write_env.remove(name); }
             // The store-time rule, extended to a chain. `$a[$i][$i] = ($i = 1)` reads BOTH
             // indices after the right-hand side, so folding them against the pre-value
             // environment writes through the old ones. Deferring the whole target is only sound
             // when it carries no index EXPRESSION — otherwise this would move a call across the
             // right-hand side — so the shape is checked first and anything else keeps its order.
             let (target, value) = if nested_target_is_all_bare_variables(&target) {
-                let value = propagate_expr(value, &write_env);
-                let after = env_after_expr_side_effects(write_env, &[&value]);
+                let value = propagate_expr(value, &env);
+                let after = env_after_expr_side_effects(env.clone(), &[&value]);
                 (propagate_expr(target, &after), value)
             } else {
-                let target = propagate_expr(target, &write_env);
-                (target, propagate_expr(value, &write_env))
+                let target = propagate_expr(target, &env);
+                (target, propagate_expr(value, &env))
             };
             let mut next_env = env;
             let stmt = Stmt::new(StmtKind::NestedArrayAssign { target, value }, span);
@@ -446,9 +358,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         } => propagate_try_stmt(try_body, catches, finally_body, span, env),
         StmtKind::Break(levels) => (Stmt::new(StmtKind::Break(levels), span), env),
         StmtKind::Continue(levels) => (Stmt::new(StmtKind::Continue(levels), span), env),
-        // `goto` is lowered before any optimizer pass runs, and a label that survives belongs
-        // to a file without one: it is an inert statement that no jump can reach.
-        kind @ (StmtKind::Goto(_) | StmtKind::GotoLabel(_)) => (Stmt::new(kind, span), env),
         StmtKind::ExprStmt(expr) => {
             let expr = propagate_expr(expr, &env);
             // Targeted invalidation covers `unset` (including array-element
@@ -469,7 +378,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         StmtKind::FunctionDecl {
             by_ref_return,
             name,
-            type_params,
             params,
             param_attributes,
             variadic,
@@ -477,32 +385,28 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             variadic_type,
             return_type,
             body,
-        } => {
-            let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
-            (
-                Stmt::new(
-                    StmtKind::FunctionDecl {
-                        by_ref_return,
-                        name,
-                        type_params,
-                        params: propagate_params(params),
-                        param_attributes,
-                        variadic,
-                        variadic_by_ref,
-                        variadic_type,
-                        return_type,
-                        body: with_reference_parameter_scope(by_ref_return, reference_parameters, || {
-                            crate::optimize::generator_bodies::rewrite_preserving_yield(
-                                body,
-                                |body| propagate_block(body, HashMap::new()).0,
-                            )
-                        }),
-                    },
-                    span,
-                ),
-                env,
-            )
-        },
+        } => (
+            Stmt::new(
+                StmtKind::FunctionDecl {
+                    by_ref_return,
+                    name,
+                    params: propagate_params(params),
+                    param_attributes,
+                    variadic,
+                    variadic_by_ref,
+                    variadic_type,
+                    return_type,
+                    body: with_function_scope_mode(by_ref_return, || {
+                        crate::optimize::generator_bodies::rewrite_preserving_yield(
+                            body,
+                            |body| propagate_block(body, HashMap::new()).0,
+                        )
+                    }),
+                },
+                span,
+            ),
+            env,
+        ),
         StmtKind::Return(expr) => {
             let expr = if in_by_ref_return_scope() {
                 expr
@@ -546,7 +450,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             )
         }
         StmtKind::ClassDecl {
-            generics,
             name,
             extends,
             implements,
@@ -560,7 +463,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         } => (
             Stmt::new(
                 StmtKind::ClassDecl {
-                    generics,
                     name,
                     extends,
                     implements,
@@ -578,7 +480,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         ),
         StmtKind::EnumDecl {
             name,
-            generics,
             backing_type,
             cases,
             implements,
@@ -589,7 +490,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             Stmt::new(
                 StmtKind::EnumDecl {
                     name,
-                    generics,
                     backing_type,
                     implements,
                     trait_uses,
@@ -605,7 +505,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             (Stmt::new(StmtKind::PackedClassDecl { name, fields }, span), env)
         }
         StmtKind::InterfaceDecl {
-            generics,
             name,
             extends,
             properties,
@@ -614,7 +513,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         } => (
             Stmt::new(
                 StmtKind::InterfaceDecl {
-                    generics,
                     name,
                     extends,
                     properties: properties.into_iter().map(propagate_property).collect(),
@@ -627,7 +525,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
         ),
         StmtKind::TraitDecl {
             name,
-            generics,
             trait_uses,
             properties,
             methods,
@@ -636,7 +533,6 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             Stmt::new(
                 StmtKind::TraitDecl {
                     name,
-                    generics,
                     trait_uses,
                     properties: properties.into_iter().map(propagate_property).collect(),
                     methods: methods.into_iter().map(propagate_method).collect(),

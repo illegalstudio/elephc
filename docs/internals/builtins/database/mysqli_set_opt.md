@@ -1,14 +1,16 @@
 ---
 title: "mysqli_set_opt() - internals"
 description: "Compiler internals for mysqli_set_opt(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 157
 ---
 
 ## `mysqli_set_opt()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_set_opt`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:414](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L414) (`mysqli_set_opt`)
 - **Function symbol**: `mysqli_set_opt()`
 
 

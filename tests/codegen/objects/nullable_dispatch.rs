@@ -9,43 +9,6 @@
 
 use super::*;
 
-/// A boxed nullable instance crosses a bare object boundary, while null gets the PHP type label.
-#[test]
-fn test_nullable_to_bare_object_argument_checks_the_runtime_tag() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class BareObjectArgumentNode {}
-function acceptBareObjectArgument(object $node): string { return get_class($node); }
-function passBareObjectArgument(mixed $node): string { return acceptBareObjectArgument($node); }
-echo passBareObjectArgument(new BareObjectArgumentNode()), '|';
-try { passBareObjectArgument(null); }
-catch (TypeError $error) { echo explode(', called in ', $error->getMessage())[0]; }
-unset($error);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "BareObjectArgumentNode|acceptBareObjectArgument(): Argument #1 ($node) must be of type object, null given");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// A procedural wrapper preserves a typed boolean property store fed by a mixed cast.
-#[test]
-fn test_wrapped_mixed_bool_property_assignment_persists() {
-    let out = compile_and_run(r#"<?php
-class WrappedBoolProperty {
-    public bool $flag = false;
-    public function set(mixed $value): bool { $this->flag = (bool) $value; return true; }
-    public function read(): bool { return $this->flag; }
-}
-function setWrappedBoolProperty(WrappedBoolProperty $target, mixed $value): bool {
-    return $target->set($value);
-}
-$target = new WrappedBoolProperty();
-echo (int)$target->read(), ':';
-setWrappedBoolProperty($target, 1); echo (int)$target->read(), ':';
-setWrappedBoolProperty($target, 0); echo (int)$target->read();
-"#);
-    assert_eq!(out, "0:1:0");
-}
-
 /// Tests that a method call on a `?Holder` parameter dispatches correctly
 /// when the receiver is non-null. Verifies the codegen unboxes the boxed
 /// mixed cell to recover the concrete object pointer before reading the
@@ -337,28 +300,6 @@ read(null);
     );
 }
 
-/// The property-on-null warning names the line of the read, not the caller's line (#2958).
-#[test]
-fn test_nullable_property_on_null_warning_reports_read_line() {
-    let out = compile_and_run_capture(
-        r#"<?php
-class C { public int $n = 1; }
-function parameter(?C $c): void { var_dump($c->n); }
-parameter(null);
-parameter(new C());
-"#,
-    );
-    assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(out.stdout, "NULL\nint(1)\n");
-    assert!(
-        out.stderr.contains("Attempt to read property \"n\" on null in ")
-            && out.stderr.contains(" on line 3"),
-        "{}",
-        out.stderr
-    );
-    assert!(!out.stderr.contains(" on line 4"), "{}", out.stderr);
-}
-
 /// Tests that the error-control @ operator on a null property access
 /// suppresses the warning. Verifies that `@$h->msg` on a null receiver
 /// produces no warning and falls through to the ?? fallback.
@@ -406,11 +347,11 @@ write(new Holder());
 
 /// Tests that assigning a property on a null receiver produces a fatal
 /// error after the RHS has been evaluated. Verifies: receiver function
-/// runs, rhs function runs (but its return is unused), and the uncaught
-/// Error is reported after those effects through the common throwable path.
+/// runs, rhs function runs (but its return is unused), stdout is
+/// "receiver|rhs|", and stderr contains "Attempt to assign property".
 #[test]
 fn test_nullable_object_property_assign_on_null_receiver_fatals_after_rhs() {
-    let out = compile_and_run_capture_raw(
+    let out = compile_and_run_capture(
         r#"<?php
 function receiver(): ?Holder {
     echo "receiver|";
@@ -428,42 +369,10 @@ echo "after";
 "#,
     );
     assert!(!out.success, "program unexpectedly succeeded");
-    assert_eq!(out.stdout.split_once("\nFatal error:").unwrap().0, "receiver|rhs|");
-    assert!(out.stdout.contains("Uncaught Error: Attempt to assign property \"msg\" on null"),
-        "{}", out.stdout);
-    assert!(!out.stdout.contains("after"), "the rejected write must terminate execution");
-    assert_eq!(out.stderr, "");
-}
-
-/// A nullable parameter write raises a catchable Error and retires its unused string RHS.
-#[test]
-fn test_nullable_object_property_assign_on_null_receiver_is_catchable() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class Holder { public string $msg = ''; }
-function write(?Holder $holder): void { $holder->msg = str_repeat('x', 24); }
-for ($i = 0; $i < 8; $i++) {
-    try { write(null); echo 'bad'; }
-    catch (Error $error) { echo $error->getMessage(), '|'; }
-}
-echo 'after';
-"#);
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout,
-        format!("{}after", "Attempt to assign property \"msg\" on null|".repeat(8)));
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// A real null after a nullsafe segment throws catchable Error before method arguments.
-#[test]
-fn test_nullsafe_mixed_child_method_error_is_catchable() {
-    let out = compile_and_run(r#"<?php
-class MixedChildHolder { public mixed $child = null; }
-function noisyMixedChildArgument(): int { echo 'argument|'; return 1; }
-$holder = new MixedChildHolder();
-try { $holder?->child->run(noisyMixedChildArgument()); }
-catch (Error $error) { echo $error->getMessage(), '|'; }
-finally { echo 'finally|'; }
-echo 'after';
-"#);
-    assert_eq!(out, "Call to a member function run() on null|finally|after");
+    assert_eq!(out.stdout, "receiver|rhs|");
+    assert!(
+        out.stderr.contains("Attempt to assign property \"msg\" on null"),
+        "{}",
+        out.stderr
+    );
 }

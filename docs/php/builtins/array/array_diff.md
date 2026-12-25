@@ -1,6 +1,8 @@
 ---
 title: "array_diff()"
 description: "Computes the difference of arrays."
+sidebar:
+  order: 7
 ---
 
 ## array_diff()
@@ -19,9 +21,8 @@ Computes the difference of arrays.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_diff.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_diff.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

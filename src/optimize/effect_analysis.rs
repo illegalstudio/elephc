@@ -8,41 +8,7 @@
 //! - Summaries remain conservative around dynamic eval, trait dispatch, visibility, and never-returning bodies.
 
 use super::*;
-
-/// Couples immutable summaries with their case-folded declaration index for scoped lookups.
-#[derive(Clone)]
-pub(super) struct FunctionEffectLookup {
-    effects: Rc<HashMap<String, Effect>>,
-    names: Rc<HashMap<String, String>>,
-    results: Rc<HashMap<String, crate::types::PhpType>>,
-}
-
-impl FunctionEffectLookup {
-    /// Builds one name index for an immutable callable-summary map.
-    pub(super) fn new(effects: Rc<HashMap<String, Effect>>, results: Rc<HashMap<String, crate::types::PhpType>>) -> Self {
-        let names = Rc::new(effects.keys().map(|name|
-            (php_symbol_key(name), name.clone())).collect());
-        Self { effects, names, results }
-    }
-
-    /// Keeps user return contracts ahead of builtin fallback, including unknown and never results.
-    pub(super) fn result_type(&self, name: &str) -> Option<crate::types::PhpType> {
-        let canonical = if self.effects.contains_key(name) { name }
-            else { self.names.get(&php_symbol_key(name))?.as_str() };
-        Some(self.results.get(canonical).cloned().unwrap_or(crate::types::PhpType::Mixed))
-    }
-
-    /// Looks up a method contract using the canonical dispatch key from the effect analysis.
-    pub(super) fn method_result_type(&self, key: &str) -> Option<crate::types::PhpType> {
-        self.results.get(key).cloned()
-    }
-
-    /// Resolves exact and case-insensitive names without scanning unrelated declarations.
-    pub(super) fn get(&self, name: &str) -> Option<&Effect> {
-        self.effects.get(name).or_else(|| self.names.get(&php_symbol_key(name))
-            .and_then(|canonical| self.effects.get(canonical)))
-    }
-}
+use crate::types::PhpType;
 
 /// Computes the effect for every function, static method, and concrete instance method in the
 /// program. Uses a fixed-point iteration: effects start as PURE and are refined by examining
@@ -84,15 +50,6 @@ pub(super) fn compute_program_callable_effects(
             .collect(),
     );
 
-    // Declaration keys stay fixed while effects converge, so every round shares this index.
-    let function_names = Rc::new(function_bodies.keys().map(|name|
-        (php_symbol_key(name), name.clone())).collect());
-    let function_results = Rc::new(function_bodies.iter().map(|(name, body)|
-        (name.clone(), body.return_boundary.declared_result()))
-        .chain(static_method_bodies.iter().map(|(name, body)|
-            (name.clone(), body.return_boundary.declared_result())))
-        .chain(instance_method_bodies.iter().map(|(name, body)|
-            (name.clone(), body.return_boundary.declared_result()))).collect());
     loop {
         let (function_updates, static_method_updates, instance_method_updates) =
             ACTIVE_FUNCTION_EFFECTS.with(|function_slot| {
@@ -100,11 +57,7 @@ pub(super) fn compute_program_callable_effects(
                     ACTIVE_INSTANCE_METHOD_EFFECTS.with(|instance_slot| {
                         ACTIVE_INSTANCE_DISPATCH_METADATA.with(|metadata_slot| {
                             let previous_functions =
-                                function_slot.replace(Some(FunctionEffectLookup {
-                                    effects: Rc::clone(&function_effects),
-                                    names: Rc::clone(&function_names),
-                                    results: Rc::clone(&function_results),
-                                }));
+                                function_slot.replace(Some(Rc::clone(&function_effects)));
                             let previous_static_methods =
                                 static_slot.replace(Some(Rc::clone(&static_method_effects)));
                             let previous_instance_methods =
@@ -117,12 +70,13 @@ pub(super) fn compute_program_callable_effects(
                             let mut instance_method_updates = Vec::new();
 
                             for (name, function) in &function_bodies {
-                                let body_effect = with_reference_parameter_scope(false, function.reference_parameters.clone(), ||
-                                    with_return_boundary_facts(Some(&function.return_boundary), || block_effect(function.body)));
-                                let body_effect = implicit_return_effect(function.implicit_return_may_throw, body_effect);
-                                let effect = never_declared_effect(
-                                    function.declared_never,
-                                    parameter_guard_effect(function.parameter_guard_may_throw, body_effect),
+                                let effect = declared_return_coverage_effect(
+                                    function.declared_return_type.as_ref(),
+                                    function.body,
+                                    never_declared_effect(
+                                        function.declared_never,
+                                        block_effect(&function.body),
+                                    ),
                                 );
                                 if function_effects.get(name).copied() != Some(effect) {
                                     function_updates.push((name.clone(), effect));
@@ -132,12 +86,13 @@ pub(super) fn compute_program_callable_effects(
                             for (name, method) in &static_method_bodies {
                                 let effect = with_class_effect_context(
                                     Some(method.context.clone()),
-                                    || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
-                                        with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
+                                    || block_effect(&method.body),
                                 );
-                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
-                                let effect = never_declared_effect(method.declared_never,
-                                    parameter_guard_effect(method.parameter_guard_may_throw, effect));
+                                let effect = declared_return_coverage_effect(
+                                    method.declared_return_type.as_ref(),
+                                    method.body,
+                                    never_declared_effect(method.declared_never, effect),
+                                );
                                 if static_method_effects.get(name).copied() != Some(effect) {
                                     static_method_updates.push((name.clone(), effect));
                                 }
@@ -146,12 +101,13 @@ pub(super) fn compute_program_callable_effects(
                             for (name, method) in &instance_method_bodies {
                                 let effect = with_class_effect_context(
                                     Some(method.context.clone()),
-                                    || with_reference_parameter_scope(false, method.reference_parameters.clone(), ||
-                                        with_return_boundary_facts(Some(&method.return_boundary), || block_effect(method.body))),
+                                    || block_effect(&method.body),
                                 );
-                                let effect = implicit_return_effect(method.implicit_return_may_throw, effect);
-                                let effect = never_declared_effect(method.declared_never,
-                                    parameter_guard_effect(method.parameter_guard_may_throw, effect));
+                                let effect = declared_return_coverage_effect(
+                                    method.declared_return_type.as_ref(),
+                                    method.body,
+                                    never_declared_effect(method.declared_never, effect),
+                                );
                                 if instance_method_effects.get(name).copied() != Some(effect) {
                                     instance_method_updates.push((name.clone(), effect));
                                 }
@@ -209,9 +165,6 @@ fn collect_program_function_bodies<'a>(
             StmtKind::FunctionDecl {
                 name,
                 body,
-                params,
-                variadic,
-                variadic_by_ref,
                 return_type,
                 ..
             } => {
@@ -220,11 +173,9 @@ fn collect_program_function_bodies<'a>(
                     FunctionEffectBody {
                         body,
                         declared_never: is_never_return_type(return_type),
-                        implicit_return_may_throw: implicit_return_may_throw(return_type.as_ref(), body),
-                        parameter_guard_may_throw: params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
-                        reference_parameters: reference_parameter_names(params, variadic.as_deref(), *variadic_by_ref),
-                        return_boundary: ReturnBoundaryFacts::new(return_type.as_ref(),
-                            params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body),
+                        declared_return_type: return_type
+                            .as_ref()
+                            .map(crate::ir_lower::type_expr_to_php_type),
                     },
                 );
             }
@@ -259,12 +210,10 @@ fn collect_program_static_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
-                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
-                                parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
-                                reference_parameters: reference_parameter_names(&method.params,
-                                    method.variadic.as_deref(), method.variadic_by_ref),
-                                return_boundary: ReturnBoundaryFacts::new(method.return_type.as_ref(),
-                                    method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body),
+                                declared_return_type: method
+                                    .return_type
+                                    .as_ref()
+                                    .map(crate::ir_lower::type_expr_to_php_type),
                             },
                         );
                     }
@@ -301,12 +250,10 @@ fn collect_program_instance_method_bodies<'a>(
                                 context: context.clone(),
                                 body: &method.body,
                                 declared_never: is_never_return_type(&method.return_type),
-                                implicit_return_may_throw: implicit_return_may_throw(method.return_type.as_ref(), &method.body),
-                                parameter_guard_may_throw: method.params.iter().any(|(_, ty, _, _)| type_guard_may_throw(ty.as_ref())),
-                                reference_parameters: reference_parameter_names(&method.params,
-                                    method.variadic.as_deref(), method.variadic_by_ref),
-                                return_boundary: ReturnBoundaryFacts::new(method.return_type.as_ref(),
-                                    method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body),
+                                declared_return_type: method
+                                    .return_type
+                                    .as_ref()
+                                    .map(crate::ir_lower::type_expr_to_php_type),
                             },
                         );
                     }
@@ -347,8 +294,6 @@ fn collect_instance_dispatch_metadata_into(
                 methods,
                 ..
             } => {
-                metadata.has_internal_object_operators |= elephc_builtin_contract::lookup_class(name)
-                    .is_some_and(|class| class.operators.is_some());
                 let private_methods = methods
                     .iter()
                     .filter(|method| {
@@ -426,76 +371,44 @@ fn is_never_return_type(return_type: &Option<TypeExpr>) -> bool {
 /// infinite loop) and the PHP-visible control flow never continues past it.
 fn never_declared_effect(declared_never: bool, effect: Effect) -> Effect {
     if declared_never {
-        effect.with_side_effects().with_may_throw()
+        effect.with_side_effects()
     } else {
         effect
     }
 }
 
-/// Returns whether a declared non-void body can reach its implicit end.
+/// Adds the throw a return-coverage gap can raise to a callable's effect summary.
 ///
-/// Lowering turns that path into a runtime `TypeError`, so every call must stay observable even
-/// when its result is discarded and the body itself is pure.
-fn implicit_return_may_throw(return_type: Option<&TypeExpr>, body: &[Stmt]) -> bool {
-    return_type.is_some_and(|ty| !matches!(ty, TypeExpr::Void | TypeExpr::Never))
-        && !crate::termination::block_guarantees_function_exit_with_divergence(body, &|_| false)
-}
-
-/// Adds the implicit-return `TypeError` to a body effect.
-fn implicit_return_effect(may_throw: bool, effect: Effect) -> Effect {
-    if may_throw {
-        effect.with_may_throw()
-    } else {
-        effect
+/// php COMPILES a body that does not return a value on every path and raises a catchable
+/// `TypeError: X(): Return value must be of type Y, none returned` at run time when a path
+/// completes without one. The body itself can be pure — an empty `function f(): int {}` reads
+/// and writes nothing — so without this the summary would call the call PURE and a discarded
+/// result would let a pass delete the call, and with it the TypeError the program must raise.
+/// A declared type that ACCEPTS null keeps php's implicit-null return, which cannot throw.
+fn declared_return_coverage_effect(
+    declared: Option<&PhpType>,
+    body: &[Stmt],
+    effect: Effect,
+) -> Effect {
+    let Some(declared) = declared else {
+        return effect;
+    };
+    if matches!(declared, PhpType::Void | PhpType::Never | PhpType::Mixed)
+        || declared_type_accepts_null(declared)
+    {
+        return effect;
     }
+    if crate::termination::block_guarantees_function_exit_with_divergence(body, &|_| false) {
+        return effect;
+    }
+    effect.with_may_throw()
 }
 
-/// Returns whether binding this declared parameter can raise before the body runs.
-///
-/// A literal `false` type and a class type both run a call-boundary guard: `false` checks the
-/// literal, and a class checks that a `Class|false` / `Class|null` union argument carries the
-/// object alternative, and any class-like type (`object`, `self`, `static` and nullable or
-/// union forms) checks a `mixed` argument at run time. Keep the call observable even when the
-/// body itself is pure.
-fn type_guard_may_throw(ty: Option<&TypeExpr>) -> bool {
-    let Some(ty) = ty else { return false };
+/// Returns whether the declared return type holds php's implicit `null` return.
+pub(super) fn declared_type_accepts_null(ty: &PhpType) -> bool {
     match ty {
-        TypeExpr::False | TypeExpr::Named(_) if !type_expr_is_builtin(ty) => true,
-        // `object` and the class-relative names check a `mixed` argument at run time.
-        TypeExpr::Named(name) if matches!(
-            name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
-            "object" | "self" | "static" | "parent"
-        ) => true,
-        TypeExpr::GenericClass { .. } | TypeExpr::Intersection(_) => true,
-        // A declared scalar parameter can reject a union-valued argument at the CALL
-        // boundary under `strict_types`; coercive mode resolves scalar arguments at the
-        // call site, so the callee body remains the conservative source there.
-        TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool | TypeExpr::False
-            if crate::source::current_strict_types() => true,
-        TypeExpr::Nullable(inner) => type_guard_may_throw(Some(inner)),
-        TypeExpr::Union(members) => members.iter().any(|member| type_guard_may_throw(Some(member))),
+        PhpType::Mixed | PhpType::Void => true,
+        PhpType::Union(members) => members.iter().any(declared_type_accepts_null),
         _ => false,
-    }
-}
-
-/// Returns whether a named type expression is a PHP builtin rather than a class.
-fn type_expr_is_builtin(ty: &TypeExpr) -> bool {
-    match ty {
-        TypeExpr::Named(name) => matches!(
-            name.as_str().trim_start_matches('\\').to_ascii_lowercase().as_str(),
-            "mixed" | "array" | "object" | "callable" | "iterable" | "string" | "int"
-                | "float" | "bool" | "null" | "false" | "true" | "static" | "self"
-                | "parent" | "void" | "never"
-        ),
-        _ => false,
-    }
-}
-
-/// Keeps call-boundary literal-type guards observable even when the callable body is pure.
-fn parameter_guard_effect(may_throw: bool, effect: Effect) -> Effect {
-    if may_throw {
-        effect.with_may_throw()
-    } else {
-        effect
     }
 }

@@ -1,6 +1,8 @@
 ---
 title: "hash_hmac()"
 description: "Generates a keyed hash value using the HMAC method."
+sidebar:
+  order: 804
 ---
 
 ## hash_hmac()
@@ -21,9 +23,8 @@ Generates a keyed hash value using the HMAC method.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/hash_hmac.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/hash_hmac.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

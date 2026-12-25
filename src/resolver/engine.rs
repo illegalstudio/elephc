@@ -369,7 +369,6 @@ pub(super) fn resolve_stmts(
                     .iter()
                     .map(|catch_clause| {
                         Ok(CatchClause {
-                            exception_type_args: catch_clause.exception_type_args.clone(),
                             exception_types: catch_clause.exception_types.clone(),
                             variable: catch_clause.variable.clone(),
                             body: resolve_isolated(
@@ -407,7 +406,6 @@ pub(super) fn resolve_stmts(
             }
             StmtKind::FunctionDecl {
                 name,
-                type_params,
                 params,
                 param_attributes,
                 variadic,
@@ -428,7 +426,6 @@ pub(super) fn resolve_stmts(
                 result.push(Stmt::with_attributes(
                     StmtKind::FunctionDecl {
                         name: name.clone(),
-                        type_params: type_params.clone(),
                         params: params.clone(),
                         param_attributes: param_attributes.clone(),
                         variadic: variadic.clone(),
@@ -443,7 +440,6 @@ pub(super) fn resolve_stmts(
                 ));
             }
             StmtKind::ClassDecl {
-                generics,
                 name,
                 extends,
                 implements,
@@ -465,7 +461,6 @@ pub(super) fn resolve_stmts(
                 )?;
                 result.push(Stmt::with_attributes(
                     StmtKind::ClassDecl {
-                        generics: generics.clone(),
                         name: name.clone(),
                         extends: extends.clone(),
                         implements: implements.clone(),
@@ -481,7 +476,7 @@ pub(super) fn resolve_stmts(
                     stmt.attributes.clone(),
                 ));
             }
-            StmtKind::InterfaceDecl { generics, name, extends, properties, methods,
+            StmtKind::InterfaceDecl { name, extends, properties, methods,
             constants,
             } => {
                 let methods = resolve_methods(
@@ -494,7 +489,6 @@ pub(super) fn resolve_stmts(
                 )?;
                 result.push(Stmt::with_attributes(
                     StmtKind::InterfaceDecl {
-                        generics: generics.clone(),
                         name: name.clone(),
                         extends: extends.clone(),
                         properties: properties.clone(),
@@ -507,7 +501,6 @@ pub(super) fn resolve_stmts(
             }
             StmtKind::TraitDecl {
                 name,
-                generics,
                 trait_uses,
                 properties,
                 methods,
@@ -524,7 +517,6 @@ pub(super) fn resolve_stmts(
                 result.push(Stmt::with_attributes(
                     StmtKind::TraitDecl {
                         name: name.clone(),
-                        generics: generics.clone(),
                         trait_uses: trait_uses.clone(),
                         properties: properties.clone(),
                         methods,

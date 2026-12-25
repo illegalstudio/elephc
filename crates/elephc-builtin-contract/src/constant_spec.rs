@@ -40,8 +40,6 @@ pub enum ConstValue {
 /// PHP type of a constant whose value the backend computes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ConstType {
-    /// PHP `null`.
-    Null,
     /// PHP `int`.
     Int,
     /// PHP `float`.
@@ -60,7 +58,7 @@ impl ConstValue {
             Self::Float(_) => ConstType::Float,
             Self::Str(_) => ConstType::Str,
             Self::Bool(_) => ConstType::Bool,
-            Self::Null => ConstType::Null,
+            Self::Null => ConstType::Str,
             Self::TargetDependent(ty) => ty,
         }
     }
@@ -97,8 +95,4 @@ pub struct ConstantContract {
     pub extension: bool,
     /// Whether this constant is compiler/runtime-internal, never PHP-visible.
     pub internal: bool,
-    /// PHP deprecation reason (e.g. `"as it had no effect since 5.1.2"`) when PHP marks this
-    /// constant `#[\Deprecated]`; `None` when it is not deprecated. The deprecation warning is
-    /// emitted at run time when the constant is evaluated, exactly like reference PHP.
-    pub deprecation: Option<&'static str>,
 }

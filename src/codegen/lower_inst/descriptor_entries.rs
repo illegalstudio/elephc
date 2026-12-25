@@ -27,7 +27,7 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper(
         method_key,
         sig,
         dynamic_slot,
-    )?;
+    );
     ctx.emitter.label(&done_label);
     Ok(wrapper_label)
 }
@@ -137,10 +137,7 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
             actual_stack_offsets[idx],
         );
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
     abi::emit_call_label(ctx.emitter, &method_symbol(class_name, method_key));
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }
@@ -210,10 +207,7 @@ pub(super) fn emit_static_method_descriptor_entry_wrapper_body(
             );
         }
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
     abi::emit_call_label(ctx.emitter, &static_method_symbol(impl_class, method_key));
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }
@@ -228,13 +222,7 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
     method_key: &str,
     sig: &FunctionSig,
     dynamic_slot: Option<usize>,
-) -> Result<()> {
-    let reference_entries = if dynamic_slot.is_some() {
-        super::reference_return_dispatch::entries(
-            ctx, impl_class, method_key, sig.by_ref_return,
-            crate::codegen_support::source_method_adapters::MethodKind::Static, false,
-        )?
-    } else { Vec::new() };
+) {
     let visible_arg_types = descriptor_visible_arg_types(sig);
     let called_class_ty = PhpType::Int;
     let incoming_types = descriptor_entry_incoming_types(&visible_arg_types, &called_class_ty);
@@ -283,63 +271,26 @@ pub(super) fn emit_static_late_bound_descriptor_entry_wrapper_body(
             actual_stack_offsets[idx],
         );
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(ctx.emitter, padding);
     if let Some(slot) = dynamic_slot {
-        emit_dynamic_static_method_call_with_abi(
-            ctx, slot, false, &reference_entries, &sig.return_type,
-        )?;
+        emit_dynamic_static_method_call(ctx, slot);
     } else {
         abi::emit_call_label(ctx.emitter, &static_method_symbol(impl_class, method_key));
     }
-    abi::emit_release_temporary_stack(ctx.emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }
     if sig.return_type.codegen_repr() == PhpType::Str && !sig.by_ref_return {
-        if reference_entries.is_empty() {
-            emit_late_static_owned_string_result(
-                ctx, impl_class, method_key, dynamic_slot,
-                descriptor_entry_slot_offset(visible_arg_types.len()),
-            );
-        } else {
-            let owned = ctx.next_label("reference_override_string_owned");
-            crate::codegen_support::abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
-            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-            crate::codegen_support::abi::emit_php_return_status(ctx.emitter, true);
-            ctx.emitter.label(&owned);
-        }
+        emit_late_static_owned_string_result(
+            ctx, impl_class, method_key, dynamic_slot,
+            descriptor_entry_slot_offset(visible_arg_types.len()),
+        );
     }
     abi::emit_frame_restore(ctx.emitter, frame_size);
     abi::emit_return(ctx.emitter);
-    Ok(())
-}
-
-/// How a static descriptor entry owns the string its single selected implementation returns.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StaticStringResult {
-    /// A compiled PHP implementation publishes whether its return path hands over an owned
-    /// string, and persisting one it already owns would leak the original: only a borrowed
-    /// string is persisted.
-    FollowMarker,
-    /// Any other implementation does not take part in that protocol, and the marker register
-    /// may hold a stale value: its string is always persisted.
-    AlwaysPersist,
-}
-
-/// Chooses how a static descriptor entry owns the string result of `impl_class::method_key`.
-fn static_string_result(module: &crate::ir::Module, impl_class: &str, method_key: &str) -> StaticStringResult {
-    use crate::codegen::runtime_callable_invoker::compiled_class_method;
-    if compiled_class_method(module, impl_class, method_key, true).is_some() {
-        StaticStringResult::FollowMarker
-    } else {
-        StaticStringResult::AlwaysPersist
-    }
 }
 
 /// Gives every selected static implementation one owned result without copying an owned string.
-/// A direct call to a compiled PHP implementation reads the callee's return ownership marker;
-/// dynamic overrides select their own ownership proof using the saved called-class id.
+/// Dynamic overrides select their own ownership proof using the saved called-class id.
 fn emit_late_static_owned_string_result(
     ctx: &mut FunctionContext<'_>,
     impl_class: &str,
@@ -349,18 +300,8 @@ fn emit_late_static_owned_string_result(
 ) {
     use crate::codegen::runtime_callable_invoker::method_returns_owned_string;
     if dynamic_slot.is_none() {
-        match static_string_result(ctx.module, impl_class, method_key) {
-            StaticStringResult::FollowMarker => {
-                let owned = ctx.next_label("static_descriptor_string_owned");
-                abi::emit_branch_if_php_return_owned(ctx.emitter, &owned);
-                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-                abi::emit_php_return_status(ctx.emitter, true);
-                ctx.emitter.label(&owned);
-            }
-            StaticStringResult::AlwaysPersist => {
-                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-                abi::emit_php_return_status(ctx.emitter, true);
-            }
+        if !method_returns_owned_string(ctx.module, impl_class, method_key, true) {
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
         }
         return;
     }
@@ -470,6 +411,3 @@ pub(super) fn descriptor_entry_stack_offsets(
     }
     (offsets, next_offset)
 }
-
-#[cfg(test)]
-mod tests;

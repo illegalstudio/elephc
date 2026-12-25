@@ -1,6 +1,8 @@
 ---
 title: "setrawcookie()"
 description: "Adds a Set-Cookie header without URL-encoding the value."
+sidebar:
+  order: 1004
 ---
 
 ## setrawcookie()
@@ -24,9 +26,8 @@ Adds a Set-Cookie header without URL-encoding the value.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

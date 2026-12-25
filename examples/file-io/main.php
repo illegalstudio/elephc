@@ -1,13 +1,8 @@
 <?php
 // File I/O operations
 
-// Create the file only if it does not already exist.
-$greeting = @fopen("greeting.txt", "x");
-if (!is_resource($greeting)) {
-    exit("Could not create greeting.txt\n");
-}
-fwrite($greeting, "Hello from elephc!\n");
-fclose($greeting);
+// Write a file
+file_put_contents("greeting.txt", "Hello from elephc!\n");
 
 // Read it back
 $content = file_get_contents("greeting.txt");

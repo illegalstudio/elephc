@@ -1,6 +1,8 @@
 ---
 title: "http_response_code()"
 description: "Gets or sets the HTTP response code."
+sidebar:
+  order: 634
 ---
 
 ## http_response_code()
@@ -18,9 +20,8 @@ Gets or sets the HTTP response code.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/time/http_response_code.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/time/http_response_code.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

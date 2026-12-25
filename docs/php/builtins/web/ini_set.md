@@ -1,6 +1,8 @@
 ---
 title: "ini_set()"
 description: "Overrides a configuration directive for the rest of the request."
+sidebar:
+  order: 979
 ---
 
 ## ini_set()
@@ -19,9 +21,8 @@ Overrides a configuration directive for the rest of the request.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -3,14 +3,12 @@
 //! compiled PHP runtime: the output-capture flag the runtime reads, the
 //! response-body buffer the runtime appends to, and the parsed incoming request
 //! statics (method, URI, path, query string, headers, body) the web prelude
-//! reads via C-ABI getters. Provides `elephc_web_write`, `elephc_web_flush`,
-//! `set_request`, all request getters, and buffer lifecycle helpers.
+//! reads via C-ABI getters. Provides `elephc_web_write`, `set_request`, all
+//! request getters, and buffer lifecycle helpers.
 //!
 //! Called from:
 //! - The compiled `--web` runtime's `__rt_stdout_write` capture branch, which
 //!   calls `elephc_web_write(ptr, len)` when `elephc_web_capture` is non-zero.
-//! - The compiled `--web` runtime's `__rt_flush` (PHP `flush()`), which calls
-//!   `elephc_web_flush()` to send the status and headers early.
 //! - `crate::worker` for in-process requests and `crate::handler_broker` for
 //!   pool/request snapshots and response streams.
 //!
@@ -108,54 +106,27 @@ pub unsafe extern "C" fn elephc_web_write(ptr: *const u8, len: usize) {
         (*core::ptr::addr_of_mut!(RESPONSE_BODY)).extend_from_slice(bytes);
         return;
     }
-    commit_response_stream(fd);
+    if !*core::ptr::addr_of!(RESPONSE_COMMITTED) {
+        core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), true);
+        let cookie = request_header_owned("cookie");
+        let host = request_header_owned("host");
+        if crate::trans_sid::prepare_streaming_response(
+            cookie.as_deref(),
+            host.as_deref(),
+            &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS),
+        ) {
+            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_TRANS_SID_BUFFERED), true);
+        } else if !crate::handler_ipc::write_response_start(
+            fd,
+            *core::ptr::addr_of!(RESPONSE_STATUS),
+            &*core::ptr::addr_of!(RESPONSE_HEADERS),
+        ) {
+            abort_failed_response_stream();
+        }
+    }
     if *core::ptr::addr_of!(RESPONSE_TRANS_SID_BUFFERED) {
         (*core::ptr::addr_of_mut!(RESPONSE_BODY)).extend_from_slice(bytes);
     } else if !crate::handler_ipc::write_response_chunks(fd, bytes) {
-        abort_failed_response_stream();
-    }
-}
-
-/// Sends the status and headers once, at the first output or `flush()`: trans-SID keeps them
-/// back with the body it has to rewrite.
-///
-/// # Safety
-/// `fd` is the current handler channel. Single-threaded per worker (see module docs).
-unsafe fn commit_response_stream(fd: RawFd) {
-    if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-        return;
-    }
-    core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), true);
-    if crate::trans_sid::prepare_streaming_response(
-        &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS),
-    ) {
-        core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_TRANS_SID_BUFFERED), true);
-    } else if !crate::handler_ipc::write_response_start(
-        fd,
-        *core::ptr::addr_of!(RESPONSE_STATUS),
-        &*core::ptr::addr_of!(RESPONSE_HEADERS),
-    ) {
-        abort_failed_response_stream();
-    }
-}
-
-/// Backs PHP `flush()`: sends the status and headers now, before any body output, as PHP's
-/// built-in server does, and asks the worker not to hold them (or a gzip prefix) back. Body
-/// bytes already stream as they are written. A no-op outside a streaming handler child, and
-/// while trans-SID holds the whole response for rewriting.
-///
-/// # Safety
-/// Single-threaded per worker (see module docs).
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_flush() {
-    let fd = *core::ptr::addr_of!(RESPONSE_STREAM_FD);
-    if fd < 0 {
-        return;
-    }
-    commit_response_stream(fd);
-    if !*core::ptr::addr_of!(RESPONSE_TRANS_SID_BUFFERED)
-        && !crate::handler_ipc::write_response_flush(fd)
-    {
         abort_failed_response_stream();
     }
 }
@@ -190,7 +161,14 @@ pub(crate) fn finish_response_stream() -> bool {
         let mut complete = !failed;
         if complete && (buffered || !committed) {
             let mut headers = take_headers();
-            let body = crate::trans_sid::maybe_rewrite_response(&mut headers, take_body());
+            let cookie = request_header_owned("cookie");
+            let host = request_header_owned("host");
+            let body = crate::trans_sid::maybe_rewrite_response(
+                cookie.as_deref(),
+                host.as_deref(),
+                &mut headers,
+                take_body(),
+            );
             complete = crate::handler_ipc::write_response_start(
                 fd,
                 *core::ptr::addr_of!(RESPONSE_STATUS),
@@ -217,43 +195,6 @@ static mut RESPONSE_STATUS: u16 = 200;
 /// Response headers for the current request, as (name, value) pairs in send order.
 static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 
-/// Set from the moment a handler calls `exit()`/`die()` until the request's catch-all lands:
-/// the runtime's throw helper reads it to send the unwind past every user `catch` and
-/// `finally` (php does not run them on exit), and the catch-all reads it to tell the end of
-/// the request from an uncaught exception.
-static mut REQUEST_EXITING: bool = false;
-
-/// Marks the current request as exiting. Called by the compiled `exit()`/`die()` sequence just
-/// before it raises the unwind; the status is php's process status, which a web response does
-/// not carry, so it is ignored.
-///
-/// Returns 1 when the request unwinds, 0 when the caller must end the process instead: a
-/// process the handler forked (`pcntl_fork()`) is not the one serving the request, and its
-/// `exit()` ends that child exactly as in php, rather than returning it into the serve loop.
-#[no_mangle]
-pub extern "C" fn elephc_web_exit_begin(_status: i64) -> i64 {
-    // SAFETY: single-threaded per worker; reached only through raw pointers.
-    unsafe {
-        let owner = *core::ptr::addr_of!(REQUEST_PID);
-        if owner != 0 && owner != libc::getpid() {
-            return 0;
-        }
-        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), true);
-    }
-    1
-}
-
-/// The process serving the current request, recorded when the request starts; 0 before any.
-static mut REQUEST_PID: libc::pid_t = 0;
-
-/// Returns 1 while an `exit()` is unwinding the request, 0 otherwise; the throw helper's
-/// target selection reads it on every throw of a `--web` binary.
-#[no_mangle]
-pub extern "C" fn elephc_web_exit_pending() -> i64 {
-    // SAFETY: single-threaded per worker; read through a raw pointer.
-    unsafe { i64::from(*core::ptr::addr_of!(REQUEST_EXITING)) }
-}
-
 /// Converts an uncaught web-handler exception into a pre-commit 500 or marks a
 /// committed response incomplete so the worker closes it without an end frame.
 ///
@@ -261,12 +202,6 @@ pub extern "C" fn elephc_web_exit_pending() -> i64 {
 /// Called only by a process executing one web handler at a time.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
-    // An `exit()` unwinds through the same catch-all: it is the request ending, not a
-    // failure, so the status and headers the script set stand and the response is sent as is.
-    if *core::ptr::addr_of!(REQUEST_EXITING) {
-        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
-        return;
-    }
     if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), true);
     } else {
@@ -388,8 +323,6 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
-        core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), libc::getpid());
     }
 }
 
@@ -406,7 +339,7 @@ pub fn take_headers() -> Vec<(String, String)> {
 }
 
 /// Returns an owned request-header value using an ASCII-insensitive name match.
-pub(crate) fn request_header_owned(name: &str) -> Option<String> {
+fn request_header_owned(name: &str) -> Option<String> {
     unsafe {
         (&*core::ptr::addr_of!(REQ_HEADERS))
             .iter()
@@ -431,134 +364,36 @@ static mut REQ_REMOTE_PORT: i64 = 0;
 static mut REQ_SERVER_ADDR: Option<CString> = None;
 static mut REQ_SERVER_PORT: i64 = 0;
 static mut REQ_PROTOCOL: Option<CString> = None;
-/// Client-facing scheme derived from trusted proxy headers; backs `REQUEST_SCHEME`.
-static mut REQ_REQUEST_SCHEME: Option<CString> = None;
-/// Whether `HTTPS=on` must be exposed for this request.
-static mut REQ_HTTPS: bool = false;
 /// Request start time in whole Unix seconds (backs `$_SERVER['REQUEST_TIME']`).
 static mut REQ_TIME: i64 = 0;
 
 /// Connection/server metadata passed to `set_request` alongside the HTTP fields.
 pub(crate) struct RequestMeta {
-    pub remote_addr: CString,
+    pub remote_addr: String,
     pub remote_port: u16,
-    /// TCP port after trusted-proxy derivation; zero for a Unix peer.
+    pub server_addr: String,
     pub server_port: u16,
-    /// Client-facing scheme when it differs from the default `http`.
-    pub request_scheme: Option<CString>,
-    /// Whether `$_SERVER['HTTPS']` must be set to `on`.
-    pub https: bool,
     /// HTTP protocol string, e.g. "HTTP/1.1".
-    pub protocol: CString,
-}
-
-/// Stores the bound server address and port once per worker process.
-///
-/// The values are fixed for the life of a `--web` worker, so refreshing them on
-/// every request only churned allocations. Isolated handler children receive
-/// them with each request snapshot and call this before `set_request`.
-pub(crate) fn set_server_addr(addr: &str, port: u16) {
-    unsafe {
-        drop(core::ptr::replace(
-            core::ptr::addr_of_mut!(REQ_SERVER_ADDR),
-            Some(cstring(addr.as_bytes())),
-        ));
-        core::ptr::write(core::ptr::addr_of_mut!(REQ_SERVER_PORT), port as i64);
-    }
-}
-
-/// Builds a NUL-terminated C string from raw bytes in one allocation.
-///
-/// Interior NUL bytes cannot survive in a `CString`; HTTP field values and the
-/// request target are token/text bytes where a NUL is invalid, so dropping one
-/// (the previous behaviour) is only a defensive fallback. The hot path pays a
-/// single allocation instead of the old `String` + `replace` + `CString` chain.
-pub(crate) fn cstring(bytes: &[u8]) -> CString {
-    let mut buffer = Vec::with_capacity(bytes.len() + 1);
-    buffer.extend_from_slice(bytes);
-    if buffer.contains(&0) {
-        buffer.retain(|byte| *byte != 0);
-    }
-    buffer.push(0);
-    // SAFETY: the buffer ends in exactly one NUL and contains no interior NUL.
-    unsafe { CString::from_vec_with_nul_unchecked(buffer) }
-}
-
-/// Builds a NUL-terminated C string from a `Display` value in one allocation.
-///
-/// Used for the request URI, where `Uri::to_string()` would allocate once for
-/// the temporary `String` and then again for the `CString`.
-pub(crate) fn cstring_display(value: impl std::fmt::Display) -> CString {
-    use std::fmt::Write;
-
-    /// `fmt::Write` sink over the final allocation.
-    struct Buffer(Vec<u8>);
-
-    impl Write for Buffer {
-        /// Appends one rendered fragment.
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            self.0.extend_from_slice(text.as_bytes());
-            Ok(())
-        }
-    }
-
-    let mut buffer = Buffer(Vec::with_capacity(128));
-    let _ = write!(buffer, "{value}");
-    if buffer.0.contains(&0) {
-        buffer.0.retain(|byte| *byte != 0);
-    }
-    buffer.0.push(0);
-    // SAFETY: the buffer ends in exactly one NUL and contains no interior NUL.
-    unsafe { CString::from_vec_with_nul_unchecked(buffer.0) }
-}
-
-/// Formats an IP address into a C string without a heap-allocated intermediate
-/// `String`. IPv4 and IPv6 rendering both fit in 64 bytes.
-pub(crate) fn ip_cstring(ip: std::net::IpAddr) -> CString {
-    use std::fmt::Write;
-
-    /// Stack buffer implementing `fmt::Write` so `Display` writes straight into it.
-    struct StackText {
-        bytes: [u8; 64],
-        len: usize,
-    }
-
-    impl Write for StackText {
-        /// Appends one formatted fragment, reporting overflow as a formatting error.
-        fn write_str(&mut self, text: &str) -> std::fmt::Result {
-            let end = self.len.checked_add(text.len()).ok_or(std::fmt::Error)?;
-            let slot = self.bytes.get_mut(self.len..end).ok_or(std::fmt::Error)?;
-            slot.copy_from_slice(text.as_bytes());
-            self.len = end;
-            Ok(())
-        }
-    }
-
-    let mut text = StackText {
-        bytes: [0; 64],
-        len: 0,
-    };
-    // `Display` for an IP address cannot fail or overflow 64 bytes; the fallback
-    // above keeps the function total without unwinding.
-    if std::fmt::write(&mut text, format_args!("{ip}")).is_err() {
-        return CString::default();
-    }
-    cstring(&text.bytes[..text.len])
+    pub protocol: String,
 }
 
 /// Stores the parsed request for the current worker thread. Called by the
-/// worker before invoking the PHP handler. Interior NUL bytes are dropped
-/// (`CString` cannot hold one); every other byte is preserved, and the raw body
-/// keeps every byte (it is exposed binary-safe).
+/// worker before invoking the PHP handler. Non-UTF8 / interior-NUL bytes in
+/// header values are replaced (CString cannot hold a NUL), which is acceptable
+/// for HTTP tokens; the raw body keeps every byte (it is exposed binary-safe).
 pub(crate) fn set_request(
-    method: CString,
-    uri: CString,
-    path: CString,
-    query: CString,
-    headers: Vec<(CString, CString)>,
+    method: String,
+    uri: String,
+    path: String,
+    query: String,
+    headers: Vec<(String, String)>,
     body: Vec<u8>,
     meta: RequestMeta,
 ) {
+    /// Converts request metadata into a NUL-free C string for the exported request slots.
+    fn cstr(s: &str) -> CString {
+        CString::new(s.replace('\0', "")).unwrap_or_default()
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -566,42 +401,44 @@ pub(crate) fn set_request(
     unsafe {
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_METHOD),
-            Some(method),
+            Some(cstr(&method)),
         ));
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_URI),
-            Some(uri),
+            Some(cstr(&uri)),
         ));
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_PATH),
-            Some(path),
+            Some(cstr(&path)),
         ));
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_QUERY),
-            Some(query),
+            Some(cstr(&query)),
         ));
-        drop(core::ptr::replace(core::ptr::addr_of_mut!(REQ_HEADERS), headers));
+        let hs: Vec<(CString, CString)> =
+            headers.iter().map(|(n, v)| (cstr(n), cstr(v))).collect();
+        drop(core::ptr::replace(core::ptr::addr_of_mut!(REQ_HEADERS), hs));
         drop(core::ptr::replace(core::ptr::addr_of_mut!(REQ_BODY), body));
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_REMOTE_ADDR),
-            Some(meta.remote_addr),
+            Some(cstr(&meta.remote_addr)),
         ));
         core::ptr::write(core::ptr::addr_of_mut!(REQ_REMOTE_PORT), meta.remote_port as i64);
+        drop(core::ptr::replace(
+            core::ptr::addr_of_mut!(REQ_SERVER_ADDR),
+            Some(cstr(&meta.server_addr)),
+        ));
         core::ptr::write(core::ptr::addr_of_mut!(REQ_SERVER_PORT), meta.server_port as i64);
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_PROTOCOL),
-            Some(meta.protocol),
+            Some(cstr(&meta.protocol)),
         ));
-        drop(core::ptr::replace(
-            core::ptr::addr_of_mut!(REQ_REQUEST_SCHEME),
-            meta.request_scheme,
-        ));
-        core::ptr::write(core::ptr::addr_of_mut!(REQ_HTTPS), meta.https);
         core::ptr::write(core::ptr::addr_of_mut!(REQ_TIME), now);
         // Invalidate the lazily-parsed multipart cache: it belongs to the prior request.
-        // Its spooled upload files go with it, in case the previous request never
-        // reached `release_uploads` (a worker that was reused after an abnormal end).
-        release_uploads();
+        drop(core::ptr::replace(
+            core::ptr::addr_of_mut!(MULTIPART_CACHE),
+            None,
+        ));
     }
 }
 
@@ -714,22 +551,6 @@ pub unsafe extern "C" fn elephc_web_protocol() -> *const c_char {
     opt_ptr(core::ptr::addr_of!(REQ_PROTOCOL))
 }
 
-/// Returns the client-facing scheme; backs `$_SERVER['REQUEST_SCHEME']`.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_request_scheme() -> *const c_char {
-    static HTTP: [c_char; 5] = [b'h' as c_char, b't' as c_char, b't' as c_char, b'p' as c_char, 0];
-    match &*core::ptr::addr_of!(REQ_REQUEST_SCHEME) {
-        Some(scheme) => scheme.as_ptr(),
-        None => HTTP.as_ptr(),
-    }
-}
-
-/// Returns 1 when `$_SERVER['HTTPS']` must be `on`, 0 otherwise.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_is_https() -> i64 {
-    i64::from(*core::ptr::addr_of!(REQ_HTTPS))
-}
-
 /// Returns the request start time in whole Unix seconds; backs `$_SERVER['REQUEST_TIME']`.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_request_time() -> i64 {
@@ -784,125 +605,116 @@ pub unsafe extern "C" fn elephc_web_env_value(i: i64) -> *const c_char {
     }
 }
 
-/// The interpreted `multipart/form-data` body of the current request: its form fields, the
-/// `$_FILES` registration query and the spooled temporary files. Built lazily on the first
-/// getter call and dropped (with its files removed) by [`release_uploads`].
-static mut UPLOADS: Option<crate::uploads::Processed> = None;
+/// Lazily-parsed `multipart/form-data` parts for the current request, as
+/// (name, filename, content_type, content). Invalidated each request in `set_request`.
+#[allow(clippy::type_complexity)]
+static mut MULTIPART_CACHE: Option<Vec<(CString, CString, CString, Vec<u8>)>> = None;
 
-/// Returns the interpreted multipart body, parsing it and spooling its accepted files on
-/// first use. Empty unless the request is `multipart/form-data`. Single-threaded per worker.
-unsafe fn uploads() -> &'static crate::uploads::Processed {
-    let slot = core::ptr::addr_of_mut!(UPLOADS);
+/// Returns the parsed multipart parts, parsing the request body on first use.
+/// Empty unless the request is `multipart/form-data`. Single-threaded per worker.
+unsafe fn multipart_parts() -> &'static [(CString, CString, CString, Vec<u8>)] {
+    let slot = core::ptr::addr_of_mut!(MULTIPART_CACHE);
     if (*slot).is_none() {
         let content_type = (*core::ptr::addr_of!(REQ_HEADERS))
             .iter()
             .find(|(n, _)| n.to_bytes().eq_ignore_ascii_case(b"content-type"))
             .map(|(_, v)| v.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let body = &*core::ptr::addr_of!(REQ_BODY);
-        let processed = crate::uploads::process(
-            body,
-            &content_type,
-            crate::uploads::max_file_uploads(),
-            &mut crate::uploads::spool_to_temp_file,
-        );
-        for warning in &processed.warnings {
-            eprintln!("PHP Warning:  {warning} in Unknown on line 0");
-        }
-        core::ptr::write(slot, Some(processed));
+        let body = (*core::ptr::addr_of!(REQ_BODY)).clone();
+        let cstr = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+        let cached: Vec<(CString, CString, CString, Vec<u8>)> =
+            crate::multipart::parse(&body, &content_type)
+                .into_iter()
+                .map(|p| {
+                    (
+                        cstr(&p.name),
+                        cstr(p.filename.as_deref().unwrap_or("")),
+                        cstr(&p.content_type),
+                        p.content,
+                    )
+                })
+                .collect();
+        core::ptr::write(slot, Some(cached));
     }
-    match &*slot {
-        Some(processed) => processed,
-        None => unreachable!("the upload cache was just filled"),
+    (*slot).as_deref().unwrap_or(&[])
+}
+
+/// Returns the number of `multipart/form-data` parts in the current request.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_multipart_count() -> i64 {
+    multipart_parts().len() as i64
+}
+
+/// Returns the `name` of multipart part `i`, or empty when out of range.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_multipart_name(i: i64) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
+        Some((n, _, _, _)) => n.as_ptr(),
+        None => EMPTY.as_ptr(),
     }
 }
 
-/// Removes the temporary files spooled for the current request and drops its multipart
-/// cache. Called when the handler returns and again when the next request is installed;
-/// idempotent, and a no-op for a request that carried no upload.
-pub(crate) fn release_uploads() {
-    // SAFETY: request statics are touched by one handler at a time in every owning process.
-    unsafe {
-        if let Some(processed) = core::ptr::replace(core::ptr::addr_of_mut!(UPLOADS), None) {
-            crate::uploads::remove_files(&processed.spooled);
-        }
+/// Returns the `filename` of multipart part `i` (empty for non-file fields / out of range).
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_multipart_filename(i: i64) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
+        Some((_, f, _, _)) => f.as_ptr(),
+        None => EMPTY.as_ptr(),
     }
 }
 
-/// Process-exit hook of a `--web` binary: `exit()` ends the process without returning to the
-/// bridge, so the compiled exit sequence calls this first to remove the request's spooled
-/// upload files. The status is ignored.
+/// Returns the `Content-Type` of multipart part `i`, or empty when out of range.
 #[no_mangle]
-pub extern "C" fn elephc_web_exit_hook(_status: i64) {
-    release_uploads();
+pub unsafe extern "C" fn elephc_web_multipart_type(i: i64) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
+        Some((_, _, t, _)) => t.as_ptr(),
+        None => EMPTY.as_ptr(),
+    }
 }
 
-/// Returns the non-file `multipart/form-data` fields of the current request as one
-/// url-encoded query (empty when there are none). Parsing it with `parse_str` yields `$_POST`
-/// with php's array, nesting and `max_input_vars` rules.
+/// Returns a pointer to the raw content bytes of multipart part `i` (binary-safe).
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_multipart_query() -> *const c_char {
-    uploads().field_query.as_ptr()
+pub unsafe extern "C" fn elephc_web_multipart_value_ptr(i: i64) -> *const u8 {
+    static EMPTY: [u8; 1] = [0];
+    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
+        Some((_, _, _, c)) => c.as_ptr(),
+        None => EMPTY.as_ptr(),
+    }
 }
 
-/// Returns the request's whole `$_FILES` array as a JSON object (empty text when no file was
-/// registered). The prelude `json_decode`s it with the associative flag, which restores php's
-/// integer keys and integer `error` / `size` leaves.
+/// Returns the content length in bytes of multipart part `i`, or 0 when out of range.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_web_files_json() -> *const c_char {
-    uploads().files_json.as_ptr()
-}
-
-/// Returns how many objects deep the document of [`elephc_web_files_json`] nests, the `depth`
-/// the prelude must give `json_decode` so a tree accepted under `max_input_nesting_level` is
-/// never refused by the public default depth of 512.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_files_depth() -> i64 {
-    uploads().files_depth
+pub unsafe extern "C" fn elephc_web_multipart_value_len(i: i64) -> i64 {
+    match usize::try_from(i).ok().and_then(|i| multipart_parts().get(i)) {
+        Some((_, _, _, c)) => c.len() as i64,
+        None => 0,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// An exit in flight is not an uncaught exception: the catch-all keeps the status the script
-    /// set, clears the flag, and a later real failure is a 500 again.
-    #[test]
-    fn exit_keeps_the_status_and_a_later_failure_is_a_500() {
-        reset_response();
-        assert_eq!(elephc_web_exit_pending(), 0);
-        unsafe {
-            elephc_web_set_status(404);
-            elephc_web_exit_begin(3);
-            assert_eq!(elephc_web_exit_pending(), 1);
-            elephc_web_handle_uncaught_exception();
-            assert_eq!(elephc_web_exit_pending(), 0);
-            assert_eq!(take_status(), 404);
-            elephc_web_handle_uncaught_exception();
-            assert_eq!(take_status(), 500);
-        }
-        reset_response();
-    }
-
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]
     fn request_getters_round_trip() {
         use std::ffi::CStr;
-        set_server_addr("127.0.0.1", 8080);
         set_request(
-            cstring(b"POST"),
-            cstring(b"/p?x=1"),
-            cstring(b"/p"),
-            cstring(b"x=1"),
-            vec![(cstring(b"Content-Type"), cstring(b"text/plain"))],
+            "POST".into(),
+            "/p?x=1".into(),
+            "/p".into(),
+            "x=1".into(),
+            vec![("Content-Type".into(), "text/plain".into())],
             b"hello".to_vec(),
             RequestMeta {
-                remote_addr: cstring(b"10.0.0.7"),
+                remote_addr: "10.0.0.7".into(),
                 remote_port: 54321,
+                server_addr: "127.0.0.1".into(),
                 server_port: 8080,
-                request_scheme: Some(cstring(b"https")),
-                https: true,
-                protocol: cstring(b"HTTP/1.1"),
+                protocol: "HTTP/1.1".into(),
             },
         );
         unsafe {
@@ -921,48 +733,8 @@ mod tests {
             assert_eq!(CStr::from_ptr(elephc_web_server_addr()).to_str().unwrap(), "127.0.0.1");
             assert_eq!(elephc_web_server_port(), 8080);
             assert_eq!(CStr::from_ptr(elephc_web_protocol()).to_str().unwrap(), "HTTP/1.1");
-            assert_eq!(CStr::from_ptr(elephc_web_request_scheme()).to_str().unwrap(), "https");
-            assert_eq!(elephc_web_is_https(), 1);
             assert!(elephc_web_request_time() > 0);
         }
-    }
-
-    /// Verifies cstring preserves every byte except an interior NUL.
-    #[test]
-    fn cstring_drops_only_interior_nul() {
-        assert_eq!(cstring(b"a\0b").as_bytes(), b"ab");
-        assert_eq!(cstring(b"\xff\xfe").as_bytes(), b"\xff\xfe");
-    }
-
-    /// `cstring_display` renders in one allocation and strips interior NULs.
-    #[test]
-    fn cstring_display_renders_and_strips_nul() {
-        assert_eq!(cstring_display("/a?b=1").as_bytes(), b"/a?b=1");
-        assert_eq!(cstring_display("a\0b").as_bytes(), b"ab");
-        assert_eq!(
-            cstring_display(std::net::Ipv4Addr::LOCALHOST).as_bytes(),
-            b"127.0.0.1"
-        );
-    }
-
-    /// IPv4 and IPv6 both format into the stack buffer without truncation.
-    #[test]
-    fn ip_cstring_formats_both_families() {
-        use std::net::IpAddr;
-        assert_eq!(
-            ip_cstring("127.0.0.1".parse::<IpAddr>().unwrap()).to_str().unwrap(),
-            "127.0.0.1"
-        );
-        assert_eq!(
-            ip_cstring("::1".parse::<IpAddr>().unwrap()).to_str().unwrap(),
-            "::1"
-        );
-        assert_eq!(
-            ip_cstring("2001:db8::ff00:42:8329".parse::<IpAddr>().unwrap())
-                .to_str()
-                .unwrap(),
-            "2001:db8::ff00:42:8329"
-        );
     }
 
     /// Verifies the bridge response logic matches PHP header()/http_response_code().

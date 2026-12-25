@@ -1,6 +1,8 @@
 ---
 title: "array_uintersect()"
 description: "Returns entries from the first of exactly two arrays whose values occur in the second according to an integer-cast callback comparator, preserving keys."
+sidebar:
+  order: 42
 ---
 
 ## array_uintersect()
@@ -20,9 +22,8 @@ Returns entries from the first of exactly two arrays whose values occur in the s
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

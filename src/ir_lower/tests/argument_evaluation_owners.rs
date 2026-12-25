@@ -5,156 +5,8 @@
 //! - The AST-to-EIR unit test module.
 //!
 //! Key details:
-//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
-//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - By-value owners are visible to unwinding before later arguments execute.
 //! - By-reference places are never replaced by detached evaluation temporaries.
-
-/// An owned string cast has an independent unwind root when a callee may return its parameter.
-#[test]
-fn alias_returning_calls_root_owned_string_casts_on_all_targets() {
-    use crate::ir::{Immediate, Op};
-    let source = r#"<?php
-function returnOwnedStringCast(string $value): mixed {
-    if ($value === 'throw') { throw new RuntimeException('caught'); }
-    return $value;
-}
-function invokeOwnedStringCast(mixed $value): mixed { return returnOwnedStringCast((string)$value); }
-invokeOwnedStringCast('kept');
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.name == "invokeOwnedStringCast").unwrap();
-        let claim = function.instructions.iter().find(|inst| {
-            matches!(inst.op, Op::EnsureOwned | Op::Acquire)
-                && function.instructions.iter().any(|producer| {
-                    producer.result == inst.operands.first().copied() && producer.op == Op::Cast
-                })
-        }).expect("the fresh string cast must have an independently releasing owner");
-        let value = claim.result.unwrap();
-        let cast = function.instructions.iter().find(|inst| inst.result == Some(claim.operands[0])).unwrap();
-        assert_eq!(cast.op, Op::Cast, "{target}");
-        let slot = function.instructions.iter().find_map(|inst| {
-            if inst.op != Op::StoreLocal || inst.operands != [value] { return None; }
-            match inst.immediate { Some(Immediate::LocalSlot(slot)) => Some(slot), _ => None }
-        }).expect("the owned cast is parked for unwind");
-        assert!(function.instructions.iter().any(|inst| inst.op == Op::PushCallOperandOwner
-            && inst.immediate == Some(Immediate::LocalSlot(slot))), "{target}");
-        assert!(function.instructions.iter().any(|inst| inst.op == Op::PopCallOperandOwner
-            && inst.immediate == Some(Immediate::LocalSlot(slot))), "{target}");
-        let push = function.instructions.iter().position(|inst| inst.op == Op::PushCallOperandOwner
-            && inst.immediate == Some(Immediate::LocalSlot(slot))).unwrap();
-        let call = function.instructions.iter().position(|inst| inst.op == Op::Call).unwrap();
-        let pop = function.instructions.iter().position(|inst| inst.op == Op::PopCallOperandOwner
-            && inst.immediate == Some(Immediate::LocalSlot(slot))).unwrap();
-        assert!(push < call && call < pop, "{target}: the root must cover the actual callee");
-        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    }
-}
-
-/// A borrowed trim view still retires its normalized cast through an alias-capable user call.
-#[test]
-fn alias_calls_retire_normalized_string_cast_views_on_all_targets() {
-    use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
-    let source = r#"<?php
-function wrapNormalizedCast(string $text): string { return '<' . $text . '>'; }
-function callNormalizedCast(int $key): void {
-    $values = ['a'];
-    $text = str_repeat('g', 3);
-    for ($index = 0; $index < 2; $index++) {
-        echo wrapNormalizedCast(trim((string)$text));
-        $text = $key == 99 ? 42 : @$values[$key];
-    }
-}
-callNormalizedCast($argc + 5);
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.name == "callNormalizedCast").unwrap();
-        let call = function.instructions.iter().find(|inst| {
-            inst.op == Op::Call && matches!(inst.immediate, Some(Immediate::Data(name))
-                if module.data.function_names[name.as_raw() as usize] == "wrapNormalizedCast")
-        }).expect("user call over the normalized trim view");
-        let trim = function.instructions.iter().find(|inst| {
-            inst.op == Op::RuntimeCall && inst.immediate == Some(Immediate::RuntimeCall(
-                RuntimeCallTarget::Function(RuntimeFnId::Trim)))
-        }).expect("trim view");
-        let copy = function.instructions.iter().find(|inst| {
-            inst.op == Op::StrPersist && inst.immediate == Some(Immediate::Bool(true))
-                && trim.operands.contains(&inst.result.unwrap())
-        }).expect("normalized cast owner borrowed by trim").result.unwrap();
-        assert!(function.instructions.iter().any(|inst| {
-            inst.op == Op::ReleaseUnlessAliases && inst.operands == [copy, call.result.unwrap()]
-        }), "{target}: the user call must settle the normalized cast's owner");
-        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    }
-}
-
-/// An aliasing string builtin persists its view before releasing a single detached cast owner.
-#[test]
-fn single_argument_string_views_release_casts_on_all_targets() {
-    use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
-    let source = r#"<?php
-function castViewOwner(mixed $value): string { return trim($value); }
-class ObjectCastViewText { public function __toString(): string { return ' kept '; } }
-function objectCastViewOwner(ObjectCastViewText $value): string { return trim((string)$value); }
-echo castViewOwner(' kept ');
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = lower_for(source, target);
-        for name in ["castViewOwner", "objectCastViewOwner"] {
-            let function = module.functions.iter().find(|function| function.name == name).unwrap();
-            let (trim_index, trim) = function.instructions.iter().enumerate().find(|(_, inst)| {
-                inst.op == Op::RuntimeCall && inst.immediate == Some(Immediate::RuntimeCall(
-                    RuntimeCallTarget::Function(RuntimeFnId::Trim)))
-            }).expect("trim must read the coerced argument");
-            let cast = trim.operands[0];
-            assert!(function.instructions.iter().any(|inst| inst.op == Op::Cast && inst.result == Some(cast)), "{target}");
-            let persist = function.instructions.iter().enumerate().find(|(_, inst)| {
-                inst.op == Op::StrPersist && inst.operands == [trim.result.unwrap()]
-            }).expect("the result view must survive its base owner's retirement").0;
-            let release = function.instructions.iter().enumerate().find(|(_, inst)| {
-                inst.op == Op::Release && inst.operands == [cast]
-            }).expect("the detached cast must be retired").0;
-            assert!(trim_index < persist && persist < release, "{target}");
-        }
-    }
-}
-
-/// Eval-only object results own their boxes and positional dynamic arguments have unwind roots.
-#[test]
-fn eval_constructor_results_and_dynamic_arguments_own_storage_on_all_targets() {
-    use crate::ir::{Immediate, Op, Ownership};
-    let source = r#"<?php
-$code = $argc > 0 ? 'class OnlyOwnerEval { public function __construct(mixed $a, mixed $b) {} }' : '';
-eval($code);
-$made = new OnlyOwnerEval('first', 1);
-function ownerConstructorArgument(): mixed { return str_repeat('fresh', 2); }
-$name = $argc > 0 ? 'OnlyOwnerEval' : 'stdClass';
-$dynamic = new $name(ownerConstructorArgument(), new stdClass());
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = lower_for(source, target);
-        let function = module.functions.iter().find(|function| function.flags.is_main).unwrap();
-        let named = function.instructions.iter().find(|inst| inst.op == Op::EvalObjectNew).unwrap();
-        assert_eq!(named.result_ownership, Ownership::Owned, "{target}: constructor results own their boxes");
-        assert!(function.instructions.iter().any(|inst| inst.op == Op::Release && inst.operands == [named.result.unwrap()]),
-            "{target}: copying the named constructor result must retire its original box");
-        let (call_index, call) = function.instructions.iter().enumerate()
-            .find(|(_, inst)| inst.op == Op::DynamicObjectNewMixed).unwrap();
-        let operand = call.operands[1];
-        let slot = function.instructions[..call_index].iter().find_map(|inst| {
-            if inst.op == Op::StoreLocal && inst.operands == [operand] {
-                if let Some(Immediate::LocalSlot(slot)) = inst.immediate { return Some(slot); }
-            }
-            None
-        }).expect("dynamic constructor arguments must be visible to exception cleanup");
-        assert!(function.instructions[..call_index].iter().any(|inst| inst.op == Op::PushCallOperandOwner
-            && inst.immediate == Some(Immediate::LocalSlot(slot))), "{target}");
-        assert!(function.instructions[call_index + 1..].iter().any(|inst| inst.op == Op::ReleaseLocalSlot
-            && inst.immediate == Some(Immediate::LocalSlot(slot))), "{target}");
-    }
-}
 
 /// Lowers the argument-owner regression program for one supported target.
 fn lower_for(source: &str, target: &str) -> crate::ir::Module {
@@ -355,7 +207,7 @@ unset($text);
         let function = module
             .functions
             .iter()
-            .find(|function| function.flags.is_main)
+            .find(|function| function.name == "main")
             .unwrap();
         let source_slot = function
             .locals
@@ -474,7 +326,7 @@ fn by_reference_argument_before_spread_is_not_detached_on_all_targets() {
 
     let source = r#"<?php
 function spreadAfterRef(): int { return 1; }
-function exerciseByRefSpread(Closure $callback, string &$text): void {
+function exerciseByRefSpread(callable $callback, string &$text): void {
     $callback($text, ...[spreadAfterRef()]);
 }
 "#;
@@ -588,8 +440,9 @@ function exerciseSpread(string $text): void {
     }
 }
 
-/// Checks named Mixed string coercions and callable reads for one target without a composite timeout.
-fn assert_mixed_named_string_and_callable_evaluation_owners(target: &str) {
+/// Named Mixed string coercions and guarded callable reads retire their distinct owners once.
+#[test]
+fn mixed_named_string_and_callable_coercions_do_not_double_retire_evaluation_owners() {
     use crate::ir::{Immediate, LocalKind, Op, Ownership, ValueDef};
 
     let source = r#"<?php
@@ -599,7 +452,7 @@ class MixedArgumentSource {
     public mixed $text = "owned";
 }
 function takeNamedString(int $later, string $text): void { echo $later; }
-function takeNamedCallable(int $later, Closure $callback): void { echo $later; }
+function takeNamedCallable(int $later, callable $callback): void { echo $later; }
 function exerciseMixedNamed(MixedArgumentSource $source, int $choice, string $code): void {
     $callback = $choice > 0 ? evaluationCallbackFirst(...) : evaluationCallbackSecond(...);
     eval($code);
@@ -609,157 +462,134 @@ function exerciseMixedNamed(MixedArgumentSource $source, int $choice, string $co
     }
 }
 "#;
-    let module = lower_for(source, target);
-    let function = module
-        .functions
-        .iter()
-        .find(|function| function.name == "exerciseMixedNamed")
-        .unwrap();
-    let string_cast = function.instructions.iter().find_map(|inst| {
-        (inst.op == Op::Cast && inst.result_php_type == crate::types::PhpType::Str)
-            .then_some(inst.result?)
-    }).expect("named Mixed string must use an explicit owned cast");
-    let string_evaluation_pins = function
-        .instructions
-        .iter()
-        .filter_map(|inst| {
-            let value = inst.result?;
-            if inst.op != Op::Borrow {
-                return None;
-            }
-            let stored = *inst.operands.first()?;
-            let ValueDef::Instruction { inst: acquire, .. } = function.value(stored)?.def else {
-                return None;
-            };
-            let acquire = function.instruction(acquire)?;
-            if acquire.op != Op::Acquire
-                || acquire.immediate != Some(Immediate::Bool(true))
-                || acquire.operands != [string_cast]
-            {
-                return None;
-            }
-            let slot = function.instructions.iter().find_map(|store| {
-                let Immediate::LocalSlot(slot) = store.immediate.as_ref()? else {
+    for target in [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64",
+    ] {
+        let module = lower_for(source, target);
+        let function = module
+            .functions
+            .iter()
+            .find(|function| function.name == "exerciseMixedNamed")
+            .unwrap();
+        let string_cast = function.instructions.iter().find_map(|inst| {
+            (inst.op == Op::Cast && inst.result_php_type == crate::types::PhpType::Str)
+                .then_some(inst.result?)
+        }).expect("named Mixed string must use an explicit owned cast");
+        let string_evaluation_pins = function
+            .instructions
+            .iter()
+            .filter_map(|inst| {
+                let value = inst.result?;
+                if inst.op != Op::Borrow {
+                    return None;
+                }
+                let stored = *inst.operands.first()?;
+                let ValueDef::Instruction { inst: acquire, .. } = function.value(stored)?.def else {
                     return None;
                 };
-                (store.op == Op::StoreLocal
-                    && store.operands == [stored]
-                    && function.locals[(*slot).as_raw() as usize].kind == LocalKind::OwnedTemp)
-                .then_some(*slot)
-            })?;
-            Some((value, slot))
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(string_evaluation_pins.len(), 1, "{target}");
-    assert_evaluation_owner_retires_once(
-        function,
-        string_evaluation_pins[0].0,
-        string_evaluation_pins[0].1,
-        target,
-    );
-    let forwarding_source = |mut value| loop {
-        let ValueDef::Instruction { inst, .. } = function.value(value).unwrap().def else {
-            break value;
+                let acquire = function.instruction(acquire)?;
+                if acquire.op != Op::Acquire
+                    || acquire.immediate != Some(Immediate::Bool(true))
+                    || acquire.operands != [string_cast]
+                {
+                    return None;
+                }
+                let slot = function.instructions.iter().find_map(|store| {
+                    let Immediate::LocalSlot(slot) = store.immediate.as_ref()? else {
+                        return None;
+                    };
+                    (store.op == Op::StoreLocal
+                        && store.operands == [stored]
+                        && function.locals[(*slot).as_raw() as usize].kind == LocalKind::OwnedTemp)
+                    .then_some(*slot)
+                })?;
+                Some((value, slot))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(string_evaluation_pins.len(), 1, "{target}");
+        assert_evaluation_owner_retires_once(
+            function,
+            string_evaluation_pins[0].0,
+            string_evaluation_pins[0].1,
+            target,
+        );
+        let forwarding_source = |mut value| loop {
+            let ValueDef::Instruction { inst, .. } = function.value(value).unwrap().def else {
+                break value;
+            };
+            let producer = function.instruction(inst).unwrap();
+            if !matches!(producer.op, Op::Acquire | Op::Borrow | Op::Move) {
+                break value;
+            }
+            value = producer.operands[0];
         };
-        let producer = function.instruction(inst).unwrap();
-        if !matches!(producer.op, Op::Acquire | Op::Borrow | Op::Move) {
-            break value;
+        let (call_index, callback_operand) = function.instructions.iter().enumerate()
+            .find_map(|(index, inst)| {
+                let Some(Immediate::Data(callee)) = inst.immediate else {
+                    return None;
+                };
+                let operand = inst.operands.get(1).copied()?;
+                (inst.op == Op::Call
+                    && module.data.function_names[callee.as_raw() as usize]
+                        .eq_ignore_ascii_case("takeNamedCallable"))
+                    .then_some((index, operand))
+            })
+            .unwrap_or_else(|| panic!(
+                "{target}: guarded callable must reach the named call\nfunction names={:?}\n{}",
+                module.data.function_names,
+                crate::ir::print_function(function),
+            ));
+        let callable_source = forwarding_source(callback_operand);
+        let callable_value = function.value(callable_source).unwrap();
+        assert_eq!(callable_value.php_type, crate::types::PhpType::Callable, "{target}");
+        assert_eq!(callable_value.ownership, Ownership::Owned, "{target}");
+        let ValueDef::Instruction { inst: producer, .. } = callable_value.def else {
+            panic!("{target}: the guarded callable must have a storage-read producer");
+        };
+        let producer = function.instruction(producer).unwrap();
+        // A guard may expose a typed local read directly, while parameter normalization may
+        // emit an explicit MixedUnbox. Both must detach an owned descriptor from boxed storage.
+        match producer.op {
+            Op::LoadLocal => {
+                let Some(Immediate::LocalSlot(slot)) = producer.immediate else {
+                    panic!("{target}: typed callable read must identify its local storage");
+                };
+                assert_eq!(function.locals[slot.as_raw() as usize].php_type.codegen_repr(),
+                    crate::types::PhpType::Mixed, "{target}: guard must not erase widened storage");
+            }
+            Op::MixedUnbox => {
+                let source = function.value(producer.operands[0]).unwrap();
+                assert_eq!(source.php_type.codegen_repr(), crate::types::PhpType::Mixed, "{target}");
+            }
+            other => panic!("{target}: expected an owned boxed callable extraction, got {other:?}"),
         }
-        value = producer.operands[0];
-    };
-    let (call_index, callback_operand) = function.instructions.iter().enumerate()
-        .find_map(|(index, inst)| {
-            let Some(Immediate::Data(callee)) = inst.immediate else {
+        let callable_root = function.instructions[..call_index].iter().find_map(|store| {
+            if store.op != Op::StoreLocal || store.operands != [callback_operand] {
+                return None;
+            }
+            let Some(Immediate::LocalSlot(slot)) = store.immediate else {
                 return None;
             };
-            let operand = inst.operands.get(1).copied()?;
-            (inst.op == Op::Call
-                && module.data.function_names[callee.as_raw() as usize]
-                    .eq_ignore_ascii_case("takeNamedCallable"))
-                .then_some((index, operand))
-        })
-        .unwrap_or_else(|| panic!(
-            "{target}: guarded callable must reach the named call\nfunction names={:?}\n{}",
-            module.data.function_names,
-            crate::ir::print_function(function),
-        ));
-    let callable_source = forwarding_source(callback_operand);
-    let callable_value = function.value(callable_source).unwrap();
-    assert_eq!(callable_value.php_type, crate::types::PhpType::Callable, "{target}");
-    assert_eq!(callable_value.ownership, Ownership::Owned, "{target}");
-    let ValueDef::Instruction { inst: producer, .. } = callable_value.def else {
-        panic!("{target}: the guarded callable must have a storage-read producer");
-    };
-    let producer = function.instruction(producer).unwrap();
-    // A guard may expose a typed local read directly, while parameter normalization may
-    // emit an explicit MixedUnbox. Both must detach an owned descriptor from boxed storage.
-    match producer.op {
-        Op::LoadLocal => {
-            let Some(Immediate::LocalSlot(slot)) = producer.immediate else {
-                panic!("{target}: typed callable read must identify its local storage");
-            };
-            assert_eq!(function.locals[slot.as_raw() as usize].php_type.codegen_repr(),
-                crate::types::PhpType::Mixed, "{target}: guard must not erase widened storage");
-        }
-        Op::MixedUnbox => {
-            let source = function.value(producer.operands[0]).unwrap();
-            assert_eq!(source.php_type.codegen_repr(), crate::types::PhpType::Mixed, "{target}");
-        }
-        other => panic!("{target}: expected an owned boxed callable extraction, got {other:?}"),
+            function.instructions[..call_index].iter().any(|publish| {
+                publish.op == Op::PushCallOperandOwner
+                    && publish.immediate == Some(Immediate::LocalSlot(slot))
+            }).then_some(slot)
+        }).expect("callable unbox must have a published final root");
+        assert!(function.instructions[call_index + 1..].iter().any(|inst| {
+            inst.op == Op::ReleaseLocalSlot
+                && inst.immediate == Some(Immediate::LocalSlot(callable_root))
+        }), "{target}: callable final root must retire after the call");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
-    let callable_root = function.instructions[..call_index].iter().find_map(|store| {
-        if store.op != Op::StoreLocal || store.operands != [callback_operand] {
-            return None;
-        }
-        let Some(Immediate::LocalSlot(slot)) = store.immediate else {
-            return None;
-        };
-        function.instructions[..call_index].iter().any(|publish| {
-            publish.op == Op::PushCallOperandOwner
-                && publish.immediate == Some(Immediate::LocalSlot(slot))
-        }).then_some(slot)
-    }).expect("callable unbox must have a published final root");
-    assert!(function.instructions[call_index + 1..].iter().any(|inst| {
-        inst.op == Op::ReleaseLocalSlot
-            && inst.immediate == Some(Immediate::LocalSlot(callable_root))
-    }), "{target}: callable final root must retire after the call");
-    crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
 }
 
-/// Named Mixed argument evaluation preserves string and callable owners on macOS ARM64.
+/// The runtime-key binder publishes its spread source through later argument evaluation.
 #[test]
-fn mixed_named_string_and_callable_evaluation_owners_macos_arm64() {
-    assert_mixed_named_string_and_callable_evaluation_owners("macos-aarch64");
-}
-
-/// Named Mixed argument evaluation preserves string and callable owners on iOS device ARM64.
-#[test]
-fn mixed_named_string_and_callable_evaluation_owners_ios_device() {
-    assert_mixed_named_string_and_callable_evaluation_owners("ios-arm64");
-}
-
-/// Named Mixed argument evaluation preserves string and callable owners on iOS Simulator ARM64.
-#[test]
-fn mixed_named_string_and_callable_evaluation_owners_ios_simulator() {
-    assert_mixed_named_string_and_callable_evaluation_owners("ios-sim-arm64");
-}
-
-/// Named Mixed argument evaluation preserves string and callable owners on Linux ARM64.
-#[test]
-fn mixed_named_string_and_callable_evaluation_owners_linux_arm64() {
-    assert_mixed_named_string_and_callable_evaluation_owners("linux-aarch64");
-}
-
-/// Named Mixed argument evaluation preserves string and callable owners on Linux x86_64.
-#[test]
-fn mixed_named_string_and_callable_evaluation_owners_linux_x86_64() {
-    assert_mixed_named_string_and_callable_evaluation_owners("linux-x86_64");
-}
-
-/// The runtime-key binder publishes its spread source through the unpack and the bound values
-/// through later argument evaluation.
-#[test]
-fn boxed_spread_values_stay_published_through_later_argument_evaluation() {
+fn boxed_spread_source_stays_published_through_later_argument_evaluation() {
     use crate::ir::{Immediate, LocalKind, Op};
 
     let source = r#"<?php
@@ -839,38 +669,15 @@ function exerciseOwnedSpread(string $text): void {
         let push = owner_op(Op::PushCallOperandOwner);
         let pop = owner_op(Op::PopCallOperandOwner);
         let release = owner_op(Op::ReleaseLocalSlot);
-        let unpack = function
-            .instructions
-            .iter()
-            .position(|inst| inst.op == Op::IterNext)
-            .expect("spread binder must iterate its source");
-        // PHP frees the source once it is unpacked, before it evaluates the next argument.
         assert!(
             source_call < acquire
                 && acquire < store
                 && store < push
-                && push < unpack
-                && unpack < pop
-                && pop < release
-                && release < later_call,
-            "{target}: the spread source stays unwind-visible through its unpack only",
+                && push < later_call
+                && later_call < pop
+                && pop < release,
+            "{target}: the spread source stays unwind-visible through later argument evaluation",
         );
-        let published = |op, slot, range: std::ops::Range<usize>| {
-            function.instructions[range]
-                .iter()
-                .any(|inst| inst.op == op && inst.immediate == Some(Immediate::LocalSlot(slot)))
-        };
-        let end = function.instructions.len();
-        let bound = (0..function.locals.len())
-            .map(|index| crate::ir::LocalSlotId::from_raw(index as u32))
-            .filter(|slot| {
-                function.locals[slot.as_raw() as usize].php_type == crate::types::PhpType::Mixed
-                    && published(Op::PushCallOperandOwner, *slot, 0..unpack)
-                    && !published(Op::PopCallOperandOwner, *slot, 0..later_call)
-                    && published(Op::PopCallOperandOwner, *slot, later_call..end)
-            })
-            .count();
-        assert_eq!(bound, 2, "{target}: both parameter slots stay unwind-visible");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }
@@ -883,7 +690,7 @@ fn descriptor_argument_containers_cover_throwing_and_growing_sources_on_all_targ
     let source = r#"<?php
 function descriptorArgument(): mixed { return "owned"; }
 function descriptorSpread() { return [1, 2, 3, 4]; }
-function exerciseDescriptorOwners(Closure $callback): void {
+function exerciseDescriptorOwners(callable $callback): void {
     $callback(descriptorArgument());
     $callback(descriptorArgument(), ...descriptorSpread());
 }
@@ -1001,7 +808,7 @@ fn descriptor_sole_boxed_spread_normalizes_one_container_on_all_targets() {
 
     let source = r#"<?php
 function boxedDescriptorArguments(): array { return ["right" => 2, "left" => 1]; }
-function invokeBoxedDescriptorSpread(Closure $callback): mixed {
+function invokeBoxedDescriptorSpread(callable $callback): mixed {
     return $callback(...boxedDescriptorArguments());
 }
 "#;

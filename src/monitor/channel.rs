@@ -58,18 +58,13 @@ pub(crate) fn serve_one_request(mut stream: std::net::TcpStream, path: &str) -> 
 pub(crate) fn compile_php_monitored(source: &str) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate elephc: {e}"))?;
     let status = process::Command::new(exe)
-        .args(["build", "--instrument", source])
+        .args(["--with-monitoring", source])
         .status()
         .map_err(|e| format!("cannot run elephc: {e}"))?;
     if !status.success() {
-        return Err(monitored_build_error(source));
+        return Err(format!("compiling {source} with --with-monitoring failed"));
     }
     Ok(spawnable_path(source.trim_end_matches(".php")))
-}
-
-/// Builds the error for a source that could not be compiled with monitoring hooks.
-fn monitored_build_error(source: &str) -> String {
-    format!("compiling {source} with --instrument failed")
 }
 
 /// Creates the socketpair that tells a spawned binary it is being monitored.
@@ -103,7 +98,6 @@ pub(crate) fn open_polled_control_channel() -> Option<ControlChannel> {
     Some(channel)
 }
 
-/// Creates a private socket pair and authenticates the monitor control channel with the supplied magic bytes.
 fn open_channel_with(magic: &[u8]) -> Option<ControlChannel> {
     unsafe {
         let mut fds = [0i32; 2];
@@ -217,11 +211,10 @@ pub(crate) fn await_activation(channel: &ControlChannel, timeout: std::time::Dur
 /// leaks. That is the direction to fail in — and the reason this is a list a
 /// reader can check against `elephc-instr`/`elephc-probe` rather than a rule
 /// that quietly covers whatever it happens to cover.
-const PROFILER_LINE_PREFIXES: [&str; 10] = [
+const PROFILER_LINE_PREFIXES: [&str; 9] = [
     "elephc-instr:",
     "elephc-instr-edge:",
     "elephc-instr-query:",
-    "elephc-instr-query-from:",
     "elephc-instr-query-dropped:",
     "elephc-instr-trace:",
     "elephc-probe:",
@@ -577,9 +570,8 @@ pub(crate) fn require_monitoring(path: &std::path::Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{} was not built with --instrument, so there is nothing to monitor.\n  \
-         Rebuild it:  elephc build --instrument <source>.php\n  \
-         (--with-monitoring remains an alias.)\n  \
+        "{} was not built with --with-monitoring, so there is nothing to monitor.\n  \
+         Rebuild it:  elephc --with-monitoring <source>.php\n  \
          Or point monitor at the source and let it build:  elephc monitor <source>.php",
         path.display()
     ))
@@ -614,17 +606,4 @@ pub(crate) fn resolve_probe_key(cmd: &MonitorCommand, socket: &str) -> Result<[u
         "no build key: pass --key <file>, set ELEPHC_PROBE_KEY, or place a .key \
          file next to {socket}"
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A failed monitored build names the primary flag a user can retype.
-    #[test]
-    fn build_failure_names_the_primary_flag() {
-        let message = monitored_build_error("app.php");
-        assert!(message.contains("--instrument"), "{message}");
-        assert!(!message.contains("--with-monitoring"), "{message}");
-    }
 }

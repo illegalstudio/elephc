@@ -17,26 +17,13 @@ pub(in crate::interpreter) fn eval_throw_builtin_exception<T>(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<T, EvalStatus> {
-    eval_throw_builtin_exception_with_previous(class_name, message, None, context, values)
-}
-
-/// Passes an optional borrowed previous exception through the builtin Throwable constructor.
-pub(in crate::interpreter) fn eval_throw_builtin_exception_with_previous<T>(
-    class_name: &str,
-    message: &str,
-    previous: Option<RuntimeCellHandle>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<T, EvalStatus> {
     let exception = values.new_object(class_name)?;
     let constructed = (|| {
         let message = values.string(message)?;
         with_eval_value_lease(message, context, values, |message, context, values| {
             let code = values.int(0)?;
             with_eval_value_lease(code, context, values, |code, _, values| {
-                let mut args = vec![message, code];
-                args.extend(previous);
-                values.construct_object(exception, args)
+                values.construct_object(exception, vec![message, code])
             })
         })
     })();
@@ -131,10 +118,7 @@ pub(in crate::interpreter) fn eval_given_type_name(
             return Ok(name);
         }
         let class_name = values.object_class_name(value)?;
-        let copied = values.string_bytes(class_name);
-        let retired = values.release(class_name);
-        let bytes = copied?;
-        retired?;
+        let bytes = values.string_bytes(class_name)?;
         return Ok(String::from_utf8_lossy(&bytes).into_owned());
     }
     let name = match tag {

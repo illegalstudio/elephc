@@ -1,6 +1,8 @@
 ---
 title: "mb_ereg_search_setpos()"
 description: "Changes the progressive regex byte position, accepting negative offsets relative to the retained subject."
+sidebar:
+  order: 851
 ---
 
 ## mb_ereg_search_setpos()
@@ -18,9 +20,8 @@ Changes the progressive regex byte position, accepting negative offsets relative
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_ereg_search_setpos.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_ereg_search_setpos.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

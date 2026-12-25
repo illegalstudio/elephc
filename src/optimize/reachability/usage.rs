@@ -30,25 +30,14 @@ pub struct Usage {
     pub methods: HashSet<(String, String, bool)>,
     pub externs: HashSet<String>,
     pub hazards: Hazards,
-    /// Free-function names spelled outside a direct call (string literals, literal callable
-    /// arguments, first-class callables), as PHP case-folded keys.
-    pub indirect_functions: HashSet<String>,
     pub(crate) scoped_methods: HashSet<(String, String, bool)>,
     pub(crate) wildcard_methods: HashSet<(String, bool)>,
     pub(crate) instantiated_classes: HashSet<String>,
     pub(crate) instantiated_subclass_roots: HashSet<String>,
     pub(crate) required_libraries: HashSet<String>,
-    /// Libraries whose bridge runtime a builtin call reaches; a subset of
-    /// `required_libraries` that excludes identity-only requirements.
-    pub(crate) runtime_bridge_libraries: HashSet<String>,
     pub(crate) global_aliases: HashSet<String>,
     pub(crate) dynamic_global_alias: bool,
     pub(crate) variable_methods: HashMap<String, HashSet<(String, bool)>>,
-    /// Classes a literal `eval` fragment names, or declares over an existing declaration. The
-    /// interpreter resolves their members from runtime metadata (constructors, destructors,
-    /// clone hooks, static properties, abstract/final checks, duplicate-declaration checks), so
-    /// the graph keeps them whole rather than member by member.
-    pub(crate) fragment_classes: HashSet<String>,
 }
 
 /// Runtime lookup shapes that require conservative keep-set widening.
@@ -58,26 +47,12 @@ pub struct Hazards {
     pub dynamic_function: bool,
     pub dynamic_method: bool,
     pub dynamic_class: bool,
-    /// A literal `eval` fragment that parsed was scanned as inline code instead of widening the
-    /// dynamic hazards. The interpreter still runs it, so the graph roots the core classes the
-    /// interpreter can conjure without the fragment naming them.
-    pub literal_eval: bool,
-    /// Interpreted code whose contents are not readable here (an `eval` of a runtime string,
-    /// an unparsable fragment, an include inside a fragment) runs, so any function can be
-    /// called by name with arguments nothing visible built.
-    pub unseen_callers: bool,
-    /// A `ReflectionFunction` or `ReflectionMethod` is constructed.
-    pub reflection_callable_class: bool,
-    /// A method named `invoke`, `invokeArgs` or `getClosure` is called, the Reflection ways to
-    /// run a function with an argument list nothing visible built.
-    pub reflection_invoke_name: bool,
 }
 
 impl Usage {
     /// Unions another subtree summary into this one.
     pub(crate) fn merge(&mut self, other: Self) {
         self.functions.extend(other.functions);
-        self.indirect_functions.extend(other.indirect_functions);
         self.classes.extend(other.classes);
         self.methods.extend(other.methods);
         self.externs.extend(other.externs);
@@ -87,10 +62,8 @@ impl Usage {
         self.instantiated_subclass_roots
             .extend(other.instantiated_subclass_roots);
         self.required_libraries.extend(other.required_libraries);
-        self.runtime_bridge_libraries.extend(other.runtime_bridge_libraries);
         self.global_aliases.extend(other.global_aliases);
         self.dynamic_global_alias |= other.dynamic_global_alias;
-        self.fragment_classes.extend(other.fragment_classes);
         for (variable, methods) in other.variable_methods {
             self.variable_methods
                 .entry(variable)
@@ -101,10 +74,6 @@ impl Usage {
         self.hazards.dynamic_function |= other.hazards.dynamic_function;
         self.hazards.dynamic_method |= other.hazards.dynamic_method;
         self.hazards.dynamic_class |= other.hazards.dynamic_class;
-        self.hazards.literal_eval |= other.hazards.literal_eval;
-        self.hazards.unseen_callers |= other.hazards.unseen_callers;
-        self.hazards.reflection_callable_class |= other.hazards.reflection_callable_class;
-        self.hazards.reflection_invoke_name |= other.hazards.reflection_invoke_name;
     }
 
     /// Returns whether a free function is referenced using PHP lookup semantics.
@@ -125,31 +94,16 @@ pub fn scan_stmt(stmt: &Stmt) -> Usage {
     Scanner::default().scan_program(std::slice::from_ref(stmt), true)
 }
 
-/// Scans a parsed literal `eval` fragment as the inline code it will run as, declarations
-/// included, with a runtime `include` widened to every dynamic hazard because the included
-/// file's contents are not readable here.
-pub fn scan_eval_fragment(program: &[Stmt]) -> Usage {
-    Scanner {
-        in_eval_fragment: true,
-        ..Scanner::default()
-    }
-    .scan_program(program, true)
-}
-
 /// Scans only executable roots, omitting declaration bodies until their nodes become live.
-///
-/// The startup `assert.callback` (`--ini`, `elephc.toml`) is one of those roots: `{main}` binds
-/// it when it starts.
 pub(super) fn scan_executable_program(
     program: &[Stmt],
     call_signatures: &CallSignatureIndex,
 ) -> Usage {
-    let mut scanner = Scanner {
+    Scanner {
         call_signatures: Some(call_signatures),
         ..Scanner::default()
-    };
-    scanner.record_startup_assert_callback();
-    scanner.scan_program(program, false)
+    }
+    .scan_program(program, false)
 }
 
 /// Scans one function declaration's contract and body without treating the declaration as a root.
@@ -160,7 +114,6 @@ pub(super) fn scan_function(stmt: &Stmt, call_signatures: &CallSignatureIndex) -
     };
     scanner.scan_attributes(&stmt.attributes);
     if let StmtKind::FunctionDecl {
-        name,
         params,
         param_attributes,
         variadic_type,
@@ -169,7 +122,6 @@ pub(super) fn scan_function(stmt: &Stmt, call_signatures: &CallSignatureIndex) -
         ..
     } = &stmt.kind
     {
-        scanner.current_function = Some(name.clone());
         scanner.scan_parameter_attributes(param_attributes);
         scanner.scan_params(params, variadic_type.as_ref(), return_type.as_ref());
         scanner.scan_nested(body, false);
@@ -285,12 +237,8 @@ struct Scanner<'a> {
     invalidated_variables: HashSet<String>,
     current_class: Option<String>,
     current_method: Option<String>,
-    current_function: Option<String>,
     parent_class: Option<String>,
     call_signatures: Option<&'a CallSignatureIndex>,
-    /// True while scanning the parsed source of a literal `eval`, where an `include` is a
-    /// runtime lookup rather than something the resolver already inlined.
-    in_eval_fragment: bool,
 }
 
 /// Checker-validated signatures used to recognize callable and by-reference arguments.
@@ -399,31 +347,6 @@ impl CallSignatureIndex {
         }
     }
 
-    /// Returns whether a direct free-function call can yield an object.
-    fn function_returns_object(&self, name: &str) -> Option<bool> {
-        self.function(php_symbol_key(name.trim_start_matches('\\')).as_str())
-            .map(|signature| php_type_may_be_object(&signature.return_type))
-    }
-
-    /// Returns whether a method call can yield an object, or `None` when no signature is known.
-    fn method_returns_object(
-        &self,
-        classes: &HashSet<String>,
-        method: &str,
-        is_static: bool,
-    ) -> Option<bool> {
-        let signatures = self.method(classes, &php_symbol_key(method), is_static);
-        if signatures.is_empty() {
-            None
-        } else {
-            Some(
-                signatures
-                    .iter()
-                    .any(|signature| php_type_may_be_object(&signature.return_type)),
-            )
-        }
-    }
-
     /// Returns every checker-known class equal to or descending from one late-static root.
     fn subclasses_including(&self, root: &str) -> HashSet<String> {
         let root = php_symbol_key(root);
@@ -464,24 +387,9 @@ impl Scanner<'_> {
         }
         match &stmt.kind {
             StmtKind::Echo(e) | StmtKind::Throw(e) | StmtKind::ExprStmt(e)
-            | StmtKind::ConstDecl { value: e, .. } | StmtKind::Return(Some(e)) => self.scan_expr(e),
-            StmtKind::Include { path: e, .. } => {
-                // The resolver inlines every include it can read before this walk runs, so one
-                // that is still here resolves at runtime. Inside a literal eval fragment that is
-                // the normal case, and the included file can name anything.
-                if self.in_eval_fragment {
-                    self.widen_dynamic_hazards();
-                }
-                self.scan_expr(e)
-            }
-            StmtKind::StaticPropertyArrayPush { receiver, property, value } => {
-                let source = Expr::new(ExprKind::StaticPropertyAccess {
-                    receiver: receiver.clone(), property: property.clone(),
-                }, stmt.span);
-                self.record_protocol_methods(&source, &["offsetSet", "__elephc_append"]);
-                self.scan_receiver(receiver);
-                self.scan_expr(value);
-            }
+            | StmtKind::ConstDecl { value: e, .. } | StmtKind::Return(Some(e))
+            | StmtKind::Include { path: e, .. }
+            | StmtKind::StaticPropertyArrayPush { value: e, .. } => self.scan_expr(e),
             StmtKind::Assign { name, value } => {
                 self.scan_expr(value);
                 self.remember_assignment(name, value);
@@ -497,9 +405,6 @@ impl Scanner<'_> {
             }
             StmtKind::RefAssign { target, source } => {
                 self.scan_expr(source);
-                if let ExprKind::ArrayAccess { array, .. } = &source.kind {
-                    self.record_protocol_methods(array, &["__elephc_reference"]);
-                }
                 self.forget_variable(target);
                 if let ExprKind::Variable(source) = &source.kind {
                     self.forget_variable(source);
@@ -519,7 +424,7 @@ impl Scanner<'_> {
                 if array == "GLOBALS" {
                     self.record_globals_index(index);
                 } else {
-                    self.record_variable_protocol_methods(array, &["offsetSet", "__elephc_reference"]);
+                    self.record_variable_protocol_methods(array, &["offsetSet"]);
                 }
                 self.scan_expr(index);
                 self.scan_expr(value);
@@ -528,16 +433,11 @@ impl Scanner<'_> {
                 if array == "GLOBALS" {
                     self.usage.dynamic_global_alias = true;
                 } else {
-                    self.record_variable_protocol_methods(array, &["offsetSet", "__elephc_append"]);
+                    self.record_variable_protocol_methods(array, &["offsetSet"]);
                 }
                 self.scan_expr(value);
             }
-            StmtKind::StaticPropertyArrayAssign { receiver, property, index, value } => {
-                let source = Expr::new(ExprKind::StaticPropertyAccess {
-                    receiver: receiver.clone(), property: property.clone(),
-                }, stmt.span);
-                self.record_protocol_methods(&source, &["__elephc_reference"]);
-                self.scan_receiver(receiver);
+            StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
                 self.scan_expr(index);
                 self.scan_expr(value);
             }
@@ -560,10 +460,6 @@ impl Scanner<'_> {
                 property,
                 value,
             } => {
-                let source = Expr::new(ExprKind::PropertyAccess {
-                    object: object.clone(), property: property.clone(),
-                }, stmt.span);
-                self.record_protocol_methods(&source, &["offsetSet", "__elephc_append"]);
                 self.record_instance_method(object, &property_hook_get_method(property));
                 self.record_instance_method(object, &property_hook_set_method(property));
                 self.scan_expr(object);
@@ -575,10 +471,6 @@ impl Scanner<'_> {
                 index,
                 value,
             } => {
-                let source = Expr::new(ExprKind::PropertyAccess {
-                    object: object.clone(), property: property.clone(),
-                }, stmt.span);
-                self.record_protocol_methods(&source, &["__elephc_reference"]);
                 self.record_instance_method(object, &property_hook_get_method(property));
                 self.record_instance_method(object, &property_hook_set_method(property));
                 self.scan_expr(object);
@@ -638,15 +530,7 @@ impl Scanner<'_> {
                 }
                 if let Some(body) = default { self.scan_nested(body, declarations); }
             }
-            StmtKind::NamespaceBlock { body, .. } => {
-                // A fragment that opens a namespace resolves its names through imports this
-                // walk does not perform, so it is read as opaque.
-                if self.in_eval_fragment {
-                    self.widen_dynamic_hazards();
-                }
-                self.scan_nested(body, declarations)
-            }
-            StmtKind::Synthetic(body)
+            StmtKind::Synthetic(body) | StmtKind::NamespaceBlock { body, .. }
             | StmtKind::IncludeOnceGuard { body, .. } => self.scan_nested(body, declarations),
             StmtKind::Try { try_body, catches, finally_body } => {
                 self.scan_nested(try_body, declarations);
@@ -659,39 +543,16 @@ impl Scanner<'_> {
                 }
                 if let Some(body) = finally_body { self.scan_nested(body, declarations); }
             }
-            StmtKind::FunctionDecl {
-                name, params, param_attributes, variadic_type, return_type, body, ..
-            } if declarations => {
-                if self.in_eval_fragment {
-                    // Declared at runtime: an existing function of the same name must stay so
-                    // the interpreter can refuse the duplicate as PHP does.
-                    self.record_callable(name);
-                }
-                // Parameter attributes name classes like `scan_function` records them inline.
-                let prior_function = self.current_function.replace(name.clone());
-                self.scan_parameter_attributes(param_attributes);
+            StmtKind::FunctionDecl { params, variadic_type, return_type, body, .. } if declarations => {
                 self.scan_params(params, variadic_type.as_ref(), return_type.as_ref());
                 self.scan_nested(body, true);
-                self.current_function = prior_function;
             }
             StmtKind::ClassDecl { name, methods, .. }
             | StmtKind::EnumDecl { name, methods, .. }
             | StmtKind::InterfaceDecl { name, methods, .. }
             | StmtKind::TraitDecl { name, methods, .. } if declarations => {
-                if self.in_eval_fragment {
-                    // Declared at runtime: an existing declaration of the same name must stay
-                    // whole so the interpreter can refuse the duplicate as PHP does.
-                    let key = php_symbol_key(name);
-                    self.usage.fragment_classes.insert(key);
-                }
                 let prior = self.current_class.replace(name.clone());
-                let shell = scan_class_shell(stmt);
-                if self.in_eval_fragment {
-                    // The shell walk runs on its own scanner: carry the parent, interfaces and
-                    // traits it named over as fragment classes so they stay whole.
-                    self.usage.fragment_classes.extend(shell.classes.iter().cloned());
-                }
-                self.usage.merge(shell);
+                self.usage.merge(scan_class_shell(stmt));
                 for method in methods { self.scan_method(method); }
                 self.current_class = prior;
             }
@@ -704,12 +565,7 @@ impl Scanner<'_> {
             StmtKind::ExternFunctionDecl { name, .. } if declarations => {
                 self.record_callable(name);
             }
-            StmtKind::NamespaceDecl { .. } | StmtKind::UseDecl { .. } if self.in_eval_fragment => {
-                // Imports and namespaces inside a fragment alias names this walk cannot resolve.
-                self.widen_dynamic_hazards();
-            }
             StmtKind::Return(None) | StmtKind::Break(_) | StmtKind::Continue(_)
-            | StmtKind::Goto(_) | StmtKind::GotoLabel(_)
             | StmtKind::NamespaceDecl { .. } | StmtKind::UseDecl { .. }
             | StmtKind::FunctionVariantGroup { .. } | StmtKind::FunctionVariantMark { .. }
             | StmtKind::IncludeOnceMark { .. }
@@ -765,18 +621,6 @@ impl Scanner<'_> {
     fn scan_parameter_attributes(&mut self, parameter_attributes: &[Vec<AttributeGroup>]) {
         for groups in parameter_attributes {
             self.scan_attributes(groups);
-            // A `#[\SensitiveParameter]` parameter is wrapped in a `SensitiveParameterValue`
-            // whenever a frame is RENDERED. The uncaught report renders traces for every
-            // program, so this is not limited to debug_backtrace() callers — without this
-            // edge the class is pruned and codegen fails with "missing
-            // SensitiveParameterValue metadata" (the PDO prelude's constructors carry it).
-            let sensitive = groups.iter().flat_map(|group| &group.attributes).any(|attribute| {
-                attribute.name.as_canonical().eq_ignore_ascii_case("SensitiveParameter")
-            });
-            if sensitive {
-                let class = self.record_class("SensitiveParameterValue");
-                self.usage.instantiated_classes.insert(class);
-            }
         }
     }
 
@@ -854,32 +698,10 @@ impl Scanner<'_> {
             TypeExpr::Named(name) => {
                 self.record_class(name.as_str());
             }
-            // A signature keeps alive whatever it names: `callable(User): Order` is the only
-            // mention either class may have, and dropping them here dead-strips a class the
-            // program still needs.
-            TypeExpr::CallableSig { params, ret } => {
-                for param in params {
-                    self.scan_type(param);
-                }
-                self.scan_type(ret);
-            }
-            // `Box<User>` keeps BOTH alive: the instantiated class and whatever it holds.
-            TypeExpr::GenericClass { name, args } => {
-                self.record_class(name.as_str());
-                for arg in args {
-                    self.scan_type(arg);
-                }
-            }
             TypeExpr::Ptr(Some(name)) => {
-                self.record_class(crate::names::pointer_target_leaf(name.as_str()));
+                self.record_class(name.as_str());
             }
             TypeExpr::Array(inner) | TypeExpr::Buffer(inner) | TypeExpr::Nullable(inner) => self.scan_type(inner),
-            // Both halves reach the class recorder: `array<string, Foo>` keeps `Foo` alive, and
-            // scanning only the value would let reachability dead-strip a class named in a key.
-            TypeExpr::AssocArray { key, value } => {
-                self.scan_type(key);
-                self.scan_type(value);
-            }
             TypeExpr::Union(types) | TypeExpr::Intersection(types) => {
                 for ty in types { self.scan_type(ty); }
             }
@@ -893,9 +715,6 @@ impl Scanner<'_> {
 /// Returns whether a declared local type excludes every object representation.
 fn type_is_definitely_non_object(ty: &TypeExpr) -> bool {
     match ty {
-        // A callable is a descriptor address, never an object — the same answer the bare
-        // `callable` keyword gets, since a declared signature changes nothing about storage.
-        TypeExpr::CallableSig { .. } => true,
         TypeExpr::Int
         | TypeExpr::Float
         | TypeExpr::Bool
@@ -904,7 +723,6 @@ fn type_is_definitely_non_object(ty: &TypeExpr) -> bool {
         | TypeExpr::Void
         | TypeExpr::Never
         | TypeExpr::Array(_)
-        | TypeExpr::AssocArray { .. }
         | TypeExpr::Ptr(_)
         | TypeExpr::Buffer(_) => true,
         TypeExpr::Named(name) => matches!(
@@ -913,8 +731,6 @@ fn type_is_definitely_non_object(ty: &TypeExpr) -> bool {
         ),
         TypeExpr::Nullable(inner) => type_is_definitely_non_object(inner),
         TypeExpr::Union(types) => types.iter().all(type_is_definitely_non_object),
-        // A generic class is a class: whatever it holds, the value is an object.
-        TypeExpr::GenericClass { .. } => false,
         TypeExpr::Iterable | TypeExpr::Intersection(_) => false,
     }
 }
@@ -945,16 +761,5 @@ fn collect_is_array_guards(condition: &Expr, variables: &mut HashSet<String>) {
             collect_is_array_guards(right, variables);
         }
         _ => {}
-    }
-}
-
-/// Returns whether a value of `ty` can be an object at runtime.
-pub(super) fn php_type_may_be_object(ty: &crate::types::PhpType) -> bool {
-    match ty {
-        crate::types::PhpType::Object(_)
-        | crate::types::PhpType::Mixed
-        | crate::types::PhpType::Callable => true,
-        crate::types::PhpType::Union(types) => types.iter().any(php_type_may_be_object),
-        _ => false,
     }
 }

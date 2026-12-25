@@ -37,8 +37,7 @@ const PREVIOUS: usize = 144;
 const PENDING: usize = 152;
 const INVOCATION_SCOPE: usize = 160;
 
-/// Borrows a source and consumes a descriptor: modes 0/1/2 search, mode -1 searches and answers
-/// with the matching key, modes 3/4/5 filter value/both/key.
+/// Borrows a source and consumes a descriptor: modes 0/1/2 search, modes 3/4/5 filter value/both/key.
 /// A null descriptor selects callback-free filtering; every mode returns an owned Mixed cell.
 pub fn emit_array_predicate_boxed(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
@@ -161,8 +160,6 @@ fn initialize_answer(emitter: &mut Emitter) {
     ins(emitter, "cmp x0, #3", "cmp rax, 3");
     ins(emitter, "b.ge __rt_array_predicate_boxed_filter_answer", "jge __rt_array_predicate_boxed_filter_answer");
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_null_answer");
-    ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, "b.eq __rt_array_predicate_boxed_null_answer", "je __rt_array_predicate_boxed_null_answer");
     ins(emitter, "cmp x0, #2", "cmp rax, 2");
     ins(emitter, "cset x1, eq", "sete dil");
     if emitter.target.arch == Arch::X86_64 {
@@ -249,19 +246,10 @@ fn decide_match(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, TRUTH);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_array_predicate_boxed_next");
     abi::load_at_offset(emitter, result, MODE);
-    ins(emitter, "cmn x0, #1", "cmp rax, -1");
-    ins(emitter, "b.eq __rt_array_predicate_boxed_key_match", "je __rt_array_predicate_boxed_key_match");
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_boolean_match");
     release_slot(emitter, ANSWER, "__rt_decref_mixed");
     abi::load_at_offset(emitter, result, INPUT);
     clear_slot(emitter, INPUT);
-    abi::store_at_offset(emitter, result, ANSWER);
-    abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
-    // -- array_find_key: the boxed key owner becomes the answer --
-    emitter.label("__rt_array_predicate_boxed_key_match");
-    release_slot(emitter, ANSWER, "__rt_decref_mixed");
-    abi::load_at_offset(emitter, result, KEY);
-    clear_slot(emitter, KEY);
     abi::store_at_offset(emitter, result, ANSWER);
     abi::emit_jump(emitter, "__rt_array_predicate_boxed_cleanup");
     emitter.label("__rt_array_predicate_boxed_all");
@@ -309,7 +297,7 @@ fn install_boundary(emitter: &mut Emitter) {
     abi::emit_frame_slot_address(emitter, result, HANDLER);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_handler_top", 0);
     abi::emit_frame_slot_address(emitter, abi::int_arg_reg_name(emitter.target, 0), HANDLER - TRY_HANDLER_JMP_BUF_OFFSET);
-    emitter.save_exception_handler();                                           // keep all predicate-owned cells reachable across callback and cleanup throws
+    emitter.bl_c("setjmp");                                                    // keep all predicate-owned cells reachable across callback and cleanup throws
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_array_predicate_boxed_caught");
 }
 
@@ -369,7 +357,7 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_array_predicate_boxed(&mut emitter);
             let asm = emitter.output();
-            let handler = asm.find(&target.extern_symbol("_setjmp")).unwrap();
+            let handler = asm.find(&target.extern_symbol("setjmp")).unwrap();
             let snapshot = asm.find("__rt_mixed_from_value").unwrap();
             let iterator = asm.find("__rt_array_iter_next").unwrap();
             let callback = asm.find("__rt_callable_invoke_owned_args").unwrap();
@@ -377,8 +365,6 @@ mod tests {
             assert!(asm.contains("__rt_mixed_cast_bool"), "{name}");
             assert!(asm.contains("__rt_array_predicate_boxed_no_callback:"), "{name}");
             assert!(asm.contains("__rt_array_predicate_boxed_filter_match:"), "{name}");
-            let key_match = asm.find("__rt_array_predicate_boxed_key_match:").unwrap();
-            assert!(callback < key_match, "{name}: the key answer is published after the callback");
             assert!(asm.contains("__rt_mixed_array_set"), "{name}: filters publish original keys and owned cells");
             assert!(asm.contains("__rt_array_predicate_boxed_caught:"), "{name}");
             assert!(asm.contains("__rt_callable_descriptor_release"), "{name}");

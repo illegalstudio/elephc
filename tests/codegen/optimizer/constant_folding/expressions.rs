@@ -13,7 +13,7 @@ use super::*;
 /// method bodies (e.g. the eval Reflection surface) legitimately call runtime
 /// string helpers and would trip needle-based assertions about user code.
 fn main_function_asm(user_asm: &str) -> &str {
-    let Some(start) = user_asm.find("@fn name={main} ") else {
+    let Some(start) = user_asm.find("@fn name=main ") else {
         return user_asm;
     };
     let rest = &user_asm[start..];
@@ -52,6 +52,8 @@ fn test_constant_folding_pow_removes_pow_call_from_user_assembly() {
         &[],
     );
     assert_eq!(out, "8");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a string literal concatenation is folded so the `__rt_concat`
@@ -82,6 +84,8 @@ fn test_constant_folding_string_concat_removes_runtime_concat_call() {
         &[],
     );
     assert_eq!(out, "hello world");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `null ?? <constant string concat>` is folded, eliminating the
@@ -112,6 +116,8 @@ fn test_constant_folding_null_coalesce_removes_runtime_concat_call() {
         &[],
     );
     assert_eq!(out, "hello world");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a ternary with constant-foldable power expressions eliminates
@@ -142,6 +148,8 @@ fn test_constant_folding_ternary_removes_pow_call_from_user_assembly() {
         &[],
     );
     assert_eq!(out, "8");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies constant folding of truthiness negation and spaceship operator with
@@ -196,6 +204,8 @@ fn test_constant_folding_int_cast_removes_runtime_str_to_int_call() {
         &[],
     );
     assert_eq!(out, "42");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a literal string-cast from an integer is folded, eliminating the
@@ -221,4 +231,6 @@ fn test_constant_folding_string_cast_removes_runtime_itoa_call() {
         &[],
     );
     assert_eq!(out, "42");
+
+    let _ = fs::remove_dir_all(&dir);
 }

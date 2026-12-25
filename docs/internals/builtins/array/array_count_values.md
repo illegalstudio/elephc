@@ -1,6 +1,8 @@
 ---
 title: "array_count_values() - internals"
 description: "Compiler internals for array_count_values(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 6
 ---
 
 ## `array_count_values()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_count_values(): lowering path, type c
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_count_values.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_count_values.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

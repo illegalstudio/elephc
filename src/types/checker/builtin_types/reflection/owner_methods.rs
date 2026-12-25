@@ -13,7 +13,6 @@ use super::*;
 pub(super) fn builtin_reflection_parameter_count_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "getNumberOfParameters".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -67,7 +66,6 @@ pub(super) fn builtin_reflection_function_method_is_variadic_method() -> ClassMe
         dummy_span,
     );
     ClassMethod {
-        type_params: Vec::new(),
         name: "isVariadic".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -303,13 +301,6 @@ pub(super) fn add_reflection_member_flag_methods(
             null_expr(),
         ));
         properties.push(builtin_property(
-            "__default_error",
-            Visibility::Private,
-            Some(TypeExpr::Str),
-            empty_string(),
-        ));
-        properties.push(builtin_reflection_lazy_property());
-        properties.push(builtin_property(
             "__modifiers",
             Visibility::Private,
             Some(TypeExpr::Int),
@@ -376,7 +367,10 @@ pub(super) fn add_reflection_member_flag_methods(
             4096,
         ));
         methods.push(builtin_reflection_property_is_default_method());
-        methods.push(builtin_reflection_property_get_default_value_method());
+        methods.push(builtin_reflection_class_mixed_method(
+            "getDefaultValue",
+            "__default_value",
+        ));
         for (property, method) in [("__is_final", "isFinal"), ("__is_abstract", "isAbstract")] {
             properties.push(builtin_property(
                 property,
@@ -404,13 +398,12 @@ pub(super) fn add_reflection_member_flag_methods(
             Some(mixed_type()),
             Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
         ));
-        methods.push(builtin_reflection_lazy_mixed_method("getValue", "__value"));
+        methods.push(builtin_reflection_class_mixed_method("getValue", "__value"));
     }
     if matches!(
         class_name,
         "ReflectionClassConstant" | "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase"
     ) {
-        properties.push(builtin_reflection_lazy_property());
         properties.push(builtin_property(
             "__is_enum_case",
             Visibility::Private,
@@ -459,7 +452,7 @@ pub(super) fn add_reflection_member_flag_methods(
             Some(mixed_type()),
             Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
         ));
-        methods.push(builtin_reflection_lazy_mixed_method("getValue", "__value"));
+        methods.push(builtin_reflection_class_mixed_method("getValue", "__value"));
     }
     if class_name == "ReflectionEnumBackedCase" {
         properties.push(builtin_property(
@@ -468,7 +461,7 @@ pub(super) fn add_reflection_member_flag_methods(
             Some(mixed_type()),
             Some(Expr::new(ExprKind::Null, crate::span::Span::dummy())),
         ));
-        methods.push(builtin_reflection_lazy_mixed_method(
+        methods.push(builtin_reflection_class_mixed_method(
             "getBackingValue",
             "__backing_value",
         ));

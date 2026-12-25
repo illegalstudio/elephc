@@ -6,8 +6,9 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `join` retains its own typed target so PHP diagnostics name the called alias.
-//!   Its argument roles and renderer are shared with `implode`.
+//! - `join` shares `implode`'s typed runtime target (`RuntimeFnId::Implode`), so the
+//!   registry's alias arity gate requires the two declarations to agree on their
+//!   enforced bounds: one required parameter, at most two.
 //! - Reference PHP declares `join(string|array $separator, ?array $array = null)`, which
 //!   is what makes BOTH accepted call forms work: `join($separator, $array)` and the
 //!   single-argument `join($array)` that joins with an empty separator. `separator` is
@@ -20,5 +21,5 @@
 
 builtin! {
     contract: "join",
-    semantics: super::implode::join_semantics(crate::ir::RuntimeFnId::Join),
+    semantics: super::implode::implode_semantics(),
 }

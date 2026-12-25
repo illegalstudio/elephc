@@ -1,37 +1,15 @@
 [package]
 name = "elephc"
-version.workspace = true
-edition.workspace = true
+version = "0.27.1"
+edition = "2021"
 default-run = "elephc"
 description = "A PHP-to-native AOT compiler"
-license.workspace = true
-repository.workspace = true
-homepage.workspace = true
+license = "MIT"
+repository = "https://github.com/illegalstudio/elephc"
+homepage = "https://github.com/illegalstudio/elephc"
 readme = "README.md"
 keywords = ["php", "compiler", "aot", "native", "codegen"]
 categories = ["compilers", "command-line-utilities"]
-# What the published crate carries: the compiler's sources, the files it embeds from outside
-# `src/` (`shared/`, the logo), and the bridge bundle index the release writes before
-# publishing (gitignored in a checkout). Tests, docs, examples and fixtures stay in the
-# repository; `cargo package` drops the test and example targets whose files are left out.
-# Every `.rs` file under `src/` must be packaged unchanged: build.rs hashes them all into the
-# build id that release bridge bundles are matched against.
-include = [
-    "/Cargo.toml",
-    "/build.rs",
-    "/src/**",
-    "/shared/zend/**",
-    "/shared/tz/abbreviations.data",
-    "/shared/tz/version.data",
-    "/assets/logo-mark-48.png",
-    "/release/bridge-bundles.json",
-    "/README.md",
-    "/LICENSE",
-]
-# Integration tests are declared below instead of one binary per tests/*.rs: every
-# binary is rebuilt and relinked after each library edit, which cost ~340s of CPU per
-# `cargo test` with ~60 of them. tests/integration.rs gathers the small suites.
-autotests = false
 
 # The bridge staticlibs are default workspace members so plain `cargo build` /
 # `cargo test` materialize libelephc_tls.a (https:// wrapper),
@@ -43,10 +21,8 @@ autotests = false
 # libelephc_tz.a (DateTimeZone introspection: getLocation/getTransitions/
 # listAbbreviations), libelephc_image.a (GD/Exif/Imagick/Gmagick/Cairo),
 # libelephc_web.a (--web prefork HTTP server), libelephc_pcntl.a (process
-# control), libelephc_magician.a (optional eval runtime),
-# libelephc_reference.a (native reference coordination), libelephc_curl.a
-# (ext/curl bridge), libelephc_zip.a (libzip-backed ext/zip bridge), and
-# libelephc_intl.a (ICU-backed ext/intl bridge)
+# control), libelephc_magician.a (optional eval runtime), and libelephc_curl.a
+# (ext/curl bridge)
 # into target/<profile>/, where linker.rs locates
 # them for programs that use those features. elephc-curl declares libcurl's
 # `extern "C"` symbols without linking them, so being a default member never
@@ -54,27 +30,13 @@ autotests = false
 # see crates/elephc-curl/build.rs for how its own gated tests opt into a real
 # link.
 [workspace]
-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
-default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-bcmath", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-curl", "crates/elephc-xml"]
+default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-bcmath", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-curl", "crates/elephc-xml"]
 resolver = "2"
-exclude = ["third_party/mysql-28.0.4"]
 
-# The one version of every published crate: the compiler and the nine crates it depends on.
-# Release automation sets it here, and in the exact requirements of the workspace
-# dependencies below, from the tag (scripts/ci/set_workspace_version.py).
-[workspace.package]
-version = "0.27.13"
-edition = "2021"
-license = "MIT"
-repository = "https://github.com/illegalstudio/elephc"
-homepage = "https://github.com/illegalstudio/elephc"
-
-# The binary only calls the library's `entry::run` and declares no modules, so it has no
-# unit tests of its own: they run in the library's harness (`cargo test --lib`).
 [[bin]]
 name = "elephc"
 path = "src/main.rs"
-test = false
 
 # Documentation exporter: declared as an example so it can read the eval
 # interpreter's metadata (elephc-magician is a dev-dependency) without
@@ -83,68 +45,9 @@ test = false
 name = "gen_builtins"
 path = "tools/gen_builtins.rs"
 
-# The end-to-end codegen suite is split by domain into six `codegen_tests_*` binaries: rustc
-# re-expands every `#[test]` of a test crate after any library edit, so six smaller crates
-# rebuild in parallel, and `cargo test --test codegen_tests_<domain> <filter>` rebuilds only
-# one. The suite that can abort its process keeps a binary too. Every other tests/*.rs is a
-# module of `integration`; tests/integration.rs fails if a file is left out of all of them.
-# The CLI contract: help, defaults, result statuses, stream routing and every command
-# family. It spawns the built binary but compiles no PHP fixture, so it stays fast.
-[[test]]
-name = "cli_tests"
-path = "tests/cli_tests.rs"
-
-[[test]]
-name = "codegen_tests_core"
-path = "tests/codegen_tests_core.rs"
-
-[[test]]
-name = "codegen_tests_data"
-path = "tests/codegen_tests_data.rs"
-
-[[test]]
-name = "codegen_tests_oop"
-path = "tests/codegen_tests_oop.rs"
-
-[[test]]
-name = "codegen_tests_runtime"
-path = "tests/codegen_tests_runtime.rs"
-
-[[test]]
-name = "codegen_tests_ext"
-path = "tests/codegen_tests_ext.rs"
-
-[[test]]
-name = "codegen_tests_eval"
-path = "tests/codegen_tests_eval.rs"
-
-# A regression here aborts the test PROCESS (a stack overflow on a small thread), so it
-# must not share a binary with other suites.
-[[test]]
-name = "embedder_stack_tests"
-path = "tests/embedder_stack_tests.rs"
-
-# Kept its own binary: it needs a real PHP 8.5 SDK and runs ignored by default.
-[[test]]
-name = "phpext_tests"
-path = "tests/phpext_tests.rs"
-
-# The ignored PHP tokenizer corpus runs in its own CI job with an extended timeout.
-[[test]]
-name = "tokenizer_php_src"
-path = "tests/tokenizer_php_src.rs"
-
-[[test]]
-name = "integration"
-path = "tests/integration.rs"
-
 [dependencies]
-elephc-generics = { workspace = true }
-elephc-chopper = { workspace = true }
-elephc-builtin-contract = { workspace = true }
-elephc-monitoring-contract = { workspace = true }
-# Shares the native validation ABI layout with its independently linked runtime bridge.
-elephc-reference = { workspace = true }
+elephc-builtin-contract = { path = "crates/elephc-builtin-contract" }
+elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract" }
 inventory = "0.3"
 libc = "0.2"
 # Grows the stack on demand inside the recursive-descent parser so deeply
@@ -152,23 +55,13 @@ libc = "0.2"
 stacker = "0.1"
 bitflags = "2"
 serde_json = "1"
-# SIMD newline and byte search over the listing text (`crate::linker::inhouse`). Already in the
-# lock as a transitive dependency, so this pins no new version.
-memchr = "2"
-# Writes the user program's object file directly (`crate::linker::inhouse`): handing the system
-# assembler a large text listing was the biggest share of build and test CPU. Already in the
-# lock as a transitive dependency; only its Mach-O writer features are enabled here.
-object = { version = "0.37", default-features = false, features = ["write_std", "macho"] }
-# The hasher rustc itself uses for short, non-adversarial, internal keys; see `crate::fast_hash`.
-# Already in the lock as a transitive dependency, so this pins no new version.
-rustc-hash = "1.1"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
 # `elephc monitor https://…` verifies the certificate before speaking the probe
 # protocol. Same rustls/ring pair the TLS bridge already pins, so the workspace
 # keeps one TLS stack and stays musl-friendly for the Docker test images.
-rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
-webpki-roots = "1.0.10"
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "0.26"
 toml = "0.9"
 toml_edit = "0.25"
 tar = "0.4"
@@ -184,11 +77,11 @@ bzip2-rs = "0.1"
 # `elephc native` to unpack catalog sources published only as `.tar.xz` (libxml2).
 # Decompress-only: the crate has no encoder, which is exactly the surface needed.
 lzma-rs = "0.3"
-elephc-phar = { workspace = true }
-elephc-probe = { workspace = true }
+elephc-phar = { path = "crates/elephc-phar" }
+elephc-probe = { path = "crates/elephc-probe" }
 # PCNTL's small rlib surface owns the target constant catalog shared by AOT and runtime eval;
 # emitted programs still link its staticlib only when PCNTL usage is detected.
-elephc-pcntl = { workspace = true }
+elephc-pcntl = { path = "crates/elephc-pcntl" }
 # indicatif drives the live per-phase spinner and cargo-style "Linking" event
 # lines shown while compiling; console (indicatif's own transitive color/TTY
 # crate) is added directly too since errors/report.rs and timings.rs style text
@@ -207,9 +100,6 @@ elephc-tls = { path = "crates/elephc-tls" }
 elephc-pdo = { path = "crates/elephc-pdo" }
 elephc-crypto = { path = "crates/elephc-crypto" }
 elephc-bcmath = { path = "crates/elephc-bcmath" }
-elephc-gmp = { path = "crates/elephc-gmp" }
-elephc-sodium = { path = "crates/elephc-sodium" }
-elephc-password = { path = "crates/elephc-password" }
 elephc-mbstring = { path = "crates/elephc-mbstring" }
 elephc-phar = { path = "crates/elephc-phar" }
 elephc-tz = { path = "crates/elephc-tz" }
@@ -217,31 +107,17 @@ elephc-image = { path = "crates/elephc-image" }
 elephc-web = { path = "crates/elephc-web" }
 elephc-magician = { path = "crates/elephc-magician" }
 elephc-curl = { path = "crates/elephc-curl" }
-elephc-tidy = { path = "crates/elephc-tidy" }
-elephc-zip = { path = "crates/elephc-zip" }
-elephc-intl = { path = "crates/elephc-intl" }
-elephc-random = { path = "crates/elephc-random" }
-elephc-filter = { path = "crates/elephc-filter" }
-elephc-ftp = { path = "crates/elephc-ftp" }
-elephc-readline = { path = "crates/elephc-readline" }
-elephc-zend = { path = "crates/elephc-zend" }
-elephc-uri = { workspace = true }
-elephc-ffi = { path = "crates/elephc-ffi", features = ["php-src-fixtures"] }
 # flate2 lets the phar:// codegen tests build gzip (raw-DEFLATE) fixture entries
 # with the same encoder the compiler decodes, guaranteeing a version-stable
 # round-trip without shelling out to php.
 flate2 = "1"
-# The vendored php-src tokenizer, GMP, and URI PHPT runners match EXPECTF placeholders in Rust.
-regex = "1"
 # serde_json lets the `elephc monitor` CLI test validate the emitted Speedscope
 # document structurally instead of substring-matching raw JSON.
 serde_json = "1"
 # The streams codegen tests host a local HTTPS fixture so https:// wrapper
 # success coverage does not depend on outbound network access.
-rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 rustls-pemfile = "2"
-# Tokenizes the package sources to check what scripts/ci/strip_package_sources.py removes.
-proc-macro2 = "1"
 
 [features]
 # Keeps the codegen test package and its PDO dev-dependency on the same libpq
@@ -272,7 +148,7 @@ pdo-cubrid = ["elephc-pdo/cubrid"]
 # compiled PHP program's final link).
 #
 # Both edges are deliberate, and neither is redundant:
-#  - `elephc-magician/curl` compiles Magician's thirty-five `ext/curl` eval homes
+#  - `elephc-magician/curl` compiles Magician's thirty-four `ext/curl` eval homes
 #    (and transitively turns on the contract crate's own `curl` feature), which is
 #    what makes the eval half of the surface observable in-process.
 #  - `elephc-builtin-contract/curl` is the ROOT package's own direct edge. Magician
@@ -291,68 +167,16 @@ pdo-cubrid = ["elephc-pdo/cubrid"]
 # export the curl rows into the generated builtin documentation.
 curl = ["elephc-magician/curl", "elephc-builtin-contract/curl"]
 
+# PDO needs two mysql client controls that upstream 28.0.0 does not expose:
+# caller-supplied authentication RSA keys and rustls cipher-suite selection.
+# Keep the small audited patch in-tree until those options land upstream.
+[patch.crates-io]
+mysql = { path = "vendor/mysql-28.0.0" }
+
 # Local test-speed tuning. The dev profile (which `test` inherits) keeps full
 # `debug = 2` info by default, which inflates both rustc codegen and the link of
-# the three test binaries. `line-tables-only` keeps file:line in panic backtraces
+# the six test binaries. `line-tables-only` keeps file:line in panic backtraces
 # (so test failures stay legible) while cutting the debug info the assembler and
 # linker chew through on every edit -> `cargo test` cycle.
-# The test suites compile and run thousands of PHP programs through the dev build, so the
-# compiler's own speed dominates test time. opt-level 1 cut CPU time per codegen test by about
-# 40% (control_flow: 52s -> 30s user; eval_undefined_functions: 82s -> 52s) for about 2s more
-# per incremental rebuild; a cold build takes longer. Optimizing only dependencies gained ~5%.
-# The bridge libraries linked into compiled programs are optimized too: the eval interpreter
-# they carry is a large part of eval test time. For step-by-step debugging, build with
-# CARGO_PROFILE_DEV_OPT_LEVEL=0.
 [profile.dev]
 debug = "line-tables-only"
-opt-level = 1
-
-# build.rs runs before the crate compiles after every src/ edit: it hashes all of src/ into the
-# runtime build identity, and elephc-zend's parses its sources with syn to generate the extension
-# ABI header. Unoptimized, those scripts and syn spend most of their time in debug code;
-# optimizing build scripts and their dependencies (a one-time rebuild) shortens that step.
-[profile.dev.build-override]
-opt-level = 3
-
-[workspace.dependencies]
-# The published crates, with the exact version of this release: a published compiler always
-# builds with the crates it was released with.
-elephc-builtin-contract = { path = "crates/elephc-builtin-contract", version = "=0.27.13" }
-elephc-chopper = { path = "crates/elephc-chopper", version = "=0.27.13" }
-elephc-generics = { path = "crates/elephc-generics", version = "=0.27.13" }
-elephc-monitoring-contract = { path = "crates/elephc-monitoring-contract", version = "=0.27.13" }
-elephc-pcntl = { path = "crates/elephc-pcntl", version = "=0.27.13" }
-elephc-phar = { path = "crates/elephc-phar", version = "=0.27.13" }
-elephc-probe = { path = "crates/elephc-probe", version = "=0.27.13" }
-elephc-process-context = { path = "crates/elephc-process-context", version = "=0.27.13" }
-elephc-reference = { path = "crates/elephc-reference", version = "=0.27.13" }
-elephc-sysv = { path = "crates/elephc-sysv" }
-elephc-fileinfo = { path = "crates/elephc-fileinfo" }
-elephc-pgsql = { path = "crates/elephc-pgsql" }
-elephc-tidy = { path = "crates/elephc-tidy" }
-elephc-uri = { path = "crates/elephc-uri" }
-elephc-proc = { path = "crates/elephc-proc" }
-
-# The crates a maintainer has registered on crates.io: name reserved, and this repository's
-# release.yml set as trusted publisher. scripts/ci/check_published_crates.py fails when the
-# compiler builds with a workspace crate missing here. Only a maintainer adds a name, after
-# registering the crate; a contributor who needs a new one asks in the pull request.
-[workspace.metadata.crates-io]
-registered = [
-    "elephc",
-    "elephc-builtin-contract",
-    "elephc-chopper",
-    "elephc-generics",
-    "elephc-monitoring-contract",
-    "elephc-pcntl",
-    "elephc-phar",
-    "elephc-probe",
-    "elephc-process-context",
-    "elephc-reference",
-]
-
-# mysqli needs three things the upstream `mysql` client tracks but does not expose — the OK
-# packet's server status flags, COM_REFRESH, and COM_DEBUG — so the bridge links a copy of
-# mysql 28.0.4 with those methods added (see third_party/mysql-28.0.4/ELEPHC_PATCH.md).
-[patch.crates-io]
-mysql = { path = "third_party/mysql-28.0.4" }

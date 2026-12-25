@@ -1,6 +1,8 @@
 ---
 title: "__elephc_opcache_rt_compile() - internals"
 description: "Compiler internals for __elephc_opcache_rt_compile(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1130
 ---
 
 ## `__elephc_opcache_rt_compile()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_opcache_rt_compile(): lowering pat
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/__elephc_opcache_rt_compile.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/__elephc_opcache_rt_compile.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

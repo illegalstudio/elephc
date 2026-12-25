@@ -1,6 +1,8 @@
 ---
 title: "mb_scrub()"
 description: "Replaces malformed encoded units using the current substitution setting."
+sidebar:
+  order: 869
 ---
 
 ## mb_scrub()
@@ -19,9 +21,8 @@ Replaces malformed encoded units using the current substitution setting.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_scrub.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_scrub.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

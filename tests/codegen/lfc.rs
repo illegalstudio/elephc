@@ -2,7 +2,7 @@
 //! End-to-end CLI regressions for tagless `.lfc` source and mixed PHP/LFC projects.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_core lfc` through the integration test harness.
+//! - `cargo test --test codegen_tests lfc` through the integration test harness.
 //!
 //! Key details:
 //! - The real CLI selects each physical file's mode and derives normal output paths from its stem.
@@ -45,6 +45,7 @@ fn compile_lfc_project_and_run(
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("program output should be UTF-8");
+    let _ = fs::remove_dir_all(dir);
     stdout
 }
 
@@ -101,12 +102,7 @@ fn compile_lfc_eval_project_and_run(
     };
     let runtime_asm =
         elephc::codegen::generate_runtime_with_features(8_388_608, target(), runtime_features);
-    // Opaque eval retains timezone, tokenizer, compression-backed Phar methods and FFI.
-    let mut checker_libraries = vec![
-        "elephc_tz".to_string(), "elephc_tokenizer".to_string(), "elephc_filter".to_string(),
-        "elephc_uri".to_string(), "z".to_string(), "bz2".to_string(),
-        "elephc_ffi".to_string(),
-    ];
+    let mut checker_libraries = vec!["elephc_tz".to_string()];
     if target().platform == Platform::MacOS {
         checker_libraries.push("iconv".to_string());
     }
@@ -122,6 +118,7 @@ fn compile_lfc_eval_project_and_run(
         &default_link_paths(),
         &[],
     );
+    let _ = fs::remove_dir_all(dir);
     stdout
 }
 
@@ -146,6 +143,7 @@ fn compile_lfc_project_error(
         .expect("elephc CLI should run");
     assert!(!compile.status.success(), "compilation should fail");
     let stderr = String::from_utf8_lossy(&compile.stderr).into_owned();
+    let _ = fs::remove_dir_all(dir);
     stderr
 }
 
@@ -177,6 +175,7 @@ fn lfc_check_mode_accepts_tagless_source() {
         String::from_utf8_lossy(&compile.stderr)
     );
     assert!(!entry.with_extension("").exists());
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies strict PHP and LFC retain distinct extension visibility in one include graph.

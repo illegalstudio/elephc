@@ -48,7 +48,7 @@ pub(super) fn dynamic_new_candidates(
             continue;
         }
         if let Some(candidate) =
-            dynamic_new_candidate(ctx, class_name, class_info, Some(arg_count), inst, false)?
+            dynamic_new_candidate(ctx, class_name, class_info, Some(arg_count), inst)?
         {
             candidates.push(candidate);
         }
@@ -85,7 +85,6 @@ pub(super) fn dynamic_new_candidate(
     class_info: &ClassInfo,
     arg_count: Option<usize>,
     inst: &Instruction,
-    allow_non_public_constructor: bool,
 ) -> Result<Option<DynamicNewCandidate>> {
     if let Some(arg_count) = arg_count {
         if let Some(candidate) =
@@ -95,16 +94,6 @@ pub(super) fn dynamic_new_candidate(
         }
     }
     if class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
-        return Ok(None);
-    }
-    if !allow_non_public_constructor
-        && super::dynamic_mixed_candidates::constructor_visibility_refusal(
-            ctx,
-            class_name,
-            class_info,
-        )
-        .is_some()
-    {
         return Ok(None);
     }
     let constructor_key = php_symbol_key("__construct");
@@ -127,21 +116,7 @@ pub(super) fn dynamic_new_candidate(
             // ONE array, so no site arity ever matches the callee's frame. Calling it directly
             // handed a scalar where the array belongs and produced EMPTY OUTPUT rather than a
             // diagnostic — the worst row of the measured matrix.
-            // A site passing MORE arguments than a non-variadic constructor declares needs no
-            // thunk either: PHP evaluates the surplus and ignores it, so the call takes the
-            // declared prefix and the IR releases the rest after the dynamic `new`. Refusing the
-            // class here sent the site to the by-name allocator, which never runs a constructor.
-            // A builtin constructor refuses surplus arguments with php's ArgumentCountError
-            // (`dynamic_new_mixed_refusals`), so only a user-declared one takes this path.
-            let builtin_owner = super::dynamic_mixed_candidates::constructor_is_builtin(
-                &ctx.module.class_infos, owner_name,
-            );
-            let surplus = arg_count > constructor.params.len()
-                && constructor.variadic.is_none()
-                && !builtin_owner;
-            if (constructor.params.len() != arg_count && !surplus)
-                || constructor.variadic.is_some()
-            {
+            if constructor.params.len() != arg_count || constructor.variadic.is_some() {
                 let thunk = crate::ir_lower::dynamic_constructor_thunk_name(
                     class_info.class_id,
                     arg_count,
@@ -216,15 +191,15 @@ pub(super) fn dynamic_new_candidate(
     } else {
         return Ok(None);
     };
-    let property_initialization = collect_property_initialization(ctx.module, class_info, inst);
+    let property_defaults = collect_property_defaults(class_info, inst.op.name())?;
     Ok(Some(DynamicNewCandidate {
         class_name: class_name.to_string(),
         class_id: class_info.class_id,
         property_count: class_info.properties.len(),
-        allow_dynamic_properties: class_name == "stdClass" || class_info.has_property_hash_storage(),
+        allow_dynamic_properties: class_info.has_property_hash_storage(),
         uninitialized_marker_offsets: uninitialized_property_marker_offsets(class_info),
         owned_reference_property_offsets: owned_reference_property_offsets(class_info),
-        property_initialization,
+        property_defaults,
         constructor_impl,
     }))
 }
@@ -236,36 +211,27 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     class_info: &ClassInfo,
     inst: &Instruction,
 ) -> Result<Option<DynamicNewCandidate>> {
-    let native_factory = inst.is_native_factory_allocation();
-    if (class_info.is_abstract && !native_factory) || ctx.module.enum_infos.contains_key(class_name) {
+    if class_info.is_abstract || ctx.module.enum_infos.contains_key(class_name) {
         return Ok(None);
     }
-    // `ArrayIterator` and `RecursiveArrayIterator` are plain synthetic PHP classes whose
-    // storage lives in ordinary properties, so `ArrayObject::getIterator()` can allocate them
-    // by name exactly like a user subclass and then load their storage.
-    let synthetic_array_iterator = matches!(class_name, "ArrayIterator" | "RecursiveArrayIterator");
-    if class_name != "stdClass"
-        && !synthetic_array_iterator
-        && known_dynamic_new_builtin_class_names().contains(&class_name)
-    {
+    if class_name != "stdClass" && known_dynamic_new_builtin_class_names().contains(&class_name) {
         return Ok(None);
     }
     if class_name == "SplFixedArray" || is_spl_doubly_linked_list_family(class_name) {
         return Ok(None);
     }
-    if !(native_factory && class_info.is_abstract)
-        && class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
+    if class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
         return Ok(None);
     }
-    let property_initialization = collect_property_initialization(ctx.module, class_info, inst);
+    let property_defaults = collect_property_defaults(class_info, inst.op.name())?;
     Ok(Some(DynamicNewCandidate {
         class_name: class_name.to_string(),
         class_id: class_info.class_id,
         property_count: class_info.properties.len(),
-        allow_dynamic_properties: class_name == "stdClass" || class_info.has_property_hash_storage(),
+        allow_dynamic_properties: class_info.has_property_hash_storage(),
         uninitialized_marker_offsets: uninitialized_property_marker_offsets(class_info),
         owned_reference_property_offsets: owned_reference_property_offsets(class_info),
-        property_initialization,
+        property_defaults,
         constructor_impl: None,
     }))
 }
@@ -294,7 +260,7 @@ pub(super) fn spl_runtime_storage_dynamic_new_candidate(
         allow_dynamic_properties: class_info.has_property_hash_storage(),
         uninitialized_marker_offsets: Vec::new(),
         owned_reference_property_offsets: Vec::new(),
-        property_initialization: PropertyInitialization::Inline(Vec::new()),
+        property_defaults: Vec::new(),
         constructor_impl: None,
     })
 }
@@ -408,23 +374,12 @@ pub(super) fn emit_dynamic_new_candidate(
         &candidate.owned_reference_property_offsets,
     )?;
     ctx.store_result_value(result)?;
-    let needs_construction_guard = candidate.constructor_impl.is_some()
-        || candidate.property_initialization.uses_thunk();
-    let construction_guard_bytes = if needs_construction_guard {
-        ctx.load_value_to_result(result)?;
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        super::super::callable_guards::begin_unconstructed_object(ctx.emitter)
-    } else { 0 };
-    emit_property_initialization(ctx, result, &candidate.property_initialization)?;
-    if super::super::is_throwable_like_class(ctx, &candidate.class_name) {
-        ctx.load_value_to_result(result)?;
-        emit_regular_throwable_creation_line(ctx, result, abi::int_result_reg(ctx.emitter), candidate.class_id);
-    }
+    emit_property_defaults(ctx, result, &candidate.property_defaults)?;
     if let Some(constructor) = &candidate.constructor_impl {
         emit_constructor_call(
             ctx,
             result,
-            constructor.declared_args(constructor_args),
+            constructor_args,
             &candidate.class_name,
             &constructor.impl_class,
             &php_symbol_key("__construct"),
@@ -432,10 +387,6 @@ pub(super) fn emit_dynamic_new_candidate(
             &constructor.ref_params,
             constructor.padding_thunk.as_deref(),
         )?;
-    }
-    if needs_construction_guard {
-        super::super::callable_guards::end_unconstructed_object(ctx.emitter, construction_guard_bytes);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
     }
     Ok(())
 }
@@ -502,7 +453,7 @@ pub(super) fn emit_dynamic_new_invalid_class_name_fatal(ctx: &mut FunctionContex
 }
 
 /// Writes a fatal diagnostic to stderr and exits.
-pub(in crate::codegen::lower_inst) fn emit_fatal_message(ctx: &mut FunctionContext<'_>, message: &[u8]) {
+pub(super) fn emit_fatal_message(ctx: &mut FunctionContext<'_>, message: &[u8]) {
     let (message_label, message_len) = ctx.data.add_string(message);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {

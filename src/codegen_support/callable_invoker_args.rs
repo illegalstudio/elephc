@@ -18,60 +18,6 @@ use crate::types::PhpType;
 /// Internal boxed-Mixed tag used only inside descriptor-invoker argument arrays.
 pub(crate) const INVOKER_ARG_REF_CELL_TAG: i64 = 11;
 
-/// Internal source layout for inline nullable integers, matching tagged-scalar property metadata.
-pub(crate) const INVOKER_ARG_TAGGED_SCALAR_SOURCE: i64 = 12;
-
-/// Roots a nullable-reference refusal before retiring its owned rejected Mixed value.
-/// Leaves the accumulated exception pending so callers can finish their own owner cleanup.
-pub(crate) fn emit_tagged_scalar_ref_assignment_pending_error(emitter: &mut Emitter, value: &str) {
-    let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg(emitter, value);
-    abi::emit_call_label(emitter, "__rt_tagged_reference_assignment_error_new");
-    abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
-    abi::emit_pop_reg(emitter, result);
-    abi::emit_unary_cleanup_preserving_exception(emitter, "__rt_decref_mixed", result);
-}
-
-/// Branches before publication so inline nullable-integer references only receive int or null.
-pub(crate) fn emit_tagged_scalar_ref_assignment_guard(
-    emitter: &mut Emitter, tag: &str, valid: &str, invalid: &str,
-) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {tag}, #0"));                     // integer payloads fit the existing nullable-integer slot
-            emitter.instruction(&format!("b.eq {valid}"));                      // publish the replacement only after validating its actual PHP tag
-            emitter.instruction(&format!("cmp {tag}, #8"));                     // null uses the same two-word scalar storage
-            emitter.instruction(&format!("b.eq {valid}"));                      // preserve the distinction between null and integer zero
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {tag}, 0"));                      // integer payloads fit the existing nullable-integer slot
-            emitter.instruction(&format!("je {valid}"));                        // publish the replacement only after validating its actual PHP tag
-            emitter.instruction(&format!("cmp {tag}, 8"));                      // null uses the same two-word scalar storage
-            emitter.instruction(&format!("je {valid}"));                        // preserve the distinction between null and integer zero
-        }
-    }
-    abi::emit_jump(emitter, invalid);
-}
-
-/// Reads a tagged scalar's actual PHP tag, branching to boxing with an already-zero high word.
-pub(crate) fn emit_tagged_scalar_ref_source(
-    emitter: &mut Emitter, source_tag: &str, storage: &str, box_label: &str, ordinary_label: &str,
-) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag}, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
-            emitter.instruction(&format!("b.ne {ordinary_label}"));             // other source layouts keep their existing decoding
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag}, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // identify inline nullable-integer reference storage
-            emitter.instruction(&format!("jne {ordinary_label}"));              // other source layouts keep their existing decoding
-        }
-    }
-    abi::emit_load_from_address(emitter, source_tag, storage, 8);
-    abi::emit_jump(emitter, box_label);
-    emitter.label(ordinary_label);
-}
-
 /// Clones a boxed runtime Mixed argument container into a normalized boxed Mixed container.
 pub(crate) fn emit_clone_runtime_mixed_invoker_arg_as_mixed(
     dest_reg: &str,
@@ -263,33 +209,11 @@ pub(crate) fn emit_branch_if_mixed_arg_tag(
     }
 }
 
-/// Label of the shared routine that reports a descriptor invoker argument-container mismatch.
-pub(crate) const INVOKER_ARGS_ABORT_HELPER: &str = "__elephc_invoker_args_abort";
-
-/// Emits a call to the shared argument-container mismatch routine, defining it on first use.
-///
-/// The diagnostic and the `exit(1)` used to be written out in full inside every descriptor
-/// invoker; the routine never returns.
+/// Emits assembly for a descriptor invoker argument-container type mismatch.
 pub(crate) fn emit_call_user_func_array_invalid_mixed_args_abort(
     emitter: &mut Emitter,
     data: &mut DataSection,
 ) {
-    if data.claim_shared_helper(INVOKER_ARGS_ABORT_HELPER) {
-        let scope = emitter.begin_out_of_line();
-        emitter.blank();
-        emitter.comment("shared invoker argument-container mismatch abort");
-        emitter.raw(".align 2");
-        emitter.label_global(INVOKER_ARGS_ABORT_HELPER);
-        // A frame keeps the shutdown calls inside the exit sequence System V aligned on x86_64.
-        abi::emit_frame_prologue(emitter, 16);
-        emit_invalid_mixed_args_abort_body(emitter, data);
-        emitter.end_out_of_line(scope);
-    }
-    abi::emit_call_label(emitter, INVOKER_ARGS_ABORT_HELPER);
-}
-
-/// Emits the diagnostic write and process exit shared by every invoker container check.
-fn emit_invalid_mixed_args_abort_body(emitter: &mut Emitter, data: &mut DataSection) {
     let (message_label, message_len) = data.add_string(
         b"Fatal error: callable descriptor invoker expected an indexed or associative argument array\n",
     );

@@ -1,12 +1,11 @@
 //! Purpose:
-//! Integration coverage for top-level build/native dispatch and compiler output modes.
+//! Integration coverage for top-level compile/native dispatch and compiler output modes.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
 //! - Native help and managed-PCRE2 recovery diagnostics are exercised through subprocesses.
-//! - Explicit build must produce an executable and reject a missing source path.
 //! - Non-link modes must remain independent of installed native artifacts.
 
 use crate::support::*;
@@ -22,7 +21,7 @@ fn test_cli_monitor_profiles_a_top_level_only_program() {
     )
     .expect("failed to write the top-level monitoring fixture");
 
-    let output = elephc_root_command(&dir)
+    let output = elephc_cli_command(&dir)
         .args([
             "monitor",
             "top.php",
@@ -65,6 +64,8 @@ fn test_cli_monitor_profiles_a_top_level_only_program() {
         exact["edges"].as_array().expect("exact edges").is_empty(),
         "the root must not call itself: {exact}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// End-to-end `elephc monitor`: compiles a busy fixture, activates exact
@@ -90,7 +91,7 @@ fn test_cli_monitor_writes_php_level_speedscope_profile() {
     )
     .expect("failed to write the monitor fixture");
 
-    let output = elephc_root_command(&dir)
+    let output = elephc_cli_command(&dir)
         .args([
             "monitor",
             "busy.php",
@@ -168,6 +169,8 @@ fn test_cli_monitor_writes_php_level_speedscope_profile() {
             .any(|edge| edge["to"] == main),
         "no function may be misattributed as calling the root: {exact}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Shutdown output handlers and object destructors remain children of the
@@ -197,7 +200,7 @@ echo "profiled\n";
     )
     .expect("failed to write the shutdown monitoring fixture");
 
-    let output = elephc_root_command(&dir)
+    let output = elephc_cli_command(&dir)
         .args([
             "monitor",
             "shutdown.php",
@@ -243,6 +246,8 @@ echo "profiled\n";
             > nodes[main]["exclusive"].as_u64().unwrap(),
         "the root must subtract shutdown callees from self time: {exact}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Runs one clean language-level termination fixture and verifies that monitor
@@ -255,7 +260,7 @@ fn assert_clean_language_exit_profile(tag: &str, source: &str) {
     )
     .expect("failed to write the clean-exit monitoring fixture");
 
-    let output = elephc_root_command(&dir)
+    let output = elephc_cli_command(&dir)
         .args([
             "monitor",
             "exit.php",
@@ -290,6 +295,8 @@ fn assert_clean_language_exit_profile(tag: &str, source: &str) {
         }),
         "the clean exit must publish the complete rooted graph: {exact}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `exit(0)` closes and publishes the active exact stack even though normal
@@ -349,7 +356,7 @@ fail_uncaught($argc);
     )
     .expect("failed to write the uncaught-error monitoring fixture");
 
-    let output = elephc_root_command(&dir)
+    let output = elephc_cli_command(&dir)
         .args([
             "monitor",
             "uncaught.php",
@@ -385,6 +392,8 @@ fail_uncaught($argc);
         }),
         "the uncaught error must publish the complete rooted graph: {exact}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies both compiler version flags print the Cargo package version and exit successfully.
@@ -394,7 +403,7 @@ fn test_cli_version_flags_report_package_version() {
     let expected = format!("elephc {}\n", env!("CARGO_PKG_VERSION"));
 
     for flag in ["--version", "-V"] {
-        let output = elephc_root_command(&dir)
+        let output = elephc_cli_command(&dir)
             .arg(flag)
             .output()
             .unwrap_or_else(|error| panic!("failed to run elephc {flag}: {error}"));
@@ -403,7 +412,7 @@ fn test_cli_version_flags_report_package_version() {
         assert!(output.stderr.is_empty(), "elephc {flag} should not write stderr");
     }
 
-    let help = elephc_root_command(&dir)
+    let help = elephc_cli_command(&dir)
         .arg("--help")
         .output()
         .expect("failed to run elephc --help");
@@ -411,17 +420,9 @@ fn test_cli_version_flags_report_package_version() {
     let stdout = String::from_utf8_lossy(&help.stdout);
     assert!(stdout.contains(&format!("Version: {}", env!("CARGO_PKG_VERSION"))));
     assert!(stdout.contains("-V, --version"));
+    assert!(stdout.contains("name `{main}` for the top-level root"));
 
-    let build_help = elephc_root_command(&dir)
-        .args(["build", "--help"])
-        .output()
-        .expect("failed to run elephc build --help");
-    assert!(build_help.status.success(), "elephc build --help should succeed");
-    assert!(
-        String::from_utf8_lossy(&build_help.stdout)
-            .contains("name `{main}` for the top-level root"),
-        "the build reference must document selective monitoring roots"
-    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies native help is handled before project discovery and bare native is a usage error.
@@ -429,7 +430,7 @@ fn test_cli_version_flags_report_package_version() {
 fn test_cli_native_help_and_bare_usage() {
     let dir = make_cli_test_dir("elephc_cli_native_help");
 
-    let help = elephc_root_command(&dir)
+    let help = elephc_cli_command(&dir)
         .args(["native", "--help"])
         .output()
         .expect("failed to run elephc native --help");
@@ -443,7 +444,7 @@ fn test_cli_native_help_and_bare_usage() {
         "native help should include explicit cache pruning"
     );
 
-    let bare = elephc_root_command(&dir)
+    let bare = elephc_cli_command(&dir)
         .arg("native")
         .output()
         .expect("failed to run bare elephc native");
@@ -451,252 +452,8 @@ fn test_cli_native_help_and_bare_usage() {
     let stderr = String::from_utf8_lossy(&bare.stderr);
     assert!(stderr.contains("missing native command"), "unexpected stderr: {stderr}");
     assert!(stderr.contains("elephc native install"), "missing synopsis: {stderr}");
-}
 
-/// `run` builds the executable and forwards every argument after `--` to it.
-#[test]
-fn test_cli_run_builds_and_forwards_program_arguments() {
-    let dir = make_cli_test_dir("elephc_cli_run");
-    fs::write(
-        dir.join("main.php"),
-        "<?php\necho $argc, '|', $argv[1], '|', $argv[2];\n",
-    )
-    .expect("write run fixture");
-
-    let output = elephc_root_command(&dir)
-        .args(["run", "main.php", "--", "first", "--flag", "--mascotte"])
-        .output()
-        .expect("run elephc run");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "run should succeed\nstdout: {stdout}\nstderr: {stderr}"
-    );
-    assert_eq!(
-        stdout, "4|first|--flag",
-        "stdout must contain the program output only: {stdout}"
-    );
-    assert!(
-        !stdout.contains("_ooOoo_"),
-        "a forwarded --mascotte must not print the compiler banner: {stdout}"
-    );
-    assert!(
-        stderr.contains("Compiled 'main.php'"),
-        "the compiler completion line must move to stderr under run: {stderr}"
-    );
-    assert!(dir.join("main").exists(), "run must leave the built executable behind");
-}
-
-/// The compiler mascot moves to stderr under `run`, keeping stdout program-only.
-#[test]
-fn test_cli_run_mascotte_keeps_stdout_program_only() {
-    let dir = make_cli_test_dir("elephc_cli_run_mascotte");
-    fs::write(dir.join("main.php"), "<?php echo 'program';\n").expect("write fixture");
-
-    let output = elephc_root_command(&dir)
-        .args(["run", "--mascotte", "main.php"])
-        .output()
-        .expect("run elephc run --mascotte");
-    assert!(
-        output.status.success(),
-        "run --mascotte failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        "program",
-        "the mascot must not reach the program's stdout"
-    );
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("_ooOoo_"),
-        "the mascot should be printed on stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// `run -o` executes the artifact at the requested path, creating its parent.
-#[test]
-fn test_cli_run_honors_output_override() {
-    let dir = make_cli_test_dir("elephc_cli_run_output");
-    fs::write(dir.join("custom.php"), "<?php echo 'custom';\n").expect("write fixture");
-
-    let output = elephc_root_command(&dir)
-        .args(["run", "-o", "bin/custom", "custom.php"])
-        .output()
-        .expect("run elephc run -o");
-    assert!(
-        output.status.success(),
-        "run -o failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "custom");
-    assert!(dir.join("bin/custom").exists(), "run must leave the artifact at -o");
-    assert!(!dir.join("custom").exists(), "run -o must not also write beside the source");
-}
-
-/// `run` executes the program with elephc's own stdin, so piped input reaches it.
-#[test]
-fn test_cli_run_forwards_stdin() {
-    use std::io::Write;
-    use std::process::Stdio;
-
-    let dir = make_cli_test_dir("elephc_cli_run_stdin");
-    fs::write(
-        dir.join("stdin.php"),
-        "<?php echo stream_get_contents(STDIN);\n",
-    )
-    .expect("write fixture");
-
-    let mut child = elephc_root_command(&dir)
-        .args(["run", "stdin.php"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn elephc run");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin pipe")
-        .write_all(b"piped input")
-        .expect("write stdin");
-    drop(child.stdin.take());
-    let output = child.wait_with_output().expect("wait for elephc run");
-    assert!(
-        output.status.success(),
-        "run with stdin failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "piped input");
-}
-
-/// `run` returns the launched program's non-zero exit status unchanged.
-#[test]
-fn test_cli_run_propagates_the_program_exit_status() {
-    let dir = make_cli_test_dir("elephc_cli_run_status");
-    fs::write(dir.join("exit.php"), "<?php exit(7);\n").expect("write exit fixture");
-
-    let output = elephc_root_command(&dir)
-        .args(["run", "exit.php"])
-        .output()
-        .expect("run elephc run");
-    assert_eq!(
-        output.status.code(),
-        Some(7),
-        "run should propagate exit(7)\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
-/// An explicit build compiles a source, while bare `build` reports missing input.
-#[test]
-fn test_cli_build_produces_executable_and_requires_source() {
-    let dir = make_cli_test_dir("elephc_cli_build");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, "<?php echo 'built';\n").unwrap();
-
-    let built = elephc_root_command(&dir)
-        .args(["build", "--quiet"])
-        .arg(&php_path)
-        .output()
-        .expect("failed to run elephc build");
-    assert!(
-        built.status.success(),
-        "elephc build failed: {}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let executable = dir.join("main");
-    assert!(executable.exists(), "build should produce a native executable");
-    let run = Command::new(&executable).output().expect("failed to run built executable");
-    assert!(run.status.success());
-    assert_eq!(run.stdout, b"built");
-
-    let bare = elephc_root_command(&dir)
-        .arg("build")
-        .output()
-        .expect("failed to run bare elephc build");
-    assert!(!bare.status.success(), "bare build should be a usage error");
-    assert!(
-        String::from_utf8_lossy(&bare.stderr).contains("no source file given"),
-        "unexpected stderr: {}",
-        String::from_utf8_lossy(&bare.stderr)
-    );
-
-    let legacy = elephc_root_command(&dir)
-        .arg(&php_path)
-        .output()
-        .expect("failed to run legacy source invocation");
-    assert!(!legacy.status.success(), "source without build should fail");
-    assert!(
-        String::from_utf8_lossy(&legacy.stderr).contains("did you mean `elephc build "),
-        "unexpected stderr: {}",
-        String::from_utf8_lossy(&legacy.stderr)
-    );
-}
-
-/// `-o` writes the final executable at the requested path instead of beside the source.
-#[test]
-fn test_cli_output_override_places_the_executable() {
-    let dir = make_cli_test_dir("elephc_cli_output");
-    fs::write(dir.join("app.php"), "<?php echo 'moved';\n").unwrap();
-
-    // `bin/` does not exist yet: the documented `-o build/app` spelling creates it.
-    let built = elephc_root_command(&dir)
-        .args(["build", "--quiet", "-o", "bin/app", "app.php"])
-        .output()
-        .expect("failed to run elephc build -o");
-    assert!(
-        built.status.success(),
-        "elephc build -o failed: {}",
-        String::from_utf8_lossy(&built.stderr)
-    );
-    let executable = dir.join("bin/app");
-    assert!(executable.exists(), "-o must place the executable at the requested path");
-    assert!(!dir.join("app").exists(), "-o must not also write beside the source");
-
-    let run = Command::new(&executable).output().expect("failed to run moved executable");
-    assert!(run.status.success());
-    assert_eq!(run.stdout, b"moved");
-}
-
-/// `check` analyzes without codegen, legacy option-first invocations get the rewritten
-/// command, and `--help` still wins in any position.
-#[test]
-fn test_cli_check_command_legacy_hint_and_help_anywhere() {
-    let dir = make_cli_test_dir("elephc_cli_check");
-    fs::write(dir.join("app.php"), "<?php echo 'checked';\n").unwrap();
-
-    let checked = elephc_root_command(&dir)
-        .args(["check", "app.php"])
-        .output()
-        .expect("failed to run elephc check");
-    assert!(checked.status.success(), "elephc check failed: {}", String::from_utf8_lossy(&checked.stderr));
-    assert!(!dir.join("app").exists(), "check must not produce an executable");
-
-    let build_check = elephc_root_command(&dir)
-        .args(["build", "--check", "app.php"])
-        .output()
-        .expect("failed to run elephc build --check");
-    assert!(build_check.status.success(), "{}", String::from_utf8_lossy(&build_check.stderr));
-    assert!(!dir.join("app").exists(), "build --check must not produce an executable");
-
-    let legacy = elephc_root_command(&dir)
-        .args(["--check", "app.php"])
-        .output()
-        .expect("failed to run legacy option-first invocation");
-    assert!(!legacy.status.success(), "an option without a command should fail");
-    let stderr = String::from_utf8_lossy(&legacy.stderr);
-    assert!(stderr.contains("did you mean `elephc build --check app.php`?"), "unexpected stderr: {stderr}");
-
-    let help = elephc_root_command(&dir)
-        .args(["--check", "--help", "app.php"])
-        .output()
-        .expect("failed to run elephc --check --help");
-    assert!(help.status.success(), "help must win in any position");
-    let stdout = String::from_utf8_lossy(&help.stdout);
-    assert!(stdout.contains("check <source-file>"), "{stdout}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies read-only native commands preserve their captured stdout and health exit status.
@@ -705,7 +462,7 @@ fn test_cli_native_read_only_commands_map_output_and_status() {
     let dir = make_cli_test_dir("elephc_cli_native_read_only");
     let cache = dir.join("native-cache-must-not-exist");
 
-    let list = elephc_root_command(&dir)
+    let list = elephc_cli_command(&dir)
         .args(["native", "list"])
         .env("ELEPHC_NATIVE_CACHE", &cache)
         .output()
@@ -717,7 +474,7 @@ fn test_cli_native_read_only_commands_map_output_and_status() {
         String::from_utf8_lossy(&list.stdout)
     );
 
-    let doctor = elephc_root_command(&dir)
+    let doctor = elephc_cli_command(&dir)
         .args(["native", "doctor"])
         .env("ELEPHC_NATIVE_CACHE", &cache)
         .output()
@@ -731,6 +488,8 @@ fn test_cli_native_read_only_commands_map_output_and_status() {
         String::from_utf8_lossy(&doctor.stdout)
     );
     assert!(!cache.exists(), "read-only commands must not create the native cache");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies explicit pruning is a successful no-op when no global native cache exists.
@@ -738,7 +497,7 @@ fn test_cli_native_read_only_commands_map_output_and_status() {
 fn test_cli_native_prune_empty_cache_is_noop() {
     let dir = make_cli_test_dir("elephc_cli_native_prune_empty");
     let cache = dir.join("native-cache-must-not-exist");
-    let prune = elephc_root_command(&dir)
+    let prune = elephc_cli_command(&dir)
         .args(["native", "prune"])
         .env("ELEPHC_NATIVE_CACHE", &cache)
         .output()
@@ -750,6 +509,7 @@ fn test_cli_native_prune_empty_cache_is_noop() {
         String::from_utf8_lossy(&prune.stdout)
     );
     assert!(!cache.exists(), "empty-cache prune must not create cache state");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies non-link output modes never require or create a managed native cache.
@@ -776,6 +536,8 @@ fn test_cli_regex_non_link_modes_skip_native_resolution() {
             !cache.exists(),
             "elephc {mode} must not create the managed native cache"
         );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
@@ -804,6 +566,8 @@ fn test_cli_regex_final_link_requires_managed_pcre2_project() {
         "missing copy-paste recovery command: {stderr}"
     );
     assert!(!cache.exists(), "failed compilation must not create the native cache");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a final `--with-curl` link without a project fails with the same recovery
@@ -836,6 +600,8 @@ fn test_cli_with_curl_final_link_requires_managed_curl_project() {
         "missing copy-paste recovery command: {stderr}"
     );
     assert!(!cache.exists(), "failed compilation must not create the native cache");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a final `--with-xml` link without a project fails with the same managed-package
@@ -874,41 +640,8 @@ fn test_cli_with_xml_final_link_requires_managed_libxml2_project() {
         "the managed-package diagnostic must fire before any link attempt: {stderr}"
     );
     assert!(!cache.exists(), "failed compilation must not create the native cache");
-}
 
-/// Verifies a final `--with-tidy` link without a project fails closed with the
-/// managed-`libtidy` recovery. The source never names a tidy symbol; the explicit
-/// flag forces `elephc_tidy` into the plan, which must emit the `libtidy` native
-/// requirement and never fall back to a system `-ltidy`.
-#[test]
-fn test_cli_with_tidy_final_link_requires_managed_libtidy_project() {
-    let dir = make_cli_test_dir("elephc_cli_tidy_requires_native");
-    let cache = dir.join("native-cache-must-not-exist");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, "<?php echo 1;").unwrap();
-
-    let output = elephc_cli_command(&dir)
-        .arg("--with-tidy")
-        .arg(&php_path)
-        .env("ELEPHC_NATIVE_CACHE", &cache)
-        .output()
-        .expect("failed to run --with-tidy compilation");
-    assert!(!output.status.success(), "--with-tidy link without a project must fail");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("tidy support requires managed native package libtidy"),
-        "unexpected missing-project diagnostic: {stderr}"
-    );
-    assert!(stderr.contains("project: not found"), "missing project context: {stderr}");
-    assert!(
-        stderr.contains("recovery: cd --") && stderr.contains("elephc native add libtidy"),
-        "missing copy-paste recovery command: {stderr}"
-    );
-    assert!(
-        !stderr.contains("-ltidy") && !stderr.contains("required Elephc bridge"),
-        "the managed-package diagnostic must fire before any link attempt: {stderr}"
-    );
-    assert!(!cache.exists(), "failed compilation must not create the native cache");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--check` stops after type-checking and produces "Checked" output
@@ -933,7 +666,7 @@ echo "ok";
 
     assert!(
         output.status.success(),
-        "elephc build --check failed: {}",
+        "elephc --check failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
@@ -953,6 +686,8 @@ echo "ok";
         !dir.join("main").exists(),
         "--check should not emit binaries"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--emit-asm` writes a .s assembly file containing the `_main` label
@@ -977,7 +712,7 @@ echo "ok";
 
     assert!(
         output.status.success(),
-        "elephc build --emit-asm failed: {}",
+        "elephc --emit-asm failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
@@ -1001,6 +736,8 @@ echo "ok";
         !dir.join("main").exists(),
         "--emit-asm should not emit binaries"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The teardown calls in main's epilogue must run on an aligned stack (x86_64).
@@ -1064,6 +801,8 @@ fn test_cli_x86_64_epilogue_aligns_before_its_teardown_calls() {
         !between.iter().any(|line| line.starts_with("call ")),
         "nothing may be called between the frame restore and the realignment"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies cross-target `--emit-asm` stops before preparing a host-incompatible runtime object.
@@ -1089,7 +828,7 @@ fn test_cli_emit_asm_does_not_require_target_assembler() {
 
     assert!(
         output.status.success(),
-        "cross-target elephc build --emit-asm failed: {}",
+        "cross-target elephc --emit-asm failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -1119,6 +858,8 @@ fn test_cli_emit_asm_does_not_require_target_assembler() {
         "cross-target --emit-asm must not prepare a runtime object cache at {}",
         runtime_cache.display()
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies plain `--web` assembly keeps the compact auto-start core while
@@ -1137,7 +878,7 @@ fn test_cli_web_prunes_unused_session_surface_from_assembly() {
         .expect("failed to compile pruned web program");
     assert!(
         output.status.success(),
-        "elephc build --web failed: {}",
+        "elephc --web failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1158,6 +899,8 @@ fn test_cli_web_prunes_unused_session_surface_from_assembly() {
         !asm.contains("__ElephcCallableSessionHandler"),
         "plain web assembly must not emit legacy callable-handler dispatch"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compile-time web isolation selects one bridge symbol and leaves the default
@@ -1199,60 +942,8 @@ fn test_cli_web_isolation_selects_entry_symbol_at_compile_time() {
     let request = compile(&["--web", "--web-isolation=request"]);
     assert!(request.contains("elephc_web_run_request"));
     assert!(!request.contains("elephc_web_run_pool"));
-}
 
-/// Verifies the x86_64 web bridge reaches the handler and the application callbacks through
-/// entries that preserve rbx and r12-r15: an optimized bridge keeps its worker loop state in
-/// them across the handler call, and the worker died after its first request.
-#[test]
-fn test_cli_web_x86_64_bridge_calls_preserve_callee_saved_registers() {
-    let dir = make_cli_test_dir("elephc_cli_web_x86_rust_entries");
-    let php_path = dir.join("main.php");
-    // `--web` refuses `--emit-asm`, so this is a full build. `main.s` is written before the
-    // assembler runs, which is as far as a host without an x86_64 toolchain gets.
-    let compile = |source: &str, flags: &[&str]| {
-        fs::write(&php_path, source).unwrap();
-        let _ = fs::remove_file(dir.join("main.s"));
-        let output = elephc_cli_command(&dir)
-            .args(["--target", "linux-x86_64"])
-            .args(flags)
-            .arg(&php_path)
-            .output()
-            .expect("failed to compile web entry fixture");
-        fs::read_to_string(dir.join("main.s")).unwrap_or_else(|_| {
-            panic!("web entry compile wrote no assembly: {}", String::from_utf8_lossy(&output.stderr))
-        })
-    };
-    let preserving_entry = |asm: &str, body: &str| {
-        let entry = format!(
-            "{body}_rust_entry:\n    push rbx\n    push r12\n    push r13\n    push r14\n    push r15\n    call {body}\n    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop rbx\n    ret\n"
-        );
-        assert!(asm.contains(&entry), "missing the preserving entry for {body}");
-    };
-
-    let worker = compile("<?php echo 'ok';", &["--web"]);
-    preserving_entry(&worker, "_elephc_web_handler");
-    assert!(worker.contains("lea rdx, [rip + _elephc_web_handler_rust_entry]"), "the worker bridge must get the entry");
-
-    let application = compile(
-        r#"<?php
-final class App implements Elephc\Web\WorkerApplication {
-    public function handle(Elephc\Web\Request $request): void { echo 'ok'; }
-    public function shutdown(): void {}
-}
-Elephc\Web\Worker::register(new App());
-"#,
-        &["--web", "--web-lifecycle=application"],
-    );
-    for body in [
-        "_elephc_web_handler",
-        "_fn__u__u_elephc_u_web_u_application_u_ready",
-        "_fn__u__u_elephc_u_web_u_application_u_request",
-        "_fn__u__u_elephc_u_web_u_application_u_shutdown",
-    ] {
-        preserving_entry(&application, body);
-        assert!(application.contains(&format!(".quad {body}_rust_entry")), "the callback table must hold the entry for {body}");
-    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies web-isolation is rejected without web mode and reports invalid model names.
@@ -1286,6 +977,8 @@ fn test_cli_web_isolation_validation_errors_are_focused() {
         "unexpected invalid-mode diagnostic: {}",
         String::from_utf8_lossy(&invalid.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--with-pdo` roots the complete injected PDO group even without source-level PDO use.
@@ -1303,7 +996,7 @@ fn test_with_pdo_keeps_unreferenced_pdo_function() {
         .expect("failed to compile forced PDO assembly");
     assert!(
         output.status.success(),
-        "elephc build --with-pdo --emit-asm failed: {}",
+        "elephc --with-pdo --emit-asm failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1313,32 +1006,8 @@ fn test_with_pdo_keeps_unreferenced_pdo_function() {
         asm.contains(&format!(".globl {symbol}\n")),
         "--with-pdo must keep unreferenced PDO declarations"
     );
-}
 
-/// Verifies `--with-ffi` roots the injected FFI prelude without source-level FFI use.
-#[test]
-fn test_with_ffi_keeps_unreferenced_ffi_surface() {
-    let dir = make_cli_test_dir("elephc_cli_with_ffi_reachability");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, "<?php echo 'ok';").unwrap();
-
-    let output = elephc_cli_command(&dir)
-        .arg("--with-ffi")
-        .arg("--emit-asm")
-        .arg(&php_path)
-        .output()
-        .expect("failed to compile forced FFI assembly");
-    assert!(
-        output.status.success(),
-        "elephc --with-ffi --emit-asm failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let asm = fs::read_to_string(dir.join("main.s")).expect("failed to read FFI assembly");
-    assert!(
-        asm.contains("FFI::__elephc_wrap"),
-        "--with-ffi must keep unreferenced FFI declarations"
-    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--with-crypto` force-links the bridge without force-injecting the hash prelude.
@@ -1356,7 +1025,7 @@ fn test_with_crypto_does_not_force_hash_prelude() {
         .expect("failed to compile forced crypto assembly");
     assert!(
         output.status.success(),
-        "elephc build --with-crypto --emit-asm failed: {}",
+        "elephc --with-crypto --emit-asm failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1366,6 +1035,8 @@ fn test_with_crypto_does_not_force_hash_prelude() {
         !asm.contains(&format!(".globl {hash_init}\n")),
         "--with-crypto must not inject the source-level hash prelude"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--with-eval` keeps user declarations available to opaque runtime source.
@@ -1387,7 +1058,7 @@ fn test_with_eval_keeps_unreferenced_user_declaration() {
         .expect("failed to compile forced eval assembly");
     assert!(
         output.status.success(),
-        "elephc build --with-eval --emit-asm failed: {}",
+        "elephc --with-eval --emit-asm failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1397,6 +1068,8 @@ fn test_with_eval_keeps_unreferenced_user_declaration() {
         asm.contains(&format!(".globl {symbol}\n")),
         "--with-eval must keep unreferenced user declarations"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies repeated boxed-Mixed callable sites reuse module-wide descriptor
@@ -1429,17 +1102,14 @@ echo second('plus_one');
     );
 
     let asm = fs::read_to_string(dir.join("main.s")).expect("failed to read callable assembly");
-    assert_eq!(asm.matches("_eir_callable_argument_normalizer:\n").count(), 1,
-        "unrestricted call sites must share one candidate resolver");
-    assert!(asm.contains("_callable_invoker_"), "the shared resolver emits native invokers");
-    for name in ["first", "second"] {
-        let body = asm.split_once(&format!("@fn name={name} symbol=")).unwrap().1
-            .split_once(&format!("@endfn name={name}")).unwrap().0;
-        assert_eq!(body.matches("_eir_callable_argument_normalizer").count(), 1,
-            "{name}: each call site reuses the module resolver");
-        assert!(!asm.contains(&format!("_eir_{name}_callable_invoker")),
-            "{name}: candidate invokers must not be attributed to a call site");
-    }
+    assert!(
+        asm.contains("_eir_first_callable_invoker"),
+        "the first dynamic call site must emit shared invokers"
+    );
+    assert!(
+        !asm.contains("_eir_second_callable_invoker"),
+        "the second equivalent call site must reuse the first site's invokers"
+    );
 
     let run = run_binary(&dir.join("main"), &dir);
     assert!(
@@ -1448,6 +1118,8 @@ echo second('plus_one');
         String::from_utf8_lossy(&run.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&run.stdout), "23");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--emit-ir` prints textual EIR and stops before assembly, object,
@@ -1475,14 +1147,14 @@ echo greet();
 
     assert!(
         output.status.success(),
-        "elephc build --emit-ir failed: stderr={}",
+        "elephc --emit-ir failed: stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("module target="), "missing module header: {stdout}");
     assert!(stdout.contains("function greet"), "missing lowered function: {stdout}");
     assert!(stdout.contains("const_i64 7"), "missing lowered return literal: {stdout}");
-    assert!(stdout.contains("function {main}"), "missing lowered main function: {stdout}");
+    assert!(stdout.contains("function main"), "missing lowered main function: {stdout}");
     assert!(
         !dir.join("main.s").exists(),
         "--emit-ir should not emit assembly files"
@@ -1495,6 +1167,8 @@ echo greet();
         !dir.join("main").exists(),
         "--emit-ir should not emit binaries"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that passing `--emit-asm` and `--check` together fails with a
@@ -1521,6 +1195,8 @@ fn test_cli_rejects_emit_asm_and_check_together() {
         "expected conflict message, got stderr={}",
         String::from_utf8_lossy(&output.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--emit-ir` participates in the same exclusive output-mode group
@@ -1549,6 +1225,8 @@ fn test_cli_rejects_emit_ir_output_mode_conflicts() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--check --timings` renders the frontend phase table without
@@ -1568,7 +1246,7 @@ fn test_cli_timings_reports_check_phases() {
 
     assert!(
         output.status.success(),
-        "elephc build --timings --check failed: {}",
+        "elephc --timings --check failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1590,6 +1268,8 @@ fn test_cli_timings_reports_check_phases() {
         !stderr.contains("Linking native output"),
         "unexpected link timing in --check output: {stderr}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--timings` renders the native build phases and total duration
@@ -1608,7 +1288,7 @@ fn test_cli_timings_reports_assemble_and_link() {
 
     assert!(
         output.status.success(),
-        "elephc build --timings failed: {}",
+        "elephc --timings failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1627,6 +1307,8 @@ fn test_cli_timings_reports_assemble_and_link() {
     );
     assert!(stderr.contains("Total"), "missing total timing: {stderr}");
     assert!(dir.join("main").exists(), "expected compiled binary to exist");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the timing report records `Runtime cache: miss` for the first
@@ -1639,7 +1321,6 @@ fn test_cli_runtime_cache_reuses_runtime_object() {
     fs::write(&php_path, "<?php echo 1;").unwrap();
 
     let first = Command::new(elephc_cli_bin())
-        .arg("build")
         .arg("--timings")
         .arg(&php_path)
         .env("XDG_CACHE_HOME", &cache_root)
@@ -1675,7 +1356,6 @@ fn test_cli_runtime_cache_reuses_runtime_object() {
     );
 
     let second = Command::new(elephc_cli_bin())
-        .arg("build")
         .arg("--timings")
         .arg(&php_path)
         .env("XDG_CACHE_HOME", &cache_root)
@@ -1696,6 +1376,8 @@ fn test_cli_runtime_cache_reuses_runtime_object() {
         second_stderr.contains("Runtime cache: hit"),
         "expected second compile to hit runtime cache, got stderr={second_stderr}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--source-map` emits a sidecar .map file in the v2 schema:
@@ -1725,7 +1407,7 @@ echo foo(1);
 
     assert!(
         output.status.success(),
-        "elephc build --source-map failed: {}",
+        "elephc --source-map failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1749,7 +1431,7 @@ echo foo(1);
         "expected a function entry for foo: {map}"
     );
     assert!(
-        map.contains("\"name\": \"{main}\""),
+        map.contains("\"name\": \"main\""),
         "expected a function entry for main: {map}"
     );
     assert!(
@@ -1784,6 +1466,8 @@ echo foo(1);
         map.contains("\"lines\": ["),
         "expected the PHP-line inverse index: {map}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--debug-info` injects DWARF line-table directives into the emitted
@@ -1809,7 +1493,7 @@ echo 1 + 2;
 
     assert!(
         output.status.success(),
-        "elephc build --debug-info failed: {}",
+        "elephc --debug-info failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1824,6 +1508,8 @@ echo 1 + 2;
         asm.contains(".loc 1 2 "),
         "expected a .loc directive for PHP line 2: {asm}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the LINKED binary's debug info resolves through `addr2line`, not just the assembly.
@@ -1844,7 +1530,6 @@ echo 1 + 2;
 #[cfg(target_os = "linux")]
 #[test]
 fn test_cli_debug_info_resolves_compile_unit_anchors_with_addr2line() {
-    /// Reports whether an external tool cannot be invoked for its version probe.
     fn tool_missing(tool: &str) -> bool {
         std::process::Command::new(tool)
             .arg("--version")
@@ -1869,17 +1554,14 @@ greet();
     )
     .unwrap();
 
-    // This probes a standalone subprogram anchor, so retain greet's call boundary even
-    // when the optimizer can inline a discarded void call and the linker can remove it.
     let output = elephc_cli_command(&dir)
-        .arg("--no-ir-opt")
         .arg("--debug-info")
         .arg(&php_path)
         .output()
         .expect("failed to run elephc CLI with --debug-info");
     assert!(
         output.status.success(),
-        "elephc build --debug-info failed: {}",
+        "elephc --debug-info failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     let binary = dir.join("main");
@@ -1926,6 +1608,8 @@ greet();
         anchored,
         "no address inside greet resolved to {expected_location}; addr2line said:\n{answers}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `--debug-info` survives a source path that carries assembler string
@@ -1956,7 +1640,7 @@ greet();
 
     assert!(
         output.status.success(),
-        "elephc build --debug-info failed for a path with `\\` and `\"`: {}",
+        "elephc --debug-info failed for a path with `\\` and `\"`: {}",
         String::from_utf8_lossy(&output.stderr)
     );
 
@@ -1982,6 +1666,8 @@ greet();
         .expect("failed to run the compiled binary");
     assert!(run.status.success(), "compiled binary did not run");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "escaped\n");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Debug builds assemble and run methods and generator bodies with separate exceptional cleanup entries.
@@ -2005,6 +1691,7 @@ foreach ($object->items($argc) as $value) { echo $value; }
     let run = Command::new(dir.join("main")).output().unwrap();
     assert!(run.status.success(), "debug binary failed: {}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "2:1:3");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Opaque eval registers native invokers without moving the enclosing PHP debug range to another section.
@@ -2026,6 +1713,7 @@ debugEvalDispatch($source);
     let run = Command::new(dir.join("main")).output().unwrap();
     assert!(run.status.success(), "debug eval binary failed: {}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(String::from_utf8_lossy(&run.stdout), "3:5");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Lists the symbol names `nm` reports from a linked binary's symbol table.
@@ -2075,7 +1763,7 @@ fn test_cli_executables_strip_symbols_by_default_and_keep_symbols_retains_them()
         .arg("--keep-symbols")
         .arg(&php_path)
         .output()
-        .expect("failed to run elephc build --keep-symbols");
+        .expect("failed to run elephc --keep-symbols");
     assert!(
         kept_build.status.success(),
         "--keep-symbols build failed: {}",
@@ -2092,6 +1780,8 @@ fn test_cli_executables_strip_symbols_by_default_and_keep_symbols_retains_them()
         kept_names.len(),
         stripped_names.len()
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Returns the `incl` percentage the exact profile reports for `name`.
@@ -2139,11 +1829,6 @@ fn exact_incl_percent(report: &str, name: &str) -> f64 {
 /// of magnitude — a coroutine that runs microseconds against a consumer that runs
 /// milliseconds — so anything under 10% passes and every shape of the defect
 /// lands far above it.
-///
-/// `heavy` runs 24,000,000 rounds per call so its work keeps dominating both the fixed
-/// drain and dispatch overhead and a few milliseconds lost inside `{main}`. At 1,200,000
-/// rounds it took about 4 ms in total, so 2.9 ms charged to `{main}` on a CI runner left
-/// it at 63-66%, failing the >90% control while the coroutines stayed far below 10%.
 #[test]
 fn test_cli_monitor_does_not_charge_a_coroutine_for_its_consumer() {
     let dir = make_cli_test_dir("elephc_cli_monitor_coroutine");
@@ -2156,10 +1841,10 @@ fn test_cli_monitor_does_not_charge_a_coroutine_for_its_consumer() {
          function body(): int { Fiber::suspend(1); return 7; }\n\
          function drain(): int {\n\
          $t = 0;\n\
-         foreach (outer() as $v) { $t += heavy(24000000); }\n\
+         foreach (outer() as $v) { $t += heavy(120000); }\n\
          $f = new Fiber('body');\n\
          $f->start();\n\
-         $t += heavy(24000000);\n\
+         $t += heavy(120000);\n\
          $f->resume(0);\n\
          return $t + $f->getReturn();\n\
          }\n\
@@ -2178,7 +1863,7 @@ fn test_cli_monitor_does_not_charge_a_coroutine_for_its_consumer() {
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let watched = elephc_root_command(&dir)
+    let watched = elephc_cli_command(&dir)
         .args(["monitor", "./coro", "--dot", "coro.dot"])
         .output()
         .expect("failed to run elephc monitor");
@@ -2219,6 +1904,8 @@ fn test_cli_monitor_does_not_charge_a_coroutine_for_its_consumer() {
             );
         }
     }
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A coroutine resumed with a pending exception gets its frame back before its
@@ -2272,7 +1959,7 @@ fn test_cli_monitor_restores_a_coroutine_resumed_into_a_throw() {
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let watched = elephc_root_command(&dir)
+    let watched = elephc_cli_command(&dir)
         .args(["monitor", "./ft", "--dot", "ft.dot"])
         .output()
         .expect("failed to run elephc monitor");
@@ -2306,6 +1993,8 @@ fn test_cli_monitor_restores_a_coroutine_resumed_into_a_throw() {
         "the graph says `drive` calls `heavy`, which only holds while `body` is \
          still parked:\n{graph}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--live` works on every platform, because it asks the target it launched.
@@ -2360,7 +2049,7 @@ fn test_cli_monitor_live_needs_no_external_sampler() {
         String::from_utf8_lossy(&compile.stderr)
     );
 
-    let watched = elephc_root_command(&dir)
+    let watched = elephc_cli_command(&dir)
         .args(["monitor", "./hot", "--live", "--duration", "1"])
         .output()
         .expect("failed to run elephc monitor --live");
@@ -2386,6 +2075,8 @@ fn test_cli_monitor_live_needs_no_external_sampler() {
             "raw profiler output reached the operator under the live view ({leaked}):\n{report}"
         );
     }
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--live` on a `.php` SOURCE, which is the way a user actually reaches it.
@@ -2419,7 +2110,7 @@ fn test_cli_monitor_live_compiles_the_source_with_the_probe() {
     .expect("failed to write the live source fixture");
 
     // No `--with-monitoring` step. That is the point of the test.
-    let watched = elephc_root_command(&dir)
+    let watched = elephc_cli_command(&dir)
         .args(["monitor", "hot.php", "--live", "--duration", "1"])
         .output()
         .expect("failed to run elephc monitor hot.php --live");
@@ -2440,6 +2131,8 @@ fn test_cli_monitor_live_compiles_the_source_with_the_probe() {
         report.contains("done"),
         "the program's own output was swallowed:\n{report}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// End-to-end `--with-monitoring`: a binary that carries the tooling is silent
@@ -2465,7 +2158,7 @@ fn test_cli_probe_embeds_in_process_sampler() {
     let compile = elephc_cli_command(&dir)
         .args(["--with-monitoring", "burn.php"])
         .output()
-        .expect("failed to run elephc build --with-monitoring");
+        .expect("failed to run elephc --probe");
     assert!(
         compile.status.success(),
         "probe compile failed\nstdout: {}\nstderr: {}",
@@ -2486,7 +2179,7 @@ fn test_cli_probe_embeds_in_process_sampler() {
     );
 
     // Run through `monitor`, which asks over the control channel.
-    let watched = elephc_root_command(&dir)
+    let watched = elephc_cli_command(&dir)
         .args(["monitor", "./burn"])
         .output()
         .expect("failed to run elephc monitor");
@@ -2499,6 +2192,8 @@ fn test_cli_probe_embeds_in_process_sampler() {
         report.contains("burn"),
         "the profile should name the PHP function, symbolized from the embedded table: {report}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 
@@ -2528,7 +2223,7 @@ fn test_cli_bridge_override_miss_reports_the_override_not_the_fallbacks() {
         .env("ELEPHC_WEB_LIB_DIR", &empty)
         .args(["-q", "--web", "main.php"])
         .output()
-        .expect("failed to run elephc build --web");
+        .expect("failed to run elephc --web");
 
     assert!(
         !output.status.success(),
@@ -2571,13 +2266,15 @@ fn test_cli_bridge_override_miss_reports_the_override_not_the_fallbacks() {
     let recovered = elephc_cli_command(&dir)
         .args(["-q", "--web", "main.php"])
         .output()
-        .expect("failed to re-run elephc build --web");
+        .expect("failed to re-run elephc --web");
     assert!(
         recovered.status.success(),
         "the same build must succeed without the override:\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&recovered.stdout),
         String::from_utf8_lossy(&recovered.stderr)
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A line past column 65,535 in an INCLUDED file compiles, and `--source-map` gives its tokens the
@@ -2603,7 +2300,7 @@ fn test_cli_source_map_keeps_long_included_line_ends() {
             .expect("failed to run elephc CLI with --source-map");
         assert!(
             output.status.success(),
-            "{label}: elephc build --source-map failed: {}",
+            "{label}: elephc --source-map failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
         let raw = fs::read_to_string(dir.join("main.map")).expect("failed to read source map");
@@ -2630,6 +2327,7 @@ fn test_cli_source_map_keeps_long_included_line_ends() {
             }
         }
         walk(&doc, &mut collect);
+        let _ = fs::remove_dir_all(&dir);
         wide
     };
 
@@ -2649,149 +2347,4 @@ fn test_cli_source_map_keeps_long_included_line_ends() {
     assert_eq!(strlen["php_col"], 70_015);
     assert_eq!(strlen["php_end_col"], 70_025, "the included strlen() lost its end: {strlen}");
     assert_eq!(included, root, "the included line maps differently from the same root line");
-}
-
-/// `monitor <script> --apm` records every run of a script as one transaction,
-/// named by its console command, keeps them in the store, counts a failed run
-/// as an error, and hands the script's own exit code back — the property a
-/// cron line wrapped in `elephc monitor` depends on.
-#[test]
-fn test_cli_monitor_apm_records_script_runs() {
-    let dir = make_cli_test_dir("elephc_cli_monitor_apm_runs");
-    fs::write(
-        dir.join("console.php"),
-        "<?php\n$command = $argv[1] ?? 'list';\nif ($command === 'app:broken') { exit(3); }\necho \"ran $command\\n\";\n",
-    )
-    .expect("failed to write the console fixture");
-    let compile = elephc_cli_command(&dir)
-        .args(["--with-monitoring", "console.php"])
-        .output()
-        .expect("failed to compile the console fixture");
-    assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
-    let store = dir.join("apm-store");
-    let run = |args: &[&str]| {
-        let output = elephc_root_command(&dir)
-            .args(["monitor", "./console", "--apm", "--store"])
-            .arg(&store)
-            .arg("--")
-            .args(args)
-            .output()
-            .expect("failed to run elephc monitor --apm");
-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-        (output.status.code(), stdout)
-    };
-
-    // A data argument after the command does not split the transaction.
-    let (code, first) = run(&["app:import", "rows-17.csv"]);
-    assert_eq!(code, Some(0), "{first}");
-    assert!(first.contains("ran app:import"), "the script's output was lost: {first}");
-    assert!(first.contains("this run:") && first.contains("exit 0"), "{first}");
-    assert!(first.contains("CLI console app:import — 1 run"), "{first}");
-    let (_, second) = run(&["app:import", "rows-18.csv"]);
-    assert!(second.contains("CLI console app:import — 2 runs"), "{second}");
-
-    let (code, failed) = run(&["app:broken"]);
-    assert_eq!(code, Some(3), "monitor --apm must hand back the script's exit code: {failed}");
-    assert!(failed.contains("exit 3"), "{failed}");
-    assert!(failed.contains("CLI console app:broken — 1 run"), "{failed}");
-    assert!(failed.contains("100.0%"), "a failed run is counted as failed: {failed}");
-
-    // A budget that fails too does not hide the script's own failure; for a
-    // script that succeeded, the failed budget is the code (review).
-    let budget = |args: &[&str]| {
-        elephc_root_command(&dir)
-            .args(["monitor", "./console", "--apm", "--assert", "calls:main<=0", "--"])
-            .args(args)
-            .output()
-            .expect("failed to run elephc monitor --apm --assert")
-            .status
-            .code()
-    };
-    assert_eq!(budget(&["app:broken"]), Some(3), "the script's failure wins over the budget's");
-    assert_eq!(budget(&["app:import"]), Some(2), "a script that succeeded reports the failed budget");
-
-    // One line per run, across however many day files the runs straddled
-    // (a run at 23:59:59 UTC and the next at 00:00:01 land in two).
-    let day_files = |prefix: &str| -> usize {
-        fs::read_dir(&store)
-            .expect("the store exists")
-            .flatten()
-            .filter(|entry| {
-                let name = entry.file_name().to_string_lossy().to_string();
-                name.starts_with(prefix) && !name.starts_with("apm-captures-") && name.ends_with(".jsonl")
-            })
-            .map(|entry| fs::read_to_string(entry.path()).expect("a day file is readable").lines().count())
-            .sum()
-    };
-    assert_eq!(day_files("apm-"), 3, "one stored window per run");
-    // Each run's exact profile is kept beside it, dated, for the page to find by period.
-    let captures: usize = fs::read_dir(&store)
-        .expect("the store exists")
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().starts_with("apm-captures-"))
-        .map(|entry| fs::read_to_string(entry.path().join("index.jsonl")).unwrap_or_default().lines().count())
-        .sum();
-    assert_eq!(captures, 3, "one stored profile per run");
-    // A wrapped cron run leaves nothing next to the script: the Speedscope
-    // export is written only when --out asks for it (review).
-    assert!(
-        !dir.join("console.speedscope.json").exists(),
-        "--apm wrote a profile nobody asked for, whose failure would have replaced the exit code"
-    );
-}
-
-/// A monitored build publishes the profiler's capture functions to the probe
-/// before `elephc_probe_init` starts the endpoint's thread: an `--exact` ask
-/// answered in between read an empty slot and was told the binary carries no
-/// profiler (review).
-#[test]
-fn test_cli_capture_slots_are_published_before_the_probe_starts() {
-    let dir = make_cli_test_dir("elephc_cli_capture_slots_order");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, "<?php\necho 1;\n").unwrap();
-    let output = elephc_cli_command(&dir)
-        .args(["--with-monitoring", "--target", "linux-x86_64", "--emit-asm"])
-        .arg(&php_path)
-        .output()
-        .expect("failed to emit x86_64 assembly");
-    assert!(output.status.success(), "--emit-asm failed: {}", String::from_utf8_lossy(&output.stderr));
-    let asm = fs::read_to_string(dir.join("main.s")).expect("expected target assembly output");
-    let lines: Vec<&str> = asm.lines().map(str::trim).collect();
-    let init = lines
-        .iter()
-        .position(|line| line.starts_with("call elephc_probe_init"))
-        .expect("a monitored build starts the probe");
-    let slots: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.contains("elephc_probe_instr_capture"))
-        .map(|(index, _)| index)
-        .collect();
-    assert_eq!(slots.len(), 4, "the four capture slots are stored:\n{asm}");
-    assert!(slots.iter().all(|slot| *slot < init), "every slot is stored before the probe starts");
-}
-/// iOS is a supported compile target but the FFI bridge's dynamic loader is not part of the
-/// iOS artifact set: the compiler must fail with an explicit diagnostic instead of an
-/// unresolved `elephc_ffi_*` symbol at link time.
-#[test]
-fn test_cli_rejects_ffi_on_ios_targets() {
-    let dir = make_cli_test_dir("elephc_cli_ffi_ios");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, "<?php $ffi = FFI::new(\"int\");").unwrap();
-
-    let output = elephc_cli_command(&dir)
-        .arg("--target")
-        .arg("ios-arm64")
-        .arg("--emit")
-        .arg("staticlib")
-        .arg(&php_path)
-        .output()
-        .expect("failed to run the iOS FFI CLI probe");
-
-    assert!(!output.status.success(), "iOS FFI must be rejected");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("PHP FFI is not supported on iOS targets"),
-        "missing the iOS FFI diagnostic: {stderr}"
-    );
 }

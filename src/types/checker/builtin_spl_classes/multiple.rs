@@ -168,6 +168,30 @@ fn multiple_construct_body() -> Vec<Stmt> {
 /// Builds the synthetic method body for multiple attach iterator.
 fn multiple_attach_iterator_body() -> Vec<Stmt> {
     vec![
+        // php rejects a string/int info key that already exists (spl_observer.c).
+        if_stmt(
+            binary_expr(
+                binary_expr(
+                    function_call("is_string", vec![var_expr("info")]),
+                    BinOp::Or,
+                    function_call("is_int", vec![var_expr("info")]),
+                ),
+                BinOp::And,
+                function_call(
+                    "in_array",
+                    vec![
+                        var_expr("info"),
+                        multiple_infos_expr(),
+                        bool_expr(true),
+                    ],
+                ),
+            ),
+            vec![throw_stmt(new_object_expr(
+                "InvalidArgumentException",
+                vec![string_expr("Key duplication error")],
+            ))],
+            None,
+        ),
         assign_stmt("i", int_expr(0)),
         assign_stmt("limit", count_expr(multiple_iterators_expr())),
         while_stmt(

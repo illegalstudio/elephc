@@ -31,17 +31,11 @@ pub(super) fn lower(
         RuntimeFnId::VarDump => Some({
             crate::codegen::lower_inst::builtins::debug::lower_var_dump(ctx, inst)
         }),
-        RuntimeFnId::DebugZvalDump => Some({
-            crate::codegen::lower_inst::builtins::debug::lower_debug_zval_dump(ctx, inst)
-        }),
         RuntimeFnId::Vfprintf => Some({
             crate::codegen::lower_inst::builtins::io::lower_vfprintf(ctx, inst)
         }),
         RuntimeFnId::Abs => Some({
             crate::codegen::lower_inst::builtins::math::lower_abs(ctx, inst)
-        }),
-        RuntimeFnId::AbsInt => Some({
-            crate::codegen::lower_inst::builtins::math::lower_abs_int(ctx, inst)
         }),
         RuntimeFnId::Acos => Some({
             crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "acos")
@@ -177,24 +171,6 @@ pub(super) fn lower(
         }),
         RuntimeFnId::Sinh => Some({
             crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "sinh")
-        }),
-        RuntimeFnId::Acosh => Some({
-            crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "acosh")
-        }),
-        RuntimeFnId::Asinh => Some({
-            crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "asinh")
-        }),
-        RuntimeFnId::Atanh => Some({
-            crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "atanh")
-        }),
-        RuntimeFnId::Expm1 => Some({
-            crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "expm1")
-        }),
-        RuntimeFnId::Log1p => Some({
-            crate::codegen::lower_inst::builtins::math::lower_unary_libm(ctx, inst, "log1p")
-        }),
-        RuntimeFnId::Fpow => Some({
-            crate::codegen::lower_inst::builtins::math::lower_fpow(ctx, inst)
         }),
         _ => None,
     }

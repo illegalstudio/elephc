@@ -1,6 +1,8 @@
 ---
 title: "mb_check_encoding()"
 description: "Checks encoded strings or array keys and values recursively for invalid byte sequences."
+sidebar:
+  order: 829
 ---
 
 ## mb_check_encoding()
@@ -19,9 +21,8 @@ Checks encoded strings or array keys and values recursively for invalid byte seq
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_check_encoding.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_check_encoding.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

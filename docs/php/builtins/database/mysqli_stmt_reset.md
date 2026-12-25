@@ -1,6 +1,8 @@
 ---
 title: "mysqli_stmt_reset()"
 description: "Resets a prepared statement so it can be executed again."
+sidebar:
+  order: 175
 ---
 
 ## mysqli_stmt_reset()
@@ -18,9 +20,8 @@ Resets a prepared statement so it can be executed again.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

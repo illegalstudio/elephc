@@ -15,7 +15,7 @@
 use super::*;
 
 /// Emits the ARM64 native wrapper for cloning boxed object cells.
-pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, native_validation: bool) {
+pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter) {
     emitter.label_global("__rt_object_clone_shallow_boxed");
     emitter.instruction("sub sp, sp, #80");                                     // reserve source, clone, descriptor, counters, and wrapper frame slots
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address across clone helper calls
@@ -39,6 +39,16 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("ldr x10, [x10]");                                      // load the number of emitted class descriptors
     emitter.instruction("cmp x11, x10");                                        // is this class id inside the descriptor table?
     emitter.instruction("b.hs __rt_object_clone_shallow_boxed_null");           // unknown class layouts cannot be cloned by the eval bridge
+    // -- an intrinsic container supplies its own clone adapter --
+    abi::emit_symbol_address(emitter, "x10", "_class_clone_adapter_ptrs");
+    emitter.instruction("lsl x12, x11, #3");                                    // scale class id to an 8-byte adapter pointer slot
+    emitter.instruction("ldr x2, [x10, x12]");                                  // load this class's clone adapter, or 0
+    emitter.instruction("cbz x2, __rt_object_clone_shallow_boxed_generic");     // no adapter: fall through to the generic property copy
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the source payload to the adapter
+    emitter.instruction("blr x2");                                              // adapter returns the finished clone payload
+    emitter.instruction("str x0, [sp, #8]");                                    // save the clone payload for the shared boxing step
+    emitter.instruction("b __rt_object_clone_shallow_boxed_box");               // box the adapter's clone
+    emitter.label("__rt_object_clone_shallow_boxed_generic");
     abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_ptrs");
     emitter.instruction("lsl x12, x11, #3");                                    // scale class id to an 8-byte descriptor pointer slot
     emitter.instruction("ldr x10, [x10, x12]");                                 // load the class property-tag descriptor pointer
@@ -46,8 +56,7 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");
     emitter.instruction("ldr x12, [x10, x12]");                                 // load the class-declared object payload size
     emitter.instruction("str x12, [sp, #48]");                                  // save payload size for allocation and dyn-prop offsets
-    abi::emit_symbol_address(emitter, "x10", "_class_object_allocation_sizes");
-    emitter.instruction("ldr x0, [x10, x11, lsl #3]");                          // include ordinary Throwable construction metadata in the allocation
+    emitter.instruction("mov x0, x12");                                         // pass the source payload size to the heap allocator
     emitter.instruction("bl __rt_heap_alloc");                                  // allocate a clone object payload with the same byte size
     emitter.instruction("mov x9, #4");                                          // heap kind 4 marks object instances for ownership helpers
     emitter.instruction("str x9, [x0, #-8]");                                   // stamp the uniform object heap header
@@ -55,14 +64,6 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("ldr x11, [sp, #56]");                                  // reload the source class id
     emitter.instruction("str x11, [x0]");                                       // store the class id at the clone payload head
     emitter.instruction("str x0, [sp, #8]");                                    // save the clone object payload pointer
-    abi::emit_symbol_address(emitter, "x10", "_class_throwable_line_offsets");
-    emitter.instruction("ldr x13, [x10, x11, lsl #3]");                         // locate optional ordinary Throwable construction metadata
-    emitter.instruction("cbz x13, __rt_clone_line_copied");                     // skip the metadata copy for non-Throwable classes
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source object independently of its physical layout
-    super::super::exceptions::emit_creation_line_load(emitter, "x9", "x0", "x10", "__rt_clone_source");
-    emitter.instruction("ldr x11, [sp, #8]");                                   // recover the clone pointer after reading the source line
-    emitter.instruction("str x0, [x11, x13]");                                  // copy metadata outside the clone's PHP property region
-    emitter.label("__rt_clone_line_copied");
     emitter.instruction("ldr x12, [sp, #48]");                                  // reload the payload size
     emitter.instruction("sub x12, x12, #8");                                    // remove the leading class id field from the clone layout
     emitter.instruction("ldr x13, [sp, #56]");                                  // reload the source class id for dynamic-property metadata
@@ -121,6 +122,7 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.label("__rt_object_clone_shallow_boxed_string");
     emitter.instruction("str x12, [sp, #32]");                                  // preserve property index across string persistence
     emitter.instruction("str x10, [sp, #40]");                                  // preserve the high-word slot offset across the helper
+    emitter.instruction("cbz x15, __rt_object_clone_shallow_boxed_next");       // a null string slot stays null on the clone instead of dereferencing null
     emitter.instruction("mov x1, x15");                                         // pass the source string pointer to the persistence helper
     emitter.instruction("ldr x2, [x9, x10]");                                   // pass the source string length to the persistence helper
     emitter.instruction("bl __rt_str_persist");                                 // duplicate the string payload for clone ownership
@@ -168,10 +170,6 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("str xzr, [x11, x13]");                                 // clear the clone's dynamic-property hash slot
 
     emitter.label("__rt_object_clone_shallow_boxed_box");
-    if native_validation {
-        emitter.instruction("ldr x0, [sp, #8]");                                // register the completed clone before a PHP-visible box owns it
-        abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
-    }
     emitter.instruction("mov x0, #24");                                         // a Mixed cell stores a runtime tag and two payload words
     emitter.instruction("bl __rt_heap_alloc");                                  // allocate the Mixed cell that will own the fresh clone
     emitter.instruction("mov x9, #5");                                          // heap kind 5 marks Mixed cells for the ownership helpers

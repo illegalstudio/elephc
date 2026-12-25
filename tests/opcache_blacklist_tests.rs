@@ -3,7 +3,7 @@
 //! reference PHP RUNS but refuses to CACHE.
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_blacklist_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_blacklist_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expectation here was VERIFIED against reference PHP 8.5.10 before being
@@ -39,14 +39,14 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes, CANONICALIZED
 /// so the paths the probe builds match the spelling the blacklist is compared against.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -64,9 +64,7 @@ fn elephc_bin() -> String {
 /// Compiles `<dir>/main.php` with the supplied `--ini` assignments and returns the executable.
 fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(dir.join("main.php"));
     for assignment in ini {

@@ -1,6 +1,8 @@
 ---
 title: "array_walk_recursive() - internals"
 description: "Compiler internals for array_walk_recursive(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 47
 ---
 
 ## `array_walk_recursive()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_walk_recursive(): lowering path, type
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_walk_recursive.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_walk_recursive.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for array_walk_recursive(): lowering path, type
 ## Signature summary
 
 ```php
-function array_walk_recursive(array &$array, callable $callback): bool
+function array_walk_recursive(array $array, callable $callback): void
 ```
 
 ## What the type checker enforces

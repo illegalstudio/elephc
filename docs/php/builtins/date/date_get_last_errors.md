@@ -1,6 +1,8 @@
 ---
 title: "date_get_last_errors()"
 description: "Returns the warnings and errors from the last date parse."
+sidebar:
+  order: 200
 ---
 
 ## date_get_last_errors()
@@ -17,9 +19,8 @@ Returns the warnings and errors from the last date parse.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

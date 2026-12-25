@@ -128,7 +128,7 @@ pub fn emit_push_result_value(emitter: &mut Emitter, ty: &PhpType) {
         | PhpType::Int
         | PhpType::Resource(_)
         | PhpType::Iterable
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Union(_)
         | PhpType::Array(_)
         | PhpType::AssocArray { .. }
@@ -136,8 +136,7 @@ pub fn emit_push_result_value(emitter: &mut Emitter, ty: &PhpType) {
         | PhpType::Callable
         | PhpType::Object(_)
         | PhpType::Packed(_)
-        | PhpType::Pointer(_)
-        | PhpType::Narrow(_) => {
+        | PhpType::Pointer(_) => {
             emit_push_reg(emitter, int_result_reg(emitter));                            // push the current scalar or pointer result register onto the temporary arg stack
         }
         PhpType::Float => {

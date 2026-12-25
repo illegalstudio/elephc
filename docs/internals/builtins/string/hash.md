@@ -1,6 +1,8 @@
 ---
 title: "hash() - internals"
 description: "Compiler internals for hash(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 799
 ---
 
 ## `hash()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for hash(): lowering path, type checks, and run
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/hash.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/hash.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,7 +25,7 @@ description: "Compiler internals for hash(): lowering path, type checks, and run
 - **Target strategy**: `runtime_call`
 - **Validation**: `signature`
 - **Result type source**: `declared`
-- **Result ownership**: `fresh`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (1 requirements)`
 - **Callable policy**: `static_only`
@@ -37,12 +39,12 @@ description: "Compiler internals for hash(): lowering path, type checks, and run
 ## Signature summary
 
 ```php
-function hash(string $algo, string $data, bool $binary = false, array $options = []): string
+function hash(string $algo, string $data, bool $binary = false): string
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 2–4 arguments (2 optional).
+- **Arity**: takes 2–3 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

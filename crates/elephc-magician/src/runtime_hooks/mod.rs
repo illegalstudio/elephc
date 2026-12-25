@@ -19,7 +19,6 @@ mod ops;
 mod object_owners;
 #[cfg(not(test))]
 mod tags;
-pub(crate) mod owner_frames;
 #[cfg(not(test))]
 pub(crate) mod release;
 
@@ -32,8 +31,7 @@ use crate::value::{RuntimeCell, RuntimeCellHandle};
 #[cfg(not(test))]
 use externs::{
     __elephc_eval_install_closure_bind_hook, __elephc_eval_install_dynamic_object_clone_hook,
-    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_install_highlight_scan_hook,
-    __elephc_eval_value_array_new,
+    __elephc_eval_install_dynamic_object_destructor_hook, __elephc_eval_value_array_new,
     __elephc_eval_value_array_set, __elephc_eval_value_int, __elephc_eval_value_object_from_raw,
 };
 
@@ -41,7 +39,6 @@ use externs::{
 #[cfg(not(test))]
 pub struct ElephcRuntimeOps {
     context: *const ElephcEvalContext,
-    native_class_scope: Option<String>,
 }
 
 #[cfg(not(test))]
@@ -50,13 +47,12 @@ impl ElephcRuntimeOps {
     pub const fn new() -> Self {
         Self {
             context: std::ptr::null(),
-            native_class_scope: None,
         }
     }
 
     /// Creates a runtime hook adapter that can expose the active class scope to generated helpers.
     pub const fn with_context(context: *const ElephcEvalContext) -> Self {
-        Self { context, native_class_scope: None }
+        Self { context }
     }
 
     /// Converts a runtime wrapper result into an interpreter handle.
@@ -100,9 +96,6 @@ impl ElephcRuntimeOps {
 
     /// Returns the active eval class-scope bytes in the generated helper ABI shape.
     fn current_class_scope_abi(&self) -> (*const u8, u64) {
-        if let Some(scope) = &self.native_class_scope {
-            return (scope.as_ptr(), scope.len() as u64);
-        }
         let Some(context) = (unsafe { self.context.as_ref() }) else {
             return (std::ptr::null(), 0);
         };
@@ -134,45 +127,6 @@ pub(crate) unsafe fn install_dynamic_object_destructor_hook(callback: usize) {
 pub(crate) unsafe fn install_closure_bind_hook(callback: usize) {
     unsafe {
         __elephc_eval_install_closure_bind_hook(callback);
-    }
-}
-
-/// Charges `bytes` of an eval highlight scan against the program's `memory_limit`; over the
-/// limit an ordinary program stops with PHP's memory fatal, and a host that returns refuses.
-#[cfg(not(test))]
-fn charge_highlight_scan(bytes: usize) -> Option<Box<dyn std::any::Any>> {
-    elephc_memory_contract::Charge::new(bytes).map(|charge| Box::new(charge) as Box<dyn std::any::Any>)
-}
-
-/// Scans `len` bytes at `source` into the chopper's highlight snapshot, charged against the
-/// program's `memory_limit` until the runtime releases it; a refused charge answers null and
-/// writes its byte count through `refused`.
-///
-/// # Safety
-/// A nonempty source must point to `len` readable bytes for the duration of the call, and a
-/// non-null `refused` to one writable word.
-#[cfg(not(test))]
-unsafe extern "C" fn eval_highlight_scan(
-    source: *const u8,
-    len: usize,
-    refused: *mut usize,
-) -> *mut elephc_chopper::syntax::php_tokenizer::highlight::HighlightScan {
-    unsafe {
-        elephc_chopper::syntax::php_tokenizer::highlight::highlight_scan(source, len, charge_highlight_scan, refused)
-    }
-}
-
-/// Installs the chopper's charged highlight scan and its release into the generated runtime,
-/// which reads them for `highlight_*()` and `php_strip_whitespace()`: an eval host links no
-/// tokenizer bridge for the direct calls to publish.
-#[cfg(not(test))]
-pub(crate) fn install_highlight_scan_hook() {
-    use elephc_chopper::syntax::php_tokenizer::highlight::highlight_release;
-    unsafe {
-        __elephc_eval_install_highlight_scan_hook(
-            eval_highlight_scan as *const () as usize,
-            highlight_release as *const () as usize,
-        );
     }
 }
 

@@ -1,6 +1,8 @@
 ---
 title: "stream_filter_append()"
 description: "Attaches a filter to a stream."
+sidebar:
+  order: 782
 ---
 
 ## stream_filter_append()
@@ -21,9 +23,8 @@ Attaches a filter to a stream.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_filter_append.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_filter_append.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

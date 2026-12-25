@@ -1,6 +1,8 @@
 ---
 title: "mb_list_encodings()"
 description: "Lists every supported canonical encoding in PHP order."
+sidebar:
+  order: 860
 ---
 
 ## mb_list_encodings()
@@ -17,9 +19,8 @@ Lists every supported canonical encoding in PHP order.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_list_encodings.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_list_encodings.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

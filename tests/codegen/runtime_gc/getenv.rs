@@ -2,11 +2,12 @@
 //! Heap-debug regression coverage for `getenv()` whole-environment results.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_runtime runtime_gc::getenv` through the runtime-GC suite.
+//! - `cargo test --test codegen_tests runtime_gc::getenv` through the runtime-GC suite.
 //!
 //! Key details:
-//! - `__rt_getenv_all` allocates a hash plus persisted keys and values. Both typed
-//!   snapshots and runtime-selected Mixed results must release the entire hash.
+//! - `__rt_getenv_all` allocates a hash plus persisted keys and values, then boxes
+//!   the hash as Mixed. Releasing only the Mixed cell leaked the hash and every
+//!   entry; each iteration must leave a clean heap.
 
 use crate::support::*;
 

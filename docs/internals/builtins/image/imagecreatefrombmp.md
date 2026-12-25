@@ -1,14 +1,16 @@
 ---
 title: "imagecreatefrombmp() - internals"
 description: "Compiler internals for imagecreatefrombmp(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 487
 ---
 
 ## `imagecreatefrombmp()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/gd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/gd.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`imagecreatefrombmp`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:3445](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L3445) (`imagecreatefrombmp`)
 - **Function symbol**: `imagecreatefrombmp()`
 
 

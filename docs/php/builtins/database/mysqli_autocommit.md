@@ -1,6 +1,8 @@
 ---
 title: "mysqli_autocommit()"
 description: "Turns automatic committing on or off."
+sidebar:
+  order: 100
 ---
 
 ## mysqli_autocommit()
@@ -19,9 +21,8 @@ Turns automatic committing on or off.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

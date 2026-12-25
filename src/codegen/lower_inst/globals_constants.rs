@@ -9,20 +9,6 @@
 
 use super::*;
 
-/// Borrows a boxed global symbol slot without promoting an uninitialized function local.
-pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    let symbol = ir_global_symbol(&name);
-    // The second word is reserved for the same persistent reference wrapper protocol as statics.
-    ctx.data.add_comm(symbol.clone(), 16);
-    abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
-    // Binding a reference to the global creates its symbol-table entry even when the value
-    // stays null, so `$GLOBALS` must list it and a direct read must not warn.
-    emit_global_written_marker(ctx, &name, 1);
-    store_if_result(ctx, inst)
-}
-
 /// Lowers a global storage load into the result register and SSA destination slot.
 pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data = expect_global_name(inst)?;
@@ -50,44 +36,29 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     } else {
         let source_ty = ty.codegen_repr();
         if source_ty != PhpType::Mixed {
-            // The declared type for a `?ptr<T>`, so address 0 boxes as PHP null.
-            let box_ty = ctx.mixed_box_type(value)?;
             if ctx.value_can_transfer_ownership_to_consumer(value)?
                 || global_store_owns_persisted_string(ctx, value, &source_ty)
             {
-                emit_box_current_owned_value_as_mixed(ctx.emitter, &box_ty);
+                emit_box_current_owned_value_as_mixed(ctx.emitter, &source_ty);
             } else {
-                emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+                emit_box_current_value_as_mixed(ctx.emitter, &source_ty);
             }
         }
         PhpType::Mixed
     };
-    let referenced = store_ty == PhpType::Mixed
-        && ctx.shared.global_has_reference(ctx.module, &name);
-    ctx.data.add_comm(symbol.clone(), if referenced { 16 } else { store_ty.codegen_repr().stack_size().max(8) });
-    if referenced {
-        let prefix = ctx.next_label("global_reference_publish");
-        crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(
-            ctx.emitter, &symbol, true, None, &prefix,
-        );
-    } else {
-        abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, true);
-    }
-    // A store defines the global even when the value is null; `$GLOBALS` and the
-    // undefined-global diagnostic key off this marker, not the payload.
-    emit_global_written_marker(ctx, &name, 1);
+    ctx.data
+        .add_comm(symbol.clone(), store_ty.codegen_repr().stack_size().max(8));
+    abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, true);
     Ok(())
 }
 
-/// Recognizes an owned string whose sole payload owner must move into the global box.
+/// Recognizes an acquired string whose sole payload owner must move into the global box.
 fn global_store_owns_persisted_string(ctx: &FunctionContext<'_>, value: ValueId, ty: &PhpType) -> bool {
     if ty != &PhpType::Str { return false; }
     let Some(value_ref) = ctx.function.value(value) else { return false; };
     let ValueDef::Instruction { inst, .. } = value_ref.def else { return false; };
     let Some(producer) = ctx.function.instruction(inst) else { return false; };
-    (matches!(producer.op, Op::Acquire | Op::StrPersist)
-        || (producer.op == Op::RuntimeCall
-            && producer.immediate == Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ExecutablePath))))
+    matches!(producer.op, Op::Acquire | Op::StrPersist)
         && !ctx.function.instructions.iter().any(|inst| {
             inst.op == Op::Release && inst.operands.first().copied() == Some(value)
         })
@@ -224,14 +195,11 @@ pub(super) fn lower_const_null(ctx: &mut FunctionContext<'_>, inst: &Instruction
 
 /// Lowers explicit Mixed boxing for scalar, string, object, and existing Mixed operands.
 pub(super) fn lower_mixed_box(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if let Some(cell) = inst.result.and_then(|value| ctx.numeric_cell_offsets.get(&value).copied()) {
-        return super::arithmetic::stack_cell::lower_box(ctx, inst, cell);
-    }
     let value = expect_operand(inst, 0)?;
     let source_ty = ctx.load_value_to_result(value)?;
     let raw_source_ty = ctx.raw_value_php_type(value)?;
     let box_ty = mixed_box_payload_type(source_ty, raw_source_ty);
-    box_loaded_value_as_mixed(ctx, value, &box_ty);
+    emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
     store_if_result(ctx, inst)
 }
 
@@ -241,10 +209,6 @@ pub(super) fn lower_mixed_box(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 /// producer to a scalar constant. The final SSA storage type is authoritative: clone an existing
 /// Mixed cell, otherwise box the current scalar, string, heap payload, or tagged nullable value.
 pub(super) fn lower_mixed_clone(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    // A proven numeric clone owns a frame cell; it copies the tag and payload there.
-    if let Some(cell) = inst.result.and_then(|value| ctx.numeric_cell_offsets.get(&value).copied()) {
-        return super::arithmetic::stack_cell::lower_clone(ctx, inst, cell);
-    }
     let value = expect_operand(inst, 0)?;
     let source_ir_type = ctx.value_ir_type(value)?;
     if matches!(
@@ -257,25 +221,9 @@ pub(super) fn lower_mixed_clone(ctx: &mut FunctionContext<'_>, inst: &Instructio
         let source_ty = ctx.load_value_to_result(value)?;
         let raw_source_ty = ctx.raw_value_php_type(value)?;
         let box_ty = mixed_box_payload_type(source_ty, raw_source_ty);
-        box_loaded_value_as_mixed(ctx, value, &box_ty);
+        emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
     }
     store_if_result(ctx, inst)
-}
-
-/// Boxes a loaded value while keeping borrowed string-offset bytes outside managed heap headers.
-pub(in crate::codegen::lower_inst) fn box_loaded_value_as_mixed(
-    ctx: &mut FunctionContext<'_>,
-    value: crate::ir::ValueId,
-    box_ty: &PhpType,
-) {
-    let staged = if box_ty.codegen_repr() == PhpType::Str {
-        let (pointer_reg, length_reg) = abi::string_result_regs(ctx.emitter);
-        super::ownership::stage_string_byte_view(ctx, value, pointer_reg, length_reg)
-    } else {
-        false
-    };
-    emit_box_current_value_as_mixed(ctx.emitter, box_ty);
-    super::ownership::release_string_byte_stage(ctx, staged);
 }
 
 /// Selects the runtime boxing strategy without losing erased array-layout metadata.
@@ -288,10 +236,7 @@ fn mixed_box_payload_type(source_ty: PhpType, raw_source_ty: PhpType) -> PhpType
         // be associative. Reuse the iterable boxer so the owned Mixed cell records tag 4 or 5
         // from the payload's heap kind instead of stamping every value as indexed storage.
         PhpType::Iterable
-    } else if matches!(raw_source_ty, PhpType::Resource(_))
-        || crate::types::is_nullable_pointer_type(&raw_source_ty)
-    {
-        // A resource keeps its tag, and a `?ptr<T>` its null member (address 0 boxes as null).
+    } else if matches!(raw_source_ty, PhpType::Resource(_)) {
         raw_source_ty
     } else {
         source_ty
@@ -314,61 +259,9 @@ pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instru
     abi::emit_load_int_immediate(
         ctx.emitter,
         source_tag_reg,
-        if matches!(source_ty, PhpType::TaggedScalar) {
-            callable_invoker_args::INVOKER_ARG_TAGGED_SCALAR_SOURCE
-        } else { crate::codegen::runtime_value_tag(&source_ty) as i64 },
+        crate::codegen::runtime_value_tag(&source_ty) as i64,
     );
     ctx.emitter.comment("cufa_invoker_ref_cell");
     emit_box_runtime_payload_as_mixed(ctx.emitter, marker_tag_reg, ref_cell_reg, source_tag_reg);
     store_if_result(ctx, inst)
-}
-
-/// Returns the marker symbol for one program global.
-fn global_written_symbol(name: &str) -> String {
-    crate::names::ir_global_written_symbol(name)
-}
-
-/// Emits a write of `value` to a program global's written marker.
-fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
-    let marker = global_written_symbol(name);
-    ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, value);
-}
-
-/// Lowers the `global_written` probe into the result register.
-pub(super) fn lower_global_written(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    let result = inst
-        .result
-        .ok_or_else(|| CodegenIrError::invalid_module("global_written missing result value"))?;
-    let marker = global_written_symbol(&name);
-    ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
-    ctx.store_result_value(result)
-}
-
-/// Lowers the `mark_global_written` marker set used by a `global` declaration.
-pub(super) fn lower_mark_global_written(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    emit_global_written_marker(ctx, &name, 1);
-    Ok(())
-}
-
-/// Lowers the `clear_global_written` marker reset after an unset.
-pub(super) fn lower_clear_global_written(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    emit_global_written_marker(ctx, &name, 0);
-    Ok(())
 }

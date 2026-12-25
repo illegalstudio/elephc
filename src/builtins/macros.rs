@@ -19,42 +19,11 @@
 //! }
 //! ```
 
-/// Generates a backend-neutral EIR lowering that forwards raw normalized operands to a
-/// typed runtime target.
-///
-/// The target owns argument ABI normalization and result typing; the surrounding call site
-/// still applies the contract's result ownership and source-order temporary cleanup. This is
-/// the read-only runtime-call path: it avoids materializing builtin-call operand pins and
-/// copies that a leaf helper does not need.
-#[macro_export]
-macro_rules! eir_runtime_lowering {
-    ($lower:ident, $target:expr) => {
-        /// Lowers this builtin through its typed runtime target with raw operands.
-        fn $lower(
-            ctx: &mut dyn $crate::builtins::semantics::BuiltinLoweringContext,
-            call: &$crate::builtins::semantics::NormalizedBuiltinCall<'_>,
-        ) -> Result<
-            $crate::builtins::semantics::LoweredBuiltinValue,
-            $crate::builtins::semantics::BuiltinLoweringError,
-        > {
-            Ok(ctx.emit_runtime_call(
-                $crate::ir::RuntimeCallTarget::Function($target),
-                call.operands.to_vec(),
-                call.result_type.clone(),
-                $target.effects(),
-                Some(call.span),
-            ))
-        }
-    };
-}
-
 /// Registers a PHP builtin descriptor into the `inventory`-based registry.
 ///
 /// Production fields are `contract`, optional `check`, optional `lazy_check`,
-/// `semantics`, and optional source-dependent `requirements`, in that order. Surface
-/// metadata comes from `elephc-builtin-contract`, including the string arguments that must
-/// not contain a NUL byte (`BuiltinContract::path_arguments`), which the shared registry
-/// lowering guards.
+/// `semantics`, and optional source-dependent `requirements`, in that order.
+/// Surface metadata comes from `elephc-builtin-contract`.
 ///
 /// `lazy_check` (optional `bool`, default `false`) skips the registry's standard pre-inference
 /// loop before calling the `check` hook. Use when the check hook must control argument

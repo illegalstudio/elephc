@@ -1,6 +1,8 @@
 ---
 title: "pcntl_getcpuaffinity()"
 description: "Returns the CPU affinity mask for a Linux process, or false on failure."
+sidebar:
+  order: 653
 ---
 
 ## pcntl_getcpuaffinity()
@@ -18,9 +20,8 @@ Returns the CPU affinity mask for a Linux process, or false on failure.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/pcntl/pcntl_getcpuaffinity.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/pcntl/pcntl_getcpuaffinity.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

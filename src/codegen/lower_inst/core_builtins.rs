@@ -16,16 +16,11 @@ use super::super::context::FunctionContext;
 use super::{expect_operand, store_if_result};
 use crate::codegen::{CodegenIrError, Result};
 
-mod assert_callback;
-mod backtrace;
-mod backtrace_sensitive;
+pub(crate) mod backtrace;
 mod constants;
 mod handlers;
 mod introspection;
-mod output;
 mod resources;
-mod shutdown;
-mod ticks;
 
 /// Publishes source and frame-reader metadata before an instruction can enter PHP code.
 pub(super) fn prepare_backtrace_call_site(
@@ -33,28 +28,6 @@ pub(super) fn prepare_backtrace_call_site(
     inst: &Instruction,
 ) -> Result<()> {
     backtrace::prepare_call_site(ctx, inst)
-}
-
-/// Publishes the source file/line read by a warning emitted on this instruction's cold path.
-pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
-    backtrace::publish_diagnostic_site(ctx, inst)
-}
-
-/// Publishes the deferred call site on the warning branch of a cached runtime dispatch.
-pub(super) fn prepare_deferred_call_site(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    backtrace::prepare_deferred_call_site(ctx, inst)
-}
-
-/// Emits the function-level frame reader the prologue publishes in the activation record.
-pub(in crate::codegen) fn emit_function_frame_reader(
-    ctx: &mut FunctionContext<'_>,
-    label: &str,
-    materialize: bool,
-) -> Result<()> {
-    backtrace::emit_function_frame_reader(ctx, label, materialize)
 }
 
 /// Lowers one selector-validated PHP Core operation.
@@ -77,27 +50,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::SetExceptionHandler => handlers::lower_set_exception_handler(ctx, inst)?,
         CoreBuiltinOp::GetErrorHandler => handlers::lower_get_error_handler(ctx),
         CoreBuiltinOp::GetExceptionHandler => handlers::lower_get_exception_handler(ctx),
-        CoreBuiltinOp::TriggerError => handlers::lower_trigger_error(ctx, inst, None)?,
-        CoreBuiltinOp::BuiltinDeprecated => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
-        CoreBuiltinOp::BuiltinNotice => handlers::lower_trigger_error(ctx, inst, Some(b"Notice: "))?,
-        CoreBuiltinOp::BuiltinWarning => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
-        CoreBuiltinOp::BuiltinWarningAt => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
-        CoreBuiltinOp::BuiltinDeprecatedAt => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
-        CoreBuiltinOp::StrZero => handlers::lower_str_zero(ctx, inst)?,
-        CoreBuiltinOp::RegisterShutdownFunction => shutdown::lower_register_shutdown_function(ctx, inst)?,
-        CoreBuiltinOp::Tick => ticks::lower_tick(ctx, inst)?,
-        CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,
-        CoreBuiltinOp::UnregisterTickFunction => ticks::lower_unregister_tick_function(ctx, inst)?,
-        CoreBuiltinOp::AssertCallbackTake => assert_callback::lower_assert_callback_take(ctx),
-        CoreBuiltinOp::AssertCallbackBind => assert_callback::lower_assert_callback_bind(ctx, inst)?,
-        CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
-        CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
-        CoreBuiltinOp::EchoIfFlagSet => output::lower_echo_if_flag_set(ctx, inst)?,
-        CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
-        CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
-        CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,
-        CoreBuiltinOp::PublishCallStrictness => handlers::lower_publish_call_strictness(ctx, inst)?,
-        CoreBuiltinOp::CallStrictTypes => handlers::lower_call_strict_types(ctx, inst)?,
+        CoreBuiltinOp::TriggerError => handlers::lower_trigger_error(ctx, inst)?,
         CoreBuiltinOp::GetDefinedConstants => constants::lower_get_defined_constants(ctx, inst)?,
         CoreBuiltinOp::GetDefinedVars => {
             return Err(CodegenIrError::invalid_module(

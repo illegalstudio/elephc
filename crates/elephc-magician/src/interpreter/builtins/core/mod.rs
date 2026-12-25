@@ -15,8 +15,6 @@ use super::super::*;
 mod backtrace_runtime;
 mod call_user_func;
 mod call_user_func_array;
-mod forward_static_call;
-mod forward_static_call_array;
 mod constant;
 mod define;
 mod defined;
@@ -25,7 +23,6 @@ mod debug_print_backtrace;
 mod die;
 mod error_reporting;
 mod exit;
-mod flush;
 mod func_args;
 mod func_get_arg;
 mod func_get_args;
@@ -46,12 +43,6 @@ mod get_included_files;
 mod get_mangled_object_vars;
 mod get_required_files;
 mod get_resources;
-mod memory_get_allocations;
-mod memory_get_frees;
-mod memory_get_peak_usage;
-mod memory_get_usage;
-mod memory_query;
-mod memory_reset_peak_usage;
 mod ob_clean;
 mod ob_end_clean;
 mod ob_end_flush;
@@ -67,30 +58,24 @@ mod ob_list_handlers;
 mod ob_start;
 mod object_inventory;
 mod print_r;
-mod native_debug;
 mod restore_error_handler;
 mod restore_exception_handler;
 mod runtime_introspection;
-mod serialize;
 mod set_error_handler;
 mod set_exception_handler;
 mod trigger_error;
-mod unserialize;
 mod user_error;
 mod var_dump;
 mod zend_version;
 
 pub(in crate::interpreter) use call_user_func::*;
 pub(in crate::interpreter) use call_user_func_array::*;
-pub(in crate::interpreter) use forward_static_call::*;
-pub(in crate::interpreter) use forward_static_call_array::*;
 pub(in crate::interpreter) use constant::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use exit::*;
-pub(in crate::interpreter) use flush::*;
 pub(in crate::interpreter) use func_get_arg::*;
 pub(in crate::interpreter) use func_get_args::*;
 pub(in crate::interpreter) use func_num_args::*;
@@ -122,10 +107,6 @@ pub(in crate::interpreter) fn eval_builtin_core_call(
     match name {
         "call_user_func" => eval_builtin_call_user_func(args, context, scope, values),
         "call_user_func_array" => eval_builtin_call_user_func_array(args, context, scope, values),
-        "forward_static_call" => eval_builtin_forward_static_call(args, context, scope, values),
-        "forward_static_call_array" => {
-            eval_builtin_forward_static_call_array(args, context, scope, values)
-        }
         "constant" => eval_builtin_constant(args, context, scope, values),
         "define" => eval_builtin_define(args, context, scope, values),
         "defined" => eval_builtin_defined(args, context, scope, values),
@@ -140,7 +121,6 @@ pub(in crate::interpreter) fn eval_builtin_core_call(
         }
         "die" => eval_builtin_die(args, context, scope, values),
         "exit" => eval_builtin_exit(args, context, scope, values),
-        "flush" => eval_builtin_flush(args, values),
         "func_get_arg" => eval_builtin_func_get_arg(args, context, scope, values),
         "func_get_args" => eval_builtin_func_get_args(args, context, scope, values),
         "func_num_args" => eval_builtin_func_num_args(args, context, values),
@@ -150,12 +130,6 @@ pub(in crate::interpreter) fn eval_builtin_core_call(
         "gc_enabled" => eval_builtin_gc_enabled(args, values),
         "gc_mem_caches" => eval_builtin_gc_mem_caches(args, values),
         "gc_status" => eval_builtin_gc_status(args, values),
-        "memory_get_usage" => memory_query::direct(
-            elephc_builtin_contract::RuntimeBuiltinId::MemoryGetUsage, args, context, scope, values,
-        ),
-        "memory_get_peak_usage" => memory_query::direct(
-            elephc_builtin_contract::RuntimeBuiltinId::MemoryGetPeakUsage, args, context, scope, values,
-        ),
         "ob_get_clean" => eval_builtin_ob_get_clean(args, context, scope, values),
         "ob_get_contents" => eval_builtin_ob_get_contents(args, context, scope, values),
         "ob_get_flush" => eval_builtin_ob_get_flush(args, context, scope, values),
@@ -185,12 +159,11 @@ pub(in crate::interpreter) fn eval_core_values_result(
             context,
             values,
         ),
-        "call_user_func_array" | "forward_static_call_array" => {
+        "call_user_func_array" => {
             let [callback, arg_array] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            eval_call_user_func_array_values_as(
-                name,
+            eval_call_user_func_array_with_values_from_scope(
                 *callback,
                 *arg_array,
                 lexical_scope,
@@ -198,13 +171,6 @@ pub(in crate::interpreter) fn eval_core_values_result(
                 values,
             )
         }
-        "forward_static_call" => eval_call_user_func_values_as(
-            name,
-            evaluated_args.to_vec(),
-            lexical_scope,
-            context,
-            values,
-        ),
         "constant" => eval_constant_result(evaluated_args, context, values),
         "define" => eval_define_result(evaluated_args, context, values),
         "defined" => eval_defined_result(evaluated_args, context, values),
@@ -222,7 +188,6 @@ pub(in crate::interpreter) fn eval_core_values_result(
         "func_get_arg" => {
             eval_func_get_arg_values_result(evaluated_args, context, values)
         }
-        "flush" => eval_flush_values_result(evaluated_args, values),
         "func_get_args" => {
             eval_func_get_args_values_result(evaluated_args, context, values)
         }
@@ -235,12 +200,6 @@ pub(in crate::interpreter) fn eval_core_values_result(
         "gc_enabled" => eval_gc_enabled_values_result(evaluated_args, values),
         "gc_mem_caches" => eval_gc_mem_caches_values_result(evaluated_args, values),
         "gc_status" => eval_gc_status_values_result(evaluated_args, values),
-        "memory_get_usage" => memory_query::from_values(
-            elephc_builtin_contract::RuntimeBuiltinId::MemoryGetUsage, evaluated_args, context, values,
-        ),
-        "memory_get_peak_usage" => memory_query::from_values(
-            elephc_builtin_contract::RuntimeBuiltinId::MemoryGetPeakUsage, evaluated_args, context, values,
-        ),
         "ob_get_clean" => eval_ob_get_clean_result(evaluated_args, context, values),
         "ob_get_contents" => eval_ob_get_contents_result(evaluated_args, context, values),
         "ob_get_flush" => eval_ob_get_flush_result(evaluated_args, context, values),

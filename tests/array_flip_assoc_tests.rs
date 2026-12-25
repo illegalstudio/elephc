@@ -3,7 +3,7 @@
 //! Pins key normalization, duplicate replacement, warnings and independent result ownership.
 //!
 //! Called from:
-//! - `cargo test --test integration array_flip_assoc_tests::` through Rust's test harness.
+//! - `cargo test --test array_flip_assoc_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Fixtures compile and run in isolated directories on the host target.
@@ -13,19 +13,21 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "support/php_display.rs"]
+mod php_display;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -50,9 +52,7 @@ fn compile_raw(
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(extra_args);
     cmd.arg(&php);
@@ -107,7 +107,7 @@ fn run_binary(bin: &Path) -> String {
         output.status.code(),
         String::from_utf8_lossy(&output.stderr)
     );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// Compiles `source`, runs it, and asserts stdout equals `expected`.
@@ -115,6 +115,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix, &[]);
     assert_eq!(run_binary(&bin), expected);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` with `--heap-debug`, runs it, and asserts stdout plus a clean heap.
@@ -135,29 +136,15 @@ fn assert_program_output_warnings_and_clean_heap(
     let output = Command::new(&bin)
         .output()
         .expect("failed to run compiled binary");
-    let stdout = display_diagnostics::normalize_stdout(
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    );
+    let stdout = php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout));
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(
         output.status.success(),
         "compiled binary exited non-zero ({:?}):\n{stderr}",
         output.status.code()
     );
-    // The skipped-entry diagnostic is a PHP WARNING, and `display_errors=1` (php CLI's
-    // default) puts its display copy on STDOUT, ahead of the value the expression produces.
-    let mut expected = String::new();
-    for _ in 0..warnings {
-        expected.push_str(
-            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped\n",
-        );
-    }
-    expected.push_str(expected_stdout);
-    assert_eq!(stdout, expected, "program stdout diverged:\n{stderr}");
-    assert!(
-        !stderr.contains("Can only flip string and integer values, entry skipped"),
-        "the display copy belongs on stdout, not stderr:\n{stderr}"
-    );
+    assert_eq!(stdout, expected_stdout, "program stdout diverged:\n{stderr}");
+    assert_eq!(stderr.matches("Can only flip string and integer values, entry skipped").count(), warnings, "{stderr}");
     assert!(
         stderr.contains("live_blocks=0"),
         "array_flip leaked heap blocks:\n{stderr}"
@@ -166,6 +153,7 @@ fn assert_program_output_warnings_and_clean_heap(
         stderr.contains("leak summary: clean"),
         "array_flip heap summary is not clean:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

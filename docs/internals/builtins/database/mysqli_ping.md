@@ -1,14 +1,16 @@
 ---
 title: "mysqli_ping() - internals"
 description: "Compiler internals for mysqli_ping(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 145
 ---
 
 ## `mysqli_ping()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_ping`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:152](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L152) (`mysqli_ping`)
 - **Function symbol**: `mysqli_ping()`
 
 

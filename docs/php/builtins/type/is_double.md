@@ -1,6 +1,8 @@
 ---
 title: "is_double()"
 description: "Alias of is_float()."
+sidebar:
+  order: 960
 ---
 
 ## is_double()
@@ -18,9 +20,8 @@ Alias of is_float().
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/types/is_double.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/types/is_double.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

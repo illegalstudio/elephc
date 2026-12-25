@@ -20,16 +20,7 @@ fn source_argument_bindings_are_explicit_and_have_direct_hooks() {
     source_arguments.sort_unstable();
     assert_eq!(
         source_arguments,
-        [
-            "buffer_free",
-            "call_user_func",
-            "call_user_func_array",
-            "clone",
-            "forward_static_call",
-            "forward_static_call_array",
-            "get_defined_vars",
-            "implode",
-        ]
+        ["buffer_free", "call_user_func", "call_user_func_array", "clone", "get_defined_vars"]
     );
     for name in source_arguments {
         assert!(
@@ -88,9 +79,9 @@ fn declared_builtin_registry_marks_only_pre_dispatched_adapters_without_direct_h
         );
 }
 
-/// Limits runtime-backed adapters to reviewed signature gaps; other bindings use shared dispatch.
+/// Verifies implemented runtime bindings use shared dispatch and unsupported contracts stay absent.
 #[test]
-fn runtime_builtin_bindings_keep_only_reviewed_signature_adapters() {
+fn runtime_builtin_bindings_keep_only_intval_and_round_adapters() {
     for runtime_id in elephc_builtin_contract::RuntimeBuiltinId::ALL {
         let contract = elephc_builtin_contract::lookup_id(runtime_id.builtin_id())
             .expect("runtime builtin contract must exist");
@@ -107,8 +98,6 @@ fn runtime_builtin_bindings_keep_only_reviewed_signature_adapters() {
             runtime_id,
             elephc_builtin_contract::RuntimeBuiltinId::Intval
                 | elephc_builtin_contract::RuntimeBuiltinId::Round
-                | elephc_builtin_contract::RuntimeBuiltinId::MemoryGetUsage
-                | elephc_builtin_contract::RuntimeBuiltinId::MemoryGetPeakUsage
         ) {
             assert!(spec.direct.is_some(), "{} needs a direct adapter", spec.name);
             assert!(spec.values.is_some(), "{} needs a values adapter", spec.name);

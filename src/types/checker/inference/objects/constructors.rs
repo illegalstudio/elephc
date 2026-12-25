@@ -49,15 +49,6 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let class_name = class_name.to_string();
-        // `new Box(5)` on a generic class, BEFORE the unknown-class check below: a template is
-        // stripped from the program, so the class table has no entry for it and the ordinary
-        // path would report it as undefined. Written arguments never reach here — those were
-        // already rewritten to the instantiated class by `generics::classes`.
-        if let Some(instantiated) =
-            self.infer_generic_construction(&class_name, args, expr, env)?
-        {
-            return Ok(instantiated);
-        }
         if self.enums.contains_key(class_name.as_str()) {
             return Err(CompileError::new(
                 expr.span,
@@ -91,6 +82,154 @@ impl Checker {
                     class_name
                 ),
             ));
+        }
+        // php defers an INTERNAL class's constructor argument-count error to run time, where
+        // it is a catchable `ArgumentCountError` with php's own wording (`new AppendIterator(null)`
+        // reports `AppendIterator::__construct() expects exactly 0 arguments, 1 given`); elephc's
+        // compile-time refusal is reserved for user-declared classes. Only a spread-free positional
+        // `new` takes the recorded-throw path — a spread or named argument's count is not statically
+        // decidable here, so those keep the compile-time check.
+        let ctor_owner = crate::types::constructor_owner(&self.classes, class_name.as_str());
+        // A user-declared subclass that inherits an internal constructor defers the
+        // argument-count error to run time as well (`new MyRII()` reports the internal
+        // parent's `__construct` wording), so the check keys off the class that DECLARES
+        // the constructor (`method_declaring_classes`), not the class being instantiated.
+        let ctor_declaring_class = ctor_owner.and_then(|(_, info)| {
+            info.method_declaring_classes
+                .get("__construct")
+                .map(String::as_str)
+        });
+        let ctor_owner_internal = ctor_declaring_class
+            .map(|declaring| !self.class_is_user_declared(declaring))
+            .unwrap_or(false);
+        let ctor_sig = ctor_owner.and_then(|(_, info)| info.methods.get("__construct").cloned());
+        let owner_name = ctor_declaring_class
+            .map(str::to_string)
+            .unwrap_or_else(|| class_name.clone());
+        drop(ctor_owner);
+        drop(ctor_declaring_class);
+        if ctor_owner_internal
+            && !args
+                .iter()
+                .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }))
+        {
+            let ctor_sig = ctor_sig.as_ref();
+            let variadic = ctor_sig.is_some_and(|sig| sig.variadic.is_some());
+            let (param_count, required) = match ctor_sig {
+                Some(sig) => {
+                    let regular = if variadic {
+                        sig.params.len().saturating_sub(1)
+                    } else {
+                        sig.params.len()
+                    };
+                    let required = sig
+                        .defaults
+                        .iter()
+                        .take(regular)
+                        .filter(|default| default.is_none())
+                        .count();
+                    (sig.params.len(), required)
+                }
+                None => (0, 0),
+            };
+            let given = args.len();
+            let arity_mismatch = if variadic {
+                given < required
+            } else {
+                given < required || given > param_count
+            };
+            if !arity_mismatch {
+                // php also defers an internal constructor's parameter TypeError to run
+                // time; statically-decidable mismatches are recorded as runtime throws,
+                // and coercible-but-not-identical scalar pairs (int into string, ...) skip
+                // the compile-time check because php coerces them at run time.
+                let mut coercion_needed = false;
+                for (i, arg) in args.iter().enumerate() {
+                    let Some((param_name, expected)) = ctor_sig.and_then(|sig| {
+                        sig.params.get(i).map(|(name, ty)| (name.as_str(), ty.clone()))
+                    }) else {
+                        break;
+                    };
+                    if !ctor_sig.is_some_and(|sig| sig.variadic.is_some()) && i >= param_count {
+                        break;
+                    }
+                    let actual = self.infer_type(arg, env)?;
+                    if !crate::types::checker::Checker::types_compatible(&expected, &actual)
+                        && !self.type_accepts(&expected, &actual)
+                    {
+                        coercion_needed = true;
+                    }
+                    if self.internal_param_type_mismatch(&expected, &actual, arg) {
+                        let message = format!(
+                            "{}::__construct(): Argument #{} (${}) must be of type {}, {} given",
+                            owner_name,
+                            i + 1,
+                            param_name,
+                            Self::php_error_type_name(&expected),
+                            Self::php_error_type_name(&actual),
+                        );
+                        crate::types::checker::record_throw_access_site(
+                            &mut self.throw_access_sites,
+                            expr.span,
+                            crate::types::ThrowAccessInfo {
+                                span: expr.span,
+                                kind: crate::types::ThrowAccessKind::ParamType { message },
+                            },
+                        );
+                        return Ok(PhpType::Object(class_name));
+                    }
+                }
+                if coercion_needed {
+                    return Ok(PhpType::Object(class_name));
+                }
+            }
+            if arity_mismatch {
+                let argument = |count: usize| if count == 1 { "argument" } else { "arguments" };
+                let message = if variadic {
+                    format!(
+                        "{}::__construct() expects at least {} {}, {} given",
+                        owner_name,
+                        required,
+                        argument(required),
+                        given
+                    )
+                } else if given < required {
+                    let wording = if param_count == required { "exactly" } else { "at least" };
+                    format!(
+                        "{}::__construct() expects {} {} {}, {} given",
+                        owner_name,
+                        wording,
+                        required,
+                        argument(required),
+                        given
+                    )
+                } else if param_count == required {
+                    format!(
+                        "{}::__construct() expects exactly {} {}, {} given",
+                        owner_name,
+                        param_count,
+                        argument(param_count),
+                        given
+                    )
+                } else {
+                    format!(
+                        "{}::__construct() expects at most {} {}, {} given",
+                        owner_name,
+                        param_count,
+                        argument(param_count),
+                        given
+                    )
+                };
+                crate::types::checker::record_throw_access_site(
+                    &mut self.throw_access_sites,
+                    expr.span,
+                    crate::types::ThrowAccessInfo {
+                        span: expr.span,
+                        kind: crate::types::ThrowAccessKind::ArgumentCount { message },
+                    },
+                );
+                return Ok(PhpType::Object(class_name));
+            }
         }
         if class_name == "Fiber" {
             self.validate_fiber_constructor_args(args, expr, env)?;
@@ -153,51 +292,20 @@ impl Checker {
                         && !self.can_construct_internal_iterator_from_builtin_get_iterator(&class_name)
                         && !self.can_construct_pdo_row_from_prelude_fetch(&class_name)
                     {
-                        // elephc normally rejects an inaccessible constructor at compile
-                        // time. `tidyNode` is the one prelude class whose php-src corpus
-                        // observes PHP's runtime `Call to private ...::__construct()`
-                        // Error, so its call site is recorded and lowered to that throw
-                        // before the constructor is entered (keeping `#0 {main}`).
-                        if self.defers_private_constructor_to_runtime(&class_name) {
-                            let scope = self.current_loop_storage_scope.clone();
-                            crate::types::checker::record_throw_access_site(
-                                &mut self.throw_access_sites,
-                                &scope,
-                                expr.span,
-                                crate::types::ThrowAccessInfo {
-                                    span: expr.span,
-                                    kind: crate::types::ThrowAccessKind::PrivateConstructor {
-                                        visibility: Self::visibility_label(visibility).to_string(),
-                                        class_name: declaring_class.to_string(),
-                                    },
-                                },
-                            );
-                        } else {
-                            return Err(CompileError::new(
-                                expr.span,
-                                &format!(
-                                    "Cannot access {} constructor: {}::__construct",
-                                    Self::visibility_label(visibility),
-                                    declaring_class
-                                ),
-                            ));
-                        }
+                        return Err(CompileError::new(
+                            expr.span,
+                            &format!(
+                                "Cannot access {} constructor: {}::__construct",
+                                Self::visibility_label(visibility),
+                                declaring_class
+                            ),
+                        ));
                     }
                 }
                 let declared_flags =
                     Self::declared_method_param_flags(owner_info, "__construct", false);
                 let effective_sig = Self::callable_sig_for_declared_params(sig, &declared_flags);
                 let param_to_prop = owner_info.constructor_param_to_prop.clone();
-                let mixed_owner = self.classes.get(declaring_class).unwrap_or(owner_info);
-                let owned_mixed_references = param_to_prop.iter().map(|property| property.as_ref()
-                    .is_some_and(|property| mixed_owner.visible_property(property)
-                        .is_some_and(|(slot, (_, ty))| ty == &PhpType::Mixed
-                            && mixed_owner.property_slot_is_declared(slot, property)
-                            && !mixed_owner.is_internal
-                            && !mixed_owner.readonly_properties.contains(property)
-                            && !mixed_owner.property_set_visibilities.contains_key(property)
-                            && mixed_owner.property_hooks.get(property).is_none_or(|hooks| !hooks.any()))))
-                    .collect::<Vec<_>>();
                 let normalized_args = self.normalize_named_call_args(
                     &effective_sig,
                     args,
@@ -218,7 +326,6 @@ impl Checker {
                     effective_sig
                 };
                 for (i, arg) in normalized_args.iter().enumerate() {
-                    let owns_mixed_reference = owned_mixed_references.get(i).copied().unwrap_or(false);
                     let persistent_reference = param_to_prop
                         .get(i)
                         .is_some_and(|mapped| mapped.is_some())
@@ -227,7 +334,7 @@ impl Checker {
                         || matches!(&arg.kind, ExprKind::Variable(name)
                             if self.active_ref_params.contains(name)
                                 || self.ref_aliased_locals.contains(name));
-                    if persistent_reference && unstable_reference_source && !owns_mixed_reference {
+                    if persistent_reference && unstable_reference_source {
                         let param_name = effective_sig
                             .params
                             .get(i)
@@ -242,13 +349,6 @@ impl Checker {
                         ));
                     }
                 }
-                self.require_strict_prelude_constructor_args(
-                    &effective_sig,
-                    &normalized_args,
-                    env,
-                    class_name.as_str(),
-                    expr.span,
-                )?;
                 self.check_user_declared_call(
                     &effective_sig,
                     args,
@@ -257,8 +357,12 @@ impl Checker {
                     &constructor_label,
                     class_name.as_str(),
                 )?;
+                let mut backing_arg_ty: Option<PhpType> = None;
                 for (i, arg) in normalized_args.iter().enumerate() {
                     let arg_ty = self.infer_type(arg, env)?;
+                    if i == 0 && is_object_backing_storage_class(&class_name) {
+                        backing_arg_ty = Some(arg_ty.clone());
+                    }
                     if param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {
                         let param_has_declared_type =
                             declared_flags.get(i).copied().unwrap_or(false);
@@ -270,22 +374,16 @@ impl Checker {
                         );
                     }
                 }
-                // A parameter the site leaves out takes its default, which writes the promoted
-                // property like an argument would (`new P` over `public $p = 4`).
-                for i in normalized_args.len()..effective_sig.params.len() {
-                    if !param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {
-                        continue;
-                    }
-                    let Some(default) = effective_sig.defaults.get(i).and_then(Option::as_ref) else {
-                        continue;
-                    };
-                    let default_ty = self.infer_type(default, env).unwrap_or(PhpType::Mixed);
-                    let param_has_declared_type = declared_flags.get(i).copied().unwrap_or(false);
-                    self.propagate_constructor_arg_type(
-                        class_name.as_str(),
-                        i,
-                        &default_ty,
-                        param_has_declared_type,
+                // An `ArrayObject`/`ArrayIterator` constructor KEEPS an object argument as its
+                // backing store and later writes `$store->{$name} = $value` on it from the
+                // synthetic keyed-write body. That write lowers through the mixed ladder, which
+                // dispatches on the RUNTIME class, so the wrapped object's class must reserve
+                // its dynamic-property hash even though no write is visible to the checker here.
+                // This is the same record the ordinary `$o->{$k} = v` site makes.
+                if let Some(backing_ty) = backing_arg_ty {
+                    crate::types::checker::scope_dynamic_storage::record_scope_dynamic_runtime_name_receiver_mutation(
+                        self,
+                        &backing_ty,
                     );
                 }
                 return Ok(PhpType::Object(class_name));
@@ -312,56 +410,6 @@ impl Checker {
             }
         }
         Ok(PhpType::Object(class_name))
-    }
-
-    /// Applies PHP's strict parameter comparison to a widened prelude constructor.
-    ///
-    /// `finfo::__construct` stores `$flags` and `$magic_database` in boxed ABI slots so the
-    /// prelude can reproduce PHP's own coercion and TypeError paths. The call still binds
-    /// against the declared types, which is what `declare(strict_types=1)` compares.
-    fn require_strict_prelude_constructor_args(
-        &mut self,
-        sig: &FunctionSig,
-        args: &[Expr],
-        env: &TypeEnv,
-        class_name: &str,
-        span: crate::span::Span,
-    ) -> Result<(), CompileError> {
-        if !self.strict_types
-            || !self
-                .classes
-                .get(class_name)
-                .is_some_and(|info| info.is_internal)
-                || self.internal_class_decls.contains(class_name)
-        {
-            return Ok(());
-        }
-        for (index, arg) in args.iter().enumerate() {
-            if crate::fileinfo_prelude::abi::widened_method_param(
-                class_name, "__construct", index,
-            )
-            .is_none()
-            {
-                continue;
-            }
-            let Some(annotation) = sig.param_type_exprs.get(index).and_then(|expr| expr.as_ref())
-            else {
-                continue;
-            };
-            let declared = self.resolve_declared_param_type_hint(
-                annotation,
-                span,
-                &format!("Constructor '{}::__construct'", class_name),
-            )?;
-            let actual = self.infer_type(arg, env)?;
-            self.require_strict_types_param_binding(
-                &declared,
-                &actual,
-                arg.span,
-                &format!("Constructor '{}::__construct'", class_name),
-            )?;
-        }
-        Ok(())
     }
 
     /// Infers constructor arguments for a class that may have been declared by a prior eval call.
@@ -401,18 +449,6 @@ impl Checker {
     }
 
     /// Allows PDOStatement::fetch() to allocate the private internal PDORow view.
-    /// Whether an inaccessible constructor is lowered to PHP's runtime `Error`.
-    ///
-    /// `tidyNode`'s constructor is declared private by the extension and the php-src
-    /// corpus asserts the runtime `Call to private tidyNode::__construct()` fatal. Other
-    /// classes keep elephc's compile-time rejection.
-    fn defers_private_constructor_to_runtime(&self, class_name: &str) -> bool {
-        elephc_builtin_contract::lookup_class(class_name).is_some_and(|contract| {
-            contract.module == elephc_builtin_contract::PhpModule::Tidy
-                && contract.name == "tidyNode"
-        })
-    }
-
     fn can_construct_pdo_row_from_prelude_fetch(&self, class_name: &str) -> bool {
         class_name == "PDORow"
             && self.current_class.as_deref() == Some("PDOStatement")
@@ -796,17 +832,7 @@ impl Checker {
     ) -> Result<Option<FunctionSig>, CompileError> {
         let lookup_name = function_name.trim_start_matches('\\');
         let builtin_key = php_symbol_key(lookup_name);
-        // Compiler-only builtins are invisible to PHP code, reflection included; a user function
-        // may take the name.
-        let compiler_only =
-            crate::types::checker::builtins::catalog::compiler_only_builtin(&builtin_key);
-        if compiler_only && !self.has_function_decl_folded(lookup_name) {
-            return Ok(None);
-        }
-        if let Some(sig) = (!compiler_only)
-            .then(|| crate::types::first_class_callable_builtin_sig(&builtin_key))
-            .flatten()
-        {
+        if let Some(sig) = crate::types::first_class_callable_builtin_sig(&builtin_key) {
             return Ok(Some(sig));
         }
         let canonical =
@@ -844,8 +870,7 @@ impl Checker {
             ));
         }
         match &arg.kind {
-            ExprKind::StringLiteral(name) => Ok(ReflectionParameterSelector::Name(
-                crate::names::literal_symbol_name(name).unwrap_or_else(|| name.clone()))),
+            ExprKind::StringLiteral(name) => Ok(ReflectionParameterSelector::Name(name.clone())),
             ExprKind::IntLiteral(position) => Ok(ReflectionParameterSelector::Position(*position)),
             _ => Err(CompileError::new(
                 arg.span,
@@ -918,8 +943,7 @@ impl Checker {
             ));
         }
         let raw_class_name = match &arg.kind {
-            ExprKind::StringLiteral(class_name) => crate::names::literal_symbol_name(class_name)
-                .unwrap_or_else(|| class_name.clone()),
+            ExprKind::StringLiteral(class_name) => class_name.clone(),
             ExprKind::ClassConstant { receiver } => {
                 self.resolve_reflection_class_constant(receiver, arg.span)?
             }
@@ -970,8 +994,7 @@ impl Checker {
             ));
         }
         match &arg.kind {
-            ExprKind::StringLiteral(value) => Ok(crate::names::literal_symbol_name(value)
-                .unwrap_or_else(|| value.clone())),
+            ExprKind::StringLiteral(value) => Ok(value.clone()),
             _ => Err(CompileError::new(
                 arg.span,
                 &format!(
@@ -991,21 +1014,8 @@ impl Checker {
         receiver: &StaticReceiver,
         span: crate::span::Span,
     ) -> Result<String, CompileError> {
-        // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-        // it, and this pass can run on a generic function's template body — which is
-        // walked and then stripped, never instantiated.
-        let receiver = &receiver.written_class_receiver();
         match receiver {
-            // A generic receiver is instantiated into an ordinary named one before type checking;
-            // a template has no class to reach through.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
             StaticReceiver::Named(name) => Ok(name.as_canonical()),
-            StaticReceiver::Dynamic(_) => Err(CompileError::new(
-                span,
-                "Dynamic class access is not supported for a class constant",
-            )),
             StaticReceiver::Self_ | StaticReceiver::Static => {
                 self.current_class.clone().ok_or_else(|| {
                     CompileError::new(span, "Cannot use self::class outside a class context")
@@ -1056,7 +1066,7 @@ impl Checker {
         };
         let Some(sig) = self.resolve_fiber_callable_sig(callback, env)? else {
             let callback_ty = self.infer_type(callback, env)?;
-            if callback_ty.is_callable_like()
+            if callback_ty == PhpType::Callable
                 || callback_ty == PhpType::Str
                 || crate::types::checker::builtins::runtime_callable_array_type(&callback_ty)
             {
@@ -1239,20 +1249,7 @@ impl Checker {
         receiver: &StaticReceiver,
         span: crate::span::Span,
     ) -> Result<String, CompileError> {
-        // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-        // it, and this pass can run on a generic function's template body — which is
-        // walked and then stripped, never instantiated.
-        let receiver = &receiver.written_class_receiver();
         match receiver {
-            // A generic receiver is instantiated into an ordinary named one before type checking;
-            // a template has no class to reach through.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
-            StaticReceiver::Dynamic(_) => Err(CompileError::new(
-                span,
-                "Dynamic class access is not supported for a fiber callable",
-            )),
             StaticReceiver::Named(class_name) => self
                 .resolve_fiber_callable_class_name(class_name.as_str())
                 .map(str::to_string)
@@ -1477,6 +1474,14 @@ fn is_reflection_owner_class(class_name: &str) -> bool {
 /// Returns `true` if `class_name` is backed by the PHAR bridge.
 fn is_phar_archive_class(class_name: &str) -> bool {
     matches!(class_name, "Phar" | "PharData")
+}
+
+/// Returns `true` if `class_name` keeps an object constructor argument as its backing store.
+///
+/// `ArrayObject` and `ArrayIterator` write through such a store with a runtime-named dynamic
+/// property write, so their construction sites reserve the wrapped class's dynamic hash.
+pub(super) fn is_object_backing_storage_class(class_name: &str) -> bool {
+    matches!(class_name, "ArrayObject" | "ArrayIterator")
 }
 
 /// Returns `true` if the attribute name/arg slices are mismatched or any

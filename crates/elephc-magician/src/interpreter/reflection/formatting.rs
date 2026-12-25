@@ -14,7 +14,7 @@ use super::*;
 /// Formats one reflected class-like symbol similarly to PHP's `__toString()` output.
 pub(super) fn eval_reflection_class_to_string(
     reflected_name: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
     let metadata = eval_reflection_class_to_string_metadata(reflected_name, context, values)?
@@ -140,7 +140,7 @@ pub(super) fn eval_reflection_class_to_string_kind(flags: u64) -> &'static str {
 /// Formats all constants visible to `ReflectionClass::__toString()`.
 pub(super) fn eval_reflection_class_constant_string_lines(
     reflected_name: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     let constant_names = eval_reflection_constant_names(reflected_name, context, values)?;
@@ -246,20 +246,11 @@ pub(super) fn eval_reflection_method_summary_to_string(
 }
 
 /// Formats one reflected function or method similarly to PHP's `__toString()` output.
-///
-/// PHP prints a blank line before `- Parameters` even when it omits the `@@ <file>` line, as it
-/// does for every internal callable; the compiled renderer prints the same line. Callables
-/// without parameters or a return type have an empty body.
 pub(super) fn eval_reflection_function_method_to_string(
     target: &EvalReflectionFunctionMethodTarget,
 ) -> String {
-    if eval_reflection_function_method_parameters(target).is_empty()
-        && eval_reflection_function_method_return_type(target).is_none()
-    {
-        return format!("{} {{\n}}\n", eval_reflection_function_method_header(target));
-    }
     let mut rendered = format!(
-        "{} {{\n\n  - Parameters [{}] {{\n",
+        "{} {{\n  - Parameters [{}] {{\n",
         eval_reflection_function_method_header(target),
         eval_reflection_function_method_parameters(target).len()
     );
@@ -283,10 +274,9 @@ pub(super) fn eval_reflection_function_method_header(
     target: &EvalReflectionFunctionMethodTarget,
 ) -> String {
     match target {
-        EvalReflectionFunctionMethodTarget::Function { name, is_deprecated, .. } => {
+        EvalReflectionFunctionMethodTarget::Function { name, .. } => {
             format!(
-                "Function [ <user{}> function {} ]",
-                if *is_deprecated { ", deprecated" } else { "" },
+                "Function [ <user> function {} ]",
                 name.trim_start_matches('\\')
             )
         }
@@ -296,7 +286,6 @@ pub(super) fn eval_reflection_function_method_header(
             is_static,
             is_final,
             is_abstract,
-            is_deprecated,
             ..
         } => {
             let mut parts = Vec::new();
@@ -314,8 +303,7 @@ pub(super) fn eval_reflection_function_method_header(
             }
             parts.push(String::from("method"));
             parts.push(name.clone());
-            format!("Method [ <user{}> {} ]",
-                if *is_deprecated { ", deprecated" } else { "" }, parts.join(" "))
+            format!("Method [ <user> {} ]", parts.join(" "))
         }
     }
 }
@@ -417,7 +405,7 @@ pub(super) fn eval_reflection_class_constant_to_string(
     declaring_class: &str,
     constant_name: &str,
     owner_kind: u64,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
     let (_, _, visibility, is_final, is_enum_case) =
@@ -441,11 +429,8 @@ pub(super) fn eval_reflection_class_constant_to_string(
         values,
     )?);
     parts.push(constant_name.to_string());
-    let display = eval_reflection_class_constant_display_value(value, values);
-    if !value.is_borrowed() {
-        values.release(value)?;
-    }
-    Ok(format!("Constant [ {} ] {{ {} }}\n", parts.join(" "), display?))
+    let value = eval_reflection_class_constant_display_value(value, values)?;
+    Ok(format!("Constant [ {} ] {{ {} }}\n", parts.join(" "), value))
 }
 
 /// Returns the type label PHP prints for a reflected class constant value.
@@ -492,24 +477,28 @@ pub(super) fn eval_reflection_visibility_label(visibility: EvalVisibility) -> &'
     }
 }
 
-/// Shares PHP type spelling without exposing Reflection's private metadata representation.
-pub(in crate::interpreter) fn eval_parameter_type_error_label(parameter_type: &EvalParameterType) -> Option<String> {
-    eval_reflection_parameter_type_metadata(parameter_type).as_ref()
-        .map(eval_reflection_type_metadata_to_string)
-}
-
 /// Formats retained ReflectionType metadata for `ReflectionProperty::__toString()`.
 pub(super) fn eval_reflection_type_metadata_to_string(
     type_metadata: &EvalReflectionParameterTypeMetadata,
 ) -> String {
     match &type_metadata.kind {
         EvalReflectionParameterTypeKind::Named(named) => {
-            elephc_builtin_contract::reflection_format::named_type(&named.name, named.allows_null)
+            if named.allows_null && named.name != "mixed" {
+                format!("?{}", named.name)
+            } else {
+                named.name.clone()
+            }
         }
         EvalReflectionParameterTypeKind::Union(union) => {
-            elephc_builtin_contract::reflection_format::union(
-                union.types.iter().map(|ty| ty.name.clone()).collect(), union.allows_null,
-            )
+            let mut names = union
+                .types
+                .iter()
+                .map(|type_metadata| type_metadata.name.clone())
+                .collect::<Vec<_>>();
+            if union.allows_null && names.iter().all(|name| name != "null") {
+                names.push(String::from("null"));
+            }
+            names.join("|")
         }
         EvalReflectionParameterTypeKind::Intersection(intersection) => intersection
             .types
@@ -526,7 +515,7 @@ pub(super) fn eval_reflection_default_expr_to_string(default: &EvalExpr) -> Opti
         EvalExpr::Const(EvalConst::Null) => Some(String::from("NULL")),
         EvalExpr::Const(EvalConst::Bool(value)) => Some(value.to_string()),
         EvalExpr::Const(EvalConst::Int(value)) => Some(value.to_string()),
-        EvalExpr::Const(EvalConst::Float(value)) => Some(elephc_builtin_contract::reflection_format::float(*value)),
+        EvalExpr::Const(EvalConst::Float(value)) => Some(value.to_string()),
         EvalExpr::Const(EvalConst::String(value)) => Some(escaped_string_default(value.as_bytes())),
         EvalExpr::Const(EvalConst::Bytes(value)) => Some(escaped_string_default(value)),
         EvalExpr::Unary {
@@ -549,7 +538,18 @@ pub(super) fn eval_reflection_default_expr_to_string(default: &EvalExpr) -> Opti
 
 /// Escapes retained string defaults using PHP Reflection's bytewise printable representation.
 fn escaped_string_default(value: &[u8]) -> String {
-    elephc_builtin_contract::reflection_format::string(value)
+    let mut result = String::from("'");
+    for &byte in value {
+        match byte {
+            b'\t' => result.push_str("\\t"), b'\n' => result.push_str("\\n"),
+            b'\r' => result.push_str("\\r"), 0x0b => result.push_str("\\v"),
+            0x0c => result.push_str("\\f"), 0x1b => result.push_str("\\e"),
+            b'\\' => result.push_str("\\\\"), 0x20..=0x7e => result.push(byte as char),
+            _ => result.push_str(&format!("\\x{byte:02X}")),
+        }
+    }
+    result.push('\'');
+    result
 }
 
 /// Preserves binary defaults and renders UTF-8 bytes with PHP Reflection's printable escapes.

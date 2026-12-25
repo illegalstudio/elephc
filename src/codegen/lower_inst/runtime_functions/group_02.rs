@@ -100,20 +100,11 @@ pub(super) fn lower(
         RuntimeFnId::ElephcPharGetSignatureType => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_get_signature_type(ctx, inst)
         }),
-        RuntimeFnId::ElephcPharArchiveError => Some({
-            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_archive_error(ctx, inst)
-        }),
         RuntimeFnId::ElephcPharGetStub => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_get_stub(ctx, inst)
         }),
         RuntimeFnId::ElephcPharGzipArchive => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_gzip_archive(ctx, inst)
-        }),
-        RuntimeFnId::ElephcPharEntryOp => Some({
-            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_entry_op(ctx, inst)
-        }),
-        RuntimeFnId::ElephcPharHasEntry => Some({
-            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_has_entry(ctx, inst)
         }),
         RuntimeFnId::ElephcPharListEntries => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_list_entries(ctx, inst)

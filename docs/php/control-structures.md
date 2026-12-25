@@ -25,8 +25,7 @@ file without the directive accepts.
 `declare(strict_types=0);` is the explicit spelling of PHP's default and changes
 nothing.
 
-The `ticks` directive works as in PHP (see [Ticks](#ticks) below); the
-`encoding` directive is accepted and ignored.
+The `ticks` and `encoding` directives are accepted and ignored.
 Directive values must be PHP literals; `strict_types` must be the first
 statement, use the statement form, and have the integer value `0` or `1`.
 
@@ -63,55 +62,6 @@ declare(ticks=1):
     echo "alternative syntax";
 enddeclare;
 ```
-
-### Ticks
-
-`declare(ticks=N)` makes the statements after it tickable: every N tickable
-statements, the program runs the functions registered with
-[`register_tick_function()`](./system-and-io.md), in registration order. The
-statement form applies to the rest of the file, also past the end of the function
-it is written in; the block form applies to its body only; `ticks=0` turns ticks
-off. Ticks follow where code is written, not where it runs: a function declared
-outside ticking code does not tick when ticking code calls it, and an included
-file or an `eval()` fragment starts with ticks off. All `ticks` values share one
-statement counter, as in PHP. A string value converts like PHP's integer
-conversion (`"2"` is 2). As in php-src, any nonzero value turns ticks on and the
-interval is that value narrowed to 32 bits, so `ticks=4294967296` ticks after
-every statement.
-
-Which statements tick follows php-src exactly: every statement except labels, `;`,
-standalone `{ }` blocks, `use` and `namespace`, and the function and class
-declarations of the file or namespace scope. `echo`, `global`, `static` and
-`unset()` lists tick once per item. A statement whose generated code already ends
-with a tick gets none of its own, which is why `if (false) { echo 1; }` ticks
-nothing and an `if` whose branch ran ticks once. Loops and `try`/`finally` always
-tick; `for` clauses never do, though a closure written in one ticks like any other.
-A repeated `declare(ticks=N);` ticks only where nothing has run yet: right after
-ticks were off, or as the first statement of a function, method or closure body.
-
-```php
-<?php
-
-function profile(string $label): void { echo "[{$label}]"; }
-
-register_tick_function('profile', 'tick');
-
-declare(ticks=2) {
-    $a = 1;
-    $b = 2;   // [tick]
-    $c = 3;
-    $d = 4;   // [tick]
-}
-```
-
-A tick also dispatches pending [PCNTL](./pcntl.md) signals before the tick
-functions run, as PHP does. Tick functions run in methods, closures, generators
-and shutdown functions. A tick function whose own statements tick does not run
-again until it returns, and an exception it throws skips the rest of the list and
-reaches the statement that ticked. The objects that only the list keeps alive, as
-a callback's receiver or an extra argument, are destructed when the script ends,
-after its own variables. `eval()` fragments reject
-`declare(ticks=N)`, and the tick functions cannot be registered from them.
 
 ## if / elseif / else
 
@@ -361,8 +311,6 @@ rejected, matching PHP.
 ## switch / case / default
 
 Standard PHP switch with fall-through semantics. Use `break` to prevent fall-through.
-Case labels use loose equality (`==`): `true` matches `case 2`, while an array
-does not match an integer label, including when passed through `iterable`.
 
 ```php
 <?php
@@ -446,130 +394,34 @@ Two rules match PHP:
 - **The terminator needs its semicolon.** `endif`, `endwhile`, `endfor`,
   `endforeach`, and `endswitch` are each followed by `;`.
 
-The alternative forms can wrap inline HTML exactly as in PHP, so they work as a
-templating feature as well as a readability choice.
-
-## Inline HTML and close tags
-
-Text outside a PHP block is emitted verbatim, and `?>` ends the current PHP block
-and returns to that inline output. `<?= $value ?>` is shorthand for
-`<?php echo $value; ?>`. Closing a block also terminates the preceding statement,
-so `echo "x" ?>tail` needs no semicolon before the tag.
-
-```php
-<?php if ($show): ?>
-  <p><?= htmlspecialchars($name) ?></p>
-<?php endif; ?>
-```
-
-A file still has to begin with `<?php` in this release; a template whose first
-bytes are HTML is rejected. Includes and autoloaded files follow the same rule.
+Since elephc has no inline-HTML mode, the alternative forms are a pure
+readability choice rather than a templating feature.
 
 ## goto
 
-`goto` jumps to a label in the same function, method, closure, or file. A label
-is a name followed by a colon at statement position.
+**`goto` is not supported.** Both the statement and its target label are
+rejected at compile time:
 
-```php
-<?php
-function fetch(string $url): string {
-    $attempt = 0;
-    retry:
-    try {
-        $attempt++;
-        return download($url);
-    } catch (RuntimeException $e) {
-        if ($attempt < 3) goto retry;
-        throw $e;
-    }
-}
+```text
+error[2:1]: `goto` is not supported: elephc compiles structured control flow
+only, so a jump to an arbitrary label inside a function has no lowering.
+Please restructure the jump with `break`, `continue`, a loop flag, or an early
+`return`
 
-foreach ($rows as $row) {
-    foreach ($row as $cell) {
-        if ($cell === $needle) goto found;
-    }
-}
-echo "not found";
-goto done;
-found:
-echo "found";
-done:
+error[4:1]: `goto` labels are not supported: the label `end:` can only be
+reached by `goto`, which elephc does not support.
 ```
 
-The rules are PHP's, with PHP's diagnostics:
+elephc analyses control flow structurally — termination and reachability
+analysis, flow-sensitive type narrowing, loop and branch pruning, and constant
+propagation all assume the statement tree describes the CFG. An arbitrary
+intra-function jump breaks that assumption, so the construct is rejected outright
+rather than partially supported. Use `break` (including `break 2;`), `continue`,
+a loop flag, or an early `return` instead; those cover PHP's common `goto` use
+of bailing out of nested loops.
 
-- The label must be in the same function or file. A function, method, or
-  closure body is a scope of its own, and so is each included file:
-  `'goto' to undefined label 'name'`. The braced `namespace` blocks of a file
-  share the file's scope.
-- A label name can be declared once per scope, whether or not a `goto` targets
-  it: `Label 'name' already defined`. Label names are case-sensitive; the
-  keyword itself is not.
-- A jump cannot enter a loop or a `switch` from outside it:
-  `'goto' into loop or switch statement is disallowed`. Jumping out of them is
-  fine, and so is a jump between two points of the same loop body or `case`.
-- A jump cannot enter or leave a `finally` block:
-  `jump into a finally block is disallowed`,
-  `jump out of a finally block is disallowed`. A jump whose label is in the same
-  `finally` block is allowed.
-
-Leaving a `try` block with `goto` runs its `finally` block first, as `break` and
-`return` do, and leaving a `foreach` releases its iterator. A `finally` block
-that throws on the way cancels the jump, and execution continues from the
-`catch` that handles the exception. A jump may land
-inside an `if`/`elseif`/`else` branch or inside a `try` body. The branch
-condition is not evaluated, and a `try` body entered this way is still covered
-by its `catch` and `finally` clauses. A variable whose assignment the jump
-skipped keeps the value it had before.
-
-A few shapes that PHP accepts are refused at compile time:
-
-- a jump into a `catch` block from outside that block;
-- a jump from one `case` of a `switch` to a label in another `case` of the same
-  `switch`;
-- a jump from one braced `namespace` block of a file to another;
-- a jump that skips or repeats a `namespace`, `use` or top-level `const`
-  declaration, that is, one written between the `goto` and its label. A
-  `namespace` or `use` applies to the code written after it, and PHP defines a
-  `const` only when its statement runs, while elephc binds constants at compile
-  time; elephc refuses the jump instead of binding the name on every path.
-
-Move the label out of the `catch` block or the `switch`, or the declaration out
-of the range the jump covers, to keep the same flow. A declaration written
-between two jumps that do not overlap is fine.
-
-A top-level function or class declared between a `goto` and its label stays
-declared: elephc registers the top-level functions and classes of a file for
-the whole program, with or without a `goto`. A declaration inside a conditional
-or inside another function is not one of those, and a jump does not change that
-either. PHP agrees for top-level functions and for the classes it binds early.
-Other declarations exist in PHP only once their statement has run, so a jump
-over one leaves it undeclared there: for example an enum, a class that
-implements an interface, uses a trait or extends a parent that is not bound
-yet, an interface that extends another, or a trait that uses a trait.
-
-`goto` is a reserved word, so it cannot be used as a function name. As in PHP,
-it remains valid as a method or constant name (`$obj->goto()`).
-
-A label may be named like a type (`int:`, `string:`, `mixed:`), as in PHP. In
-compiled code a label cannot be named `true`, `false`, `null`, `self`, `parent`
-or `enum`, which PHP and `eval()` accept.
-
-### How it is compiled
-
-elephc reads control flow from the statement tree: reachability, type
-narrowing, constant propagation and code generation all work on `if`, loops and
-`switch`, without a control-flow graph. Each file's jumps are therefore
-rewritten into those statements right after parsing. The statements between the
-first and the last one involved in a jump are wrapped in a loop; a `goto`
-records which label it wants in a hidden local and restarts that loop, which
-skips ahead to the label. Code outside that range is left as written.
-
-A jump costs one store, one branch back, and a comparison per label it skips.
-The hidden local is not a PHP variable: its name cannot be written in PHP
-source and it does not appear in `get_defined_vars()`. See
-[How elephc works](../internals/how-elephc-works.md#phase-4-conditional-compilation)
-for the pass itself.
+`goto` is still a reserved word, so it cannot be used as a function name — but,
+as in PHP, it remains valid as a method or constant name (`$obj->goto()`).
 
 ## match expression
 
@@ -597,7 +449,10 @@ and an arm may be a `throw` expression. When the arm types are heterogeneous, th
 result is stored as a boxed `mixed` value and each value-producing arm keeps its
 own runtime type, matching PHP; a `null` arm keeps the merged result nullable, so
 returning such a match from a function with an inferred return type preserves the
-null.
+null. Exception: arms whose types share one runtime representation (two array
+types with different element types, or `int` and `bool`) merge to that
+representation, which can change an arm value's observable type — see
+[Known incompatibilities with PHP](types.md#known-incompatibilities-with-php).
 
 ## try / catch / finally / throw
 
@@ -647,26 +502,17 @@ Supported subset:
 Divergences in the `Error` hierarchy:
 
 - **Static rejection instead of a runtime `ArgumentCountError`/`TypeError`.** elephc is an AOT compiler: a call whose arity or argument types are provably wrong is a COMPILE error, not a runtime throw. `opcache_reset(1)` fails the build with `Function 'opcache_reset' expects 0 arguments, got 1`, where PHP 8.5 would compile it and throw `ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given` when the line executes. The `catch (\ArgumentCountError $e)` clause itself compiles fine — only the statically provable error is reported earlier and more loudly. Wrap a genuinely dynamic call if you need the runtime behavior.
-- `assert()` raises `AssertionError` with code `1` when an assertion fails under the default `zend.assertions=1` and `assert.exception=1`; the message is the description, or the source of the assertion. A compiled program reads no `php.ini`, so it starts from that default, as `php -n` does, and not from the `-1` of PHP's `php.ini-production`: build production binaries with `--ini zend.assertions=-1` to compile the assertions away. See [Assertions](system-and-io.md#assertions).
+- `AssertionError` can be thrown, caught, and inspected from userland, but nothing in elephc raises it: `assert()` is not a supported builtin (`Undefined function: assert`), so there is no `zend.assertions=1` path to fail.
 - `UnhandledMatchError` can be thrown and caught from userland, but an unmatched `match` arm is still a fatal terminator rather than a constructed, catchable `UnhandledMatchError` (see the `match` section above).
 - `$a / 0` and `$a % 0` do NOT throw. `/` yields `INF` and `%` yields `0`, where PHP 8 raises `DivisionByZeroError` with `Division by zero` / `Modulo by zero`. Use `intdiv()` when you need the catchable error.
-- An UNCAUGHT throwable prints PHP's full report on stdout and exits `255`: `Fatal error: Uncaught <Class>: <message> in <file>:<line>`, `Stack trace:`, one `#<n> <file>(<line>): <call>(<args>)` line per live frame (arguments formatted as in PHP: strings quoted and cut to 15 bytes plus `...`, `Array`, `Object(<Class>)`, `NULL`, floats with `.0`), the closing `#<n> {main}` and `  thrown in <file> on line <n>`. A previous exception is printed first, each outer one after a `Next ` separator, exactly as PHP does. The file and line are the CONSTRUCTION site, as in PHP: an exception built on line 2 and thrown on line 5 reports line 2. `getFile()` and `getLine()` return the same pair.
-- The stack trace is recorded when the throwable is CREATED, as in PHP: a rethrow keeps it, and each exception of a `Next` chain has its own. `getTraceAsString()` returns it, and every string conversion of a throwable (`echo $e`, `"$e"`, `(string) $e`, a `Stringable` or `mixed` parameter, `$e->__toString()`) returns PHP's `<Class>: <message> in <file>:<line>`, `Stack trace:` and the trace, with previous exceptions first and `Next ` before each outer one. A `__toString()` declared by a subclass replaces that text everywhere. Differences from PHP:
-  - `getTrace()` returns an empty array.
-  - Frames of internal functions (`#0 [internal function]: ...`, `intdiv(1, 0)`) are not listed.
-  - A parameter the caller left out is listed with its default value (`f(1)` for `f()`) when the program never uses `func_get_args()` or `debug_backtrace()`.
-  - Variadic arguments are read from the parameter (`...$rest`): a function that changes it before the throwable is created lists the new contents, where PHP lists the original arguments.
-  - A program that neither contains a `throw` nor converts a throwable to a string records only `#0 {main}`.
-  - The uncaught report of a program that never converts a throwable to a string may miss the frame of a small function the optimizer inlined, or list a tail-recursive function once (`--no-ir-opt` keeps every frame).
-  - A throwable created by code inside a run-time `eval()` has no known file and line, so its text leaves out ` in <file>:<line>`. Its class name and its own `__toString()` are the ones `eval()` declared, as in PHP, but an object that outlives the function whose body ran the `eval()` behaves as its closest compiled parent class.
-  - The errors synthesized by a codegen guard (`intdiv($n, 0)`) keep their location-free one-line report.
+- An UNCAUGHT throwable prints `Fatal error: Uncaught <Class>: <message> in <file>:<line>` and exits `255`, matching PHP up to the STACK TRACE, which elephc omits — PHP follows the first line with `Stack trace:`, `#0 {main}` and `  thrown in <file> on line <n>`. The file and line are the CONSTRUCTION site, as in PHP: an exception built on line 2 and thrown on line 5 reports line 2. `getFile()` and `getLine()` return the same pair; `getTrace()` and `getTraceAsString()` remain an empty array and an empty string, because elephc keeps no call stack.
 - A throwable raised by a CODEGEN GUARD (`intdiv()` by zero, the `array_keys()` argument check) names its class and message and exits `255` like any other, but carries NO ` in <file>:<line>` suffix: it is synthesized by the compiler rather than by a user `new`, so there is no construction site to report. `getLine()` returns `0` for these. PHP does report the operation's own line here.
 - The file reported for an uncaught throwable is the COMPILED SCRIPT's path. EIR spans carry a line and column but no filename, so code merged in from an `include` reports the including script's path rather than its own.
 - Engine-only `Error` subclasses are NOT declared: `ParseError`, `CompileError`, `DateError`/`DateObjectError`/`DateRangeError`, `Random\RandomError`/`Random\BrokenRandomEngineError`, `Uri\UriError`, and `FFI\Exception`. They exist in PHP only to report failures elephc either resolves at compile time (a parse error) or does not implement, so declaring them would add a name that nothing can ever raise.
 - `throw <expr>;` where `<expr>` has an object type implementing `Throwable`
 - `throw <expr>` can also be used inside expressions such as `??` and ternaries
 - `catch (ClassName $e)` and `catch (TypeA | TypeB $e)` for multi-catch
-- `catch (Exception)`, `catch (Error)`, or another throwable type without binding the exception variable; the exception is released before the `catch` body runs, as in PHP
+- `catch (Exception)`, `catch (Error)`, or another throwable type without binding the exception variable
 - catch types must extend or implement `Throwable`
 - user classes cannot implement `Throwable` directly; extend `Exception` or `Error` instead, or implement a user interface that extends `Throwable` from one of those subclasses
 - multiple `catch` clauses

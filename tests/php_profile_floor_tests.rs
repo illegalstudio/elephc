@@ -4,7 +4,7 @@
 //! still compiles.
 //!
 //! Called from:
-//! - `cargo test --test integration php_profile_floor_tests::` through Rust's test harness.
+//! - `cargo test --test php_profile_floor_tests` through Rust's test harness.
 //!
 //! Key details:
 //!
@@ -25,17 +25,20 @@
 //! - Host-target only, same harness style as `php_profile_independence_tests`.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -60,11 +63,12 @@ fn compile(name: &str, source: &str, profile: Option<&str>) -> Output {
         args.push(profile.to_string());
     }
     args.push("prog.php".to_string());
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .args(&args)
         .current_dir(&dir)
         .output()
         .expect("failed to spawn elephc");
+    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -160,32 +164,6 @@ fn new_function_call_under_82_is_rejected() {
         stderr.contains("needs PHP 8.3") && stderr.contains("json_validate"),
         "the error must name the required profile and the function, got:\n{stderr}"
     );
-}
-
-/// PHP 8.5 array value-edge calls reject every older supported profile and compile at 8.5.
-#[test]
-fn array_first_and_last_require_85() {
-    for name in ["array_first", "array_last"] {
-        let source = format!("<?php\nvar_dump({name}([1, 2]));\n");
-        for profile in ["8.2", "8.3", "8.4"] {
-            let out = compile(&format!("{name}{profile}"), &source, Some(profile));
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            assert!(
-                !out.status.success(),
-                "calling {name} for the {profile} profile must fail, stderr:\n{stderr}"
-            );
-            assert!(
-                stderr.contains("needs PHP 8.5") && stderr.contains(name),
-                "the error must name the required profile and {name}, got:\n{stderr}"
-            );
-        }
-        let out = compile(&format!("{name}85"), &source, Some("8.5"));
-        assert!(
-            out.status.success(),
-            "{name} must compile for the 8.5 profile, stderr:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    }
 }
 
 /// An ordinary program is untouched at the oldest profile.

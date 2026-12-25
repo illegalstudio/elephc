@@ -1,6 +1,8 @@
 ---
 title: "frenchtojd()"
 description: "Converts a French Republican date into a Julian Day count."
+sidebar:
+  order: 219
 ---
 
 ## frenchtojd()
@@ -20,9 +22,8 @@ Converts a French Republican date into a Julian Day count.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

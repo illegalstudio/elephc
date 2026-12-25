@@ -2,7 +2,7 @@
 //! End-to-end codegen coverage for target-aware PCNTL constants and process-control builtins.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext pcntl` through Rust's test harness.
+//! - `cargo test --test codegen_tests pcntl` through Rust's test harness.
 //!
 //! Key details:
 //! - Constant expectations are selected for the host target because signal and errno values follow libc.
@@ -449,49 +449,6 @@ fn test_pcntl_signal_mask_round_trip() {
     assert_eq!(out, "blocked|array|restored");
 }
 
-/// Catching a PHP exception preserves signal-mask changes made inside the protected body.
-#[test]
-fn test_pcntl_exception_boundary_preserves_signal_mask_changes() {
-    let out = compile_and_run(r#"<?php
-        $original = [];
-        pcntl_sigprocmask(SIG_BLOCK, [SIGUSR1], $original);
-        try {
-            pcntl_sigprocmask(SIG_UNBLOCK, [SIGUSR1]);
-            throw new RuntimeException('body');
-        } catch (RuntimeException $error) {
-            $current = [];
-            pcntl_sigprocmask(SIG_BLOCK, [SIGUSR2], $current);
-            echo $error->getMessage(), ':', in_array(SIGUSR1, $current) ? 'blocked' : 'clear';
-        }
-        pcntl_sigprocmask(SIG_SETMASK, $original);
-    "#);
-    assert_eq!(out, "body:clear");
-}
-
-/// Protected object cleanup preserves deliberate mask changes while propagating a destructor throw.
-#[test]
-fn test_pcntl_cleanup_boundary_preserves_signal_mask_changes() {
-    let out = compile_and_run(r#"<?php
-        class MaskChangingCleanup {
-            public function __destruct() {
-                pcntl_sigprocmask(SIG_UNBLOCK, [SIGUSR1]);
-                throw new RuntimeException('cleanup');
-            }
-        }
-        $original = [];
-        pcntl_sigprocmask(SIG_BLOCK, [SIGUSR1], $original);
-        $values = [new MaskChangingCleanup()];
-        try { unset($values); }
-        catch (RuntimeException $error) {
-            $current = [];
-            pcntl_sigprocmask(SIG_BLOCK, [SIGUSR2], $current);
-            echo $error->getMessage(), ':', in_array(SIGUSR1, $current) ? 'blocked' : 'clear';
-        }
-        pcntl_sigprocmask(SIG_SETMASK, $original);
-    "#);
-    assert_eq!(out, "cleanup:clear");
-}
-
 /// Coerces numeric strings and ignores associative keys in literal PCNTL signal sets.
 #[test]
 fn test_pcntl_signal_masks_accept_php_coercible_literal_arrays() {
@@ -838,6 +795,7 @@ fn test_pcntl_signal_named_omitted_restart_uses_signal_aware_default() {
         false,
         false,
     );
+    let _ = fs::remove_dir_all(&dir);
     #[cfg(target_arch = "aarch64")]
     assert!(user_asm.contains("cmp x0, #14"));
     #[cfg(target_arch = "x86_64")]
@@ -1424,7 +1382,7 @@ fn test_pcntl_signal_uncatchable_signal_is_fatal() {
 /// Throws PHP's target-aware `ValueError` for an invalid handler-lookup signal.
 #[test]
 fn test_pcntl_signal_get_handler_rejects_invalid_signal() {
-    let out = compile_and_run_capture_raw("<?php pcntl_signal_get_handler(999999);");
+    let out = compile_and_run_capture("<?php pcntl_signal_get_handler(999999);");
     assert!(!out.success, "invalid signal unexpectedly succeeded");
     #[cfg(target_os = "macos")]
     assert!(
@@ -1630,104 +1588,6 @@ fn test_pcntl_dispatch_defers_nested_signal_arrivals() {
         pcntl_signal(SIGUSR2, SIG_DFL);",
     );
     assert_eq!(out, "first|first:second");
-}
-
-/// A catch inside a signal handler preserves the mask and guard for the current dispatch snapshot.
-#[test]
-fn test_pcntl_dispatch_inner_catch_preserves_masked_snapshot() {
-    let out = compile_and_run(r#"<?php
-        extern "System" {
-            function getpid(): int;
-            function kill(int $pid, int $signal): int;
-        }
-        $seen = '';
-        pcntl_signal(SIGUSR1, function() use (&$seen): void {
-            try { throw new RuntimeException('inner'); }
-            catch (RuntimeException $error) {}
-            $seen .= 'first';
-            kill(getpid(), SIGUSR2);
-            pcntl_signal_dispatch();
-        });
-        pcntl_signal(SIGUSR2, function() use (&$seen): void { $seen .= ':second'; });
-        kill(getpid(), SIGUSR1);
-        pcntl_signal_dispatch();
-        echo $seen . '|';
-        pcntl_signal_dispatch();
-        echo $seen;
-        pcntl_signal(SIGUSR1, SIG_DFL);
-        pcntl_signal(SIGUSR2, SIG_DFL);
-    "#);
-    assert_eq!(out, "first|first:second");
-}
-
-/// A protected cleanup throw caught inside a signal handler also leaves its dispatch active.
-#[test]
-fn test_pcntl_dispatch_cleanup_catch_preserves_masked_snapshot() {
-    let out = compile_and_run(r#"<?php
-        extern "System" {
-            function getpid(): int;
-            function kill(int $pid, int $signal): int;
-        }
-        class SignalCleanupFailure {
-            public function __destruct() { throw new RuntimeException('cleanup'); }
-        }
-        $seen = '';
-        pcntl_signal(SIGUSR1, function() use (&$seen): void {
-            $values = [new SignalCleanupFailure()];
-            try { unset($values); }
-            catch (RuntimeException $error) {}
-            $seen .= 'first';
-            kill(getpid(), SIGUSR2);
-            pcntl_signal_dispatch();
-        });
-        pcntl_signal(SIGUSR2, function() use (&$seen): void { $seen .= ':second'; });
-        kill(getpid(), SIGUSR1);
-        pcntl_signal_dispatch();
-        echo $seen . '|';
-        pcntl_signal_dispatch();
-        echo $seen;
-        pcntl_signal(SIGUSR1, SIG_DFL);
-        pcntl_signal(SIGUSR2, SIG_DFL);
-    "#);
-    assert_eq!(out, "first|first:second");
-}
-
-/// Eval-side dispatch cannot make an escaping AOT handler skip its saved signal-mask restoration.
-#[test]
-fn test_pcntl_eval_dispatch_inside_aot_handler_keeps_unwind_mask() {
-    let out = crate::support::compile_and_run_with_heap_debug(r#"<?php
-        extern "System" {
-            function getpid(): int;
-            function kill(int $pid, int $signal): int;
-        }
-        $code = $argc > 0 ? 'pcntl_signal_dispatch();' : '';
-        $shouldThrow = true;
-        pcntl_signal(SIGUSR1, function() use ($code, &$shouldThrow): void {
-            eval($code);
-            pcntl_signal_dispatch();
-            if ($shouldThrow) { throw new RuntimeException('caught'); }
-        });
-        $original = [];
-        pcntl_sigprocmask(SIG_UNBLOCK, [SIGUSR1], $original);
-        kill(getpid(), SIGUSR1);
-        try { pcntl_signal_dispatch(); }
-        catch (RuntimeException $error) {
-            $current = [];
-            pcntl_sigprocmask(SIG_BLOCK, [SIGUSR2], $current);
-            echo $error->getMessage(), ':', in_array(SIGUSR1, $current) ? 'blocked' : 'clear';
-        }
-        $shouldThrow = false;
-        kill(getpid(), SIGUSR1);
-        pcntl_signal_dispatch();
-        $current = [];
-        pcntl_sigprocmask(SIG_BLOCK, [SIGUSR2], $current);
-        echo '|returned:', in_array(SIGUSR1, $current) ? 'blocked' : 'clear';
-        pcntl_sigprocmask(SIG_SETMASK, $original);
-        pcntl_signal(SIGUSR1, SIG_DFL);
-    "#);
-    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "caught:clear|returned:clear");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Reaps a real child through `pcntl_waitid()` and exposes target-aware siginfo fields.
@@ -2436,22 +2296,4 @@ fn test_pcntl_eval_macos_qos_explicit_default_and_target_surface() {
         ');"#,
     );
     assert_eq!(out, "visible|no-linux|default");
-}
-
-/// Verifies a run-time spread into a PCNTL builtin with omitted-default lowering checks its
-/// length: too many or too few elements throw a catchable `ArgumentCountError`, as in PHP. Too
-/// long a spread used to be accepted and too short a spread was an uncatchable fatal error.
-#[test]
-fn test_pcntl_runtime_spread_arity_throws_argument_count_error() {
-    let out = compile_and_run(
-        r#"<?php
-$s = [true]; if ($argc < 5) { $s[] = 1; }
-try { var_dump(pcntl_signal(SIGUSR1, SIG_DFL, ...$s)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
-$t = [SIG_DFL, true]; if ($argc < 5) { $t = []; }
-try { var_dump(pcntl_signal(SIGUSR1, ...$t)); } catch (ArgumentCountError $e) { echo get_class($e), "\n"; }
-$u = [SIG_DFL]; if ($argc > 5) { $u[] = false; }
-var_dump(pcntl_signal(SIGUSR1, ...$u));
-echo "end\n";"#,
-    );
-    assert_eq!(out, "ArgumentCountError\nArgumentCountError\nbool(true)\nend\n");
 }

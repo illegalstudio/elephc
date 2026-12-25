@@ -1,6 +1,8 @@
 ---
 title: "imagerectangle()"
 description: "Draws the outline of a rectangle."
+sidebar:
+  order: 523
 ---
 
 ## imagerectangle()
@@ -23,9 +25,8 @@ Draws the outline of a rectangle.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

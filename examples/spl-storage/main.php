@@ -17,18 +17,16 @@ foreach ($obj as $key => $value) {
     echo "\n";
 }
 
+// PHP's constructor accepts `array|object`; an object contributes its public properties.
+$config = new stdClass();
+$config->host = "localhost";
+$config->port = 8080;
 
-// A custom iterator class decides how `foreach` walks an ArrayObject.
-class LabelIterator extends ArrayIterator
-{
-    public function current(): mixed
-    {
-        return "[" . parent::current() . "]";
-    }
+$settings = new ArrayObject($config);
+foreach ($settings as $key => $value) {
+    echo $key;
+    echo "=";
+    echo $value;
+    echo "\n";
 }
 
-$labels = new ArrayObject(["first" => "a", "second" => "b"], 0, LabelIterator::class);
-echo $labels->getIteratorClass(), "\n";
-foreach ($labels as $key => $value) {
-    echo $key, " -> ", $value, "\n";
-}

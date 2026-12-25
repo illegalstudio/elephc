@@ -5,7 +5,7 @@
 //! PHP interpreter (`php -d xdebug.mode=off`, PHP 8.x) for the same program.
 //!
 //! Called from:
-//! - `cargo test --test integration var_dump_nested_tests::` through Rust's test harness.
+//! - `cargo test --test var_dump_nested_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - REGRESSION ANCHOR: `var_dump()` used to render EVERY nested array as `NULL`
@@ -31,18 +31,20 @@
 //!   so a self-referential array cannot be built in the first place.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -87,9 +89,7 @@ fn run_php(stem: &str, source: &str) -> String {
     fs::write(&php, source).unwrap();
 
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg(&php);
     let compile = cmd.output().expect("failed to spawn elephc");

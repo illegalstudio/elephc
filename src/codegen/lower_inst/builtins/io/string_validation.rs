@@ -23,7 +23,6 @@ pub(in crate::codegen::lower_inst) fn load_string_to_result(
         }
         PhpType::Float => {
             ctx.load_value_to_result(value)?;
-            crate::codegen::lower_inst::predicates::emit_nan_string_coercion_probe(ctx);
             abi::emit_call_label(ctx.emitter, "__rt_ftoa");
             Ok(())
         }
@@ -140,14 +139,4 @@ pub(super) fn require_int_or_bool(ty: PhpType, name: &str) -> Result<()> {
     )))
 }
 
-/// Verifies that a CSV fields argument has the supported indexed string-array layout.
-pub(super) fn require_string_array(ty: PhpType, name: &str) -> Result<()> {
-    match ty {
-        PhpType::Array(elem) if elem.codegen_repr() == PhpType::Str => Ok(()),
-        other => Err(CodegenIrError::unsupported(format!(
-            "{} for PHP type {:?}",
-            name,
-            other
-        ))),
-    }
-}
+

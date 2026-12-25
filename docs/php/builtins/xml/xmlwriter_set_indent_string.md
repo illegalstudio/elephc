@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_set_indent_string()"
 description: "Sets the string used for one indentation level."
+sidebar:
+  order: 1043
 ---
 
 ## xmlwriter_set_indent_string()
@@ -19,9 +21,8 @@ Sets the string used for one indentation level.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_set_indent_string.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_set_indent_string.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

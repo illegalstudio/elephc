@@ -438,7 +438,9 @@ pub(super) fn eval_reflection_object_dynamic_property_array_result(
             context,
             values,
         )?;
-        result = crate::interpreter::reflection::owned_collections::push_owned_object(values, result, member_object)?;
+        let next_index = values.array_len(result)? as i64;
+        let key = values.int(next_index)?;
+        result = values.array_set(result, key, member_object)?;
     }
     Ok(result)
 }
@@ -750,7 +752,7 @@ pub(super) fn eval_reflection_native_callable_parameters(
         flags,
         required_parameter_count: signature.required_param_count(),
     };
-    let mut parameters = eval_reflection_parameters_from_names_and_type_flags(
+    eval_reflection_parameters_from_names_and_type_flags(
         Some(declaring_class_name.trim_start_matches('\\')),
         Some(&declaring_function),
         &names,
@@ -761,13 +763,7 @@ pub(super) fn eval_reflection_native_callable_parameters(
         &by_ref_flags,
         &variadic_flags,
         &[],
-    );
-    for (parameter, index) in parameters.iter_mut().zip(visible) {
-        if let Some(NativeCallableDefault::Expression { reflection_factory, .. }) = signature.param_default(index) {
-            parameter.native_default_factory = *reflection_factory;
-        }
-    }
-    parameters
+    )
 }
 
 /// Returns declared parameter type metadata for a registered native callable.
@@ -822,15 +818,11 @@ pub(super) fn eval_reflection_native_callable_parameter_defaults(
 /// Converts one registered native default into an eval constant expression.
 pub(super) fn eval_reflection_native_callable_default_expr(default: &NativeCallableDefault) -> EvalExpr {
     match default {
-        NativeCallableDefault::DeferredError(message) => EvalExpr::DeferredDefaultError(message.clone()),
-        NativeCallableDefault::Expression { expression, .. } => *expression.clone(),
-        NativeCallableDefault::ExecutablePath => EvalExpr::ConstFetch("PHP_BINARY".to_string()),
         NativeCallableDefault::Null => EvalExpr::Const(EvalConst::Null),
         NativeCallableDefault::Bool(value) => EvalExpr::Const(EvalConst::Bool(*value)),
         NativeCallableDefault::Int(value) => EvalExpr::Const(EvalConst::Int(*value)),
         NativeCallableDefault::Float(value) => EvalExpr::Const(EvalConst::Float(*value)),
-        NativeCallableDefault::String(value) => native_default_string_expr(value.as_bytes()),
-        NativeCallableDefault::Bytes(value) => native_default_string_expr(value),
+        NativeCallableDefault::String(value) => EvalExpr::Const(EvalConst::String(value.clone())),
         NativeCallableDefault::EmptyArray => EvalExpr::Array(Vec::new()),
         NativeCallableDefault::Array(elements) => EvalExpr::Array(
             elements
@@ -859,11 +851,8 @@ pub(super) fn eval_reflection_native_callable_default_array_element(
             value,
         },
         Some(NativeCallableArrayDefaultKey::String(key)) => EvalArrayElement::KeyValue {
-            key: native_default_string_expr(key.as_bytes()),
+            key: EvalExpr::Const(EvalConst::String(key.clone())),
             value,
-        },
-        Some(NativeCallableArrayDefaultKey::Bytes(key)) => EvalArrayElement::KeyValue {
-            key: native_default_string_expr(key), value,
         },
         None => EvalArrayElement::Value(value),
     }
@@ -1052,24 +1041,20 @@ pub(super) fn eval_reflection_aot_property_metadata(
     let is_abstract = flags & EVAL_REFLECTION_MEMBER_FLAG_ABSTRACT != 0;
     let is_readonly = flags & EVAL_REFLECTION_MEMBER_FLAG_READONLY != 0;
     let is_virtual = flags & EVAL_REFLECTION_MEMBER_FLAG_VIRTUAL != 0;
-    // Native flags already encode the effective setter, including implicit readonly access.
-    // An absent set bit is public, not an unspecified declaration to infer again in eval.
-    let set_visibility = if flags & EVAL_REFLECTION_MEMBER_FLAG_PRIVATE_SET != 0 {
-        EvalVisibility::Private
-    } else if flags & EVAL_REFLECTION_MEMBER_FLAG_PROTECTED_SET != 0 {
-        EvalVisibility::Protected
-    } else {
-        EvalVisibility::Public
-    };
-    let modifiers = eval_reflection_property_modifiers(
+    let mut modifiers = eval_reflection_property_modifiers(
         visibility,
-        Some(set_visibility),
+        None,
         is_static,
         is_final,
         is_abstract,
         is_readonly,
         is_virtual,
     );
+    if flags & EVAL_REFLECTION_MEMBER_FLAG_PRIVATE_SET != 0 {
+        modifiers |= 32 | 4096;
+    } else if flags & EVAL_REFLECTION_MEMBER_FLAG_PROTECTED_SET != 0 {
+        modifiers |= 2048;
+    }
     let settable_type_metadata = type_metadata.clone();
     EvalReflectionMemberMetadata {
         declaring_class_name: Some(class_name.trim_start_matches('\\').to_string()),
@@ -1092,12 +1077,4 @@ pub(super) fn eval_reflection_aot_property_metadata(
         required_parameter_count: 0,
         parameters: Vec::new(),
     }
-}
-
-/// Restores EvalIR string constants from native PHP bytes without lexer marker encoding.
-fn native_default_string_expr(bytes: &[u8]) -> EvalExpr {
-    EvalExpr::Const(match std::str::from_utf8(bytes) {
-        Ok(value) => EvalConst::String(value.to_string()),
-        Err(_) => EvalConst::Bytes(bytes.to_vec()),
-    })
 }

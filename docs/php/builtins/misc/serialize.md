@@ -1,6 +1,8 @@
 ---
 title: "serialize()"
 description: "Generates a storable representation of a value."
+sidebar:
+  order: 686
 ---
 
 ## serialize()
@@ -18,9 +20,8 @@ Generates a storable representation of a value.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

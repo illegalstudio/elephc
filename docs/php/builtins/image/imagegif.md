@@ -1,6 +1,8 @@
 ---
 title: "imagegif()"
 description: "Writes an image as GIF, to a file or to the output buffer."
+sidebar:
+  order: 512
 ---
 
 ## imagegif()
@@ -19,9 +21,8 @@ Writes an image as GIF, to a file or to the output buffer.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

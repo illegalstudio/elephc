@@ -1,6 +1,8 @@
 ---
 title: "lchown()"
 description: "Changes user ownership of a symlink."
+sidebar:
+  order: 286
 ---
 
 ## lchown()
@@ -19,9 +21,8 @@ Changes user ownership of a symlink.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/lchown.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/lchown.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

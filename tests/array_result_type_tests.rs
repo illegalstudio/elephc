@@ -10,7 +10,7 @@
 //!   compile error, while `count()` and `foreach` over the very same expression compiled.
 //!
 //! Called from:
-//! - `cargo test --test integration array_result_type_tests::` through Rust's test harness.
+//! - `cargo test --test array_result_type_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an isolated temp dir,
@@ -47,11 +47,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -71,9 +73,7 @@ fn compile_raw(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> std::pro
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(flags).arg(&php);
     cmd.output().expect("failed to spawn elephc")
@@ -246,7 +246,7 @@ fn array_map_result_element_type_is_the_callback_return_type() {
         echo want_string($mapped[0]);";
     let diagnostics = compile_expecting_failure(&dir, src, "app");
     assert!(
-        diagnostics.contains("expects string, got bool"),
+        diagnostics.contains("expects Str, got Bool"),
         "array_map() must report the callback's Bool return as the element type, got:\n{diagnostics}"
     );
 }
@@ -264,7 +264,7 @@ fn array_map_result_element_type_follows_a_string_callback() {
         echo want_int($mapped[0]);";
     let diagnostics = compile_expecting_failure(&dir, src, "app");
     assert!(
-        diagnostics.contains("expects int, got string"),
+        diagnostics.contains("expects Int, got Str"),
         "array_map() must report the callback's Str return as the element type, got:\n{diagnostics}"
     );
 }

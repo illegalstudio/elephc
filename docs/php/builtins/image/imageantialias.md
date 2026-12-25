@@ -1,6 +1,8 @@
 ---
 title: "imageantialias()"
 description: "Turns antialiased drawing on or off for lines and polygons."
+sidebar:
+  order: 459
 ---
 
 ## imageantialias()
@@ -19,9 +21,8 @@ Turns antialiased drawing on or off for lines and polygons.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

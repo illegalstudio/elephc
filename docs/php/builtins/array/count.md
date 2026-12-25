@@ -1,6 +1,8 @@
 ---
 title: "count()"
 description: "Counts all elements in an array or Countable object."
+sidebar:
+  order: 52
 ---
 
 ## count()
@@ -19,9 +21,8 @@ Counts all elements in an array or Countable object.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/count.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/count.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

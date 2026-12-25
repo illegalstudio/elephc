@@ -8,7 +8,6 @@
 //! - Parent metadata lookup, constructor visibility, and compound default ownership stay centralized.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::with_runtime_owners;
 
 /// Finds generated/AOT method metadata on a class or its native parent chain.
 pub(in crate::interpreter) fn eval_aot_method_dispatch_metadata_in_hierarchy(
@@ -65,34 +64,24 @@ pub(super) fn eval_native_constructor_with_evaluated_args_and_ref_mode(
     }
     let bridge_scope =
         eval_native_constructor_bridge_scope(class_name, context, values)?;
-    let signature = number_scalar_binding_signature(class_name,
-        context.native_constructor_signature(class_name));
-    let callee = format!("{}::__construct", class_name.trim_start_matches('\\'));
+    let signature = context.native_constructor_signature(class_name);
     let bound_args = bind_native_callable_bound_args_with_mode(
         signature,
         evaluated_args,
-        Some(&callee),
         by_ref_mode,
         context,
         values,
     )?;
-    let result = with_runtime_owners(&bound_args, || {
-        // The constructor runs as a native frame of this eval context, so a callback only eval
-        // can resolve (a builtin or function named inside the evaluated code) still finds it.
-        let native_context = push_native_frame_context(context);
-        let result = if let Some(scope) = bridge_scope.as_deref() {
-            eval_with_native_bridge_scope(scope, context, values, |values| {
-                values.construct_object(object, native_bound_arg_values(&bound_args))
-            })
-        } else {
+    let result = if let Some(scope) = bridge_scope.as_deref() {
+        eval_with_native_bridge_scope(scope, context, || {
             values.construct_object(object, native_bound_arg_values(&bound_args))
-        };
-        drop(native_context);
-        let writeback = write_back_native_callable_ref_args(&bound_args, context, values);
-        result.and(writeback)
-    });
+        })
+    } else {
+        values.construct_object(object, native_bound_arg_values(&bound_args))
+    };
+    let writeback = write_back_native_callable_ref_args(&bound_args, context, values);
     let released = release_native_bound_args(&bound_args, context, values);
-    result.and(released)
+    result.and(writeback).and(released)
 }
 
 /// Returns the generated/AOT constructor scope that the runtime bridge can recognize.
@@ -176,24 +165,11 @@ pub(in crate::interpreter) fn materialize_native_callable_default(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match default {
-        NativeCallableDefault::DeferredError(message) =>
-            super::super::throwables::eval_throw_error(message, context, values),
-        NativeCallableDefault::Expression { expression, lexical_class, .. } => {
-            context.push_class_scope(lexical_class.clone());
-            let mut scope = ElephcEvalScope::new();
-            let result = super::super::expressions::eval_owned_expr(
-                expression, context, &mut scope, values,
-            );
-            context.pop_class_scope();
-            result
-        }
-        NativeCallableDefault::ExecutablePath => eval_const_fetch("PHP_BINARY", context, values),
         NativeCallableDefault::Null => values.null(),
         NativeCallableDefault::Bool(value) => values.bool_value(*value),
         NativeCallableDefault::Int(value) => values.int(*value),
         NativeCallableDefault::Float(value) => values.float(*value),
         NativeCallableDefault::String(value) => values.string(value),
-        NativeCallableDefault::Bytes(value) => values.string_bytes_value(value),
         NativeCallableDefault::EmptyArray => values.array_new(0),
         NativeCallableDefault::Array(elements) => {
             materialize_native_callable_array_default(elements, context, values)
@@ -236,7 +212,7 @@ where
     let has_string_key = elements.iter().any(|element| {
         matches!(
             element.key,
-            Some(NativeCallableArrayDefaultKey::String(_) | NativeCallableArrayDefaultKey::Bytes(_))
+            Some(NativeCallableArrayDefaultKey::String(_))
         )
     });
     let mut array = if has_string_key {
@@ -256,7 +232,6 @@ where
                     values.int(*value)
                 }
                 Some(NativeCallableArrayDefaultKey::String(value)) => values.string(value),
-                Some(NativeCallableArrayDefaultKey::Bytes(value)) => values.string_bytes_value(value),
                 None => {
                     let key = values.int(next_auto_key)?;
                     next_auto_key = next_auto_key.saturating_add(1);
@@ -280,7 +255,6 @@ pub(super) fn materialize_native_callable_object_default(
     let constructed = (|| {
         for arg in args {
             constructor_args.push(EvaluatedCallArg {
-                evaluation_owner: None,
                 name: arg.name.clone(),
                 value: materialize_native_callable_default(&arg.value, context, values)?,
                 ref_target: None,

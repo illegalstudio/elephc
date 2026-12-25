@@ -52,7 +52,6 @@ pub(crate) fn php_type_of(value: ConstValue) -> PhpType {
         ConstValue::StreamResource(_) => PhpType::stream_resource(),
         ConstValue::Null => PhpType::Void,
         other => match other.php_type() {
-            ConstType::Null => PhpType::Void,
             ConstType::Int => PhpType::Int,
             ConstType::Float => PhpType::Float,
             ConstType::Str => PhpType::Str,
@@ -74,7 +73,6 @@ pub(crate) fn literal_of(value: ConstValue) -> Option<ExprKind> {
     })
 }
 
-/// Reports whether a constant route uses shared predefined or dynamic registration.
 fn is_registered_route(route: ConstantRoute) -> bool {
     matches!(route, ConstantRoute::Predefined | ConstantRoute::Dynamic)
 }
@@ -90,38 +88,10 @@ mod tests {
         assert_eq!(int_constant_value("ARRAY_FILTER_USE_KEY"), Some(2));
         assert_eq!(int_constant_value("E_ALL"), None);
         assert_eq!(int_constant_value("CURLOPT_URL"), Some(10002));
-        assert_eq!(
-            lookup_constant("DATE_ATOM").map(|constant| constant.value),
-            Some(ConstValue::Str("Y-m-d\\TH:i:sP"))
-        );
-        assert_eq!(
-            lookup_constant("DATE_RFC7231").map(|constant| constant.value),
-            Some(ConstValue::Str("D, d M Y H:i:s \\G\\M\\T"))
-        );
-        assert_eq!(
-            lookup_constant("DATE_ISO8601_EXPANDED").and_then(|constant| constant.since),
-            Some(elephc_builtin_contract::PhpVersion::Php82)
-        );
-        assert!(is_registered_constant("DATE_W3C"));
         assert!(is_registered_constant("\\PHP_EOL"));
         assert!(is_registered_constant("SID"));
         assert!(!is_registered_constant("MYSQLI_ASSOC"), "prelude constants are not predefined");
         assert!(!is_registered_constant("json_pretty_print"), "constants are case-sensitive");
         assert_eq!(php_type_of(ConstValue::StreamResource(0)), PhpType::stream_resource());
     }
-}
-
-/// Recognizes an executable-path constant alias without folding the runtime-owned path.
-pub(crate) fn is_executable_path_alias(
-    value: &ExprKind,
-    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
-) -> bool {
-    let ExprKind::ConstRef(name) = value else { return false };
-    let mut name = name.as_str();
-    for _ in 0..=constants.len() {
-        if elephc_builtin_contract::canonical_constant_name(name) == "PHP_BINARY" { return true; }
-        let Some((ExprKind::ConstRef(next), _)) = constants.get(name) else { return false };
-        name = next.as_str();
-    }
-    false
 }

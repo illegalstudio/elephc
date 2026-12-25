@@ -9,6 +9,7 @@
 //! - Nullable previous-exception results acquire their object owner exactly once during boxing.
 
 use super::*;
+use crate::codegen_support::emit::Emitter;
 
 /// Returns true when a direct method call can be satisfied from the compact Throwable payload.
 ///
@@ -41,10 +42,7 @@ pub(super) fn is_throwable_standard_method_call(
         && is_throwable_like_class(ctx, class_name)
 }
 
-/// Returns true for the final accessors of PHP's built-in `Throwable` surface.
-///
-/// `__toString()` is not among them: PHP lets a subclass override it, so it dispatches like any
-/// other method and reaches the compiled `Exception::__toString` / `Error::__toString` bodies.
+/// Returns true for method keys supplied by PHP's built-in `Throwable` surface.
 pub(super) fn is_throwable_standard_method_key(method_key: &str) -> bool {
     matches!(
         method_key,
@@ -55,6 +53,7 @@ pub(super) fn is_throwable_standard_method_key(method_key: &str) -> bool {
             | "gettrace"
             | "gettraceasstring"
             | "getprevious"
+            | "__tostring"
     )
 }
 
@@ -148,11 +147,12 @@ pub(super) fn lower_throwable_standard_method_loaded(
     let return_ty = match method_key.as_str() {
         "getmessage" => lower_throwable_get_message(ctx, object_reg),
         "getcode" => lower_throwable_get_code(ctx, object_reg),
-        "getfile" => lower_throwable_get_file(ctx, object_reg),
-        "gettraceasstring" => lower_throwable_get_trace_as_string(ctx, object_reg),
+        "getfile" => lower_throwable_get_file(ctx),
+        "gettraceasstring" => lower_throwable_empty_string(ctx),
         "getline" => lower_throwable_get_line(ctx, object_reg),
         "gettrace" => lower_throwable_empty_trace_array(ctx),
         "getprevious" => lower_throwable_get_previous(ctx, object_reg, inst),
+        "__tostring" => lower_throwable_get_message(ctx, object_reg),
         _ => Err(CodegenIrError::unsupported(format!(
             "Throwable intrinsic method {}",
             method_name
@@ -162,11 +162,20 @@ pub(super) fn lower_throwable_standard_method_loaded(
         && matches!(inst.result_php_type.codegen_repr(), PhpType::Mixed)
         && !matches!(return_ty.codegen_repr(), PhpType::Mixed)
     {
-        // String getters persist their payload and getTrace allocates its own array. Borrowed
-        // boxing would copy or retain those results without retiring the original owner.
-        emit_box_current_owned_value_as_mixed(ctx.emitter, &return_ty.codegen_repr());
+        emit_box_throwable_method_result(ctx.emitter, &method_key, &return_ty.codegen_repr());
     }
     store_if_result(ctx, inst)
+}
+
+/// Transfers getter-owned payloads into Mixed while preserving the borrowed empty trace string.
+fn emit_box_throwable_method_result(emitter: &mut Emitter, method_key: &str, return_ty: &PhpType) {
+    if method_key == "gettraceasstring" {
+        emit_box_current_value_as_mixed(emitter, return_ty);
+    } else {
+        // String getters persist their payload and getTrace allocates its own array.
+        // Borrowed boxing would copy or retain those results without retiring the original owner.
+        emit_box_current_owned_value_as_mixed(emitter, return_ty);
+    }
 }
 
 /// Loads `Throwable::getMessage()` from payload offsets 8/16 and returns a caller-owned string copy.
@@ -185,12 +194,15 @@ pub(super) fn lower_throwable_get_code(ctx: &mut FunctionContext<'_>, object_reg
     Ok(PhpType::Int)
 }
 
-/// Loads `Throwable::getTraceAsString()` from the trace recorded when the object was created.
+/// Materializes the synthetic empty-string result used by `Throwable::getTraceAsString()`.
 ///
-/// The runtime returns an owned copy, matching `getMessage()`.
-pub(super) fn lower_throwable_get_trace_as_string(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
-    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), object_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_get_trace_string");
+/// Still synthetic: reference PHP returns at least `#0 {main}`, and elephc keeps no call stack to
+/// render. `getFile()` no longer shares this path — see [`lower_throwable_get_file`].
+pub(super) fn lower_throwable_empty_string(ctx: &mut FunctionContext<'_>) -> Result<PhpType> {
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    let (label, len) = ctx.data.add_string(b"");
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
     Ok(PhpType::Str)
 }
 
@@ -204,9 +216,11 @@ pub(super) fn lower_throwable_get_trace_as_string(ctx: &mut FunctionContext<'_>,
 ///
 /// `__rt_str_persist` gives the caller an owned copy, matching `getMessage()`, so the result can be
 /// released like any other string without freeing the shared constant.
-pub(super) fn lower_throwable_get_file(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
-    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), object_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_get_file");
+pub(super) fn lower_throwable_get_file(ctx: &mut FunctionContext<'_>) -> Result<PhpType> {
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, "_script_source_file");
+    abi::emit_load_symbol_to_reg(ctx.emitter, len_reg, "_script_source_file_len", 0);
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     Ok(PhpType::Str)
 }
 
@@ -216,8 +230,13 @@ pub(super) fn lower_throwable_get_file(ctx: &mut FunctionContext<'_>, object_reg
 /// division, say — which is the same value the method returned for everything before the slot
 /// existed.
 pub(super) fn lower_throwable_get_line(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
-    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), object_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_get_line");
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_from_address(
+        ctx.emitter,
+        result_reg,
+        object_reg,
+        crate::codegen_support::sentinels::THROWABLE_CREATION_LINE_OFFSET as usize,
+    );
     Ok(PhpType::Int)
 }
 
@@ -335,7 +354,6 @@ pub(super) fn lower_throwable_get_previous(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::codegen_support::emit::Emitter;
     use crate::codegen_support::platform::Target;
 
     /// Mixed getter results consume fresh strings and arrays on every supported target.
@@ -343,31 +361,26 @@ mod tests {
     fn throwable_getter_boxing_transfers_fresh_payload_owners_on_all_targets() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
+            for method in ["getmessage", "getfile", "__tostring"] {
+                let mut emitter = Emitter::new(target);
+                emit_box_throwable_method_result(&mut emitter, method, &PhpType::Str);
+                let asm = emitter.output();
+                assert!(asm.contains("__rt_heap_alloc"), "{name}: {method}");
+                assert!(!asm.contains("__rt_mixed_from_value"), "{name}: {method}");
+                assert!(!asm.contains("__rt_str_persist"), "{name}: {method}");
+            }
             let mut emitter = Emitter::new(target);
-            emit_box_current_owned_value_as_mixed(&mut emitter, &PhpType::Str);
-            let asm = emitter.output();
-            assert!(asm.contains("__rt_heap_alloc"), "{name}");
-            assert!(!asm.contains("__rt_mixed_from_value"), "{name}");
-            assert!(!asm.contains("__rt_str_persist"), "{name}");
-
-            let mut emitter = Emitter::new(target);
-            emit_box_current_owned_value_as_mixed(
-                &mut emitter, &PhpType::Array(Box::new(PhpType::Mixed)),
+            emit_box_throwable_method_result(
+                &mut emitter, "gettrace", &PhpType::Array(Box::new(PhpType::Mixed)),
             );
             let asm = emitter.output();
             let boxed = asm.find("__rt_mixed_from_value").unwrap();
             let released = asm.find("__rt_decref_array").unwrap();
             assert!(boxed < released, "{name}");
-        }
-    }
 
-    /// `__toString()` can be overridden, so only the final accessors bypass virtual dispatch.
-    #[test]
-    fn throwable_to_string_is_not_an_intrinsic_accessor() {
-        assert!(!is_throwable_standard_method_key("__tostring"));
-        for accessor in ["getmessage", "getcode", "getfile", "getline", "gettrace",
-            "gettraceasstring", "getprevious"] {
-            assert!(is_throwable_standard_method_key(accessor), "{accessor}");
+            let mut emitter = Emitter::new(target);
+            emit_box_throwable_method_result(&mut emitter, "gettraceasstring", &PhpType::Str);
+            assert!(emitter.output().contains("__rt_mixed_from_value"), "{name}");
         }
     }
 }

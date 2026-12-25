@@ -51,33 +51,6 @@ pub(super) fn lower_referenced_builtin_spl_methods(
 /// Finds builtin SPL methods whose symbols are required by already-lowered EIR.
 pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, String)> {
     let mut methods = Vec::new();
-    let demand = eval_demand(module);
-    for (class_name, info) in &module.class_infos {
-        for method_key in info.methods.keys() {
-            if demand.names_class(class_name)
-                || demand.names_wildcard_method(|name| name == method_key)
-            {
-                push_supported_builtin_spl_method_for_receiver(
-                    &mut methods, module, class_name, method_key,
-                );
-            }
-        }
-    }
-    // Any Throwable can be converted to a string through a boxed value, an interface or a runtime
-    // table (`_class_tostring_ptrs`), and the runtime raises its own errors without an `ObjectNew`,
-    // so no instruction can say which program needs the two `__toString` bodies.
-    for class_name in ["Error", "Exception"] {
-        push_supported_builtin_spl_method_for_receiver(
-            &mut methods, module, class_name, &php_method_key("__toString"),
-        );
-    }
-    // Opaque eval can reach native methods without enabling optional providers. Regex iterator
-    // bodies introduce preg_* calls, so only an already enabled regex surface may demand them
-    // implicitly. Ordinary EIR references below still lower explicit iterator use as before.
-    if !module.required_runtime_features.regex {
-        methods.retain(|(class_name, _)| !matches!(class_name.as_str(),
-            "RegexIterator" | "RecursiveRegexIterator"));
-    }
     for function in module
         .functions
         .iter()
@@ -90,25 +63,7 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
     {
         for inst in &function.instructions {
             match inst.op {
-                Op::StaticMethodCall => {
-                    let Some((receiver, method)) = string_data_name(module, inst)
-                        .and_then(|name| name.rsplit_once("::")) else {
-                        continue;
-                    };
-                    let lexical_class = function.name.rsplit_once("::").map(|(class, _)| class);
-                    let class_name = match receiver {
-                        "parent" => lexical_class.and_then(|class| module.class_infos.get(class))
-                            .and_then(|class| class.parent.as_deref()),
-                        "self" | "static" => lexical_class,
-                        name => Some(name.trim_start_matches('\\')),
-                    };
-                    if let Some(class_name) = class_name {
-                        push_supported_builtin_spl_method_for_receiver(
-                            &mut methods, module, class_name, &php_method_key(method),
-                        );
-                    }
-                }
-                Op::ObjectNew => {
+                Op::ObjectNew | Op::ObjectNewReserved => {
                     if let Some(class_name) = class_data_name(module, inst) {
                         let construct_key = php_method_key("__construct");
                         push_supported_builtin_spl_method_for_receiver(
@@ -151,14 +106,8 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                     }
                 }
                 Op::DynamicObjectNewWithoutConstructorMixed => {
-                    let required_parent = module.constructorless_required_parent(inst);
                     for class_name in module.class_infos.keys() {
                         if !is_dynamic_new_mixed_metadata_candidate(class_name) {
-                            continue;
-                        }
-                        if required_parent
-                            .is_some_and(|parent| !class_is_same_or_descendant(module, class_name, parent))
-                        {
                             continue;
                         }
                         push_builtin_spl_metadata_methods(&mut methods, module, class_name);
@@ -210,49 +159,40 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                         _ => {}
                     }
                 }
+                Op::IterStart => {
+                    // A `foreach` over an `IteratorAggregate` object lowers an implicit
+                    // `getIterator()` call in the backend, but that call is not an EIR
+                    // `MethodCall`, so the scan above never sees it. Register the aggregate's
+                    // iterator factory (and the class's metadata methods) here; otherwise the
+                    // call site references a `_method_<class>_getiterator` symbol that is never
+                    // emitted and the program fails to link.
+                    let Some(source) = inst.operands.first().copied() else {
+                        continue;
+                    };
+                    let Some(source_ty) = function
+                        .value(source)
+                        .map(|value| value.php_type.codegen_repr())
+                    else {
+                        continue;
+                    };
+                    if let PhpType::Object(class_name) = source_ty {
+                        let normalized = class_name.trim_start_matches('\\');
+                        let get_iterator = php_method_key("getIterator");
+                        push_supported_builtin_spl_method_for_receiver(
+                            &mut methods,
+                            module,
+                            normalized,
+                            &get_iterator,
+                        );
+                        push_builtin_spl_metadata_methods(&mut methods, module, normalized);
+                    }
+                }
                 _ => {}
-            }
-        }
-    }
-    // `unserialize()` names its class inside the payload, so no instruction can say which SPL
-    // container will be built. Keep what each serializable container needs to be a working object
-    // (its dispatch metadata for `foreach`/`count`/`[]`, and the serialization hooks, which the
-    // runtime reaches only through the class tables): without them the object came back with a
-    // null vtable slot and crashed on its first use.
-    if crate::ir_lower::builtin_datetime::module_uses_unserialize(module) {
-        for class_name in UNSERIALIZABLE_BUILTIN_SPL_CLASSES {
-            if !module.class_infos.contains_key(*class_name) {
-                continue;
-            }
-            push_builtin_spl_metadata_methods(&mut methods, module, class_name);
-            for hook in ["__serialize", "__unserialize"] {
-                push_supported_builtin_spl_method_for_receiver(
-                    &mut methods,
-                    module,
-                    class_name,
-                    &php_method_key(hook),
-                );
             }
         }
     }
     methods
 }
-
-/// Builtin SPL containers `unserialize()` can rebuild, whose methods must be lowered whenever the
-/// program unserializes anything.
-const UNSERIALIZABLE_BUILTIN_SPL_CLASSES: &[&str] = &[
-    "ArrayIterator",
-    "ArrayObject",
-    "RecursiveArrayIterator",
-    "SplDoublyLinkedList",
-    "SplFixedArray",
-    "SplMaxHeap",
-    "SplMinHeap",
-    "SplObjectStorage",
-    "SplPriorityQueue",
-    "SplQueue",
-    "SplStack",
-];
 
 /// Returns true when generic `new $class` can emit static metadata for this class.
 pub(super) fn is_dynamic_new_mixed_metadata_candidate(class_name: &str) -> bool {
@@ -288,7 +228,6 @@ pub(super) fn supported_dynamic_new_builtin_class_name(class_name: &str) -> bool
             | "outofrangeexception"
             | "overflowexception"
             | "rangeexception"
-            | "recursivearrayiterator"
             | "recursivecallbackfilteriterator"
             | "runtimeexception"
             | "spldoublylinkedlist"
@@ -396,27 +335,6 @@ pub(super) fn push_supported_builtin_spl_method_for_receiver(
     }
 }
 
-/// Reports whether `class_name` is `ancestor` or one of its descendants in the module.
-fn class_is_same_or_descendant(module: &Module, class_name: &str, ancestor: &str) -> bool {
-    let ancestor_key = crate::names::php_symbol_key(ancestor.trim_start_matches('\\'));
-    let mut visited = std::collections::HashSet::new();
-    let mut current = Some(class_name.trim_start_matches('\\'));
-    while let Some(name) = current {
-        if !visited.insert(name) {
-            return false;
-        }
-        if crate::names::php_symbol_key(name) == ancestor_key {
-            return true;
-        }
-        current = module
-            .class_infos
-            .get(name)
-            .and_then(|info| info.parent.as_deref())
-            .map(|parent| parent.trim_start_matches('\\'));
-    }
-    false
-}
-
 /// Returns the class-name immediate attached to an instruction.
 pub(in crate::ir_lower) fn class_data_name<'a>(
     module: &'a Module,
@@ -499,16 +417,11 @@ pub(super) fn lower_dynamic_constructor_thunks(
     // The MODULE's ClassInfo, not the checker's: codegen forms the thunk symbol from
     // `module.class_infos[..].class_id`, and looking the class up anywhere else risks naming a
     // symbol nothing will call.
-    //
-    // `class_infos` is a randomly seeded `HashMap`; thunks are appended to `module.functions` in
-    // this loop's order, which fixes function order and every later global label number. Sort by
-    // class name so the same program always lowers to the same module.
-    let mut classes = module
+    let classes = module
         .class_infos
         .iter()
         .map(|(name, info)| (name.clone(), info.clone()))
         .collect::<Vec<_>>();
-    classes.sort_by(|left, right| left.0.cmp(&right.0));
     for (class_name, class_info) in classes {
         if !is_dynamic_new_mixed_metadata_candidate(&class_name) {
             continue;

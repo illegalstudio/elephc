@@ -28,39 +28,15 @@ pub(super) fn lower_closure_new(ctx: &mut FunctionContext<'_>, inst: &Instructio
             closure.params.len()
         )));
     }
-    let captures = closure_capture_params_from_eir(closure, inst.operands.len());
-    let descriptor_label = emit_static_closure_descriptor(ctx, closure, inst.operands.len());
-    // Every closure gets HEAP storage, capture-free ones included. In PHP a Closure
-    // is an object and consumes an object handle from the same pool `new` draws
-    // from, including a capture-free closure whose descriptor could otherwise be static.
-    emit_runtime_closure_descriptor_with_captures(
-        ctx, &descriptor_label, &captures, &inst.operands,
-    )?;
-    store_if_result(ctx, inst)
-}
-
-/// Emits the immutable descriptor header for a closure entry and its uniform invoker.
-pub(super) fn emit_static_closure_descriptor(
-    ctx: &mut FunctionContext<'_>,
-    closure: &Function,
-    capture_count: usize,
-) -> String {
-    let visible_param_count = closure.params.len() - capture_count;
+    let visible_param_count = closure.params.len() - inst.operands.len();
     let signature = function_signature_from_eir_with_param_count(closure, visible_param_count);
-    let captures = closure_capture_params_from_eir(closure, capture_count);
+    let captures = closure_capture_params_from_eir(closure, inst.operands.len());
     let owns_string_return = crate::codegen::runtime_callable_invoker::function_returns_owned_string(closure);
-    let default_scope = closure.lexical_class.clone();
-    // Invokers are shared per signature: a scalar-parameter `TypeError` reads the callee name
-    // from the descriptor, so the descriptor carries the closure's PHP label
-    // (`{closure:file:line}`) rather than its internal function name.
-    let invoker_label = emit_runtime_callable_invoker_in_class(
-        ctx, &signature, &captures, owns_string_return, true, default_scope.as_deref(),
-    );
-    let php_name = closure.display_name.as_deref().unwrap_or("{closure}");
-    callable_descriptor::static_descriptor_with_optional_invoker_meta(
+    let invoker_label = emit_runtime_callable_invoker_with_string_owner(ctx, &signature, &captures, owns_string_return, true);
+    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
         ctx.data,
         &function_symbol(&closure.name),
-        Some(php_name),
+        Some(&closure.name),
         callable_descriptor::CALLABLE_DESC_KIND_CLOSURE,
         Some(&signature),
         &captures,
@@ -69,7 +45,24 @@ pub(super) fn emit_static_closure_descriptor(
             callable_descriptor::CallableDescriptorShape::Closure,
         ),
         Some(&invoker_label),
-    )
+    );
+    // Every closure gets HEAP storage, capture-free ones included. In PHP a Closure
+    // is an object and consumes an object handle from the same pool `new` draws
+    // from — `$f = function () {}; var_dump(new P());` prints `object(P)#2` — so a
+    // capture-free closure that collapsed to a static `.data` descriptor address
+    // would have no allocation to bind a handle to and no lifetime to release one
+    // at, and every `#N` after it would be off by one. Routing it through the same
+    // runtime descriptor the capturing case already uses gives the closure real
+    // storage, so `__rt_object_handle_acquire` binds a handle at creation and
+    // `__rt_callable_descriptor_release` → `__rt_heap_free` hands it back exactly
+    // when PHP destroys the Closure.
+    emit_runtime_closure_descriptor_with_captures(
+        ctx,
+        &descriptor_label,
+        &captures,
+        &inst.operands,
+    )?;
+    store_if_result(ctx, inst)
 }
 
 /// Returns the hidden closure capture params from the tail of the EIR closure ABI.
@@ -144,7 +137,7 @@ pub(super) fn emit_runtime_closure_descriptor_with_captures(
             if capture_ty.codegen_repr() == PhpType::Str {
                 abi::emit_call_label(ctx.emitter, "__rt_str_persist");
             } else {
-                abi::emit_incref_if_refcounted(ctx.emitter, &capture_ty.codegen_repr());
+                abi::emit_incref_if_refcounted(ctx.emitter, capture_ty);
             }
         }
         callable_descriptor::emit_store_current_result_to_runtime_capture(
@@ -325,45 +318,6 @@ pub(super) fn promote_local_slot_for_ref_capture_unchecked(
     capture_ty: &PhpType,
     release_replaced_value: bool,
 ) -> Result<()> {
-    promote_local_slot_for_ref_cell(
-        ctx,
-        slot,
-        owner_slot,
-        capture_ty,
-        release_replaced_value,
-        None,
-    )
-}
-
-/// Promotes a typed property's temporary into a cell carrying its reference-assignment guard.
-pub(super) fn promote_local_slot_for_property_ref(
-    ctx: &mut FunctionContext<'_>,
-    slot: LocalSlotId,
-    owner_slot: LocalSlotId,
-    capture_ty: &PhpType,
-    suffix_label: &str,
-    suffix_len: usize,
-    type_code: u8,
-) -> Result<()> {
-    promote_local_slot_for_ref_cell(
-        ctx,
-        slot,
-        Some(owner_slot),
-        capture_ty,
-        true,
-        Some((suffix_label, suffix_len, type_code)),
-    )
-}
-
-/// Allocates and installs one managed reference cell, optionally with typed-property metadata.
-fn promote_local_slot_for_ref_cell(
-    ctx: &mut FunctionContext<'_>,
-    slot: LocalSlotId,
-    owner_slot: Option<LocalSlotId>,
-    capture_ty: &PhpType,
-    release_replaced_value: bool,
-    property_metadata: Option<(&str, usize, u8)>,
-) -> Result<()> {
     reject_multiword_ref_param_local(capture_ty, "capture")?;
     let local_ty = ctx.local_php_type(slot)?;
     let offset = ctx.local_offset(slot)?;
@@ -375,28 +329,9 @@ fn promote_local_slot_for_ref_cell(
         abi::int_arg_reg_name(ctx.emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(&local_ty),
     );
-    if let Some((suffix_label, suffix_len, type_code)) = property_metadata {
-        abi::emit_symbol_address(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 1),
-            suffix_label,
-        );
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 2),
-            suffix_len as i64,
-        );
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 3),
-            type_code as i64,
-        );
-        abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-    }
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
     let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-    ctx.emitter.instruction(&format!(                                           // keep the promoted reference cell while restoring its value
+    ctx.emitter.instruction(&format!(                                           // keep the promoted closure capture cell while restoring its value
         "mov {}, {}",
         cell_reg,
         abi::int_result_reg(ctx.emitter)
@@ -551,14 +486,141 @@ pub(super) fn store_current_result_to_ref_cell(
     }
 }
 
-pub(in crate::codegen) use crate::codegen::callable_signatures::{
-    function_signature_from_eir, function_signature_from_eir_with_param_count,
-};
+/// Reconstructs callable signature metadata from an emitted EIR function.
+pub(in crate::codegen) fn function_signature_from_eir(function: &crate::ir::Function) -> FunctionSig {
+    function_signature_from_eir_with_param_count(function, function.params.len())
+}
+
+/// Reconstructs signature metadata from the first `param_count` EIR params.
+pub(super) fn function_signature_from_eir_with_param_count(
+    function: &crate::ir::Function,
+    param_count: usize,
+) -> FunctionSig {
+    if let Some(signature) = &function.signature {
+        let mut signature = signature.clone();
+        let original_param_count = signature.params.len();
+        ensure_variadic_param_slot(&mut signature);
+        if original_param_count == param_count {
+            return signature.clone();
+        }
+    }
+
+    FunctionSig {
+        params: function
+            .params
+            .iter()
+            .take(param_count)
+            .map(|param| (param.name.clone(), param.php_type.clone()))
+            .collect(),
+        param_type_exprs: vec![None; param_count],
+        param_attributes: Vec::new(),
+        defaults: function
+            .params
+            .iter()
+            .take(param_count)
+            .map(|_| None)
+            .collect(),
+        return_type: function.return_php_type.clone(),
+        declared_return: !matches!(function.return_php_type, PhpType::Mixed),
+        by_ref_return: function
+            .signature
+            .as_ref()
+            .map_or(function.flags.by_ref_return, |signature| signature.by_ref_return),
+        ref_params: function
+            .params
+            .iter()
+            .take(param_count)
+            .map(|param| param.by_ref)
+            .collect(),
+        declared_params: function
+            .params
+            .iter()
+            .take(param_count)
+            .map(|param| !matches!(param.php_type, PhpType::Mixed))
+            .collect(),
+        variadic: function
+            .params
+            .iter()
+            .take(param_count)
+            .find(|param| param.variadic)
+            .map(|param| param.name.clone()),
+        deprecation: None,
+        is_generator: false,
+    }
+}
+
+/// Adds the virtual variadic array slot when the EIR ABI stores it outside `params`.
+pub(super) fn ensure_variadic_param_slot(signature: &mut FunctionSig) {
+    let Some(variadic) = signature.variadic.clone() else {
+        return;
+    };
+    if signature.params.iter().any(|(name, _)| name == &variadic) {
+        return;
+    }
+    let variadic_index = signature.params.len();
+    let variadic_type_expr = if signature.param_type_exprs.len() > variadic_index {
+        signature.param_type_exprs.remove(variadic_index)
+    } else {
+        None
+    };
+    let variadic_ref = if signature.ref_params.len() > variadic_index {
+        signature.ref_params.remove(variadic_index)
+    } else {
+        false
+    };
+    let variadic_declared = if signature.declared_params.len() > variadic_index {
+        signature.declared_params.remove(variadic_index)
+    } else {
+        false
+    };
+    signature
+        .params
+        .push((variadic, PhpType::Array(Box::new(PhpType::Mixed))));
+    signature.defaults.push(None);
+    signature.ref_params.push(variadic_ref);
+    signature.declared_params.push(variadic_declared);
+    signature.param_type_exprs.push(variadic_type_expr);
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
+
+    /// EIR-only callable metadata retains the declaration's reference-return flag.
+    #[test]
+    fn callable_signature_fallback_preserves_eir_reference_return() {
+        for by_ref_return in [false, true] {
+            let mut function = crate::ir::Function::new("ref_result".into(), IrType::I64, PhpType::Int);
+            function.flags.by_ref_return = by_ref_return;
+
+            assert_eq!(function_signature_from_eir(&function).by_ref_return, by_ref_return);
+        }
+    }
+
+    /// A parameter-count mismatch must not discard stored declaration metadata.
+    #[test]
+    fn callable_signature_fallback_preserves_stored_reference_return() {
+        for by_ref_return in [false, true] {
+            let mut function = crate::ir::Function::new("ref_result".into(), IrType::I64, PhpType::Int);
+            let mut signature = function_signature_from_eir(&function);
+            signature.by_ref_return = by_ref_return;
+            function.signature = Some(signature);
+            function.params.push(crate::ir::FunctionParam {
+                name: "capture".into(),
+                ir_type: IrType::I64,
+                php_type: PhpType::Int,
+                by_ref: false,
+                variadic: false,
+            });
+
+            assert_eq!(function_signature_from_eir(&function).by_ref_return, by_ref_return);
+            assert_eq!(
+                function_signature_from_eir_with_param_count(&function, 0).by_ref_return,
+                by_ref_return,
+            );
+        }
+    }
 
     /// ARM64 string capture cleanup forwards the string pointer from x1, not the scalar result x0.
     #[test]

@@ -150,44 +150,23 @@ macro_rules! impl_lifecycle_scalar_ops {
 
     /// Emits one PHP warning through the generated runtime diagnostic helper.
     fn warning(&mut self, message: &str) -> Result<(), EvalStatus> {
-        // Magician submits complete diagnostics, unlike native fragment producers. php's
-        // display copy carries the level prefix, and the native producers add it themselves;
-        // submitting a message without one gets it here so every eval warning renders exactly
-        // like its native counterpart.
-        let message = if [
-            "Warning: ",
-            "Notice: ",
-            "Deprecated: ",
-            "Strict Standards: ",
-            "Fatal error: ",
-        ]
-        .iter()
-        .any(|prefix| message.starts_with(prefix))
-        {
-            message.to_string()
-        } else {
-            format!("Warning: {message}")
-        };
-        let terminated;
-        let message = if message.ends_with('\n') { message.as_str() } else {
-            terminated = format!("{message}\n");
-            &terminated
-        };
-        unsafe {
-            __elephc_eval_warning(message.as_ptr(), message.len() as u64);
+        // PHP renders a runtime diagnostic as `<Level>: <message>`. The eval bridge submits some
+        // messages without a level, so default those to `Warning: ` (php's E_WARNING) while leaving
+        // already-labelled notices/deprecations untouched. Magician submits complete diagnostics,
+        // unlike native fragment producers, so a trailing newline is added when missing.
+        let labelled = ["Warning: ", "Notice: ", "Deprecated: ", "Fatal error: "]
+            .iter()
+            .any(|prefix| message.starts_with(prefix));
+        let mut owned = String::with_capacity(message.len() + 10);
+        if !labelled {
+            owned.push_str("Warning: ");
         }
-        Ok(())
-    }
-
-    /// Emits one PHP warning reported at an explicit line inside the scanned source.
-    fn warning_at(&mut self, message: &str, line: usize) -> Result<(), EvalStatus> {
-        let terminated;
-        let message = if message.ends_with('\n') { message } else {
-            terminated = format!("{message}\n");
-            &terminated
-        };
+        owned.push_str(message);
+        if !owned.ends_with('\n') {
+            owned.push('\n');
+        }
         unsafe {
-            __elephc_eval_warning_at(message.as_ptr(), message.len() as u64, line as u64);
+            __elephc_eval_warning(owned.as_ptr(), owned.len() as u64);
         }
         Ok(())
     }
@@ -292,7 +271,7 @@ macro_rules! impl_lifecycle_scalar_ops {
     }
 
     /// Casts a boxed Mixed cell to a boxed boolean Mixed cell through the generated runtime wrapper.
-    fn cast_bool_raw(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
+    fn cast_bool(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
         Self::handle(unsafe { __elephc_eval_value_cast_bool(value.as_ptr()) })
     }
 

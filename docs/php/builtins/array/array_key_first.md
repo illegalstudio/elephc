@@ -1,6 +1,8 @@
 ---
 title: "array_key_first()"
 description: "Gets the first key of an array."
+sidebar:
+  order: 20
 ---
 
 ## array_key_first()
@@ -18,9 +20,8 @@ Gets the first key of an array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

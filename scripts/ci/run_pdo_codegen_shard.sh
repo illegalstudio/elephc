@@ -43,6 +43,4 @@ if [[ ${#selected[@]} -eq 0 ]]; then
 fi
 
 echo "Running ${#selected[@]} PDO tests in shard $shard/$shard_count"
-# `${skipped[@]+...}`: a single-shard run skips nothing, and bash 3.2 (macOS) treats an
-# empty "${skipped[@]}" as an unbound variable under `set -u`.
-exec "$test_binary" codegen::pdo ${skipped[@]+"${skipped[@]}"} --test-threads 4
+exec "$test_binary" codegen::pdo "${skipped[@]}" --test-threads 4

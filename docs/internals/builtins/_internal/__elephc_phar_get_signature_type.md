@@ -1,6 +1,8 @@
 ---
 title: "__elephc_phar_get_signature_type() - internals"
 description: "Compiler internals for __elephc_phar_get_signature_type(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1148
 ---
 
 ## `__elephc_phar_get_signature_type()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_phar_get_signature_type(): lowerin
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/__elephc_phar_get_signature_type.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/__elephc_phar_get_signature_type.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

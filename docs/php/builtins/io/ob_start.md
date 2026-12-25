@@ -1,6 +1,8 @@
 ---
 title: "ob_start()"
 description: "Turns on output buffering."
+sidebar:
+  order: 353
 ---
 
 ## ob_start()
@@ -20,9 +22,8 @@ Turns on output buffering.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/ob_start.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/ob_start.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

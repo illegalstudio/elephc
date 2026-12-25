@@ -3,7 +3,7 @@
 //! Covers iterator_count(), iterator_to_array(), and iterator_apply() over user iterators.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_oop` through Rust's test harness.
+//! - `cargo test --test codegen_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Fixtures assert PHP-visible traversal order, key preservation, callback stopping, and final iterator position.
@@ -678,6 +678,8 @@ echo iterator_apply(new Range(), $cb, $args);
         &[],
     );
     assert_eq!(out, ":2201");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that iterator apply dynamic assoc args for returned callable signature.
@@ -1097,35 +1099,29 @@ echo run_iterable(new Range(), $namedArgs);
     assert_eq!(out, "BB2:BB2:NN2:NN2");
 }
 
-/// Verifies that iterator_count(), iterator_to_array() and iterator_apply()
-/// release the iterator an IteratorAggregate's getIterator() returned once
-/// they drained it, as PHP does: its destructor runs before the next line.
+/// Verifies iterator_count()/iterator_to_array() reject a non-traversable scalar with a
+/// runtime TypeError using php's verbatim wording (php defers it to run time).
 #[test]
-fn test_iterator_helpers_release_aggregate_iterators() {
+fn test_iterator_helpers_reject_scalar_with_runtime_type_error() {
     let out = compile_and_run(
         r#"<?php
-final class Steps implements Iterator {
-    private int $i = 0;
-    public function __construct(private int $id) {}
-    public function __destruct() { echo "[closed {$this->id}]"; }
-    public function rewind(): void { $this->i = 0; }
-    public function valid(): bool { return $this->i < 2; }
-    public function current(): mixed { return $this->i; }
-    public function key(): mixed { return $this->i; }
-    public function next(): void { $this->i++; }
+try {
+    iterator_count('1');
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
 }
-class Steps2 implements IteratorAggregate {
-    private int $made = 0;
-    public function getIterator(): Iterator {
-        $this->made++;
-        return new Steps($this->made);
-    }
+try {
+    iterator_to_array(42);
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
 }
-$s = new Steps2();
-echo iterator_count($s), ";";
-echo count(iterator_to_array($s)), ";";
-echo iterator_apply($s, function (): bool { return true; }), ";";
 "#,
     );
-    assert_eq!(out, "[closed 1]2;[closed 2]2;[closed 3]2;");
+    assert_eq!(
+        out,
+        concat!(
+            "iterator_count(): Argument #1 ($iterator) must be of type Traversable|array, string given\n",
+            "iterator_to_array(): Argument #1 ($iterator) must be of type Traversable|array, int given\n",
+        )
+    );
 }

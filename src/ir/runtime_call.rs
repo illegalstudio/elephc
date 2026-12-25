@@ -65,97 +65,17 @@ pub enum RuntimeArgumentLayout {
 /// Typed runtime operation selected by backend-neutral EIR lowering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeCallTarget {
-    /// Returns the writable layout of a reference place: boxed 0, attached raw 1, detached raw 2.
-    ReferenceCellMutationLayout,
-    /// Validates one original boxed RHS against immutable native property declaration metadata.
-    ReferencePropertyCoerce { class_id: u64, slot: u32, is_static: bool },
-    /// Releases the native owner represented by one private PHP host lease.
-    PhpextObjectRelease,
-    /// Publishes graph roots after excluding ordinary owners held by PHP wrappers.
-    PhpextPublishObjectRoots,
-    /// Reclaims native cycles after PHP has retired wrapper leases, even under heap pressure.
-    PhpextCollectObjectCycles,
-    /// Returns an owned string naming the currently running executable.
-    ExecutablePath,
-    /// Returns the unique live weak wrapper for an object, acquiring its returned owner.
-    WeakReferenceCreate,
-    /// Reads the stable identity of a validated boxed object or Closure.
-    WeakObjectId,
-    /// Returns a freshly boxed nullable referent without retaining it in the wrapper.
-    WeakReferenceGet,
-    /// Tests whether a concrete object has a trusted attached internal SPL getter.
-    SplStorageHasAttachedWriteFetch,
-    /// Snapshots whether a selected callable parameter binds by reference before argument effects.
-    CallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
-    /// Renders a borrowed builtin Throwable and its previous chain as PHP's
-    /// `Exception::__toString()` text and returns one caller-owned string.
-    ThrowableToString,
     /// Appends an exception to the END of another's `previous` chain, as php-src's
     /// `zend_exception_set_previous` does when an exception leaves a `finally` that was entered
     /// with one pending. Borrows the new exception (operand 0) and CONSUMES the pending one
     /// (operand 1); an overlap between the two chains drops the pending owner instead of
     /// creating a cycle.
     ExceptionChain,
-    /// Chains exceptions emitted by a `finally` escape and notifies hosted runtimes that the
-    /// current escape crossed one older parked host-exception level.
-    ExceptionFinallyChain,
-    /// Notifies a hosted runtime that a `finally` jump discarded its pending exception.
-    /// Standalone outputs have no host exception to retire, so their backend emits no code.
-    ExceptionDiscard,
-    /// Marks a native exception consumed by a user catch while it replaces a pending host escape.
-    /// The hosted adapter keeps that host exception only when the caught native chain is rethrown.
-    ExceptionCatchHostReplacement,
-    /// Returns an existing indexed array or allocates an empty one for an undefined local.
-    ///
-    /// The operand is the raw slot load: a zero pointer means the variable has not been bound
-    /// yet. PHP auto-vivifies such a variable on its first offset write, and publishing the
-    /// result after the key/value expressions preserves the unbound state when they throw.
-    AutoVivifyArray,
-    /// Returns an existing hash or allocates an empty one for an undefined local.
-    AutoVivifyHash,
-    /// Rebinds an existing hash entry to an already-live managed reference cell.
-    ///
-    /// The entry must already exist (the caller inserts the source value first); the
-    /// runtime promotes it to a reference cell and then replaces that cell with the
-    /// caller's cell, so repeated `[&$x]` elements share one storage.
-    HashEntryBindReference,
-    /// Binds one associative-array entry to a managed reference cell, inserting the entry
-    /// (at the end) when the key is absent and detaching any previous binding in place.
-    HashEntrySetReference,
     /// Fetches an intermediate array element in write context, installing an
     /// empty child container when the addressed parent slot is missing or null.
     ArrayFetchForWrite,
-    /// Fetches an owned attached cell from a known ordinary dynamic-property hash.
-    PropertyHashFetchForWrite,
-    /// Tests an ordinary dynamic-property hash entry without invoking PHP accessors.
-    PropertyHashContains,
-    /// Copies a stored dynamic-property value without accessors, returning null for a missing entry.
-    PropertyHashRead,
-    /// Fetches a parent whose key conversion was diagnosed by the update's preceding read.
-    ArrayFetchForWriteAlreadyDiagnosed,
-    /// Fetches through a pending append parent, preserving a payload-only survivor selected
-    /// before a diagnostic callback instead of separating it through ordinary COW.
-    PendingAppendFetchForWrite,
-    /// Fetches through a pending append parent after the update read diagnosed its key.
-    PendingAppendFetchForWriteAlreadyDiagnosed,
-    /// Retains the concrete cell behind PHP wrappers and boxed caller-reference markers.
-    MixedCellResolveForWrite,
-    /// Copies a public getter value for write while preserving explicit PHP reference wrappers.
-    MixedCellCopyForWrite,
-    /// Checks whether exactly one of the selected array cell and its payload survives beyond
-    /// the pending compiler lease. Non-array cells stay active; older compiler ancestor leases
-    /// must already be retired.
-    MixedArrayCellHasLiveOwner,
-    /// Converts a PHP string-write offset, preserving catchable errors and conversion warnings.
-    StringWriteOffset,
-    /// Sends one complete PHP warning or deprecation line through the shared handler dispatcher.
-    WriteDiagnostic,
-    /// Tests whether a pinned Mixed cell still has an owner besides the pending write.
-    MixedCellHasOtherOwner,
-    /// Tests whether an object cell still has an owner besides the pending write.
-    ObjectCellHasOtherOwner,
     /// Borrows a boxed PHP array and returns an independently owned hash for literal unpacking.
     /// Rejects non-array values without mutating the original cell or its payload.
     ArrayUnpackToHash,
@@ -168,8 +88,6 @@ pub enum RuntimeCallTarget {
     /// Creates an independently mutable boxed Mixed cell from one stored
     /// Mixed cell while retaining its tag-4/tag-5 payload ownership.
     MixedCellClone,
-    /// Complements a borrowed PHP value, preserving string bytes and implicit float diagnostics.
-    MixedBitNot,
     /// Registers an owner after the supplied guard (zero means chain head), returning its guard token.
     ExceptionGuardOwned,
     /// Removes an owned-value guard without releasing the value on the normal path.
@@ -186,14 +104,8 @@ pub enum RuntimeCallTarget {
     CallArgumentCollectNamed,
     /// A one-string-to-one-string transform implemented by the shared runtime.
     UnaryString(UnaryStringRuntime),
-    /// PHP's string offset write `$s[$i] = $v`: takes the subject, the resolved integer offset,
-    /// and the string value, and returns the updated string as a fresh value. It can warn
-    /// (illegal offset, multi-byte value) and throw `Error` (empty value).
-    StringOffsetSet,
     /// A typed PCNTL process-control operation with target-aware availability.
     Pcntl(crate::ir::PcntlRuntime),
-    /// PHP's direct positional `implode($array)` fast path binds its sole operand as the array.
-    PositionalImplode,
     /// A stable runtime function whose target-aware implementation is backend-owned.
     Function(crate::ir::RuntimeFnId),
     /// A source-sensitive runtime function with visibility and parameter-coercion profiles.
@@ -214,102 +126,17 @@ impl RuntimeCallTarget {
     /// Returns the logical signature shared by EIR validation and backend lowering.
     pub fn signature(self) -> Option<RuntimeCallSignature> {
         match self {
-            RuntimeCallTarget::ReferenceCellMutationLayout => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed)], result: IrType::I64,
-            }),
-            RuntimeCallTarget::ReferencePropertyCoerce { .. } => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
-                result: IrType::Heap(IrHeapKind::Mixed),
-            }),
-            RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Str, IrType::I64],
-                result: IrType::I64,
-            }),
-            RuntimeCallTarget::SplStorageHasAttachedWriteFetch => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,
-        }),
-            RuntimeCallTarget::PhpextObjectRelease => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::I64], result: IrType::Void,
-            }),
-            RuntimeCallTarget::PhpextPublishObjectRoots | RuntimeCallTarget::PhpextCollectObjectCycles => Some(RuntimeCallSignature::Fixed {
-                parameters: &[], result: IrType::Void,
-            }),
-            RuntimeCallTarget::WeakObjectId => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed)],
-                result: IrType::I64,
-            }),
-            RuntimeCallTarget::WeakReferenceCreate => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed)],
-                result: IrType::Heap(IrHeapKind::Object),
-            }),
-            RuntimeCallTarget::WeakReferenceGet => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)],
-                result: IrType::Heap(IrHeapKind::Mixed),
-            }),
-            RuntimeCallTarget::ExecutablePath => Some(RuntimeCallSignature::Fixed {
-                parameters: &[],
-                result: IrType::Str,
-            }),
             RuntimeCallTarget::ThrowableInitialize => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
             }),
-            RuntimeCallTarget::ThrowableToString => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)],
-                result: IrType::Str,
-            }),
-            RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
+            RuntimeCallTarget::ExceptionChain => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
             }),
-            RuntimeCallTarget::ExceptionDiscard => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)],
-                result: IrType::Void,
-            }),
-            RuntimeCallTarget::ExceptionCatchHostReplacement => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)],
-                result: IrType::Void,
-            }),
-            RuntimeCallTarget::PropertyHashContains => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str],
-                result: IrType::I64,
-            }),
-            RuntimeCallTarget::PropertyHashFetchForWrite | RuntimeCallTarget::PropertyHashRead => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str],
-                result: IrType::Heap(IrHeapKind::Mixed),
-            }),
-            RuntimeCallTarget::AutoVivifyArray => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Array)],
-                result: IrType::Heap(IrHeapKind::Array),
-            }),
-            RuntimeCallTarget::AutoVivifyHash => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Hash)],
-                result: IrType::Heap(IrHeapKind::Hash),
-            }),
-            RuntimeCallTarget::HashEntryBindReference
-            | RuntimeCallTarget::HashEntrySetReference => Some(RuntimeCallSignature::Polymorphic {
-                min_operands: 3,
-                max_operands: Some(3),
-            }),
-            RuntimeCallTarget::ArrayFetchForWrite
-            | RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed
-            | RuntimeCallTarget::PendingAppendFetchForWrite
-            | RuntimeCallTarget::PendingAppendFetchForWriteAlreadyDiagnosed => Some(RuntimeCallSignature::Polymorphic {
+            RuntimeCallTarget::ArrayFetchForWrite => Some(RuntimeCallSignature::Polymorphic {
                 min_operands: 2,
                 max_operands: Some(2),
-            }),
-            RuntimeCallTarget::StringWriteOffset => Some(RuntimeCallSignature::Polymorphic {
-                min_operands: 1, max_operands: Some(1),
-            }),
-            RuntimeCallTarget::WriteDiagnostic => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Str], result: IrType::Void,
-            }),
-            RuntimeCallTarget::MixedArrayCellHasLiveOwner
-            | RuntimeCallTarget::MixedCellHasOtherOwner => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Mixed)], result: IrType::I64,
-            }),
-            RuntimeCallTarget::ObjectCellHasOtherOwner => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,
             }),
             RuntimeCallTarget::MixedCellPromoteToHash(_)
             | RuntimeCallTarget::MixedCellPromoteAttachedToHash(_)
@@ -319,10 +146,7 @@ impl RuntimeCallTarget {
                     result: IrType::Heap(IrHeapKind::Hash),
                 })
             }
-            RuntimeCallTarget::MixedCellClone
-            | RuntimeCallTarget::MixedCellResolveForWrite
-            | RuntimeCallTarget::MixedCellCopyForWrite
-            | RuntimeCallTarget::MixedBitNot => Some(RuntimeCallSignature::Fixed {
+            RuntimeCallTarget::MixedCellClone => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
@@ -357,14 +181,7 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Str],
                 result: IrType::Str,
             }),
-            RuntimeCallTarget::StringOffsetSet => Some(RuntimeCallSignature::Fixed {
-                parameters: &[IrType::Str, IrType::I64, IrType::Str],
-                result: IrType::Str,
-            }),
             RuntimeCallTarget::Pcntl(target) => Some(target.signature()),
-            RuntimeCallTarget::PositionalImplode => Some(RuntimeCallSignature::Polymorphic {
-                min_operands: 1, max_operands: Some(1),
-            }),
             RuntimeCallTarget::Function(target) => {
                 target.descriptor().logical_signature
             }
@@ -382,45 +199,9 @@ impl RuntimeCallTarget {
     /// Returns the stable backend-neutral spelling used by textual EIR.
     pub fn as_eir(self) -> &'static str {
         match self {
-            RuntimeCallTarget::ReferenceCellMutationLayout => "reference.mutation_layout",
-            RuntimeCallTarget::ReferencePropertyCoerce { .. } => "reference.property_coerce",
-            RuntimeCallTarget::CallableParameterIsByRef => "callable.parameter_is_by_ref",
-            RuntimeCallTarget::SplStorageHasAttachedWriteFetch => "object.spl_has_attached_write_fetch",
-            RuntimeCallTarget::PhpextObjectRelease => "phpext.object_release",
-            RuntimeCallTarget::PhpextPublishObjectRoots => "phpext.publish_object_roots",
-            RuntimeCallTarget::PhpextCollectObjectCycles => "phpext.collect_object_cycles",
-            RuntimeCallTarget::WeakObjectId => "object.weak_identity",
-            RuntimeCallTarget::WeakReferenceCreate => "object.weak_reference_create",
-            RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
-            RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
-            RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
-            RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
-            RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",
-            RuntimeCallTarget::ExceptionCatchHostReplacement => {
-                "object.exception_catch_host_replacement"
-            }
             RuntimeCallTarget::ArrayFetchForWrite => "array.fetch_for_write",
-            RuntimeCallTarget::PropertyHashFetchForWrite => "object.property_hash_fetch_for_write",
-            RuntimeCallTarget::PropertyHashContains => "object.property_hash_contains",
-            RuntimeCallTarget::PropertyHashRead => "object.property_hash_read",
-            RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed => "array.fetch_for_write_already_diagnosed",
-            RuntimeCallTarget::PendingAppendFetchForWrite => "array.pending_append_fetch_for_write",
-            RuntimeCallTarget::PendingAppendFetchForWriteAlreadyDiagnosed => {
-                "array.pending_append_fetch_for_write_already_diagnosed"
-            }
-            RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
-            RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
-            RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
-            RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",
-            RuntimeCallTarget::StringWriteOffset => "string.write_offset",
-            RuntimeCallTarget::MixedCellResolveForWrite => "array.mixed_cell_resolve_for_write",
-            RuntimeCallTarget::MixedCellCopyForWrite => "array.mixed_cell_copy_for_write",
-            RuntimeCallTarget::MixedArrayCellHasLiveOwner => "array.mixed_cell_has_live_owner",
-            RuntimeCallTarget::WriteDiagnostic => "diagnostic.write",
-            RuntimeCallTarget::MixedCellHasOtherOwner => "mixed.has_other_owner",
-            RuntimeCallTarget::ObjectCellHasOtherOwner => "object.has_other_owner",
             RuntimeCallTarget::ArrayUnpackToHash => "array.unpack_to_hash",
             RuntimeCallTarget::MixedCellPromoteToHash(ArrayKeySort::Ascending) => {
                 "array.mixed_cell_promote_to_hash_ksort"
@@ -435,7 +216,6 @@ impl RuntimeCallTarget {
                 "array.mixed_cell_promote_attached_to_hash"
             }
             RuntimeCallTarget::MixedCellClone => "array.mixed_cell_clone",
-            RuntimeCallTarget::MixedBitNot => "mixed.bit_not",
             RuntimeCallTarget::ExceptionGuardOwned => "exception.guard_owned",
             RuntimeCallTarget::ExceptionUnguardOwned => "exception.unguard_owned",
             RuntimeCallTarget::ExceptionUpdateArrayGuard => "exception.update_array_guard",
@@ -446,9 +226,7 @@ impl RuntimeCallTarget {
             }
             RuntimeCallTarget::CallArgumentCollectNamed => "call_argument.collect_named",
             RuntimeCallTarget::UnaryString(runtime) => runtime.as_eir(),
-            RuntimeCallTarget::StringOffsetSet => "string.offset_set",
             RuntimeCallTarget::Pcntl(target) => target.as_eir(),
-            RuntimeCallTarget::PositionalImplode => "implode.positional",
             RuntimeCallTarget::Function(target) => target.as_eir(),
             RuntimeCallTarget::ProfiledFunction { target, .. } => target.as_eir(),
         }
@@ -469,18 +247,11 @@ pub enum UnaryStringRuntime {
     RawUrlDecode,
     RawUrlEncode,
     StripSlashes,
-    StrRot13,
     StrReverse,
     StrToLower,
     StrToUpper,
     UrlDecode,
     UrlEncode,
-    Utf8Encode,
-    Utf8Decode,
-    StripCSlashes,
-    QuotedPrintableDecode,
-    ConvertUuencode,
-    Soundex,
 }
 
 impl UnaryStringRuntime {
@@ -498,29 +269,11 @@ impl UnaryStringRuntime {
             UnaryStringRuntime::RawUrlDecode => "string.raw_url_decode",
             UnaryStringRuntime::RawUrlEncode => "string.raw_url_encode",
             UnaryStringRuntime::StripSlashes => "string.strip_slashes",
-            UnaryStringRuntime::StrRot13 => "string.rot13",
             UnaryStringRuntime::StrReverse => "string.reverse",
             UnaryStringRuntime::StrToLower => "string.to_lower",
             UnaryStringRuntime::StrToUpper => "string.to_upper",
             UnaryStringRuntime::UrlDecode => "string.url_decode",
             UnaryStringRuntime::UrlEncode => "string.url_encode",
-            UnaryStringRuntime::Utf8Encode => "string.utf8_encode",
-            UnaryStringRuntime::Utf8Decode => "string.utf8_decode",
-            UnaryStringRuntime::StripCSlashes => "string.strip_c_slashes",
-            UnaryStringRuntime::QuotedPrintableDecode => "string.quoted_printable_decode",
-            UnaryStringRuntime::ConvertUuencode => "string.convert_uuencode",
-            UnaryStringRuntime::Soundex => "string.soundex",
         }
-    }
-
-    /// Whether the helper hands back an owned heap string rather than a view into the concat
-    /// scratch buffer.
-    ///
-    /// The ASCII case transforms persist their result before returning (see
-    /// `codegen_support::runtime::strings::ascii_case`); every other transform here answers in
-    /// scratch. A caller that copies the result to keep it would leak an owned one, which is what
-    /// the callable invoker did for `array_map(strtoupper(...), $a)` — one string per element.
-    pub const fn returns_owned_string(self) -> bool {
-        matches!(self, UnaryStringRuntime::StrToLower | UnaryStringRuntime::StrToUpper)
     }
 }

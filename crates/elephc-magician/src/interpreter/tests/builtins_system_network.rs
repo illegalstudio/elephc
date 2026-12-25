@@ -10,26 +10,6 @@
 use super::super::*;
 use super::support::*;
 
-/// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
-#[test]
-fn execute_program_dispatches_posix_getpid() {
-    let program = parse_fragment(
-        br#"echo posix_getpid(); echo ":";
-echo \PoSiX_GeTpId(); echo ":";
-echo call_user_func("posix_getpid");
-return function_exists("posix_getpid");"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-
-    let pid = std::process::id();
-    assert_eq!(values.output, format!("{pid}:{pid}:{pid}"));
-    assert_eq!(values.get(result), FakeValue::Bool(true));
-}
-
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {
@@ -443,7 +423,7 @@ echo $call_wrappers[10] . ":";
 $call_transports = call_user_func_array("stream_get_transports", []);
 echo $call_transports[11] . ":";
 $call_filters = call_user_func_array("stream_get_filters", []);
-echo $call_filters[12] . ":";
+echo $call_filters[13] . ":";
 echo function_exists("stream_get_wrappers"); echo function_exists("stream_get_transports");
 return function_exists("stream_get_filters");"#,
     )
@@ -455,7 +435,7 @@ return function_exists("stream_get_filters");"#,
 
     assert_eq!(
         values.output,
-        "11:file:https:12:tcp:tlsv1.0:13:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
+        "11:file:https:12:tcp:tlsv1.0:14:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

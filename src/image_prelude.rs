@@ -36,27 +36,10 @@ use crate::synthetic_class::{
     e_post_inc, e_prop, e_static_call, e_str, e_ternary, e_this, e_this_prop, e_var, extern_fn,
     function, internal_declarations, method, s_array_assign, s_array_push, s_assign, s_break,
     s_const, s_echo, s_expr, s_for, s_if, s_prop_array_push, s_prop_assign, s_return, s_switch,
-    s_reject_nul_byte, s_throw, s_try, s_while, t_array, t_class, t_mixed, t_nullable, t_union,
+    s_throw, s_try, s_while, t_array, t_class, t_mixed, t_nullable, t_union,
 };
 
 mod detect;
-
-/// php's `TypeError` for a NUL byte in the optional `$file` of the `image<format>()` writers.
-///
-/// `$file` is `null` when the image goes to the output stream, so only a given path is checked;
-/// php names the public writer and spells the refusal without "any" for this parameter type.
-fn reject_nul_output_file(function: &str) -> Stmt {
-    s_if(
-        e_binop(e_var("file"), BinOp::StrictNotEq, e_null()),
-        vec![s_reject_nul_byte(
-            "file",
-            "TypeError",
-            &format!("{function}(): Argument #2 ($file) must not contain null bytes"),
-        )],
-        vec![],
-        None,
-    )
-}
 
 /// `elephc_img_create_truecolor` — transcribed from the PHP form.
 fn decl_extern_elephc_img_create_truecolor() -> Stmt {
@@ -3403,7 +3386,6 @@ fn decl_fn_imagecreatefrompng() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefrompng(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(1)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3424,7 +3406,6 @@ fn decl_fn_imagecreatefromjpeg() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefromjpeg(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(2)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3445,7 +3426,6 @@ fn decl_fn_imagecreatefromgif() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefromgif(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(3)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3466,7 +3446,6 @@ fn decl_fn_imagecreatefrombmp() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefrombmp(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(4)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3487,7 +3466,6 @@ fn decl_fn_imagecreatefromwebp() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefromwebp(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(5)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3508,7 +3486,6 @@ fn decl_fn_imagecreatefromtga() -> Stmt {
         .param("filename", TypeExpr::Str)
         .returns(t_class("GdImage"))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "imagecreatefromtga(): Argument #1 ($filename) must not contain any null bytes"),
             s_assign("_h", e_call("elephc_img_create_from_file", vec![e_var("filename"), e_int(6)])),
             s_if(
                 e_binop(e_var("_h"), BinOp::Lt, e_int(0)),
@@ -3607,7 +3584,6 @@ fn decl_fn_imagepng() -> Stmt {
         .returns(TypeExpr::Bool)
         .body(vec![
             s_assign("_unused", e_var("filters")),
-            reject_nul_output_file("imagepng"),
             s_return(e_call("_elephc_img_output", vec![e_prop(e_var("image"), "handle"), e_int(1), e_var("file"), e_var("quality")])),
         ])
         .build()
@@ -3621,7 +3597,6 @@ fn decl_fn_imagejpeg() -> Stmt {
         .param_default("quality", TypeExpr::Int, e_neg(e_int(1)))
         .returns(TypeExpr::Bool)
         .body(vec![
-            reject_nul_output_file("imagejpeg"),
             s_return(e_call("_elephc_img_output", vec![e_prop(e_var("image"), "handle"), e_int(2), e_var("file"), e_var("quality")])),
         ])
         .build()
@@ -3634,7 +3609,6 @@ fn decl_fn_imagegif() -> Stmt {
         .param_default("file", t_nullable(TypeExpr::Str), e_null())
         .returns(TypeExpr::Bool)
         .body(vec![
-            reject_nul_output_file("imagegif"),
             s_return(e_call("_elephc_img_output", vec![e_prop(e_var("image"), "handle"), e_int(3), e_var("file"), e_neg(e_int(1))])),
         ])
         .build()
@@ -3649,7 +3623,6 @@ fn decl_fn_imagebmp() -> Stmt {
         .returns(TypeExpr::Bool)
         .body(vec![
             s_assign("_unused", e_var("compressed")),
-            reject_nul_output_file("imagebmp"),
             s_return(e_call("_elephc_img_output", vec![e_prop(e_var("image"), "handle"), e_int(4), e_var("file"), e_neg(e_int(1))])),
         ])
         .build()
@@ -3663,7 +3636,6 @@ fn decl_fn_imagewebp() -> Stmt {
         .param_default("quality", TypeExpr::Int, e_neg(e_int(1)))
         .returns(TypeExpr::Bool)
         .body(vec![
-            reject_nul_output_file("imagewebp"),
             s_return(e_call("_elephc_img_output", vec![e_prop(e_var("image"), "handle"), e_int(5), e_var("file"), e_var("quality")])),
         ])
         .build()
@@ -3861,7 +3833,6 @@ fn decl_fn_getimagesize() -> Stmt {
     function("getimagesize")
         .param("filename", TypeExpr::Str)
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "getimagesize(): Argument #1 ($filename) must not contain any null bytes"),
             s_if(
                 e_binop(e_call("elephc_img_probe_file", vec![e_var("filename")]), BinOp::StrictNotEq, e_int(0)),
                 vec![
@@ -3932,7 +3903,6 @@ fn decl_fn_exif_imagetype() -> Stmt {
     function("exif_imagetype")
         .param("filename", TypeExpr::Str)
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "exif_imagetype(): Argument #1 ($filename) must not contain any null bytes"),
             s_if(
                 e_binop(e_call("elephc_img_probe_file", vec![e_var("filename")]), BinOp::StrictNotEq, e_int(0)),
                 vec![
@@ -3976,7 +3946,6 @@ fn decl_fn_exif_read_data() -> Stmt {
             s_assign("_unused_a", e_var("required_sections")),
             s_assign("_unused_b", e_var("as_arrays")),
             s_assign("_unused_c", e_var("read_thumbnail")),
-            s_reject_nul_byte("filename", "ValueError", "exif_read_data(): Argument #1 ($file) must not contain any null bytes"),
             s_assign("_count", e_call("elephc_exif_read", vec![e_var("filename")])),
             s_if(
                 e_binop(e_var("_count"), BinOp::Lt, e_int(0)),
@@ -4021,7 +3990,6 @@ fn decl_fn_exif_thumbnail() -> Stmt {
         .param_by_ref_default("height", None, e_int(0))
         .param_by_ref_default("image_type", None, e_int(0))
         .body(vec![
-            s_reject_nul_byte("filename", "ValueError", "exif_thumbnail(): Argument #1 ($file) must not contain any null bytes"),
             s_assign("_len", e_call("elephc_exif_thumbnail", vec![e_var("filename")])),
             s_if(
                 e_binop(e_var("_len"), BinOp::Lt, e_int(0)),
@@ -4097,7 +4065,6 @@ fn decl_fn_iptcembed() -> Stmt {
         .param("jpeg_file_name", TypeExpr::Str)
         .param_default("spool", TypeExpr::Int, e_int(0))
         .body(vec![
-            s_reject_nul_byte("jpeg_file_name", "ValueError", "iptcembed(): Argument #2 ($filename) must not contain any null bytes"),
             s_assign("_len", e_call("strlen", vec![e_var("iptcdata")])),
             s_assign("_buf", e_call("elephc_img_in_ptr", vec![e_var("_len")])),
             s_if(
@@ -14408,14 +14375,6 @@ pub(crate) fn image_declarations() -> Program {
             decl_fn_cairo_matrix_transform_point(),
         ]
     })
-}
-
-/// Whether `program` uses this prelude's surface: the same test `inject_if_used` applies.
-///
-/// Also run by `crate::autoload::prelude_probe` over the autoload closure, whose files are only
-/// loaded after this prelude has been decided.
-pub(crate) fn program_uses_surface(program: &[crate::parser::ast::Stmt]) -> bool {
-    detect::program_uses_image(program)
 }
 
 /// Prepends the image prelude to `program` when it references an image symbol, so

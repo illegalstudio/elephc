@@ -30,7 +30,9 @@
 //!   `8 + index * 16` — low word = payload, high word = string length / the
 //!   uninitialized-typed-property marker. The descriptor carries the byte offset
 //!   outright so this walker never recomputes it.
-//! - A typed property declared without a default carries
+//! - An absent UNTYPED property is HIDDEN like php's: the descriptor row carries a typed
+//!   flag, and the body walker skips a sentinel slot whose property has no declared type. A
+//!   typed property declared without a default carries
 //!   `UNINITIALIZED_TYPED_PROPERTY_SENTINEL` (`0x7fff_ffff_ffff_fffd`) in its
 //!   slot's HIGH word, the same marker `emit_typed_property_initialized_bool`
 //!   tests. Such a property renders `uninitialized(TYPE)` and is EXCLUDED from
@@ -67,12 +69,12 @@
 //!   around its internal calls, matching the rest of the var_dump walkers; the
 //!   leaf helpers (`__rt_vd_seen_*`, `__rt_vd_obj_desc`, `__rt_vd_obj_count`)
 //!   make no calls at all and touch caller-saved scratch only.
-//! - A reference property's count for `debug_zval_dump()` comes from `__rt_vd_owner_count`:
-//!   a constructor-promoted by-reference property can hold a borrowed address with no heap
-//!   header, which reports `BORROWED_REFERENCE_COUNT` instead.
 
 use super::super::objects::emit_load_dump_dyn_hash;
 use crate::codegen_support::abi;
+use crate::codegen_support::runtime::spl::{
+    SPL_DLL_ITER_MODE_OFFSET, SPL_DLL_STORAGE_OFFSET, SPL_FIXED_STORAGE_OFFSET,
+};
 use crate::codegen_support::sentinels::emit_resolve_tagged_scalar_property_tag;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -81,13 +83,7 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 const VD_SEEN_CAPACITY: u64 = 256;
 
 /// Byte width of one `_class_vd_desc_*` property row.
-const VD_DESC_ROW_BYTES: u64 = 48;
-
-/// The count `debug_zval_dump()` prints for a reference property whose slot borrows storage
-/// it does not own (a constructor-promoted by-reference property): the property and the
-/// variable it aliases, the only two owners the compiler allows such storage (it rejects
-/// binding already reference-bound storage to another promoted property).
-const BORROWED_REFERENCE_COUNT: u64 = 2;
+const VD_DESC_ROW_BYTES: u64 = 56;
 
 /// Materializes the uninitialized-typed-property sentinel into an AArch64 register.
 ///
@@ -258,17 +254,15 @@ pub fn emit_vd_obj_desc(emitter: &mut Emitter) {
         emitter.comment("--- runtime: vd_obj_desc ---");
         emitter.label_global("__rt_vd_obj_desc");
         emitter.instruction("mov r9, QWORD PTR [rdi]");                         // load the runtime class id from the object header
-        abi::emit_local_symbol_address(emitter, "r10", "_class_gc_desc_count"); // resolve the class-id table extent
+        abi::emit_symbol_address(emitter, "r10", "_class_gc_desc_count");       // resolve the class-id table extent
         emitter.instruction("mov r10, QWORD PTR [r10]");                        // load the number of registered class ids
         emitter.instruction("cmp r9, r10");                                     // is the class id within the descriptor table?
         emitter.instruction("jae __rt_vd_obj_desc_missing_x86");                // out-of-range ids fall back to the empty descriptor
-        abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");  // resolve the per-class descriptor pointer table
+        abi::emit_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");        // resolve the per-class descriptor pointer table
         emitter.instruction("mov rax, QWORD PTR [r11 + r9 * 8]");               // load this class's var_dump descriptor
-        emitter.instruction("test rax, rax");                                   // a runtime class id may leave a null descriptor slot
-        emitter.instruction("jz __rt_vd_obj_desc_missing_x86");                 // fall back to the empty descriptor
         emitter.instruction("ret");                                             // return to caller
         emitter.label("__rt_vd_obj_desc_missing_x86");
-        abi::emit_local_symbol_address(emitter, "rax", "_class_vd_desc_missing");     // fall back to the zero-property descriptor
+        abi::emit_symbol_address(emitter, "rax", "_class_vd_desc_missing");     // fall back to the zero-property descriptor
         emitter.instruction("ret");                                             // return to caller
         return;
     }
@@ -277,16 +271,15 @@ pub fn emit_vd_obj_desc(emitter: &mut Emitter) {
     emitter.comment("--- runtime: vd_obj_desc ---");
     emitter.label_global("__rt_vd_obj_desc");
     emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id from the object header
-    abi::emit_local_symbol_address(emitter, "x10", "_class_gc_desc_count");     // resolve the class-id table extent
+    abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
     emitter.instruction("b.hs __rt_vd_obj_desc_missing");                       // out-of-range ids fall back to the empty descriptor
-    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
+    abi::emit_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
     emitter.instruction("ldr x0, [x11, x9, lsl #3]");                           // load this class's var_dump descriptor
-    emitter.instruction("cbz x0, __rt_vd_obj_desc_missing");                    // a runtime class id may leave a null descriptor slot
     emitter.instruction("ret");                                                 // return to caller
     emitter.label("__rt_vd_obj_desc_missing");
-    abi::emit_local_symbol_address(emitter, "x0", "_class_vd_desc_missing");    // fall back to the zero-property descriptor
+    abi::emit_symbol_address(emitter, "x0", "_class_vd_desc_missing");          // fall back to the zero-property descriptor
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -312,17 +305,26 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
     emitter.comment("--- runtime: vd_obj_count ---");
     emitter.label_global("__rt_vd_obj_count");
 
+    // -- an intrinsic container supplies its own element count through a per-class adapter --
+    emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id from the object header
+    abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
+    emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
+    emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
+    emitter.instruction("b.hs __rt_vd_obj_count_generic");                      // an unknown class has no adapter
+    abi::emit_symbol_address(emitter, "x11", "_class_vd_count_ptrs");           // resolve the per-class count adapter table
+    emitter.instruction("ldr x2, [x11, x9, lsl #3]");                           // load this class's count adapter, or 0
+    emitter.instruction("cbz x2, __rt_vd_obj_count_generic");                   // no adapter: fall through to the property tally
+    emitter.instruction("br x2");                                               // the adapter returns the count directly
+    emitter.label("__rt_vd_obj_count_generic");
+
     emitter.instruction("mov x1, x0");                                          // keep the object pointer for slot addressing
     emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id from the object header
-    emitter.instruction("cmn x9, #2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("b.eq __rt_vd_obj_count_incomplete");                   // count the synthetic name plus opaque properties
-    abi::emit_local_symbol_address(emitter, "x10", "_class_gc_desc_count");     // resolve the class-id table extent
+    abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
     emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
     emitter.instruction("b.hs __rt_vd_obj_count_none");                         // an unknown class reports zero properties
-    abi::emit_local_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
+    abi::emit_symbol_address(emitter, "x11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
     emitter.instruction("ldr x2, [x11, x9, lsl #3]");                           // load this class's var_dump descriptor
-    emitter.instruction("cbz x2, __rt_vd_obj_count_none");                      // a runtime class id may leave a null descriptor slot
     emitter.instruction("ldr x3, [x2]");                                        // load the declared property count
     emitter.instruction("mov x4, #0");                                          // property index = 0
     emitter.instruction("mov x5, #0");                                          // initialized property tally = 0
@@ -331,15 +333,13 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
     emitter.label("__rt_vd_obj_count_loop");
     emitter.instruction("cmp x4, x3");                                          // inspected every declared property?
     emitter.instruction("b.ge __rt_vd_obj_count_done");                         // tally complete
-    emitter.instruction(&format!("mov x7, #{}", VD_DESC_ROW_BYTES));            // each descriptor row occupies 48 bytes
+    emitter.instruction(&format!("mov x7, #{}", VD_DESC_ROW_BYTES));            // each descriptor row occupies 56 bytes (the typed flag closes the row)
     emitter.instruction("mul x7, x4, x7");                                      // byte offset of this property's descriptor row
     emitter.instruction("add x7, x2, x7");                                      // advance into the descriptor
     emitter.instruction("add x7, x7, #8");                                      // skip the leading property-count word
     emitter.instruction("ldr x8, [x7, #16]");                                   // load the property's byte offset within the object
     emitter.instruction("add x8, x1, x8");                                      // resolve the absolute property slot address
-    emitter.instruction("ldr x10, [x7, #24]");                                  // load the descriptor's logical tag and native storage flags
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x8", "x10", "x9", "__rt_vd_obj_count_slot");
-    emitter.instruction("mov x8, x9");                                          // count using the marker selected by physical storage
+    emitter.instruction("ldr x8, [x8, #8]");                                    // load the slot's high word (the init marker)
     emitter.instruction("cmp x8, x6");                                          // is this property still uninitialized?
     emitter.instruction("b.eq __rt_vd_obj_count_skip");                         // PHP excludes uninitialized properties from `n`
     emitter.instruction("add x5, x5, #1");                                      // count this initialized property
@@ -349,22 +349,11 @@ pub fn emit_vd_obj_count(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_obj_count_done");
     // -- PHP's `(n)` also counts every dynamic property the body appends --
-    emitter.instruction("ldr x9, [x1]");                                        // reload the class id after marker probes reused its scratch register
     emit_load_dump_dyn_hash(emitter, "x1", "x9", "x12", "x13", "__rt_vd_obj_count_ret");
     emitter.instruction("ldr x12, [x12]");                                      // load the dynamic-property hash entry count
     emitter.instruction("add x5, x5, x12");                                     // count every dynamic property too
     emitter.label("__rt_vd_obj_count_ret");
     emitter.instruction("mov x0, x5");                                          // return the initialized property count
-    emitter.instruction("ret");                                                 // return to caller
-
-    emitter.label("__rt_vd_obj_count_incomplete");
-    emitter.instruction("ldr x9, [x1, #24]");                                   // opaque property hash
-    emitter.instruction("cbz x9, __rt_vd_obj_count_incomplete_one");            // no properties still has the synthetic name
-    emitter.instruction("ldr x0, [x9]");                                        // property hash entry count
-    emitter.instruction("add x0, x0, #1");                                      // plus __PHP_Incomplete_Class_Name
-    emitter.instruction("ret");                                                 // return the complete count
-    emitter.label("__rt_vd_obj_count_incomplete_one");
-    emitter.instruction("mov x0, #1");                                          // just the synthetic name row
     emitter.instruction("ret");                                                 // return to caller
 
     emitter.label("__rt_vd_obj_count_none");
@@ -378,17 +367,26 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: vd_obj_count ---");
     emitter.label_global("__rt_vd_obj_count");
 
+    // -- an intrinsic container supplies its own element count through a per-class adapter --
     emitter.instruction("mov r9, QWORD PTR [rdi]");                             // load the runtime class id from the object header
-    emitter.instruction("cmp r9, -2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("je __rt_vd_obj_count_incomplete_x86");                 // count the synthetic name plus opaque properties
-    abi::emit_local_symbol_address(emitter, "r10", "_class_gc_desc_count");     // resolve the class-id table extent
+    abi::emit_symbol_address(emitter, "r10", "_class_gc_desc_count");           // resolve the class-id table extent
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the number of registered class ids
+    emitter.instruction("cmp r9, r10");                                         // is the class id within the descriptor table?
+    emitter.instruction("jae __rt_vd_obj_count_generic_x86");                   // an unknown class has no adapter
+    abi::emit_symbol_address(emitter, "r11", "_class_vd_count_ptrs");           // resolve the per-class count adapter table
+    emitter.instruction("mov rax, QWORD PTR [r11 + r9 * 8]");                   // load this class's count adapter, or 0
+    emitter.instruction("test rax, rax");                                       // does this class have an adapter?
+    emitter.instruction("jz __rt_vd_obj_count_generic_x86");                    // no adapter: fall through to the property tally
+    emitter.instruction("jmp rax");                                             // the adapter returns the count directly
+    emitter.label("__rt_vd_obj_count_generic_x86");
+
+    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // load the runtime class id from the object header
+    abi::emit_symbol_address(emitter, "r10", "_class_gc_desc_count");           // resolve the class-id table extent
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the number of registered class ids
     emitter.instruction("cmp r9, r10");                                         // is the class id within the descriptor table?
     emitter.instruction("jae __rt_vd_obj_count_none_x86");                      // an unknown class reports zero properties
-    abi::emit_local_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");      // resolve the per-class descriptor pointer table
+    abi::emit_symbol_address(emitter, "r11", "_class_vd_desc_ptrs");            // resolve the per-class descriptor pointer table
     emitter.instruction("mov rsi, QWORD PTR [r11 + r9 * 8]");                   // load this class's var_dump descriptor
-    emitter.instruction("test rsi, rsi");                                       // a runtime class id may leave a null descriptor slot
-    emitter.instruction("jz __rt_vd_obj_count_none_x86");                       // report an empty body instead of dereferencing null
     emitter.instruction("mov rdx, QWORD PTR [rsi]");                            // load the declared property count
     emitter.instruction("xor rcx, rcx");                                        // property index = 0
     emitter.instruction("xor rax, rax");                                        // initialized property tally = 0
@@ -398,14 +396,12 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rcx, rdx");                                        // inspected every declared property?
     emitter.instruction("jge __rt_vd_obj_count_done_x86");                      // tally complete
     emitter.instruction("mov r10, rcx");                                        // copy the index for row-offset scaling
-    emitter.instruction(&format!("imul r10, r10, {}", VD_DESC_ROW_BYTES));      // each descriptor row occupies 48 bytes
+    emitter.instruction(&format!("imul r10, r10, {}", VD_DESC_ROW_BYTES));      // each descriptor row occupies 56 bytes (the typed flag closes the row)
     emitter.instruction("add r10, rsi");                                        // advance into the descriptor
     emitter.instruction("add r10, 8");                                          // skip the leading property-count word
-    emitter.instruction("mov r11, QWORD PTR [r10 + 24]");                       // load the descriptor's logical tag and native storage flags
     emitter.instruction("mov r10, QWORD PTR [r10 + 16]");                       // load the property's byte offset within the object
     emitter.instruction("add r10, rdi");                                        // resolve the absolute property slot address
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "r11", "r9", "__rt_vd_obj_count_slot");
-    emitter.instruction("mov r10, r9");                                         // count using the marker selected by physical storage
+    emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // load the slot's high word (the init marker)
     emitter.instruction("cmp r10, r8");                                         // is this property still uninitialized?
     emitter.instruction("je __rt_vd_obj_count_skip_x86");                       // PHP excludes uninitialized properties from `n`
     emitter.instruction("add rax, 1");                                          // count this initialized property
@@ -415,26 +411,121 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_obj_count_done_x86");
     // -- PHP's `(n)` also counts every dynamic property the body appends --
-    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // reload the class id after marker probes reused its scratch register
     emit_load_dump_dyn_hash(emitter, "rdi", "r9", "r10", "r11", "__rt_vd_obj_count_ret_x86");
     emitter.instruction("add rax, QWORD PTR [r10]");                            // count every dynamic property too
     emitter.label("__rt_vd_obj_count_ret_x86");
     emitter.instruction("ret");                                                 // return the initialized property count in rax
 
-    emitter.label("__rt_vd_obj_count_incomplete_x86");
-    emitter.instruction("mov rax, QWORD PTR [rdi + 24]");                       // opaque property hash
-    emitter.instruction("test rax, rax");                                       // no properties?
-    emitter.instruction("jz __rt_vd_obj_count_incomplete_one_x86");             // the synthetic name row still exists
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // property hash entry count
-    emitter.instruction("add rax, 1");                                          // plus __PHP_Incomplete_Class_Name
-    emitter.instruction("ret");                                                 // return the complete count
-    emitter.label("__rt_vd_obj_count_incomplete_one_x86");
-    emitter.instruction("mov eax, 1");                                          // just the synthetic name row
-    emitter.instruction("ret");                                                 // return to caller
-
     emitter.label("__rt_vd_obj_count_none_x86");
     emitter.instruction("xor rax, rax");                                        // an unknown class dumps an empty body
     emitter.instruction("ret");                                                 // return to caller
+}
+
+/// Emits the per-class var_dump adapters for intrinsic containers.
+///
+/// An intrinsic container stores its payload in a runtime layout the generic property walker
+/// cannot see, so `_class_vd_count_ptrs`/`_class_vd_body_ptrs` route its class id to a pair of
+/// helpers: `__rt_vd_fixed_array_count` reports the element count for the `object(C) (n)` header,
+/// and `__rt_vd_fixed_array_body` hands the backing storage to the indexed walker so each slot
+/// renders as `[N]=>` exactly like a PHP array. Both are tail-callable leaves, so the callers can
+/// `br`/`jmp` into them with no frame of their own.
+pub fn emit_vd_container_adapters(emitter: &mut Emitter) {
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.blank();
+        emitter.comment("--- runtime: vd_container_adapters ---");
+        emitter.label_global("__rt_vd_fixed_array_count");
+        emitter.instruction(&format!("mov r9, QWORD PTR [rdi + {}]", SPL_FIXED_STORAGE_OFFSET)); // load the fixed-array storage
+        emitter.instruction("mov rax, QWORD PTR [r9]");                         // return the storage length as the property count
+        emitter.instruction("ret");                                             // return to __rt_vd_obj_count
+        emitter.label_global("__rt_vd_fixed_array_body");
+        emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {}]", SPL_FIXED_STORAGE_OFFSET)); // load the fixed-array storage
+        emitter.instruction("jmp __rt_var_dump_indexed");                       // render each slot as an indexed element
+        return;
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: vd_container_adapters ---");
+    emitter.label_global("__rt_vd_fixed_array_count");
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", SPL_FIXED_STORAGE_OFFSET)); // load the fixed-array storage
+    emitter.instruction("ldr x0, [x9]");                                        // return the storage length as the property count
+    emitter.instruction("ret");                                                 // return to __rt_vd_obj_count
+    emitter.label_global("__rt_vd_fixed_array_body");
+    emitter.instruction(&format!("ldr x0, [x0, #{}]", SPL_FIXED_STORAGE_OFFSET)); // load the fixed-array storage
+    emitter.instruction("b __rt_var_dump_indexed");                             // render each slot as an indexed element
+}
+
+/// Emits the `SplDoublyLinkedList` family var_dump adapters.
+///
+/// PHP renders the list's internal state as two private fields — `flags` (the iterator mode) and
+/// `dllist` (the indexed element storage) — that the declared-property walk cannot see. A count
+/// adapter reports the fixed field count and a body adapter writes both fields by hand, delegating
+/// the mode to the int renderer and the storage to the indexed-array renderer.
+pub fn emit_vd_dll_adapters(emitter: &mut Emitter) {
+    const FLAGS_KEY: &str = "\"flags\":\"SplDoublyLinkedList\":private";
+    const DLLIST_KEY: &str = "\"dllist\":\"SplDoublyLinkedList\":private";
+
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.blank();
+        emitter.comment("--- runtime: vd_dll_adapters ---");
+        emitter.label_global("__rt_vd_dll_count");
+        emitter.instruction("mov rax, 2");                                      // the list always renders its flags and dllist fields
+        emitter.instruction("ret");                                             // return the fixed field count
+        emitter.label_global("__rt_vd_dll_body");
+        emitter.instruction("push rbp");                                        // save the caller frame pointer
+        emitter.instruction("mov rbp, rsp");                                    // establish the adapter frame
+        emitter.instruction("sub rsp, 16");                                     // reserve the source spill slot
+        emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                    // save the source payload
+        abi::emit_symbol_address(emitter, "rdi", "_vd_dll_flags_key");
+        emitter.instruction(&format!("mov esi, {}", FLAGS_KEY.len()));          // pass the rendered flags key length
+        emitter.instruction("call __rt_var_dump_emit_object_key");              // emit `<indent>["flags":...]=>\n`
+        emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // reload the source payload
+        emitter.instruction(&format!("mov rsi, QWORD PTR [r9 + {}]", SPL_DLL_ITER_MODE_OFFSET)); // load the iterator mode
+        emitter.instruction("mov edi, 0");                                      // runtime tag 0 = int
+        emitter.instruction("xor edx, edx");                                    // integer values use no high word
+        emitter.instruction("call __rt_var_dump_value");                        // emit the mode value line
+        abi::emit_symbol_address(emitter, "rdi", "_vd_dll_dllist_key");
+        emitter.instruction(&format!("mov esi, {}", DLLIST_KEY.len()));         // pass the rendered dllist key length
+        emitter.instruction("call __rt_var_dump_emit_object_key");              // emit `<indent>["dllist":...]=>\n`
+        emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // reload the source payload
+        emitter.instruction(&format!("mov rsi, QWORD PTR [r9 + {}]", SPL_DLL_STORAGE_OFFSET)); // load the internal storage array
+        emitter.instruction("mov edi, 4");                                      // runtime tag 4 = indexed array
+        emitter.instruction("xor edx, edx");                                    // arrays use no high word
+        emitter.instruction("call __rt_var_dump_value");                        // emit the storage array block
+        emitter.instruction("mov rsp, rbp");                                    // release the adapter frame
+        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
+        emitter.instruction("ret");                                             // return to the object walker
+        return;
+    }
+
+    emitter.blank();
+    emitter.comment("--- runtime: vd_dll_adapters ---");
+    emitter.label_global("__rt_vd_dll_count");
+    emitter.instruction("mov x0, #2");                                          // the list always renders its flags and dllist fields
+    emitter.instruction("ret");                                                 // return the fixed field count
+    emitter.label_global("__rt_vd_dll_body");
+    emitter.instruction("sub sp, sp, #32");                                     // reserve the source spill slot
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the adapter frame
+    emitter.instruction("str x0, [sp, #0]");                                    // save the source payload
+    abi::emit_symbol_address(emitter, "x1", "_vd_dll_flags_key");
+    emitter.instruction(&format!("mov x2, #{}", FLAGS_KEY.len()));              // pass the rendered flags key length
+    emitter.instruction("bl __rt_var_dump_emit_object_key");                    // emit `<indent>["flags":...]=>\n`
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source payload
+    emitter.instruction(&format!("ldr x1, [x9, #{}]", SPL_DLL_ITER_MODE_OFFSET)); // load the iterator mode
+    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = int
+    emitter.instruction("mov x2, #0");                                          // integer values use no high word
+    emitter.instruction("bl __rt_var_dump_value");                              // emit the mode value line
+    abi::emit_symbol_address(emitter, "x1", "_vd_dll_dllist_key");
+    emitter.instruction(&format!("mov x2, #{}", DLLIST_KEY.len()));             // pass the rendered dllist key length
+    emitter.instruction("bl __rt_var_dump_emit_object_key");                    // emit `<indent>["dllist":...]=>\n`
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source payload
+    emitter.instruction(&format!("ldr x1, [x9, #{}]", SPL_DLL_STORAGE_OFFSET)); // load the internal storage array
+    emitter.instruction("mov x0, #4");                                          // runtime tag 4 = indexed array
+    emitter.instruction("mov x2, #0");                                          // arrays use no high word
+    emitter.instruction("bl __rt_var_dump_value");                              // emit the storage array block
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the adapter frame
+    emitter.instruction("ret");                                                 // return to the object walker
 }
 
 /// `__rt_var_dump_open_object`: emit `<indent>object(NAME) (COUNT) {\n`.
@@ -454,29 +545,11 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.comment("--- runtime: var_dump_open_object ---");
     emitter.label_global("__rt_var_dump_open_object");
 
-    // Thin wrapper: count the initialized declared properties, then share the header
-    // writer with the `__debugInfo()` path, which supplies its own entry count.
-    emitter.instruction("sub sp, sp, #32");                                     // allocate the wrapper frame
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #16");                                    // establish the wrapper frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // keep the object pointer across the count call
-    emitter.instruction("bl __rt_vd_obj_count");                                // x0 = number of initialized properties
-    emitter.instruction("mov x1, x0");                                          // property count → header writer
-    emitter.instruction("ldr x0, [sp, #0]");                                    // object pointer → header writer
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the wrapper frame
-    emitter.instruction("b __rt_var_dump_open_object_n");                       // tail-call the shared header writer
-
-    emitter.blank();
-    emitter.comment("--- runtime: var_dump_open_object_n ---");
-    emitter.label_global("__rt_var_dump_open_object_n");
-
-    // Frame (48 bytes): [0] object ptr, [8] entry count, [32] saved x29, [40] saved x30.
+    // Frame (48 bytes): [0] object ptr, [32] saved x29, [40] saved x30.
     emitter.instruction("sub sp, sp, #48");                                     // allocate the object-header frame
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the object-header frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the object pointer across the writes
-    emitter.instruction("str x1, [sp, #8]");                                    // save the entry count printed in the header
 
     emitter.instruction("bl __rt_vd_pad");                                      // indent the object header line
     abi::emit_symbol_address(emitter, "x1", "_vd_object_prefix");               // load the `object(` prefix
@@ -486,52 +559,18 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     // -- class name from the shared class-id → (name ptr, name len) table --
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("ldr x9, [x9]");                                        // load the runtime class id from the object header
-    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_class_id");            // resolve the FFI CData class id
-    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CData class id (or -1)
-    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CData?
-    emitter.instruction("b.eq __rt_vd_open_obj_cdata");                         // render the CData type name
-    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_class_id");            // resolve the FFI CType class id
-    emitter.instruction("ldr x12, [x12]");                                      // load the FFI CType class id (or -1)
-    emitter.instruction("cmp x9, x12");                                         // is this object an FFI CType?
-    emitter.instruction("b.eq __rt_vd_open_obj_ctype");                         // render the CType type name
-    emitter.instruction("b __rt_vd_open_obj_regular");                          // ordinary classes keep their name
-    emitter.label("__rt_vd_open_obj_cdata");
-    abi::emit_symbol_address(emitter, "x12", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
-    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
-    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
-    emitter.instruction("add x11, x11, x12");                                   // address this object's type-name slot
-    emitter.instruction("ldr x1, [x11]");                                       // load the type-name string pointer
-    emitter.instruction("ldr x2, [x11, #8]");                                   // load the type-name string length
-    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CData:<type>`
-    emitter.label("__rt_vd_open_obj_ctype");
-    abi::emit_symbol_address(emitter, "x12", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
-    emitter.instruction("ldr x12, [x12]");                                      // load the slot offset (0 without FFI)
-    emitter.instruction("cbz x12, __rt_vd_open_obj_regular");                   // no FFI surface: ordinary name
-    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the object pointer
-    emitter.instruction("add x11, x11, x12");                                   // address this object's type-name slot
-    emitter.instruction("ldr x1, [x11]");                                       // load the type-name string pointer
-    emitter.instruction("ldr x2, [x11, #8]");                                   // load the type-name string length
-    emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CType:<type>`
-    emitter.label("__rt_vd_open_obj_regular");
-    emitter.instruction("cmn x9, #2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("b.eq __rt_vd_open_obj_incomplete");                    // render the synthetic internal class name
-    abi::emit_local_symbol_address(emitter, "x10", "_class_name_count");        // resolve the class-name table extent
+    abi::emit_symbol_address(emitter, "x10", "_class_name_count");              // resolve the class-name table extent
     emitter.instruction("ldr x10, [x10]");                                      // load the number of named class ids
     emitter.instruction("cmp x9, x10");                                         // is the class id within the name table?
     emitter.instruction("b.hs __rt_vd_open_obj_anon");                          // an unknown class id writes no name
-    abi::emit_local_symbol_address(emitter, "x11", "_class_name_entries");      // resolve the class-name entry table
+    abi::emit_symbol_address(emitter, "x11", "_class_name_entries");            // resolve the class-name entry table
     emitter.instruction("add x11, x11, x9, lsl #4");                            // each entry is a 16-byte (ptr, len) pair
     emitter.instruction("ldr x1, [x11]");                                       // load the class-name pointer
     emitter.instruction("ldr x2, [x11, #8]");                                   // load the class-name length
     emitter.instruction("b __rt_vd_open_obj_name");                             // write the resolved name
     emitter.label("__rt_vd_open_obj_anon");
-    abi::emit_local_symbol_address(emitter, "x1", "_class_name_missing");       // fall back to the empty class-name slot
+    abi::emit_symbol_address(emitter, "x1", "_class_name_missing");             // fall back to the empty class-name slot
     emitter.instruction("mov x2, #0");                                          // a zero-length write emits nothing
-    emitter.instruction("b __rt_vd_open_obj_name");                             // write the empty name slot
-    emitter.label("__rt_vd_open_obj_incomplete");
-    abi::emit_local_symbol_address(emitter, "x1", "_incomplete_class_name");    // __PHP_Incomplete_Class
-    emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name");
     emitter.instruction("bl __rt_vd_write");                                    // write the class name
 
@@ -548,12 +587,14 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #2");                                          // len(" (") = 2
     emitter.instruction("bl __rt_vd_write");                                    // write ` (`
 
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the entry count
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("bl __rt_vd_obj_count");                                // x0 = number of initialized properties
     emitter.instruction("bl __rt_itoa");                                        // x1=digits ptr, x2=digits len
     emitter.instruction("bl __rt_vd_write");                                    // write the property count digits
 
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
-    emitter.instruction("bl __rt_vd_open_brace");                               // `) {\n`, or debug_zval_dump()'s ` refcount(N){`
+    abi::emit_symbol_address(emitter, "x1", "_vd_brace_open");                  // load the `) {\n` opener
+    emitter.instruction("mov x2, #4");                                          // len(") {\n") = 4
+    emitter.instruction("bl __rt_vd_write");                                    // write `) {\n`
 
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the object-header frame
@@ -566,29 +607,11 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: var_dump_open_object ---");
     emitter.label_global("__rt_var_dump_open_object");
 
-    // Thin wrapper: count the initialized declared properties, then share the header
-    // writer with the `__debugInfo()` path, which supplies its own entry count.
-    emitter.instruction("push rbp");                                            // save caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the wrapper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // allocate the wrapper frame
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // keep the object pointer across the count call
-    emitter.instruction("call __rt_vd_obj_count");                              // rax = number of initialized properties
-    emitter.instruction("mov rsi, rax");                                        // property count → header writer
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // object pointer → header writer
-    emitter.instruction("add rsp, 16");                                         // release the wrapper frame
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("jmp __rt_var_dump_open_object_n");                     // tail-call the shared header writer
-
-    emitter.blank();
-    emitter.comment("--- runtime: var_dump_open_object_n ---");
-    emitter.label_global("__rt_var_dump_open_object_n");
-
-    // rbp-relative frame: [-8] object ptr, [-16] entry count.
+    // rbp-relative frame: [-8] object ptr.
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the object-header frame pointer
     emitter.instruction("sub rsp, 16");                                         // allocate the object-header frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the object pointer across the writes
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the entry count printed in the header
 
     emitter.instruction("call __rt_vd_pad");                                    // indent the object header line
     abi::emit_symbol_address(emitter, "rsi", "_vd_object_prefix");              // load the `object(` prefix
@@ -597,55 +620,19 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the object pointer
     emitter.instruction("mov r9, QWORD PTR [r9]");                              // load the runtime class id from the object header
-    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_class_id");            // resolve the FFI CData class id
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CData class id (or -1)
-    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CData?
-    emitter.instruction("je __rt_vd_open_obj_cdata_x86");                       // render the CData type name
-    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_class_id");            // resolve the FFI CType class id
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the FFI CType class id (or -1)
-    emitter.instruction("cmp r9, r10");                                         // is this object an FFI CType?
-    emitter.instruction("je __rt_vd_open_obj_ctype_x86");                       // render the CType type name
-    emitter.instruction("jmp __rt_vd_open_obj_regular_x86");                    // ordinary classes keep their name
-    emitter.label("__rt_vd_open_obj_cdata_x86");
-    abi::emit_symbol_address(emitter, "r10", "_ffi_cdata_type_name_offset");    // resolve the CData type-name slot offset
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
-    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
-    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
-    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
-    emitter.instruction("add r11, r10");                                        // address this object's type-name slot
-    emitter.instruction("mov rsi, QWORD PTR [r11]");                            // load the type-name string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the type-name string length
-    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CData:<type>`
-    emitter.label("__rt_vd_open_obj_ctype_x86");
-    abi::emit_symbol_address(emitter, "r10", "_ffi_ctype_type_name_offset");    // resolve the CType type-name slot offset
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the slot offset (0 without FFI)
-    emitter.instruction("test r10, r10");                                       // is there a type-name slot?
-    emitter.instruction("je __rt_vd_open_obj_regular_x86");                     // no FFI surface: ordinary name
-    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the object pointer
-    emitter.instruction("add r11, r10");                                        // address this object's type-name slot
-    emitter.instruction("mov rsi, QWORD PTR [r11]");                            // load the type-name string pointer
-    emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the type-name string length
-    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CType:<type>`
-    emitter.label("__rt_vd_open_obj_regular_x86");
-    emitter.instruction("cmp r9, -2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("je __rt_vd_open_obj_incomplete_x86");                  // render the synthetic internal class name
-    abi::emit_local_symbol_address(emitter, "r10", "_class_name_count");        // resolve the class-name table extent
+    abi::emit_symbol_address(emitter, "r10", "_class_name_count");              // resolve the class-name table extent
     emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the number of named class ids
     emitter.instruction("cmp r9, r10");                                         // is the class id within the name table?
     emitter.instruction("jae __rt_vd_open_obj_anon_x86");                       // an unknown class id writes no name
-    abi::emit_local_symbol_address(emitter, "r11", "_class_name_entries");      // resolve the class-name entry table
+    abi::emit_symbol_address(emitter, "r11", "_class_name_entries");            // resolve the class-name entry table
     emitter.instruction("imul r9, r9, 16");                                     // each entry is a 16-byte (ptr, len) pair
     emitter.instruction("add r11, r9");                                         // advance to this class's entry
     emitter.instruction("mov rsi, QWORD PTR [r11]");                            // load the class-name pointer
     emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the class-name length
     emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write the resolved name
     emitter.label("__rt_vd_open_obj_anon_x86");
-    abi::emit_local_symbol_address(emitter, "rsi", "_class_name_missing");      // fall back to the empty class-name slot
+    abi::emit_symbol_address(emitter, "rsi", "_class_name_missing");            // fall back to the empty class-name slot
     emitter.instruction("xor rdx, rdx");                                        // a zero-length write emits nothing
-    emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write the empty name slot
-    emitter.label("__rt_vd_open_obj_incomplete_x86");
-    abi::emit_local_symbol_address(emitter, "rsi", "_incomplete_class_name");   // __PHP_Incomplete_Class
-    emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name_x86");
     emitter.instruction("call __rt_vd_write");                                  // write the class name
 
@@ -663,13 +650,15 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 2");                                          // len(" (") = 2
     emitter.instruction("call __rt_vd_write");                                  // write ` (`
 
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the entry count
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("call __rt_vd_obj_count");                              // rax = number of initialized properties
     emitter.instruction("call __rt_itoa");                                      // rax=digits ptr, rdx=digits len
     emitter.instruction("mov rsi, rax");                                        // digits ptr → write buffer
     emitter.instruction("call __rt_vd_write");                                  // write the property count digits
 
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
-    emitter.instruction("call __rt_vd_open_brace");                             // `) {\n`, or debug_zval_dump()'s ` refcount(N){`
+    abi::emit_symbol_address(emitter, "rsi", "_vd_brace_open");                 // load the `) {\n` opener
+    emitter.instruction("mov edx, 4");                                          // len(") {\n") = 4
+    emitter.instruction("call __rt_vd_write");                                  // write `) {\n`
 
     emitter.instruction("add rsp, 16");                                         // release the object-header frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -865,6 +854,18 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.comment("--- runtime: var_dump_object ---");
     emitter.label_global("__rt_var_dump_object");
 
+    // -- an intrinsic container renders its own body through a per-class adapter --
+    emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id from the object header
+    abi::emit_symbol_address(emitter, "x10", "_class_gc_desc_count");           // resolve the class-id table extent
+    emitter.instruction("ldr x10, [x10]");                                      // load the number of registered class ids
+    emitter.instruction("cmp x9, x10");                                         // is the class id within the descriptor table?
+    emitter.instruction("b.hs __rt_vd_obj_body_generic");                       // an unknown class has no adapter
+    abi::emit_symbol_address(emitter, "x11", "_class_vd_body_ptrs");            // resolve the per-class body adapter table
+    emitter.instruction("ldr x2, [x11, x9, lsl #3]");                           // load this class's body adapter, or 0
+    emitter.instruction("cbz x2, __rt_vd_obj_body_generic");                    // no adapter: fall through to the property walk
+    emitter.instruction("br x2");                                               // the adapter renders the whole body
+    emitter.label("__rt_vd_obj_body_generic");
+
     // Frame (80 bytes): [0] object ptr, [8] descriptor ptr, [16] property index,
     //   [24] property count, [32] descriptor row ptr, [40] property slot ptr,
     //   [64] saved x29, [72] saved x30.
@@ -872,26 +873,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #64");                                    // establish the object-walk frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the object pointer
-    emitter.instruction("str xzr, [sp, #48]");                                  // dynamic-properties-first flag not yet emitted
-    emitter.instruction("ldr x9, [x0]");                                        // object header class id
-    emitter.instruction("cmn x9, #2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("b.eq __rt_vd_obj_incomplete");                         // dump the projected name and properties
 
-    // -- classes whose contract projects after the dynamic tail (GMP) dump it first --
-    emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id
-    abi::emit_local_symbol_address(emitter, "x10", "_class_dump_dyn_first");    // resolve the dynamic-first flag table
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // read this class's ordering flag
-    emitter.instruction("cbz x10, __rt_vd_obj_after_dyn_first");                // ordinary classes keep declared-then-dynamic order
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object for the dynamic hash lookup
-    emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
-    emitter.instruction("cbz x0, __rt_vd_obj_mark_dyn_first");                  // no dynamic properties: just mark the order
-    emitter.instruction("bl __rt_var_dump_hash");                               // emit the dynamic tail before the projection rows
-    emitter.label("__rt_vd_obj_mark_dyn_first");
-    emitter.instruction("mov x9, #1");                                          // record that the dynamic tail is already emitted
-    emitter.instruction("str x9, [sp, #48]");                                   // save the ordering state for the done path
-    emitter.label("__rt_vd_obj_after_dyn_first");
-
-    emitter.instruction("ldr x0, [sp, #0]");                                    // restore the object pointer after the dynamic walk
     emitter.instruction("bl __rt_vd_obj_desc");                                 // x0 = this class's var_dump descriptor
     emitter.instruction("str x0, [sp, #8]");                                    // save the descriptor pointer
     emitter.instruction("ldr x9, [x0]");                                        // load the declared property count
@@ -906,7 +888,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
 
     // -- resolve this property's 48-byte descriptor row --
     emitter.instruction("ldr x11, [sp, #8]");                                   // reload the descriptor pointer
-    emitter.instruction(&format!("mov x12, #{}", VD_DESC_ROW_BYTES));           // each descriptor row occupies 48 bytes
+    emitter.instruction(&format!("mov x12, #{}", VD_DESC_ROW_BYTES));           // each descriptor row occupies 56 bytes (the typed flag closes the row)
     emitter.instruction("mul x12, x9, x12");                                    // byte offset of this property's row
     emitter.instruction("add x11, x11, x12");                                   // advance into the descriptor
     emitter.instruction("add x11, x11, #8");                                    // skip the leading property-count word
@@ -918,6 +900,16 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("add x13, x14, x13");                                   // resolve the absolute property slot address
     emitter.instruction("str x13, [sp, #40]");                                  // save the slot pointer across the calls
 
+    // -- an uninitialized UNTYPED property is HIDDEN like php's, key line
+    //    included: the sentinel and the row's typed flag decide BEFORE the key --
+    emitter.instruction("ldr x14, [x13, #8]");                                  // load the slot's high word (the init marker)
+    emit_uninit_sentinel_aarch64(emitter, "x15");                               // materialize the uninitialized-property marker
+    emitter.instruction("cmp x14, x15");                                        // is this property still uninitialized?
+    emitter.instruction("b.ne __rt_vd_obj_present");                            // initialized properties render key and value
+    emitter.instruction("ldr x10, [x11, #48]");                                 // load the row's typed flag
+    emitter.instruction("cbz x10, __rt_vd_obj_next");                           // an absent UNTYPED property renders nothing
+    emitter.label("__rt_vd_obj_present");
+
     // -- emit `<indent>[KEY]=>\n` --
     emitter.instruction("ldr x1, [x11]");                                       // load the pre-rendered key pointer
     emitter.instruction("ldr x2, [x11, #8]");                                   // load the pre-rendered key length
@@ -925,9 +917,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
 
     // -- an uninitialized typed property renders `uninitialized(TYPE)` --
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
-    emitter.instruction("ldr x11, [sp, #32]");                                  // recover the physical property's descriptor
-    emitter.instruction("ldr x0, [x11, #24]");                                  // load the logical tag and native storage flags
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_marker");
+    emitter.instruction("ldr x14, [x13, #8]");                                  // load the slot's high word (the init marker)
     emit_uninit_sentinel_aarch64(emitter, "x15");                               // materialize the uninitialized-property marker
     emitter.instruction("cmp x14, x15");                                        // is this property still uninitialized?
     emitter.instruction("b.ne __rt_vd_obj_value");                              // initialized properties render their value
@@ -944,28 +934,6 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
     emitter.instruction("ldr x0, [x11, #24]");                                  // property value tag → value renderer
-    emitter.instruction(&format!("tst x0, #{}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
-    emitter.instruction("b.eq __rt_vd_obj_no_ref_pending");                     // ordinary cells request no reference prefix
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_zval");
-    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
-    emitter.instruction("cbnz x9, __rt_vd_obj_zval_ref");                       // debug_zval_dump() wraps the value instead
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
-    emitter.instruction("mov x10, #1");                                         // request the `&` prefix on the next pad
-    emitter.instruction("str x10, [x9]");                                       // publish the one-shot prefix request
-    emitter.instruction("b __rt_vd_obj_no_ref_pending");                        // the slot resolves below
-    emitter.label("__rt_vd_obj_zval_ref");
-    emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
-    emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
-    emitter.instruction(&format!("mov x9, #{BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
-    emitter.instruction("cmp x0, #0");                                          // does the slot point at an exact live cell?
-    emitter.instruction("csel x9, x9, x0, eq");                                 // keep the cell's own count when it has one
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_vd_zref");
-    emitter.instruction("str x9, [x10]");                                       // request `reference refcount(N) {` around the value
-    emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
-    emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
-    emitter.instruction("ldr x0, [x11, #24]");                                  // reload the property value tag
-    emitter.label("__rt_vd_obj_no_ref_pending");
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_payload");
     emitter.instruction("ldr x1, [x13]");                                       // slot low word → value renderer
     emitter.instruction("ldr x2, [x13, #8]");                                   // slot high word → value renderer
     emit_resolve_tagged_scalar_property_tag(emitter, "x0", "x2");
@@ -978,25 +946,11 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("b __rt_vd_obj_loop");                                  // continue the walk
 
     emitter.label("__rt_vd_obj_done");
-    emitter.instruction("ldr x9, [sp, #48]");                                   // was the dynamic tail emitted first?
-    emitter.instruction("cbnz x9, __rt_vd_obj_exit");                           // do not emit it a second time
     // -- dynamic properties follow the declared ones, in insertion order --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
     emitter.instruction("cbz x0, __rt_vd_obj_exit");                            // no dynamic properties to append
     emitter.instruction("bl __rt_var_dump_hash");                               // emit one `["name"]=>` block per dynamic property
-    emitter.instruction("b __rt_vd_obj_exit");                                  // skip the incomplete-object projection
-
-    emitter.label("__rt_vd_obj_incomplete");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
-    emitter.instruction("mov x1, #0");                                          // get_object_vars-style visibility mode
-    emitter.instruction("mov x2, #-1");                                         // global lexical scope
-    emitter.instruction("bl __rt_object_to_hash");                              // project the synthetic name and opaque properties
-    emitter.instruction("str x0, [sp, #48]");                                   // preserve the projected hash for release
-    emitter.instruction("bl __rt_var_dump_hash");                               // dump the projected rows
-    emitter.instruction("ldr x0, [sp, #48]");                                   // reload the projected hash
-    emitter.instruction("bl __rt_hash_free_deep");                              // release the throwaway projection
-    emitter.instruction("b __rt_vd_obj_exit");                                  // finish the object body
 
     emitter.label("__rt_vd_obj_exit");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -1010,33 +964,26 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: var_dump_object ---");
     emitter.label_global("__rt_var_dump_object");
 
+    // -- an intrinsic container renders its own body through a per-class adapter --
+    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // load the runtime class id from the object header
+    abi::emit_symbol_address(emitter, "r10", "_class_gc_desc_count");           // resolve the class-id table extent
+    emitter.instruction("mov r10, QWORD PTR [r10]");                            // load the number of registered class ids
+    emitter.instruction("cmp r9, r10");                                         // is the class id within the descriptor table?
+    emitter.instruction("jae __rt_vd_obj_body_generic_x86");                    // an unknown class has no adapter
+    abi::emit_symbol_address(emitter, "r11", "_class_vd_body_ptrs");            // resolve the per-class body adapter table
+    emitter.instruction("mov rax, QWORD PTR [r11 + r9 * 8]");                   // load this class's body adapter, or 0
+    emitter.instruction("test rax, rax");                                       // does this class have an adapter?
+    emitter.instruction("jz __rt_vd_obj_body_generic_x86");                     // no adapter: fall through to the property walk
+    emitter.instruction("jmp rax");                                             // the adapter renders the whole body
+    emitter.label("__rt_vd_obj_body_generic_x86");
+
     // rbp-relative frame: [-8] object ptr, [-16] descriptor ptr, [-24] index,
     //   [-32] property count, [-40] descriptor row ptr, [-48] property slot ptr.
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the object-walk frame pointer
     emitter.instruction("sub rsp, 64");                                         // allocate the object-walk frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the object pointer
-    emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // dynamic-properties-first flag not yet emitted
-    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // object header class id
-    emitter.instruction("cmp r9, -2");                                          // class id -2 marks an incomplete object
-    emitter.instruction("je __rt_vd_obj_incomplete_x86");                       // dump the projected name and properties
 
-    // -- classes whose contract projects after the dynamic tail (GMP) dump it first --
-    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // load the runtime class id
-    abi::emit_local_symbol_address(emitter, "r10", "_class_dump_dyn_first");    // resolve the dynamic-first flag table
-    emitter.instruction("cmp QWORD PTR [r10 + r9 * 8], 0");                     // does this class dump dynamic properties first?
-    emitter.instruction("je __rt_vd_obj_after_dyn_first_x86");                  // ordinary classes keep declared-then-dynamic order
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object for the dynamic hash lookup
-    emitter.instruction("call __rt_obj_dump_dyn_props");                        // rax = dynamic-property hash, or 0
-    emitter.instruction("test rax, rax");                                       // are there dynamic properties to emit?
-    emitter.instruction("jz __rt_vd_obj_mark_dyn_first_x86");                   // no: just mark the order
-    emitter.instruction("mov rdi, rax");                                        // dynamic-property hash -> hash walker
-    emitter.instruction("call __rt_var_dump_hash");                             // emit the dynamic tail before the projection rows
-    emitter.label("__rt_vd_obj_mark_dyn_first_x86");
-    emitter.instruction("mov QWORD PTR [rbp - 56], 1");                         // record that the dynamic tail is already emitted
-    emitter.label("__rt_vd_obj_after_dyn_first_x86");
-
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the object pointer after the dynamic walk
     emitter.instruction("call __rt_vd_obj_desc");                               // rax = this class's var_dump descriptor
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the descriptor pointer
     emitter.instruction("mov r9, QWORD PTR [rax]");                             // load the declared property count
@@ -1050,7 +997,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_vd_obj_done_x86");                            // walk complete
 
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the descriptor pointer
-    emitter.instruction(&format!("imul r9, r9, {}", VD_DESC_ROW_BYTES));        // each descriptor row occupies 48 bytes
+    emitter.instruction(&format!("imul r9, r9, {}", VD_DESC_ROW_BYTES));        // each descriptor row occupies 56 bytes (the typed flag closes the row)
     emitter.instruction("add r11, r9");                                         // advance into the descriptor
     emitter.instruction("add r11, 8");                                          // skip the leading property-count word
     emitter.instruction("mov QWORD PTR [rbp - 40], r11");                       // save the row pointer across the calls
@@ -1059,19 +1006,28 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r10, QWORD PTR [rbp - 8]");                        // resolve the absolute property slot address
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the slot pointer across the calls
 
+    // -- an uninitialized UNTYPED property is HIDDEN like php's, key line
+    //    included: the sentinel and the row's typed flag decide BEFORE the key --
+    emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // load the slot's high word (the init marker)
+    emitter.instruction("movabs rcx, 0x7ffffffffffffffd");                      // materialize the uninitialized-property marker (rcx: r11 holds the row pointer)
+    emitter.instruction("cmp r10, rcx");                                        // is this property still uninitialized?
+    emitter.instruction("jne __rt_vd_obj_present_x86");                         // initialized properties render key and value
+    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
+    emitter.instruction("cmp QWORD PTR [r11 + 48], 0");                         // load the row's typed flag
+    emitter.instruction("je __rt_vd_obj_next_x86");                             // an absent UNTYPED property renders nothing
+    emitter.label("__rt_vd_obj_present_x86");
+
     emitter.instruction("mov rdi, QWORD PTR [r11]");                            // load the pre-rendered key pointer
     emitter.instruction("mov rsi, QWORD PTR [r11 + 8]");                        // load the pre-rendered key length
     emitter.instruction("call __rt_var_dump_emit_object_key");                  // emit `<indent>[KEY]=>\n`
 
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
-    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // recover the physical property's descriptor
-    emitter.instruction("mov rcx, QWORD PTR [r11 + 24]");                       // load the logical tag and native storage flags
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rcx", "rax", "__rt_vd_obj_marker");
-    emitter.instruction("mov r10, rax");                                        // compare the marker selected by physical storage
-    emitter.instruction("movabs r11, 0x7ffffffffffffffd");                      // materialize the uninitialized-property marker
-    emitter.instruction("cmp r10, r11");                                        // is this property still uninitialized?
+    emitter.instruction("mov r10, QWORD PTR [r10 + 8]");                        // load the slot's high word (the init marker)
+    emitter.instruction("movabs rcx, 0x7ffffffffffffffd");                      // materialize the uninitialized-property marker (rcx: r11 holds the row pointer)
+    emitter.instruction("cmp r10, rcx");                                        // is this property still uninitialized?
     emitter.instruction("jne __rt_vd_obj_value_x86");                           // initialized properties render their value
 
+    // -- an uninitialized typed property renders `uninitialized(TYPE)` --
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov rdi, QWORD PTR [r11 + 32]");                       // load the declared type-name pointer
     emitter.instruction("mov rsi, QWORD PTR [r11 + 40]");                       // load the declared type-name length
@@ -1082,27 +1038,6 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // property value tag → value renderer
-    emitter.instruction(&format!("test rdi, {}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
-    emitter.instruction("jz __rt_vd_obj_no_ref_pending_x86");                   // ordinary cells request no reference prefix
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_zval");
-    emitter.instruction("cmp QWORD PTR [r9], 0");                               // is debug_zval_dump() rendering?
-    emitter.instruction("jne __rt_vd_obj_zval_ref_x86");                        // debug_zval_dump() wraps the value instead
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_ref_prefix");
-    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the one-shot prefix request
-    emitter.instruction("jmp __rt_vd_obj_no_ref_pending_x86");                  // the slot resolves below
-    emitter.label("__rt_vd_obj_zval_ref_x86");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
-    emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
-    emitter.instruction(&format!("mov r9d, {BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
-    emitter.instruction("test rax, rax");                                       // does the slot point at an exact live cell?
-    emitter.instruction("cmovz rax, r9");                                       // keep the cell's own count when it has one
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_vd_zref");
-    emitter.instruction("mov QWORD PTR [r8], rax");                             // request `reference refcount(N) {` around the value
-    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
-    emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
-    emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // reload the property value tag
-    emitter.label("__rt_vd_obj_no_ref_pending_x86");
-    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rdi", "r8", "__rt_vd_obj_payload");
     emitter.instruction("mov rsi, QWORD PTR [r10]");                            // slot low word → value renderer
     emitter.instruction("mov rdx, QWORD PTR [r10 + 8]");                        // slot high word → value renderer
     emit_resolve_tagged_scalar_property_tag(emitter, "rdi", "rdx");
@@ -1115,27 +1050,12 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_vd_obj_loop_x86");                            // continue the walk
 
     emitter.label("__rt_vd_obj_done_x86");
-    emitter.instruction("cmp QWORD PTR [rbp - 56], 0");                         // was the dynamic tail emitted first?
-    emitter.instruction("jne __rt_vd_obj_exit_x86");                            // do not emit it a second time
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
     emitter.instruction("call __rt_obj_dump_dyn_props");                        // rax = dynamic-property hash, or 0
     emitter.instruction("test rax, rax");                                       // does the object carry dynamic properties?
     emitter.instruction("jz __rt_vd_obj_exit_x86");                             // no dynamic properties to append
     emitter.instruction("mov rdi, rax");                                        // dynamic-property hash → hash walker
     emitter.instruction("call __rt_var_dump_hash");                             // emit one `["name"]=>` block per dynamic property
-    emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // skip the incomplete-object projection
-
-    emitter.label("__rt_vd_obj_incomplete_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // object pointer for the x86_64 projection ABI
-    emitter.instruction("xor edx, edx");                                        // get_object_vars-style visibility mode
-    emitter.instruction("mov rcx, -1");                                         // global lexical scope
-    emitter.instruction("call __rt_object_to_hash");                            // project the synthetic name and opaque properties
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // preserve the projected hash for release
-    emitter.instruction("mov rdi, rax");                                        // pass the projected hash to the walker
-    emitter.instruction("call __rt_var_dump_hash");                             // dump the projected rows
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the projected hash into the free ABI
-    emitter.instruction("call __rt_hash_free_deep");                            // release the throwaway projection
-    emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // finish the object body
 
     emitter.label("__rt_vd_obj_exit_x86");
     emitter.instruction("add rsp, 64");                                         // release the object-walk frame

@@ -22,6 +22,19 @@ pub(crate) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction
     keys::lower_array_keys(ctx, inst)
 }
 
+/// Lowers `array_rand()` for indexed arrays.
+pub(crate) fn lower_array_rand(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::super::ensure_arg_count(inst, "array_rand", 1)?;
+    let array = expect_operand(inst, 0)?;
+    require_indexed_array_builtin(ctx.value_php_type(array)?, "array_rand")?;
+    ctx.load_value_to_result(array)?;
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the indexed-array pointer as the random-key helper argument
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_array_rand");
+    store_if_result(ctx, inst)
+}
+
 /// Lowers `range()` for integer endpoints through the shared runtime constructor.
 ///
 /// PHP's optional `$step` becomes the helper's third argument. Its sign never chooses the
@@ -138,14 +151,8 @@ pub(crate) fn lower_array_pop(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let elem_ty = array_pop_element_type(ctx.value_php_type(array)?)?;
     require_array_pop_result_type(&inst.result_php_type.codegen_repr())?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
-    // A reference-cell load borrows the stored array. Keep a separate helper owner so the
-    // consuming COW split and the subsequent store-back each retire their own reference.
-    let unique = receiver.prepare_ref_cell_consuming_split(ctx, array)?;
     ensure_unique_array_pop_source(ctx, array)?;
     receiver.store_back_after_consuming_split(ctx, array)?;
-    if let Some(label) = unique {
-        ctx.emitter.label(&label);
-    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_array_pop_aarch64(ctx, array, &elem_ty)?,
         Arch::X86_64 => lower_array_pop_x86_64(ctx, array, &elem_ty)?,
@@ -214,35 +221,13 @@ pub(crate) fn lower_krsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 }
 
 /// Lowers `natsort()` for indexed integer arrays through the natural-sort runtime wrapper.
-///
-/// A promoted integer list is a hash. Natural order follows the decimal spelling, which
-/// differs from numeric order for negatives, so the hash uses that comparator. String
-/// hashes stay on the indexed refusal.
 pub(crate) fn lower_natsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if integer_hash_value_sort(ctx, inst)? {
-        return lower_hash_link_sort(ctx, inst, "__rt_hash_natsort");
-    }
     lower_indexed_array_sort(ctx, inst, "natsort", "__rt_natsort", None)
 }
 
 /// Lowers `natcasesort()` for indexed integer arrays through the case-insensitive wrapper.
-///
-/// Integer values have no case, so a promoted integer list uses the same natural-order
-/// value sort as `natsort()`.
 pub(crate) fn lower_natcasesort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if integer_hash_value_sort(ctx, inst)? {
-        return lower_hash_link_sort(ctx, inst, "__rt_hash_natsort");
-    }
     lower_indexed_array_sort(ctx, inst, "natcasesort", "__rt_natcasesort", None)
-}
-
-/// Reports whether this receiver is a hash whose values are integers.
-fn integer_hash_value_sort(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
-    let array = expect_operand(inst, 0)?;
-    Ok(matches!(
-        ctx.value_php_type(array)?.codegen_repr(),
-        PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Int
-    ))
 }
 
 /// Lowers `shuffle()` for indexed arrays with 8-byte slots by mutating the source array in place.
@@ -316,59 +301,16 @@ pub(super) fn lower_array_edge_key(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let array = expect_operand(inst, 0)?;
-    let array_ty = ctx.value_php_type(array)?;
-    require_array_like_operand(array_ty.clone(), name)?;
+    require_array_like_operand(ctx.value_php_type(array)?, name)?;
     let arg0 = abi::int_arg_reg_name(ctx.emitter.target, 0);
     let arg1 = abi::int_arg_reg_name(ctx.emitter.target, 1);
     ctx.load_value_to_reg(array, arg0)?;
-    if array_ty.codegen_repr() == PhpType::Mixed {
-        // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
-    }
     abi::emit_load_int_immediate(ctx.emitter, arg1, which);
     abi::emit_call_label(ctx.emitter, "__rt_array_edge_key");
     store_if_result(ctx, inst)
 }
 
-/// Lowers PHP 8.5 `array_first()` through the shared edge-value helper with selector `0`.
-pub(crate) fn lower_array_first(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_array_edge_value(ctx, inst, "array_first", 0)
-}
-
-/// Lowers PHP 8.5 `array_last()` through the shared edge-value helper with selector `1`.
-pub(crate) fn lower_array_last(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_array_edge_value(ctx, inst, "array_last", 1)
-}
-
-/// Loads the array operand plus a first/last selector, then calls `__rt_array_edge_value`.
-///
-/// `which` is `0` for the first value and `1` for the last. The runtime helper boxes the selected
-/// element into a fresh mixed cell (or a boxed null for empty/non-array inputs) through a tail
-/// call, leaving the boxed pointer in the integer result register. The operand is only borrowed.
-fn lower_array_edge_value(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-    which: i64,
-) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 1)?;
-    let array = expect_operand(inst, 0)?;
-    let array_ty = ctx.value_php_type(array)?;
-    require_array_like_operand(array_ty.clone(), name)?;
-    let arg0 = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let arg1 = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    ctx.load_value_to_reg(array, arg0)?;
-    if array_ty.codegen_repr() == PhpType::Mixed {
-        // PHP checks the `array` parameter at run time: a `mixed` holding no array is a TypeError.
-        super::mixed_array_argument_guard::emit_mixed_array_argument_guard(ctx, name, "#1 ($array)", arg0)?;
-    }
-    abi::emit_load_int_immediate(ctx.emitter, arg1, which);
-    abi::emit_call_label(ctx.emitter, "__rt_array_edge_value");
-    store_if_result(ctx, inst)
-}
-
-/// Verifies an operand is array-like: `array_is_list` / `array_key_first` / `array_key_last` /
-/// `array_first` / `array_last` accept
+/// Verifies an operand is array-like: `array_is_list` / `array_key_first` / `array_key_last` accept
 /// any indexed array, associative hash, or boxed mixed value, matching their uniform runtime helpers.
 pub(super) fn require_array_like_operand(ty: PhpType, name: &str) -> Result<()> {
     match ty.codegen_repr() {
@@ -387,10 +329,9 @@ pub(super) fn require_array_like_operand(ty: PhpType, name: &str) -> Result<()> 
 pub(super) fn two_hash_operand_needs_conversion(ty: PhpType, name: &str) -> Result<bool> {
     match ty.codegen_repr() {
         PhpType::AssocArray { .. } => Ok(false),
-        // `__rt_array_to_hash` retains strings, heap values and inline tagged scalars alike,
-        // so every indexed element shape can feed a hash-based operand. Keeping this open
-        // also makes an empty `[]` operand (array<never>) convertible.
-        PhpType::Array(_) => Ok(true),
+        PhpType::Array(elem) if matches!(*elem, PhpType::Int | PhpType::Float | PhpType::Bool) => {
+            Ok(true)
+        }
         other => Err(CodegenIrError::unsupported(format!(
             "{} hash operand PHP type {:?}",
             name, other
@@ -495,14 +436,12 @@ pub(super) fn lower_two_hash_arg_builtin(
             abi::emit_call_label(ctx.emitter, runtime_label);
             ctx.emitter.instruction("sub rsp, 16");                             // reserve a slot for the result
             ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // spill the result; stack holds [result, h2, h1]
-            // `__rt_decref_hash` takes its hash in `rax`, which still holds the result here: loading
-            // the temporary into `rdi` released the result instead, and the temporary leaked.
             if conv1 {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");       // reload the converted second hash temporary
+                ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");       // reload the converted second hash temporary
                 abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             }
             if conv0 {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 32]");       // reload the converted first hash temporary
+                ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");       // reload the converted first hash temporary
                 abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             }
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // restore the result hash pointer

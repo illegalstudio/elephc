@@ -1,14 +1,16 @@
 ---
 title: "imagecreatefromtga() - internals"
 description: "Compiler internals for imagecreatefromtga(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 492
 ---
 
 ## `imagecreatefromtga()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/gd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/gd.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`imagecreatefromtga`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:3485](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L3485) (`imagecreatefromtga`)
 - **Function symbol**: `imagecreatefromtga()`
 
 

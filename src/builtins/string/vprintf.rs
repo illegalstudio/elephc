@@ -11,13 +11,7 @@
 
 builtin! {
     contract: "vprintf",
-    semantics: crate::builtins::semantics::with_argument_lowering(
-        crate::builtins::semantics::runtime_fn_semantics(
-            crate::ir::RuntimeFnId::Vprintf,
-        ),
-        crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues {
-            arg: 1,
-            sole: false,
-        },
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
+        crate::ir::RuntimeFnId::Vprintf,
     ),
 }

@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_end_dtd_attlist() - internals"
 description: "Compiler internals for xmlwriter_end_dtd_attlist(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1032
 ---
 
 ## `xmlwriter_end_dtd_attlist()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for xmlwriter_end_dtd_attlist(): lowering path,
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_xml.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_xml.rs)
-- **Lowering**: [`src/xml_prelude/build/writer.rs`](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/writer.rs) (`xmlwriter_end_dtd_attlist`)
+- **Lowering**: [`src/xml_prelude/build/writer.rs`:1389](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/writer.rs#L1389) (`xmlwriter_end_dtd_attlist`)
 - **Function symbol**: `xmlwriter_end_dtd_attlist()`
 
 

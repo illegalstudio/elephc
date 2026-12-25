@@ -1,6 +1,8 @@
 ---
 title: "get_declared_traits() - internals"
 description: "Compiler internals for get_declared_traits(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 90
 ---
 
 ## `get_declared_traits()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for get_declared_traits(): lowering path, type 
 ## Where it lives
 
 - **Signature**: [`src/builtins/callables/get_declared_traits.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/callables/get_declared_traits.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

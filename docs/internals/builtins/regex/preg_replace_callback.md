@@ -1,6 +1,8 @@
 ---
 title: "preg_replace_callback() - internals"
 description: "Compiler internals for preg_replace_callback(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 764
 ---
 
 ## `preg_replace_callback()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for preg_replace_callback(): lowering path, typ
 ## Where it lives
 
 - **Signature**: [`src/builtins/callables/preg_replace_callback.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/callables/preg_replace_callback.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,8 +25,8 @@ description: "Compiler internals for preg_replace_callback(): lowering path, typ
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `fresh`
-- **Effects**: `static (17 declared effects)`
+- **Result ownership**: `may_alias_arguments`
+- **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
@@ -37,7 +39,7 @@ description: "Compiler internals for preg_replace_callback(): lowering path, typ
 ## Signature summary
 
 ```php
-function preg_replace_callback(string $pattern, callable $callback, string $subject): mixed
+function preg_replace_callback(string $pattern, callable $callback, string $subject): string
 ```
 
 ## What the type checker enforces

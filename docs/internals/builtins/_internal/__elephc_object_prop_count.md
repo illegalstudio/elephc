@@ -1,6 +1,8 @@
 ---
 title: "__elephc_object_prop_count() - internals"
 description: "Compiler internals for __elephc_object_prop_count(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1126
 ---
 
 ## `__elephc_object_prop_count()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_object_prop_count(): lowering path
 ## Where it lives
 
 - **Signature**: [`src/builtins/callables/__elephc_object_prop_count.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/callables/__elephc_object_prop_count.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

@@ -10,31 +10,7 @@
 use super::*;
 
 /// Invokes an already normalized callback with source-order positional values.
-///
-/// Builtin functions invoke user callbacks from an engine frame, which never carries the
-/// caller's `declare(strict_types=...)` mode. PHP therefore binds these callback arguments
-/// coercively even when the surrounding eval fragment is strict, so the frame is weak here;
-/// the callee body and its return coercion still run under the callee's own defining mode.
 pub(in crate::interpreter) fn eval_evaluated_callable_with_values(
-    callback: &EvaluatedCallable,
-    evaluated_args: Vec<RuntimeCellHandle>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let previous_strict_types = context.strict_types();
-    context.set_strict_types(false);
-    let result = eval_evaluated_callable_with_values_in_engine_frame(
-        callback,
-        evaluated_args,
-        context,
-        values,
-    );
-    context.set_strict_types(previous_strict_types);
-    result
-}
-
-/// Executes one engine-frame callback after the public entry installed weak binding.
-fn eval_evaluated_callable_with_values_in_engine_frame(
     callback: &EvaluatedCallable,
     evaluated_args: Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext,
@@ -45,22 +21,10 @@ fn eval_evaluated_callable_with_values_in_engine_frame(
             let Some(owner_context) = (unsafe { owner.context_ptr().as_mut() }) else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            let previous_strict_types = owner_context.strict_types();
-            owner_context.set_strict_types(false);
-            let result = eval_evaluated_callable_with_values_in_engine_frame(
+            eval_evaluated_callable_with_values(
                 callback,
                 evaluated_args,
                 owner_context,
-                values,
-            );
-            owner_context.set_strict_types(previous_strict_types);
-            result
-        }
-        EvaluatedCallable::NativeDescriptor { callback, .. } => {
-            eval_native_descriptor_with_call_args(
-                *callback,
-                positional_args(evaluated_args),
-                context,
                 values,
             )
         }
@@ -289,14 +253,6 @@ pub(super) fn eval_evaluated_callable_with_call_user_func_values(
                 values,
             )
         }
-        EvaluatedCallable::NativeDescriptor { callback, .. } => {
-            eval_native_descriptor_with_call_args(
-                *callback,
-                positional_args(evaluated_args),
-                context,
-                values,
-            )
-        }
         EvaluatedCallable::Named { name, .. } => {
             eval_named_callable_with_call_user_func_values(name, evaluated_args, context, values)
         }
@@ -434,14 +390,6 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_by_value_call_args(
                 values,
             )
         }
-        EvaluatedCallable::NativeDescriptor { callback, .. } => {
-            eval_native_descriptor_with_call_args(
-                *callback,
-                evaluated_args,
-                context,
-                values,
-            )
-        }
         EvaluatedCallable::Named { name, .. } => {
             eval_named_callable_with_call_user_func_args(name, evaluated_args, context, values)
         }
@@ -565,7 +513,6 @@ pub(super) fn eval_clear_evaluated_arg_ref_targets(
     evaluated_args
         .into_iter()
         .map(|arg| EvaluatedCallArg {
-            evaluation_owner: None,
             name: arg.name,
             value: arg.value,
             ref_target: None,

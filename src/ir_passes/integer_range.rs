@@ -6,9 +6,7 @@
 //! - The EIR fixed-point pass driver after `mem2reg` and checked integer sink specialization.
 //!
 //! Key details:
-//! - Forward dataflow is edge-sensitive for signed integer comparisons, and for PHP comparisons
-//!   of an integer against a checked `+`/`-` that can overflow in one direction only
-//!   (`checked_bound`).
+//! - Forward dataflow is edge-sensitive for signed integer comparisons.
 //! - CFG states omit implicit scalar top/literal facts; availability uses dominator-tree intervals.
 //! - Natural-loop block parameters with constant-step recurrences receive bounded induction
 //!   ranges, preventing abstract interpretation from unrolling loops one iteration at a time.
@@ -19,7 +17,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ir::{
     validate_function, BlockId, CmpPredicate, DataPool, Function, Immediate, InstId, IrType,
-    Op, Ownership, PassOrigin, RuntimeCallTarget, RuntimeFnId, Terminator, ValueDef, ValueId,
+    Op, Ownership, PassOrigin, Terminator, ValueDef, ValueId,
 };
 use crate::types::PhpType;
 
@@ -30,16 +28,6 @@ use super::loops::compute_loops;
 
 /// Maximum number of block transfers before a malformed or unexpectedly complex CFG fails closed.
 const MAX_DATAFLOW_STEPS: usize = 100_000;
-
-/// Upper bound for a string length or byte offset returned by an integer sink.
-///
-/// No supported 64-bit target can allocate a heap string this large. The bound is
-/// used only to prove that `length + loop_counter` stays inside i64 when the
-/// counter is bounded by the process argument count; a real allocation is far
-/// smaller.
-const MAX_STRING_METRIC: i64 = i64::MAX / 2;
-
-mod checked_bound;
 
 #[cfg(test)]
 #[path = "tests/integer_range_domain_test.rs"]
@@ -444,78 +432,7 @@ fn literal_range(function: &Function, value: ValueId) -> Option<IntRange> {
     }
 }
 
-/// Returns the range of an integer runtime sink whose PHP result is a string
-/// length, byte position, or codepoint.
-///
-/// Lengths are non-negative; search positions use `-1` for "not found"; `mb_ord`
-/// uses `-1` for a failed conversion. All are bounded by `MAX_STRING_METRIC` or
-/// the Unicode scalar ceiling, so a loop counter added to them stays in i64.
-fn runtime_string_metric_range(id: RuntimeFnId) -> Option<IntRange> {
-    match id {
-        RuntimeFnId::MbStrlen
-        | RuntimeFnId::MbStrwidth
-        | RuntimeFnId::MbSubstrCount
-        | RuntimeFnId::MbChrLen
-        | RuntimeFnId::MbStrimwidthLen
-        | RuntimeFnId::MbConvertEncodingLen
-        | RuntimeFnId::MbEregReplaceLen
-        | RuntimeFnId::MbEncodeNumericentityLen
-        | RuntimeFnId::MbDecodeNumericentityLen
-        | RuntimeFnId::MbSplitCount
-        | RuntimeFnId::MbStrSplitCount
-        | RuntimeFnId::MbStrstrLen
-        | RuntimeFnId::MbStristrLen
-        | RuntimeFnId::MbStrrchrLen
-        | RuntimeFnId::MbStrrichrLen
-        | RuntimeFnId::MbDetectEncodingLen
-        | RuntimeFnId::MbPreferredMimeNameLen
-        | RuntimeFnId::MbGetInfoLen
-        | RuntimeFnId::MbHttpInputLen
-        | RuntimeFnId::MbRegexSetOptionsLen
-        | RuntimeFnId::MbEncodingAliasesCount
-        | RuntimeFnId::MbListEncodingsCount
-        | RuntimeFnId::Base64EncodedLen
-        | RuntimeFnId::Base64DecodedLen
-        | RuntimeFnId::Bin2HexLen
-        | RuntimeFnId::ChunkSplitLen
-        | RuntimeFnId::StrstrLen
-        | RuntimeFnId::SubstrCount
-        | RuntimeFnId::StrSplitCount
-        | RuntimeFnId::StrWordCount
-        | RuntimeFnId::StripTagsLen
-        | RuntimeFnId::ParseUrlCount
-        | RuntimeFnId::InetPtonLen
-        | RuntimeFnId::JsonDecodeCount => Some(IntRange { lo: 0, hi: MAX_STRING_METRIC }),
-        // `iconv_strlen` returns `int|false`; an integer sink uses -1 for failure.
-        RuntimeFnId::IconvStrlen => Some(IntRange { lo: -1, hi: MAX_STRING_METRIC }),
-        RuntimeFnId::MbOrdInt => Some(IntRange { lo: -1, hi: 0x10FFFF }),
-        RuntimeFnId::MbStrposInt
-        | RuntimeFnId::MbStriposInt
-        | RuntimeFnId::MbStrrposInt
-        | RuntimeFnId::MbStrriposInt => Some(IntRange { lo: -1, hi: MAX_STRING_METRIC }),
-        _ => None,
-    }
-}
-
 /// Computes one instruction's integer interval from the current operand facts.
-/// Returns whether `slot` is the runtime-seeded `$argc` of the main function and is never
-/// assigned by user code. The process argument count is a non-negative C `int`.
-pub(super) fn main_argc_slot(function: &Function, slot: crate::ir::LocalSlotId) -> bool {
-    if !function.flags.is_main {
-        return false;
-    }
-    let Some(local) = function.locals.get(slot.as_raw() as usize) else {
-        return false;
-    };
-    if local.name.as_deref() != Some("argc") {
-        return false;
-    }
-    !function.instructions.iter().any(|inst| {
-        inst.op == Op::StoreLocal
-            && matches!(inst.immediate, Some(Immediate::LocalSlot(found)) if found == slot)
-    })
-}
-
 fn instruction_range(
     function: &Function,
     inst: &crate::ir::Instruction,
@@ -530,12 +447,6 @@ fn instruction_range(
         (Op::ConstI64, Some(Immediate::I64(value))) => Some(IntRange::point(*value)),
         (Op::ConstBool, Some(Immediate::Bool(value))) => {
             Some(IntRange::point(i64::from(*value)))
-        }
-        // The process argument count is a non-negative C `int`; seeding it lets range
-        // analysis prove the bounds of `$argc + constant` loop limits and their induction
-        // variables. A user assignment to `$argc` disqualifies the slot below.
-        (Op::LoadLocal, Some(Immediate::LocalSlot(slot))) if main_argc_slot(function, *slot) => {
-            Some(IntRange { lo: 0, hi: i64::from(i32::MAX) })
         }
         (Op::IAdd | Op::ICheckedAdd | Op::ICheckedAddToInt, _) => {
             checked_add(operand(0)?, operand(1)?).or_else(|| scalar_result_top(function, inst))
@@ -557,10 +468,6 @@ fn instruction_range(
             hi: !operand(0)?.lo,
         }),
         (Op::ICmp, _) => Some(IntRange { lo: 0, hi: 1 }),
-        (Op::StrLen, _) => Some(IntRange { lo: 0, hi: MAX_STRING_METRIC }),
-        (Op::RuntimeCall, Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(id)))) => {
-            runtime_string_metric_range(*id)
-        }
         (Op::Cast, Some(Immediate::CastTarget(IrType::I64))) => {
             if inst.result_php_type == PhpType::Bool {
                 Some(IntRange { lo: 0, hi: 1 })
@@ -735,9 +642,6 @@ fn negate_range(value: IntRange) -> Option<IntRange> {
 }
 
 /// Refines both operands of a signed integer comparison on one outgoing edge.
-///
-/// A PHP comparison (`php_rel_cmp`) refines only its integer operand, and only against a checked
-/// bound with one-sided overflow (see `checked_bound`); it never prunes an edge.
 fn refine_comparison_edge(
     function: &Function,
     condition: ValueId,
@@ -748,10 +652,6 @@ fn refine_comparison_edge(
         return Some(());
     };
     let compare = function.instruction(inst)?;
-    if compare.op == Op::PhpRelCmp {
-        checked_bound::refine_php_comparison_edge(function, compare, taken, state);
-        return Some(());
-    }
     if compare.op != Op::ICmp || compare.operands.len() != 2 {
         return Some(());
     }
@@ -888,14 +788,29 @@ fn discover_induction_ranges(function: &Function) -> HashMap<ValueId, IntRange> 
     let loops = compute_loops(function, &dominance);
     let mut summaries = HashMap::new();
     for lp in loops.loops() {
+        let Some(preheader) = lp.preheader else {
+            continue;
+        };
+        let Some(header) = function.block(lp.header) else {
+            continue;
+        };
+        let Some(init_args) = branch_args_to(function, preheader, lp.header) else {
+            continue;
+        };
         let Some((condition, continue_when_true)) = loop_condition(function, lp) else {
             continue;
         };
-        let inductions = super::induction::basic_inductions(function, lp, |value| {
-            static_value_range(function, value, &summaries, &mut HashMap::new())?.exact()
-        });
-        for induction in inductions {
-            let (param, init, step) = (induction.parameter, induction.initial, induction.step);
+        for (index, &param) in header.params.iter().enumerate() {
+            if !value_is_i64(function, param) {
+                continue;
+            }
+            let Some(&init) = init_args.get(index) else {
+                continue;
+            };
+            let Some(step) = common_recurrence_step(function, lp, index, param, &summaries)
+            else {
+                continue;
+            };
             let Some((predicate, bound)) = induction_condition(
                 function,
                 condition,
@@ -939,8 +854,22 @@ fn value_def_block(function: &Function, value: ValueId) -> Option<BlockId> {
     }
 }
 
+/// Returns arguments only when every parallel edge to the target agrees.
+fn branch_args_to(
+    function: &Function,
+    from: BlockId,
+    target: BlockId,
+) -> Option<Vec<ValueId>> {
+    let term = function.block(from)?.terminator.as_ref()?;
+    let mut edges = outgoing_edges(term)
+        .into_iter()
+        .filter(|edge| edge.target == target);
+    let args = edges.next()?.args;
+    edges.all(|edge| edge.args == args).then_some(args)
+}
+
 /// Finds a loop header comparison and whether its true edge continues the loop.
-pub(super) fn loop_condition(
+fn loop_condition(
     function: &Function,
     lp: &super::loops::NaturalLoop,
 ) -> Option<(ValueId, bool)> {
@@ -960,8 +889,82 @@ pub(super) fn loop_condition(
     }
 }
 
+/// Requires every loop latch to pass the same constant-step recurrence for a parameter.
+fn common_recurrence_step(
+    function: &Function,
+    lp: &super::loops::NaturalLoop,
+    index: usize,
+    param: ValueId,
+    summaries: &HashMap<ValueId, IntRange>,
+) -> Option<i64> {
+    let mut common = None;
+    for &latch in &lp.latches {
+        let args = branch_args_to(function, latch, lp.header)?;
+        let recurrence = *args.get(index)?;
+        let step = recurrence_step(function, recurrence, param, summaries)?;
+        match common {
+            Some(previous) if previous != step => return None,
+            Some(_) => {}
+            None => common = Some(step),
+        }
+    }
+    common.filter(|step| *step != 0)
+}
+
+/// Matches `param + constant` or `param - constant` recurrences.
+fn recurrence_step(
+    function: &Function,
+    recurrence: ValueId,
+    param: ValueId,
+    summaries: &HashMap<ValueId, IntRange>,
+) -> Option<i64> {
+    let ValueDef::Instruction { inst, .. } = function.value(recurrence)?.def else {
+        return None;
+    };
+    let instruction = function.instruction(inst)?;
+    if !matches!(
+        instruction.op,
+        Op::IAdd | Op::ICheckedAddToInt | Op::ISub | Op::ICheckedSubToInt
+    ) || instruction.operands.len() != 2
+    {
+        return None;
+    }
+    let mut memo = HashMap::new();
+    match instruction.op {
+        Op::IAdd | Op::ICheckedAddToInt if instruction.operands[0] == param => {
+            static_value_range(
+                function,
+                instruction.operands[1],
+                summaries,
+                &mut memo,
+            )?
+            .exact()
+        }
+        Op::IAdd | Op::ICheckedAddToInt if instruction.operands[1] == param => {
+            static_value_range(
+                function,
+                instruction.operands[0],
+                summaries,
+                &mut memo,
+            )?
+            .exact()
+        }
+        Op::ISub | Op::ICheckedSubToInt if instruction.operands[0] == param => {
+            static_value_range(
+                function,
+                instruction.operands[1],
+                summaries,
+                &mut memo,
+            )?
+            .exact()?
+            .checked_neg()
+        }
+        _ => None,
+    }
+}
+
 /// Normalizes a loop continuation comparison to `param predicate bound`.
-pub(super) fn induction_condition(
+fn induction_condition(
     function: &Function,
     condition: ValueId,
     continue_when_true: bool,

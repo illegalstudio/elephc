@@ -1,12 +1,14 @@
 ---
 title: "stream_select()"
 description: "Runs the equivalent of the select() system call on the given arrays of streams."
+sidebar:
+  order: 379
 ---
 
 ## stream_select()
 
 ```php
-function stream_select(array &$read, array &$write, array &$except, int $seconds, int $microseconds = 0): int
+function stream_select(array $read, array $write, array $except, int $seconds, int $microseconds = 0): int
 ```
 
 Runs the equivalent of the select() system call on the given arrays of streams.
@@ -22,9 +24,8 @@ Runs the equivalent of the select() system call on the given arrays of streams.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_select.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_select.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

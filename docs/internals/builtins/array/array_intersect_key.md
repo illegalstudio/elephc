@@ -1,6 +1,8 @@
 ---
 title: "array_intersect_key() - internals"
 description: "Compiler internals for array_intersect_key(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 17
 ---
 
 ## `array_intersect_key()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_intersect_key(): lowering path, type 
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_intersect_key.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_intersect_key.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,7 +25,7 @@ description: "Compiler internals for array_intersect_key(): lowering path, type 
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `fresh`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (0 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`

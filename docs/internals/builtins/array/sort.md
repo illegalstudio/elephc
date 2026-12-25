@@ -1,6 +1,8 @@
 ---
 title: "sort() - internals"
 description: "Compiler internals for sort(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 68
 ---
 
 ## `sort()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for sort(): lowering path, type checks, and run
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/sort.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/sort.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for sort(): lowering path, type checks, and run
 ## Signature summary
 
 ```php
-function sort(array &$array): bool
+function sort(array $array): bool
 ```
 
 ## What the type checker enforces

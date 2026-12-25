@@ -16,7 +16,7 @@
 //! - Malformed simple offsets are PHP parse errors (measured against PHP 8.5.6) and are
 //!   pinned as refusals so a future rewrite cannot start silently accepting them.
 
-use super::tokenize;
+use super::scan::tokenize;
 use super::TokenKind;
 use crate::errors::EvalParseError;
 
@@ -73,25 +73,6 @@ fn single_quoted_literal_never_interpolates() {
     assert_eq!(
         kinds(r#"'$v and {$v}';"#),
         vec![string("$v and {$v}"), TokenKind::Semicolon, TokenKind::Eof]
-    );
-}
-
-/// Shared operator recognition preserves token boundaries expected by the eval grammar.
-#[test]
-fn shared_operator_scan_preserves_eval_token_shapes() {
-    assert_eq!(
-        kinds("??= >>= <=> <> |>"),
-        vec![
-            TokenKind::QuestionQuestion,
-            TokenKind::Equal,
-            TokenKind::GreaterGreaterEqual,
-            TokenKind::Spaceship,
-            TokenKind::Less,
-            TokenKind::Greater,
-            TokenKind::Pipe,
-            TokenKind::Greater,
-            TokenKind::Eof,
-        ],
     );
 }
 
@@ -506,9 +487,6 @@ fn float_literals_keep_their_fraction_and_exponent() {
     assert_eq!(kinds("1E3"), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
     assert_eq!(kinds("1.5e-2"), vec![TokenKind::Float(0.015), TokenKind::Eof]);
     assert_eq!(kinds("2e+2"), vec![TokenKind::Float(200.0), TokenKind::Eof]);
-    assert_eq!(kinds("1."), vec![TokenKind::Float(1.0), TokenKind::Eof]);
-    assert_eq!(kinds("1000."), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
-    assert_eq!(kinds("1.e3"), vec![TokenKind::Float(1000.0), TokenKind::Eof]);
 }
 
 /// An integer literal past `PHP_INT_MAX` becomes a float in PHP rather than an error, in
@@ -588,55 +566,4 @@ fn a_comment_inside_a_complex_interpolation_is_inert() {
     ] {
         assert_eq!(kinds(source), plain, "{source}");
     }
-}
-
-/// Shared scans count newlines before handing the lexer back to the next token.
-#[test]
-fn shared_string_scans_preserve_following_token_lines() {
-    let source = "'a\nb';\n\"{$a[/* a\nb */ 'k']}\";\n__LINE__;";
-    let tokens = tokenize(source).expect("multiline strings should tokenize");
-    assert!(matches!(tokens[0].kind(), TokenKind::String(value) if value == "a\nb"));
-    assert_eq!(tokens[1].line(), 2);
-    assert_eq!(tokens[tokens.len() - 3].line(), 5);
-}
-
-/// Retains generic PHPDoc comments while ordinary block and line comments remain trivia.
-#[test]
-fn generic_doc_comments_keep_lines_and_content() {
-    let tokens = tokenize("/* ignored */\n/** @template T */\nfunction id() {}").unwrap();
-    assert!(matches!(tokens[0].kind(), TokenKind::DocComment(comment) if comment == "/** @template T */"));
-    assert_eq!(tokens[0].line(), 2);
-    assert!(matches!(tokens[1].kind(), TokenKind::Ident(name) if name == "function"));
-    assert_eq!(tokens[1].line(), 3);
-}
-
-/// Verifies a reserved word glued to `\` and a further segment lexes as the head of a qualified
-/// name (#826), while the same word with a space before the `\`, an ordinary identifier, and a
-/// leading `namespace\` (the relative-name prefix) keep their `Ident` token.
-#[test]
-fn reserved_word_glued_into_a_name_is_a_name_head() {
-    let ident = |name: &str| TokenKind::Ident(name.to_string());
-    assert_eq!(
-        kinds(r"Function\Lib; use function \f; Vendor\Lib; namespace\x;"),
-        vec![
-            TokenKind::ReservedNameHead("Function".to_string()),
-            TokenKind::Backslash,
-            ident("Lib"),
-            TokenKind::Semicolon,
-            ident("use"),
-            ident("function"),
-            TokenKind::Backslash,
-            ident("f"),
-            TokenKind::Semicolon,
-            ident("Vendor"),
-            TokenKind::Backslash,
-            ident("Lib"),
-            TokenKind::Semicolon,
-            ident("namespace"),
-            TokenKind::Backslash,
-            ident("x"),
-            TokenKind::Semicolon,
-            TokenKind::Eof,
-        ]
-    );
 }

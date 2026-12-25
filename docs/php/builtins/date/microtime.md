@@ -1,6 +1,8 @@
 ---
 title: "microtime()"
 description: "Returns the current Unix timestamp with microseconds."
+sidebar:
+  order: 238
 ---
 
 ## microtime()
@@ -18,9 +20,8 @@ Returns the current Unix timestamp with microseconds.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/time/microtime.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/time/microtime.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

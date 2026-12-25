@@ -10,16 +10,16 @@
 
 use super::*;
 
-/// Builds the selected array equality condition before and inside the loop.
-fn array_equality_condition(comparison: BinOp) -> Expr {
-    Expr::binop(Expr::var("a"), comparison, Expr::var("b"))
+/// Builds the loose array equality condition used before and inside the loop.
+fn array_equality_condition() -> Expr {
+    Expr::binop(Expr::var("a"), BinOp::Eq, Expr::var("b"))
 }
 
 /// Builds a nested equality branch whose optimized shape exposes stale guards.
-fn guarded_array_equality(comparison: BinOp) -> Stmt {
+fn guarded_array_equality() -> Stmt {
     Stmt::new(
         StmtKind::If {
-            condition: array_equality_condition(comparison),
+            condition: array_equality_condition(),
             then_body: vec![Stmt::echo(Expr::int_lit(7))],
             elseif_clauses: Vec::new(),
             else_body: Some(vec![Stmt::echo(Expr::int_lit(8))]),
@@ -29,11 +29,10 @@ fn guarded_array_equality(comparison: BinOp) -> Stmt {
 }
 
 /// Runs DCE and returns the optimized body of a guarded `foreach` fixture.
-fn optimized_foreach_body(value_by_ref: bool, comparison: BinOp) -> Vec<Stmt> {
+fn optimized_foreach_body(value_by_ref: bool) -> Vec<Stmt> {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "run".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -43,7 +42,7 @@ fn optimized_foreach_body(value_by_ref: bool, comparison: BinOp) -> Vec<Stmt> {
             by_ref_return: false,
             body: vec![Stmt::new(
                 StmtKind::If {
-                    condition: array_equality_condition(comparison.clone()),
+                    condition: array_equality_condition(),
                     then_body: vec![Stmt::new(
                         StmtKind::Foreach {
                             array: Expr::var("a"),
@@ -58,7 +57,7 @@ fn optimized_foreach_body(value_by_ref: bool, comparison: BinOp) -> Vec<Stmt> {
                                     },
                                     Span::dummy(),
                                 ),
-                                guarded_array_equality(comparison),
+                                guarded_array_equality(),
                             ],
                         },
                         Span::dummy(),
@@ -90,7 +89,6 @@ fn optimized_post_foreach_guard_body() -> Vec<Stmt> {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "run".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -111,7 +109,7 @@ fn optimized_post_foreach_guard_body() -> Vec<Stmt> {
                 ),
                 Stmt::new(
                     StmtKind::If {
-                        condition: array_equality_condition(BinOp::StrictEq),
+                        condition: array_equality_condition(),
                         then_body: vec![
                             Stmt::new(
                                 StmtKind::Assign {
@@ -120,7 +118,7 @@ fn optimized_post_foreach_guard_body() -> Vec<Stmt> {
                                 },
                                 Span::dummy(),
                             ),
-                            guarded_array_equality(BinOp::StrictEq),
+                            guarded_array_equality(),
                         ],
                         elseif_clauses: Vec::new(),
                         else_body: None,
@@ -145,7 +143,7 @@ fn optimized_post_foreach_guard_body() -> Vec<Stmt> {
 /// Verifies writes through a by-ref value invalidate guards on the iterable root.
 #[test]
 fn test_eliminate_dead_code_invalidates_iterable_guard_for_by_ref_foreach_value() {
-    let body = optimized_foreach_body(true, BinOp::StrictEq);
+    let body = optimized_foreach_body(true);
 
     assert!(matches!(body[1].kind, StmtKind::If { .. }));
 }
@@ -153,7 +151,7 @@ fn test_eliminate_dead_code_invalidates_iterable_guard_for_by_ref_foreach_value(
 /// Verifies a by-value iteration keeps valid guards on the unchanged iterable root.
 #[test]
 fn test_eliminate_dead_code_keeps_iterable_guard_for_by_value_foreach_value() {
-    let body = optimized_foreach_body(false, BinOp::StrictEq);
+    let body = optimized_foreach_body(false);
 
     assert_eq!(body[1], Stmt::echo(Expr::int_lit(7)));
 }
@@ -164,11 +162,4 @@ fn test_eliminate_dead_code_invalidates_iterable_guard_for_lingering_foreach_ali
     let body = optimized_post_foreach_guard_body();
 
     assert!(matches!(body[1].kind, StmtKind::If { .. }));
-}
-
-/// Array loose equality can warn, so its handler effects prevent reusing the outer guard.
-#[test]
-fn test_eliminate_dead_code_keeps_loose_comparison_warning_boundary_inside_foreach() {
-    let body = optimized_foreach_body(false, BinOp::Eq);
-    assert_eq!(body[1], guarded_array_equality(BinOp::Eq));
 }

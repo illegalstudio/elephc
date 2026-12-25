@@ -3,7 +3,7 @@
 //! Covers forwarding, IteratorAggregate normalization, windows, no-rewind behavior, cycling, filters, cache, and multi-source decorators.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_oop` through the SPL test module.
+//! - `cargo test --test codegen_tests` through the SPL test module.
 //!
 //! Key details:
 //! - Decorators compose over `Iterator` implementations and are consumed through `foreach`.
@@ -706,6 +706,26 @@ try {
             "bool(true)\n",
             "A:2:B/Z|flags|string",
         )
+    );
+}
+
+/// Verifies the full-cache guard names the RUNTIME class (a subclass) like php's `get_class($this)`.
+#[test]
+fn test_caching_iterator_full_cache_error_names_runtime_class() {
+    let out = compile_and_run(
+        r#"<?php
+class MyCachingIterator extends CachingIterator {}
+$it = new MyCachingIterator(new ArrayIterator([1]));
+try {
+    $it->count();
+} catch (BadMethodCallException $e) {
+    echo $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "MyCachingIterator does not use a full cache (see CachingIterator::__construct)"
     );
 }
 

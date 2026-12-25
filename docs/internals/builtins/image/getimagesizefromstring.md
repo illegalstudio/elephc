@@ -1,14 +1,16 @@
 ---
 title: "getimagesizefromstring() - internals"
 description: "Compiler internals for getimagesizefromstring(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 453
 ---
 
 ## `getimagesizefromstring()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_image.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`getimagesizefromstring`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:3856](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L3856) (`getimagesizefromstring`)
 - **Function symbol**: `getimagesizefromstring()`
 
 

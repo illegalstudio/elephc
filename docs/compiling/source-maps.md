@@ -5,13 +5,13 @@ sidebar:
   order: 7
 ---
 
-`elephc build --source-map file.php` (or `file.lfc`) writes a `file.map` sidecar next
+`elephc --source-map file.php` (or `file.lfc`) writes a `file.map` sidecar next
 to the generated assembly, mapping the assembly back to user source. The map is a JSON document
 with a versioned, machine-readable schema intended for external tooling
 (debuggers, profilers, disassembly viewers).
 
 ```bash
-elephc build --emit-asm --source-map hello.php
+elephc --emit-asm --source-map hello.php
 # writes hello.s and hello.map
 ```
 
@@ -30,7 +30,7 @@ line directives in the assembly itself; the two flags compose.
   "asm": "hello.s",
   "functions": [
     {"name": "add", "symbol": "_fn_add", "asm_start": 1, "asm_end": 105, "synthetic": false},
-    {"name": "{main}", "symbol": "_main", "asm_start": 4985, "asm_end": 5162, "synthetic": false}
+    {"name": "main", "symbol": "_main", "asm_start": 4985, "asm_end": 5162, "synthetic": false}
   ],
   "labels": [
     {"name": "_fn_add", "asm_line": 6, "function": 0, "block": null},
@@ -62,7 +62,7 @@ One entry per emitted function body, in assembly order.
 
 | Field | Type | Meaning |
 |-------|------|---------|
-| `name` | string | PHP-level name (`add`, `Foo::bar`, `{main}` for the top-level script body). |
+| `name` | string | PHP-level name (`add`, `Foo::bar`, `main`). |
 | `symbol` | string | Assembly entry symbol (`_fn_add`, `_method_Foo_bar`, `_main`). |
 | `asm_start` / `asm_end` | integer | 1-based inclusive line range in the `.s` file. |
 | `synthetic` | boolean | `true` for compiler-generated bodies with no user-written PHP source: property-default init thunks and builtin class methods (Reflection, SPL, DateTime) linked into the user assembly. Tools that only care about user code can filter on this. |
@@ -92,7 +92,7 @@ marker comment line, and the instruction's assembly follows it.
 | `php_line` / `php_col` | integer | 1-based user-source position (the expression's anchor: its operator or first token). The stable field name also applies to LFC. |
 | `php_end_line` / `php_end_col` | integer \| null | Exclusive end of the mapped expression (the character after it). `null` when the extent is unknown. |
 | `op` | string \| null | EIR opcode spelling (e.g. `ichecked_add`, `call`), or `null` when unknown. |
-| `origin` | string \| null | Optimization-pass provenance: `"const_fold"` when the instruction was rewritten to a constant, `"integer_range"` for proven scalar arithmetic, `"licm"` when hoisted out of a loop, or `"loop_optimize"` for canonical loop tests and updates, or `"buffer_access"` for buffer accesses rewritten through a loop-hoisted or shared descriptor. `null` for instructions lowered directly from the source. |
+| `origin` | string \| null | Optimization-pass provenance: `"const_fold"` when the instruction was rewritten to a constant, `"licm"` when it was hoisted out of a loop. `null` for instructions lowered directly from the source. |
 | `function` | integer \| null | Index into `functions`, or `null` outside any function. |
 
 ### `lines`

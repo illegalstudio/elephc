@@ -1,12 +1,14 @@
 ---
 title: "mysqli_stmt_affected_rows()"
 description: "Returns how many rows a prepared write affected."
+sidebar:
+  order: 160
 ---
 
 ## mysqli_stmt_affected_rows()
 
 ```php
-function mysqli_stmt_affected_rows(mixed $statement): mixed
+function mysqli_stmt_affected_rows(mixed $statement): int
 ```
 
 Returns how many rows a prepared write affected.
@@ -14,13 +16,12 @@ Returns how many rows a prepared write affected.
 **Parameters**:
 - `$statement` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

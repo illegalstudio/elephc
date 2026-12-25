@@ -18,7 +18,6 @@ pub(super) fn builtin_reflection_attribute_constructor_method() -> ClassMethod {
 pub(super) fn builtin_reflection_private_constructor_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "__construct".to_string(),
         visibility: Visibility::Private,
         is_static: false,
@@ -43,7 +42,6 @@ pub(super) fn builtin_reflection_private_constructor_method() -> ClassMethod {
 pub(super) fn builtin_reflection_attribute_get_name_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "getName".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -77,7 +75,6 @@ pub(super) fn builtin_reflection_attribute_get_name_method() -> ClassMethod {
 pub(super) fn builtin_reflection_attribute_get_arguments_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "getArguments".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -111,7 +108,6 @@ pub(super) fn builtin_reflection_attribute_get_arguments_method() -> ClassMethod
 pub(super) fn builtin_reflection_attribute_new_instance_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "newInstance".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -143,7 +139,6 @@ pub(super) fn builtin_reflection_attribute_new_instance_method() -> ClassMethod 
 pub(super) fn builtin_reflection_class_new_instance_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "newInstance".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -186,7 +181,6 @@ pub(super) fn builtin_reflection_class_new_instance_method() -> ClassMethod {
 pub(super) fn builtin_reflection_method_invoke_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "invoke".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -216,7 +210,6 @@ pub(super) fn builtin_reflection_method_invoke_method() -> ClassMethod {
 pub(super) fn builtin_reflection_method_invoke_args_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "invokeArgs".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -246,7 +239,6 @@ pub(super) fn builtin_reflection_method_invoke_args_method() -> ClassMethod {
 pub(super) fn builtin_reflection_method_create_from_method_name_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "createFromMethodName".to_string(),
         visibility: Visibility::Public,
         is_static: true,
@@ -282,7 +274,6 @@ pub(super) fn builtin_reflection_method_create_from_method_name_method() -> Clas
 pub(super) fn builtin_reflection_set_accessible_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "setAccessible".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -309,7 +300,6 @@ pub(super) fn builtin_reflection_set_accessible_method() -> ClassMethod {
 pub(super) fn builtin_reflection_function_invoke_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "invoke".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -339,7 +329,6 @@ pub(super) fn builtin_reflection_function_invoke_method() -> ClassMethod {
 pub(super) fn builtin_reflection_function_invoke_args_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "invokeArgs".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -370,7 +359,6 @@ pub(super) fn builtin_reflection_function_invoke_args_method() -> ClassMethod {
 pub(super) fn builtin_reflection_class_new_instance_args_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "newInstanceArgs".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -411,7 +399,6 @@ pub(super) fn builtin_reflection_slot_getter(
 ) -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: method_name.to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -446,7 +433,6 @@ pub(super) fn builtin_reflection_slot_getter(
 pub(super) fn builtin_reflection_function_constructor_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
-        type_params: Vec::new(),
         name: "__construct".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -461,90 +447,6 @@ pub(super) fn builtin_reflection_function_constructor_method() -> ClassMethod {
         return_type: None,
         by_ref_return: false,
         body: Vec::new(),
-        span: dummy_span,
-        attributes: Vec::new(),
-    }
-}
-
-/// Returns `getTentativeReturnType()`, which exposes `__type` only for a tentative method.
-pub(super) fn builtin_reflection_tentative_type_getter() -> ClassMethod {
-    let dummy_span = crate::span::Span::dummy();
-    let this = || Expr::new(ExprKind::This, dummy_span);
-    let property = |name: &str| Expr::new(
-        ExprKind::PropertyAccess {
-            object: Box::new(this()),
-            property: name.to_string(),
-        },
-        dummy_span,
-    );
-    ClassMethod {
-        type_params: Vec::new(),
-        name: "getTentativeReturnType".to_string(),
-        visibility: Visibility::Public,
-        is_static: false,
-        is_abstract: false,
-        is_final: false,
-        has_body: true,
-        params: Vec::new(),
-        param_attributes: Vec::new(),
-        variadic: None,
-        variadic_by_ref: false,
-        variadic_type: None,
-        return_type: Some(mixed_type()),
-        by_ref_return: false,
-        body: vec![Stmt::new(
-            StmtKind::Return(Some(Expr::new(
-                ExprKind::Ternary {
-                    condition: Box::new(property("__has_tentative_return_type")),
-                    then_expr: Box::new(property("__type")),
-                    else_expr: Box::new(null_expr().expect("null literal")),
-                },
-                dummy_span,
-            ))),
-            dummy_span,
-        )],
-        span: dummy_span,
-        attributes: Vec::new(),
-    }
-}
-
-/// Returns `getReturnType()`, which hides the tentative `__type` contract from callers.
-pub(super) fn builtin_reflection_declared_type_getter() -> ClassMethod {
-    let dummy_span = crate::span::Span::dummy();
-    let this = || Expr::new(ExprKind::This, dummy_span);
-    let property = |name: &str| Expr::new(
-        ExprKind::PropertyAccess {
-            object: Box::new(this()),
-            property: name.to_string(),
-        },
-        dummy_span,
-    );
-    ClassMethod {
-        type_params: Vec::new(),
-        name: "getReturnType".to_string(),
-        visibility: Visibility::Public,
-        is_static: false,
-        is_abstract: false,
-        is_final: false,
-        has_body: true,
-        params: Vec::new(),
-        param_attributes: Vec::new(),
-        variadic: None,
-        variadic_by_ref: false,
-        variadic_type: None,
-        return_type: Some(mixed_type()),
-        by_ref_return: false,
-        body: vec![Stmt::new(
-            StmtKind::Return(Some(Expr::new(
-                ExprKind::Ternary {
-                    condition: Box::new(property("__has_tentative_return_type")),
-                    then_expr: Box::new(null_expr().expect("null literal")),
-                    else_expr: Box::new(property("__type")),
-                },
-                dummy_span,
-            ))),
-            dummy_span,
-        )],
         span: dummy_span,
         attributes: Vec::new(),
     }

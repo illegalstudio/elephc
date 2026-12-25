@@ -120,19 +120,17 @@ fn emit_dynamic_plan_write(
             ensure_property_value_supported(ctx, slot, value, &value_ty, inst)?;
             let base_reg = abi::symbol_scratch_reg(ctx.emitter);
             ctx.load_value_to_reg(object, base_reg)?;
-            emit_hook_aware_property_store(ctx, value, slot, base_reg)
+            emit_property_store(ctx, value, slot, base_reg)
         }
         PropertyRuntimeAction::DynamicHash { hash_offset, .. } => {
             // The NAME comes from the arm, not from the receiver's static type: php reports the
             // class the instance really is, so a `Mid`-typed write on a `Leaf` says `Leaf::$p`.
             emit_named_dynamic_property_creation_deprecation(
                 ctx,
-                Some(value),
                 &arm.class_name,
                 property,
                 object,
                 *hash_offset,
-                inst.span.map_or(0, |span| span.line),
             )?;
             lower_allow_dynamic_prop_set(ctx, object, value, property, *hash_offset)
         }
@@ -162,27 +160,14 @@ fn emit_dynamic_plan_write(
                 &arm.class_name,
                 hash_offset,
                 recursive_refusal.as_deref(),
-                inst.span.map_or(0, |span| span.line),
             )
         }
-        PropertyRuntimeAction::MagicRead { .. } => Err(CodegenIrError::invalid_module(
-            "property write resolved to a value read",
+        PropertyRuntimeAction::MagicGet => Err(CodegenIrError::invalid_module(
+            "property write resolved to a magic getter",
         )),
-        PropertyRuntimeAction::MagicIsset { .. }
-        | PropertyRuntimeAction::MagicEmpty { .. }
-        | PropertyRuntimeAction::MagicProbe { .. } => Err(CodegenIrError::invalid_module(
-            "property write resolved to a read probe",
+        PropertyRuntimeAction::Refuse { .. } => Err(CodegenIrError::invalid_module(
+            "property dispatch handed a refusal arm to its action emitter",
         )),
-        // php refuses the creation from this scope (a `readonly` class, including php-src's
-        // internal URI classes). Raise the catchable `Error`; the terminating throw means no
-        // value is stored and the surrounding merge block is the only join.
-        PropertyRuntimeAction::RefuseRuntimeName { .. } => Err(CodegenIrError::invalid_module(
-            "named property write resolved to a runtime-name refusal",
-        )),
-        PropertyRuntimeAction::Refuse { message } => {
-            super::super::exceptions::emit_error(ctx, message);
-            Ok(())
-        }
     }
 }
 
@@ -199,14 +184,16 @@ fn emit_dynamic_plan_write(
 /// ordinary class.
 fn emit_named_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
-    value: Option<ValueId>,
     class_name: &str,
     property: &str,
     object: ValueId,
     hash_offset: usize,
-    line: u32,
 ) -> Result<()> {
-    let deprecated = class_dynamic_property_creation_is_deprecated(ctx, class_name);
+    let deprecated = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .is_some_and(|info| info.dynamic_property_creation_is_deprecated());
     if !deprecated {
         return Ok(());
     }
@@ -229,36 +216,16 @@ fn emit_named_dynamic_property_creation_deprecation(
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);                          // an existing key is a plain write, including false and null
-    emit_named_property_creation_diagnostic(ctx, class_name, property, value, line)?;
+    emit_property_warning_fragment(
+        ctx,
+        format!(
+            "Deprecated: Creation of dynamic property {}::${} is deprecated\n",
+            class_name, property
+        )
+        .as_bytes(),
+        true,
+    );
     ctx.emitter.label(&skip_label);
-    Ok(())
-}
-
-/// Handles a missing hash key. A readonly class may retain fields supplied by pgsql,
-/// but its missing keys still raise the same Error as an ordinary readonly instance.
-fn emit_named_property_creation_diagnostic(
-    ctx: &mut FunctionContext<'_>,
-    class_name: &str,
-    property: &str,
-    value: Option<ValueId>,
-    line: u32,
-) -> Result<()> {
-    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.readonly_hydration_storage()) {
-        if let Some(value) = value {
-            super::runtime_property_writes::release_unstored_adopted_value(ctx, value)?;
-        }
-        super::super::exceptions::emit_error(
-            ctx, &format!("Cannot create dynamic property {class_name}::${property}"),
-        );
-    } else {
-        emit_property_warning_fragment(
-            ctx,
-            format!("Deprecated: Creation of dynamic property {class_name}::${property} is deprecated").as_bytes(),
-            false,
-        );
-        emit_property_warning_location(ctx, line);
-        emit_property_warning_fragment(ctx, b"\n", true);
-    }
     Ok(())
 }
 
@@ -430,23 +397,6 @@ pub(super) fn lower_stacked_named_dynamic_prop_set(
     Ok(())
 }
 
-/// Returns whether creating a dynamic property on `class_name` is deprecated.
-///
-/// `ClassInfo` is the authority for compiler-reserved storage; a reviewed class contract
-/// can additionally force the php-src deprecation for an internal class that opts into
-/// dynamic-property storage (GMP) without the `AllowDynamicProperties` exemption.
-fn class_dynamic_property_creation_is_deprecated(
-    ctx: &FunctionContext<'_>,
-    class_name: &str,
-) -> bool {
-    ctx.module
-        .class_infos
-        .get(class_name)
-        .is_some_and(|info| info.dynamic_property_creation_is_deprecated())
-        || elephc_builtin_contract::lookup_class(class_name)
-            .is_some_and(|contract| contract.dynamic_properties_deprecated)
-}
-
 /// Emits php's dynamic-creation notice for a STATIC name on a stacked receiver.
 ///
 /// Same probe-then-report shape as the two siblings: the notice belongs to CREATION, so an
@@ -455,14 +405,16 @@ fn class_dynamic_property_creation_is_deprecated(
 /// reports anything on this class at all.
 pub(super) fn emit_stacked_named_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
-    value: Option<ValueId>,
     class_name: &str,
     property: &str,
     hash_offset: usize,
     receiver_offset: usize,
-    line: u32,
 ) -> Result<()> {
-    let deprecated = class_dynamic_property_creation_is_deprecated(ctx, class_name);
+    let deprecated = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .is_some_and(|info| info.dynamic_property_creation_is_deprecated());
     if !deprecated {
         return Ok(());
     }
@@ -481,56 +433,32 @@ pub(super) fn emit_stacked_named_dynamic_property_creation_deprecation(
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), key_len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);                          // an existing key is a plain write, including false and null
-    emit_named_property_creation_diagnostic(ctx, class_name, property, value, line)?;
+    emit_property_warning_fragment(
+        ctx,
+        format!(
+            "Deprecated: Creation of dynamic property {}::${} is deprecated\n",
+            class_name, property
+        )
+        .as_bytes(),
+        true,
+    );
     ctx.emitter.label(&skip_label);
     Ok(())
 }
 
-/// Returns whether `materialize_dynamic_property_mixed_value` hands over the source's own box.
-///
-/// An owned Mixed or union box that EIR leaves for this store to adopt becomes the cell itself,
-/// without a retain. Every other value gets a cell that holds its own reference.
-pub(super) fn dynamic_property_mixed_value_adopts_source(
-    ctx: &FunctionContext<'_>,
-    value: ValueId,
-    value_ty: &PhpType,
-) -> Result<bool> {
-    Ok(matches!(value_ty, PhpType::Mixed | PhpType::Union(_))
-        && ctx.value_can_own_mixed_box_source(value)?)
-}
-
 /// Materializes a property value as an owned boxed `Mixed` cell in the result register.
-pub(in crate::codegen::lower_inst) fn materialize_dynamic_property_mixed_value(
+pub(super) fn materialize_dynamic_property_mixed_value(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     value_ty: &PhpType,
 ) -> Result<()> {
     ctx.load_value_to_result(value)?;
     if matches!(value_ty, PhpType::Mixed | PhpType::Union(_)) {
-        if !dynamic_property_mixed_value_adopts_source(ctx, value, value_ty)? {
+        if !ctx.value_can_own_mixed_box_source(value)? {
             abi::emit_incref_if_refcounted(ctx.emitter, &value_ty.codegen_repr());
         }
     } else {
-        let staged = if value_ty == &PhpType::Str {
-            let (pointer_reg, length_reg) = abi::string_result_regs(ctx.emitter);
-            super::super::ownership::stage_string_byte_view(
-                ctx,
-                value,
-                pointer_reg,
-                length_reg,
-            )
-        } else {
-            false
-        };
-        // A `?ptr<T>` boxes by its declared type, so address 0 is stored as PHP null.
-        let raw_ty = ctx.raw_value_php_type(value)?;
-        let box_ty = if crate::types::is_nullable_pointer_type(&raw_ty) {
-            raw_ty
-        } else {
-            value_ty.clone()
-        };
-        emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
-        super::super::ownership::release_string_byte_stage(ctx, staged);
+        emit_box_current_value_as_mixed(ctx.emitter, value_ty);
     }
     Ok(())
 }
@@ -551,7 +479,7 @@ pub(super) fn lower_nullable_prop_set(
     let done_label = ctx.next_label("nullable_prop_set_done");
     let base_reg = abi::symbol_scratch_reg(ctx.emitter);
     emit_nullable_receiver_object_payload(ctx, object, &null_label, base_reg)?;
-    emit_hook_aware_property_store(ctx, value, &slot, base_reg)?;
+    emit_property_store(ctx, value, &slot, base_reg)?;
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
@@ -608,14 +536,16 @@ pub(super) fn emit_property_assign_on_null_fatal(ctx: &mut FunctionContext<'_>, 
 /// itself is released by the applicator's ordinary throwing path.
 pub(super) fn emit_dynamic_property_creation_deprecation(
     ctx: &mut FunctionContext<'_>,
-    value: Option<ValueId>,
     class_name: &str,
     hash_offset: usize,
     receiver_offset: usize,
     name_offset: usize,
-    line: u32,
 ) -> Result<()> {
-    let deprecated = class_dynamic_property_creation_is_deprecated(ctx, class_name);
+    let deprecated = ctx
+        .module
+        .class_infos
+        .get(class_name)
+        .is_some_and(|info| info.dynamic_property_creation_is_deprecated());
     if !deprecated {
         return Ok(());
     }
@@ -637,20 +567,6 @@ pub(super) fn emit_dynamic_property_creation_deprecation(
     );
     abi::emit_call_label(ctx.emitter, "__rt_hash_get");
     emit_branch_if_hash_entry_found(ctx, &skip_label);
-    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.readonly_hydration_storage()) {
-        if let Some(value) = value {
-            super::runtime_property_writes::release_unstored_adopted_value(ctx, value)?;
-        }
-        let (name_ptr, name_len) = abi::string_result_regs(ctx.emitter);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr, name_offset);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, name_len, name_offset + 8);
-        super::super::runtime_class_messages::emit_concat_static_prefix(
-            ctx, &format!("Cannot create dynamic property {class_name}::$"),
-        );
-        super::super::exceptions::emit_error_from_string_result(ctx);
-        ctx.emitter.label(&skip_label);
-        return Ok(());
-    }
     emit_property_warning_fragment(
         ctx,
         format!("Deprecated: Creation of dynamic property {}::$", class_name).as_bytes(),
@@ -663,9 +579,7 @@ pub(super) fn emit_dynamic_property_creation_deprecation(
     abi::emit_load_temporary_stack_slot(ctx.emitter, name_ptr_reg, name_offset);
     abi::emit_load_temporary_stack_slot(ctx.emitter, name_len_reg, name_offset + 8);
     abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
-    emit_property_warning_fragment(ctx, b" is deprecated", false);
-    emit_property_warning_location(ctx, line);
-    emit_property_warning_fragment(ctx, b"\n", true);
+    emit_property_warning_fragment(ctx, b" is deprecated\n", true);
     ctx.emitter.label(&skip_label);
     Ok(())
 }

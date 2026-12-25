@@ -10,6 +10,7 @@
 //! - The host fixture isolates shared query execution beneath the public INI and lvalue adapters.
 
 use super::*;
+use std::process::Command;
 
 /// Coerces Stringable input before destructive output initialization and completes writes after throws.
 #[test]
@@ -166,15 +167,23 @@ fn run(source: &str, expected: &str, defines: &[&str], observe: bool) {
     let jump = if target().arch == Arch::AArch64 { "b" } else { "jmp" };
     let mut patched = replace_function(&assembly, "query_test_parse", &format!("{jump} _query_invoke_fixture\n"));
     if observe { patched = replace_function(&patched, "query_test_observe", &format!("{jump} _query_invoke_observe\n")); }
-    let provider_asm = compile_c_fixture_asm(&directory, "provider", include_str!("query_invoke/provider.c"), defines);
+    let provider = directory.join("provider.c");
+    let provider_asm = directory.join("provider.s");
+    std::fs::write(&provider, include_str!("query_invoke/provider.c")).unwrap();
+    let mut compiler = Command::new("cc");
+    compiler.args(["-S", "-O2", "-Wall", "-Wextra", "-Werror"]);
+    if target().arch == Arch::X86_64 { compiler.arg("-masm=intel"); }
+    let built = compiler.args(defines).arg(&provider).arg("-o").arg(&provider_asm).output().unwrap();
+    assert!(built.status.success(), "{}: {}", directory.display(), String::from_utf8_lossy(&built.stderr));
     patched.push_str(&format!("\n.text\n{}\n", status_shim()));
-    append_c_fixture_asm(&mut patched, &provider_asm);
+    append_c_provider_asm(&mut patched, &std::fs::read_to_string(provider_asm).unwrap());
     std::fs::write(directory.join("caller.s"), &patched).unwrap();
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
     assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Returns only the native status for the intentionally incomplete host test without exiting PHP.

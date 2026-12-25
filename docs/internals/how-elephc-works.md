@@ -21,7 +21,7 @@ Let's follow this through every phase.
 
 ## Phase 1: Lexing
 
-**File:** `crates/elephc-chopper/src/syntax/lexer/` — See [The Lexer](the-lexer.md) for details.
+**File:** `src/lexer/` — See [The Lexer](the-lexer.md) for details.
 
 The lexer reads the source character by character and produces a sequence of tokens:
 
@@ -49,7 +49,7 @@ Each token also carries a **Span** — its line and column number — for error 
 
 ## Phase 2: Parsing
 
-**File:** `crates/elephc-chopper/src/syntax/parser/` — See [The Parser](the-parser.md) for details.
+**File:** `src/parser/` — See [The Parser](the-parser.md) for details.
 
 The parser reads the token stream and builds an **Abstract Syntax Tree** (AST):
 
@@ -92,34 +92,6 @@ If the program uses elephc-only `ifdef SYMBOL { ... } else { ... }` blocks, the 
 
 In this example, there are no `ifdef` blocks, so the AST passes through unchanged.
 
-The same per-file step ends with `goto` lowering (`src/goto_lowering.rs`,
-`src/goto_lowering/`). Every later pass reads control flow from the statement
-tree and none of them builds a control-flow graph, so a jump is removed here
-instead of being taught to each pass. For every label scope (a function,
-method or closure body, or the file's top-level code together with its braced
-`namespace` blocks) the pass:
-
-1. builds the tree of statement lists, resolves each `goto` to its label, and
-   reports PHP's jump errors with PHP's wording;
-2. finds, for each jump, the innermost statement list that holds both the
-   `goto` and the label, and marks every list from there down to the label as a
-   router for that label;
-3. wraps the involved range of each routing list in `while (true)`, split into
-   segments at the labels. Every segment but the last is guarded by
-   `if ($state === 0 || $state === <its labels>)`;
-4. rewrites `goto L` into `$state = <L>; continue N;`, where `N` reaches the
-   loop of the list chosen in step 2, and makes arriving at a label reset
-   `$state` to `0`, so the remaining segments run in source order.
-
-Leaving loops, `switch`es and `try` blocks through `continue N` runs exactly the
-cleanup those statements already implement, `finally` blocks included. A list
-entered by a jump from above (an `if` branch, a `try` body) gets a loop that
-starts at its first statement, and the `if` condition is guarded so the jump
-selects the branch without evaluating it. A `finally` body is a jump island
-with a state local of its own, because it runs while an outer jump is pending.
-`break` and `continue` levels written by the program are renumbered for the
-loops added around them. After this step no `goto` remains in the AST.
-
 ## Phase 5: Autoload registry build
 
 **Files:** `src/autoload/`
@@ -145,25 +117,11 @@ In this example, there's nothing to resolve — the AST passes through unchanged
 **File:** `src/name_resolver/`
 
 Between include resolution and name resolution, elephc injects demand-loaded PHP
-preludes for built-in surfaces that need helper declarations, including PDO,
+preludes for built-in surfaces that need helper declarations: PDO,
 timezone-introspection APIs, `DateTimeZone::listIdentifiers()` filtering, and
 `var_export()`. These passes run after includes so usage inside included files is
 detected, and before name resolution so injected declarations participate in the
 same canonical-name pipeline as user code.
-
-Before injection, `src/autoload/prelude_probe.rs` runs name resolution and
-autoloading on a disposable copy of the include-resolved program. Its PDO,
-mysqli, timezone, image, hash, tokenizer, curl, XML, fileinfo, `var_export`,
-web-environment, Random, BcMath, GMP, `DateTimeZone::listIdentifiers`, `preg_grep()`,
-and Core `WeakMap`/`WeakReference` detectors find uses
-that occur only in autoloaded class files. The real pipeline then injects those
-preludes before resolving names. The probe restores thread-local source IDs and
-anonymous-class numbering while keeping process-global synthetic spans and
-include temporaries monotonic. This work has the `autoload-prelude-probe`
-timing label; it does not replace the later real autoload expansion. The
-OPcache/INI and version preludes decide per function, so the probe also reports
-each of their names (`ini_get`, `ini_set`, `opcache_get_status`, `ini_restore`,
-...) that an autoloaded file references.
 
 After includes are flattened, elephc resolves namespace-aware names. This pass applies the current `namespace`, any `use` / `use function` / `use const` imports, and rewrites references to their canonical fully-qualified names before semantic analysis.
 
@@ -330,7 +288,7 @@ function main:
   return
 ```
 
-After validation, a fixed-point optimization pass driver (`src/ir_passes/`) runs the registered EIR transformation passes over each function until none reports a change. The current pass set performs [identity arithmetic folding](the-ir.md#optimization-passes) (`x + 0` → `x`, `x * 0` → `0`, …), local peephole rewrites, scalar local promotion, canonical loop optimization, integer range analysis, per-block constant folding, dominance-aware common-subexpression elimination, loop-invariant code motion, CFG-aware dead-instruction and dead-store elimination, branch simplification, and concat scratch-state optimization. A cross-function [small-function inliner](the-ir.md#small-function-inlining) splices small, non-recursive, destructor-free helpers into their callers, and the whole pipeline runs to a module-level fixed point so inlining and the per-function passes feed each other. In debug and test builds the driver re-validates each function after every pass that reports a change, so an optimization bug aborts the compile immediately. These passes are on by default and can be disabled with [`--no-ir-opt`](../compiling/optimization.md#eir-optimization-passes).
+After validation, a fixed-point optimization pass driver (`src/ir_passes/`) runs the registered EIR transformation passes over each function until none reports a change. The current pass set performs [identity arithmetic folding](the-ir.md#optimization-passes) (`x + 0` → `x`, `x * 0` → `0`, …), local peephole rewrites, per-block constant folding, dominance-aware common-subexpression elimination, loop-invariant code motion, CFG-aware dead-instruction and dead-store elimination, and branch simplification. A cross-function [small-function inliner](the-ir.md#small-function-inlining) splices small, non-recursive, destructor-free helpers into their callers, and the whole pipeline runs to a module-level fixed point so inlining and the per-function passes feed each other. In debug and test builds the driver re-validates each function after every pass, so an optimization bug aborts the compile immediately. These passes are on by default and can be disabled with [`--no-ir-opt`](../compiling/optimization.md#eir-optimization-passes).
 
 The exact textual IR contains value ids, types, ownership, spans, and terminators, but the important point is that the removed `if` shell does not reappear. `--emit-ir` stops here after printing the optimized, validated textual EIR; add `--no-ir-opt` to see the IR before the passes run.
 
@@ -407,11 +365,7 @@ If `--timings` is enabled, elephc prints the duration of each major phase to std
 
 elephc then invokes the system tools:
 
-On macOS AArch64 the assembly step runs inside the compiler (`src/linker/inhouse/`):
-the user program and the runtime object are encoded and written as Mach-O objects
-without starting `as`, and a listing the in-tree assembler does not model is handed
-to the system `as` (see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
-for the switches). On macOS elephc otherwise drives the Apple toolchain directly:
+On macOS, elephc drives the Apple toolchain directly:
 
 ```bash
 as -arch arm64 -o file.o file.s
@@ -419,12 +373,6 @@ ld -arch arm64 -e _main -o file file.o -lSystem -syslibroot /path/to/sdk
 ```
 
 On Linux, elephc invokes the native assembler/linker for the requested target.
-
-On macOS the `ld` above is the toolchain's real linker, invoked directly, and an
-arm64 executable that needs no SDK library besides libSystem is linked against a
-cached flat `libSystem.tbd` instead of the SDK's umbrella (the output is
-byte-identical); see [Tail: assemble and link](../compiling/compilation-pipeline.md#tail-assemble-and-link)
-for the conditions, the fallback, and the `ELEPHC_LIBSYSTEM*` switches.
 
 - **`as`** (assembler) converts the user assembly text mnemonics into binary machine code, producing an object file (`.o`)
 - **`ld`** (linker) resolves label addresses, links the user object together with the cached runtime object, required bridge staticlibs, and requested system libraries, and produces the final native executable (Mach-O on macOS, ELF on Linux)
@@ -440,7 +388,7 @@ With `--emit cdylib` the same flow produces a shared library instead: codegen em
 big
 ```
 
-The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary contains Elephc's emitted helper routines and links the platform libraries it needs for OS and libc services. If the program uses `eval()` at runtime, Elephc embeds [Magician](eval-runtime.md) to execute those fragments. Eligible literal fragments go through EIR and compile to native code.
+The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM dependency. The kernel loads the executable for the target platform into memory, jumps to the entry point, and the CPU executes the instructions we generated. The binary still contains elephc's emitted helper routines and links the platform's system libraries for OS/libc services. If experimental dynamic `eval()` is required, the optional Magician interpreter is statically embedded and handles only those fragments; eligible literal eval stays in native EIR.
 
 ## The complete flow
 
@@ -456,8 +404,6 @@ The binary runs directly on the CPU and has no PHP, Zend Engine, or external VM 
                     ▼ Magic constants (no-op here)
                     │
                     ▼ Conditional (ifdef no-op here)
-                    │
-                    ▼ goto lowering (no-op here)
                     │
                     ▼ Resolver (no-op here)
                     │

@@ -1,6 +1,8 @@
 ---
 title: "ob_list_handlers()"
 description: "Lists all output handlers in use."
+sidebar:
+  order: 352
 ---
 
 ## ob_list_handlers()
@@ -17,9 +19,8 @@ Lists all output handlers in use.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/ob_list_handlers.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/ob_list_handlers.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

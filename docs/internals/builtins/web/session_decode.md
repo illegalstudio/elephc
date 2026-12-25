@@ -1,14 +1,16 @@
 ---
 title: "session_decode() - internals"
 description: "Compiler internals for session_decode(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 985
 ---
 
 ## `session_decode()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/session.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/session.rs)
-- **Lowering**: [`src/web_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs) (`session_decode`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/web_prelude/build.rs`:3106](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs#L3106) (`session_decode`)
 - **Function symbol**: `session_decode()`
 
 

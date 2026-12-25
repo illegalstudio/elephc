@@ -30,8 +30,6 @@ mod private_shadow;
 mod replacement;
 mod unset;
 mod unset_boundary;
-mod reference_slots;
-mod reference_getter;
 use replacement::emit_owned_slot_replacement;
 use dynamic_properties::{
     emit_dynamic_property_get_fallback, emit_dynamic_property_set_fallback,
@@ -90,7 +88,6 @@ pub(super) fn emit_eval_property_helpers(
     }
     let slots = collect_eval_property_slots(module);
     emit_property_get_helper(module, emitter, data, &slots);
-    reference_getter::emit(module, emitter, data, &slots);
     emit_property_is_initialized_helper(module, emitter, data, &slots);
     emit_property_set_helper(module, emitter, data, &slots);
     unset::emit_property_unset_helper(module, emitter, data, &slots);
@@ -138,9 +135,6 @@ fn collect_class_property_slots(
     slots: &mut Vec<EvalPropertySlot>,
 ) {
     for (index, (property, ty)) in class_info.properties.iter().enumerate() {
-        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
-            continue;
-        }
         let visible_index = class_info.visible_property_index(property);
         let (declaring_class, visibility, is_hidden_shadow) = if visible_index == Some(index) {
             let declaring_class = class_info
@@ -182,7 +176,7 @@ fn collect_class_property_slots(
 }
 
 /// Returns metadata for a private parent slot hidden by a same-named child property.
-pub(in crate::codegen) fn hidden_private_property_slot_metadata(
+fn hidden_private_property_slot_metadata(
     module: &Module,
     class_name: &str,
     index: usize,
@@ -254,7 +248,7 @@ fn property_visibility_supported(visibility: &Visibility) -> bool {
 /// they box as PHP null and report initialized, while writes fail in the store
 /// bodies because the slot has no value storage.
 fn property_type_supported(ty: &PhpType) -> bool {
-    crate::types::is_nullable_pointer_type(ty) || matches!(
+    matches!(
         ty.codegen_repr(),
         PhpType::Int
             | PhpType::Bool
@@ -829,7 +823,7 @@ fn emit_x86_64_property_scope_check(
 /// Returns ARM64 stack offsets for the class-scope pointer and length.
 fn aarch64_scope_offsets(mode: &str) -> (usize, usize) {
     match mode {
-        "get" | "reference" | "is_initialized" | "unset" => (32, 40),
+        "get" | "is_initialized" | "unset" => (32, 40),
         "set" => (40, 48),
         _ => unreachable!("unknown eval property bridge operation"),
     }
@@ -838,7 +832,7 @@ fn aarch64_scope_offsets(mode: &str) -> (usize, usize) {
 /// Returns x86_64 frame offsets for the class-scope pointer and length.
 fn x86_64_scope_offsets(mode: &str) -> (usize, usize) {
     match mode {
-        "get" | "reference" | "is_initialized" | "unset" => (40, 48),
+        "get" | "is_initialized" | "unset" => (40, 48),
         "set" => (48, 56),
         _ => unreachable!("unknown eval property bridge operation"),
     }
@@ -945,8 +939,7 @@ fn emit_aarch64_property_initialized_flag(emitter: &mut Emitter, slot: &EvalProp
         return;
     }
     emitter.instruction("ldr x10, [sp, #16]");                                  // reload the unboxed object pointer
-    let marker = reference_slots::marker_address(emitter, slot, "x10");
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", marker));               // load the typed-property initialization marker
+    emitter.instruction(&format!("ldr x11, [x10, #{}]", slot.offset + 8));      // load the typed-property initialization marker
     abi::emit_load_int_immediate(emitter, "x12", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp x11, x12");                                        // compare the property marker against the uninitialized sentinel
     emitter.instruction("cset x0, ne");                                         // materialize true when the instance property is initialized
@@ -959,9 +952,8 @@ fn emit_x86_64_property_initialized_flag(emitter: &mut Emitter, slot: &EvalPrope
         return;
     }
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the unboxed object pointer
-    let marker = reference_slots::marker_address(emitter, slot, "r11");
     emitter.instruction(                                                        // load the typed-property initialization marker
-        &format!("mov rax, QWORD PTR [r11 + {}]", marker)
+        &format!("mov rax, QWORD PTR [r11 + {}]", slot.offset + 8)
     );
     abi::emit_load_int_immediate(emitter, "r10", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp rax, r10");                                        // compare the property marker against the uninitialized sentinel
@@ -985,8 +977,7 @@ fn emit_aarch64_uninitialized_property_get_guard(
         slot_body_label_raw(slot, "get")
     );
     emitter.instruction("ldr x10, [sp, #16]");                                  // reload the unboxed object pointer for marker inspection
-    let marker = reference_slots::marker_address(emitter, slot, "x10");
-    emitter.instruction(&format!("ldr x11, [x10, #{}]", marker));               // load the typed-property initialization marker
+    emitter.instruction(&format!("ldr x11, [x10, #{}]", slot.offset + 8));      // load the typed-property initialization marker
     abi::emit_load_int_immediate(emitter, "x12", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp x11, x12");                                        // compare the property marker against the uninitialized sentinel
     emitter.instruction(&format!("b.ne {}", initialized_label));                // continue boxing once the instance property is initialized
@@ -1015,9 +1006,8 @@ fn emit_x86_64_uninitialized_property_get_guard(
         slot_body_label_raw(slot, "get")
     );
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the unboxed object pointer for marker inspection
-    let marker = reference_slots::marker_address(emitter, slot, "r10");
     emitter.instruction(                                                        // load the typed-property initialization marker
-        &format!("mov rax, QWORD PTR [r10 + {}]", marker)
+        &format!("mov rax, QWORD PTR [r10 + {}]", slot.offset + 8)
     );
     abi::emit_load_int_immediate(emitter, "r11", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     emitter.instruction("cmp rax, r11");                                        // compare the property marker against the uninitialized sentinel
@@ -1062,9 +1052,6 @@ fn emit_eval_untyped_removed_read(
 /// Boxes a property value loaded from an ARM64 object slot into a Mixed cell.
 fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the unboxed object pointer
-    let reference_payload = slot.is_reference;
-    let payload = reference_slots::payload_slot(emitter, slot, "x9");
-    let slot = payload.as_ref();
     match slot.ty.codegen_repr() {
         PhpType::Int
         | PhpType::Bool
@@ -1089,10 +1076,6 @@ fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot
             emitter.instruction("mov x0, #1");                                  // runtime tag 1 = string
             emitter.instruction("bl __rt_mixed_from_value");                    // persist and box the string property payload
         }
-        PhpType::Pointer(_) => {
-            emitter.instruction(&format!("ldr x0, [x9, #{}]", slot.offset));    // load the ?ptr property word
-            emit_box_current_value_as_mixed(emitter, &slot.ty);
-        }
         PhpType::TaggedScalar => {
             emitter.instruction(&format!("ldr x0, [x9, #{}]", slot.offset));    // load the nullable integer property payload
             emitter.instruction(&format!("ldr x1, [x9, #{}]", slot.offset + 8)); // load the nullable integer property tag
@@ -1109,7 +1092,7 @@ fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot
             );
             emitter.instruction(&format!("ldr x0, [x9, #{}]", slot.offset));    // load the stored Mixed property cell
             emitter.instruction(&format!("cbz x0, {}", null_label));            // null property storage reads as PHP null
-            if slot.ty.is_php_array() || reference_payload {
+            if slot.ty.is_php_array() {
                 emitter.instruction("bl __rt_mixed_clone");                     // detach the array zval so eval writes preserve property COW aliases
             } else {
                 emitter.instruction("bl __rt_incref");                          // retain the stored Mixed cell for the eval caller
@@ -1130,9 +1113,6 @@ fn emit_aarch64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot
 /// Boxes a property value loaded from an x86_64 object slot into a Mixed cell.
 fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the unboxed object pointer
-    let reference_payload = slot.is_reference;
-    let payload = reference_slots::payload_slot(emitter, slot, "r11");
-    let slot = payload.as_ref();
     match slot.ty.codegen_repr() {
         PhpType::Int | PhpType::Bool | PhpType::Object(_) | PhpType::Array(_) | PhpType::AssocArray { .. } => {
             emitter.instruction(                                                // load the property payload low word
@@ -1161,12 +1141,6 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             emitter.instruction("mov eax, 1");                                  // runtime tag 1 = string
             emitter.instruction("call __rt_mixed_from_value");                  // persist and box the string property payload
         }
-        PhpType::Pointer(_) => {
-            emitter.instruction(                                                // load the ?ptr property word
-                &format!("mov rax, QWORD PTR [r11 + {}]", slot.offset)
-            );
-            emit_box_current_value_as_mixed(emitter, &slot.ty);
-        }
         PhpType::TaggedScalar => {
             emitter.instruction(                                                // load the nullable integer property payload
                 &format!("mov rax, QWORD PTR [r11 + {}]", slot.offset)
@@ -1184,7 +1158,7 @@ fn emit_x86_64_box_property_slot(emitter: &mut Emitter, slot: &EvalPropertySlot)
             );
             emitter.instruction("test rax, rax");                               // check whether the property storage is initialized
             emitter.instruction(&format!("jz {}", null_label));                 // null property storage reads as PHP null
-            if slot.ty.is_php_array() || reference_payload {
+            if slot.ty.is_php_array() {
                 emitter.instruction("call __rt_mixed_clone");                   // detach the array zval so eval writes preserve property COW aliases
             } else {
                 emitter.instruction("call __rt_incref");                        // retain the stored Mixed cell for the eval caller
@@ -1215,9 +1189,7 @@ fn emit_aarch64_store_property_slot(
         super::eval_argument_helpers::emit_require_php_array(emitter, fail_label);
     }
     match slot.ty.codegen_repr() {
-        PhpType::Int | PhpType::Pointer(_) => {
-            emit_aarch64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_int", "x0")
-        }
+        PhpType::Int => emit_aarch64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_int", "x0"),
         PhpType::Bool => {
             emit_aarch64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_bool", "x0")
         }
@@ -1225,8 +1197,6 @@ fn emit_aarch64_store_property_slot(
             emitter.instruction("ldr x0, [sp, #24]");                           // reload the boxed eval value for float coercion
             emitter.instruction("bl __rt_mixed_cast_float");                    // coerce the eval value to a PHP float
             emitter.instruction("ldr x9, [sp, #16]");                           // reload the unboxed object pointer for the store
-            let payload = reference_slots::payload_slot(emitter, slot, "x9");
-            let slot = payload.as_ref();
             emitter.instruction(&format!("str d0, [x9, #{}]", slot.offset));    // store the coerced float into the property slot
             emit_aarch64_clear_scalar_property_marker(emitter, slot);
         }
@@ -1275,9 +1245,7 @@ fn emit_x86_64_store_property_slot(
         super::eval_argument_helpers::emit_require_php_array(emitter, fail_label);
     }
     match slot.ty.codegen_repr() {
-        PhpType::Int | PhpType::Pointer(_) => {
-            emit_x86_64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_int", "rax")
-        }
+        PhpType::Int => emit_x86_64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_int", "rax"),
         PhpType::Bool => {
             emit_x86_64_store_cast_scalar(emitter, slot, "__rt_mixed_cast_bool", "rax")
         }
@@ -1285,8 +1253,6 @@ fn emit_x86_64_store_property_slot(
             emitter.instruction("mov rax, QWORD PTR [rbp - 32]");               // reload the boxed eval value for float coercion
             emitter.instruction("call __rt_mixed_cast_float");                  // coerce the eval value to a PHP float
             emitter.instruction("mov r11, QWORD PTR [rbp - 24]");               // reload the unboxed object pointer for the store
-            let payload = reference_slots::payload_slot(emitter, slot, "r11");
-            let slot = payload.as_ref();
             emitter.instruction(                                                // store the coerced float into the property slot
                 &format!("movsd QWORD PTR [r11 + {}], xmm0", slot.offset)
             );
@@ -1334,8 +1300,6 @@ fn emit_aarch64_store_cast_scalar(
     emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed eval value for scalar coercion
     emitter.instruction(&format!("bl {}", helper));                             // coerce the eval value to the declared property type
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the unboxed object pointer for the store
-    let payload = reference_slots::payload_slot(emitter, slot, "x9");
-    let slot = payload.as_ref();
     emitter.instruction(&format!("str {}, [x9, #{}]", result_reg, slot.offset)); // store the coerced scalar into the property slot
     emit_aarch64_clear_scalar_property_marker(emitter, slot);
 }
@@ -1369,8 +1333,6 @@ fn emit_aarch64_store_tagged_scalar_property(emitter: &mut Emitter, slot: &EvalP
     crate::codegen::sentinels::emit_tagged_scalar_null(emitter);
     emitter.label(&done_label);
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the unboxed object pointer for the store
-    let payload = reference_slots::payload_slot(emitter, slot, "x9");
-    let slot = payload.as_ref();
     emitter.instruction(&format!("str x0, [x9, #{}]", slot.offset));            // store the nullable integer payload into the property slot
     emitter.instruction(&format!("str x1, [x9, #{}]", slot.offset + 8));        // store the nullable integer tag into the property slot
 }
@@ -1385,8 +1347,6 @@ fn emit_x86_64_store_cast_scalar(
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed eval value for scalar coercion
     emitter.instruction(&format!("call {}", helper));                           // coerce the eval value to the declared property type
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the unboxed object pointer for the store
-    let payload = reference_slots::payload_slot(emitter, slot, "r11");
-    let slot = payload.as_ref();
     emitter.instruction(                                                        // store the coerced scalar into the property slot
         &format!("mov QWORD PTR [r11 + {}], {}", slot.offset, result_reg)
     );
@@ -1503,9 +1463,7 @@ fn emit_x86_64_store_tagged_scalar_property(emitter: &mut Emitter, slot: &EvalPr
     crate::codegen::sentinels::emit_tagged_scalar_null(emitter);
     emitter.label(&done_label);
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the unboxed object pointer for the store
-    let payload = reference_slots::payload_slot(emitter, slot, "r11");
-    let slot = payload.as_ref();
-    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], rax", slot.offset)); //store the nullable integer payload into the property slot
+    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], rax", slot.offset));//store the nullable integer payload into the property slot
     emitter.instruction(                                                        // store the nullable integer tag into the property slot
         &format!("mov QWORD PTR [r11 + {}], rdx", slot.offset + 8)
     );

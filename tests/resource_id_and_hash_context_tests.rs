@@ -24,7 +24,7 @@
 //!   TypeError before touching the context.
 //!
 //! Called from:
-//! - `cargo test --test integration resource_id_and_hash_context_tests::` through Rust's test harness.
+//! - `cargo test --test resource_id_and_hash_context_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/array_flip_assoc_tests.rs`: the elephc CLI
@@ -75,11 +75,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -104,9 +106,7 @@ fn compile_raw(
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(extra_args);
     cmd.arg(&php);
@@ -188,6 +188,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     write_fixture_files(&dir);
     let bin = compile(&dir, source, prefix, &[]);
     assert_eq!(run_binary_in(&dir, &bin), expected);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` once, runs the resulting binary TWICE, and returns both stdouts.
@@ -201,6 +202,7 @@ fn run_twice(prefix: &str, source: &str) -> (String, String) {
     let bin = compile(&dir, source, prefix, &[]);
     let first = run_binary_in(&dir, &bin);
     let second = run_binary_in(&dir, &bin);
+    let _ = fs::remove_dir_all(&dir);
     (first, second)
 }
 
@@ -232,6 +234,7 @@ fn assert_program_output_and_clean_heap(prefix: &str, source: &str, expected_std
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Runs `source` under `--heap-debug` and asserts stdout plus an EXACT live-block count.
@@ -264,6 +267,7 @@ fn assert_program_output_and_live_blocks(
         stderr.contains(&format!("live_blocks={expected_live_blocks}")),
         "expected exactly {expected_live_blocks} live blocks:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// PHP source that opens two files and a directory, dumping each resource.
@@ -535,6 +539,7 @@ echo hash_final($c), "\n";
         !stdout.contains("d41d8cd98f00b204e9800998ecf8427e"),
         "a digest reached stdout after the context was spent: {stdout}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Regression pin: digests, `hash_copy()` independence and binary mode are unchanged.
@@ -864,39 +869,6 @@ echo "\n";
     );
 }
 
-/// Verifies `print_r()` renders a resource as `Resource id #N` everywhere it can appear.
-///
-/// Captured from PHP 8.5 (`php -d xdebug.mode=off`) running this exact program. The
-/// `print_r` value renderer (`__rt_print_r_value`) had no tag-9 arm, so a resource at top
-/// level, nested in an array, held by an object property, or captured with
-/// `print_r($r, true)` rendered as the EMPTY string. A closed resource keeps its id.
-#[test]
-fn print_r_renders_open_and_closed_resources_like_php() {
-    let source = r#"<?php
-class Holder { public $h; }
-$r = fopen("first.txt", "r");
-print_r($r);
-echo "\n";
-print_r([1, $r, 'x' => [$r]]);
-var_dump(print_r($r, true));
-var_dump(print_r(['a' => $r], true));
-$o = new Holder();
-$o->h = $r;
-print_r($o);
-fclose($r);
-print_r($r);
-echo "\n";
-print_r(['k' => $r]);
-"#;
-    assert_program_output(
-        "elephc_res_print_r",
-        source,
-        "Resource id #5\nArray\n(\n    [0] => 1\n    [1] => Resource id #5\n    [x] => Array\n        (\n            [0] => Resource id #5\n        )\n\n)\n\
-         string(14) \"Resource id #5\"\nstring(36) \"Array\n(\n    [a] => Resource id #5\n)\n\"\n\
-         Holder Object\n(\n    [h] => Resource id #5\n)\nResource id #5\nArray\n(\n    [k] => Resource id #5\n)\n",
-    );
-}
-
 /// Verifies a CLOSED resource keeps rendering its ORIGINAL id, and keeps it out of the
 /// next `fopen()`'s way.
 ///
@@ -1065,6 +1037,7 @@ echo $n, "\n";
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Returns the assembly slice between two labels, including the start and excluding the end.

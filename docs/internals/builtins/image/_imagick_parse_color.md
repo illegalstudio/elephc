@@ -1,14 +1,16 @@
 ---
 title: "_imagick_parse_color() - internals"
 description: "Compiler internals for _imagick_parse_color(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1179
 ---
 
 ## `_imagick_parse_color()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_imagick_parse_color`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:4255](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L4255) (`_imagick_parse_color`)
 - **Function symbol**: `_imagick_parse_color()`
 
 

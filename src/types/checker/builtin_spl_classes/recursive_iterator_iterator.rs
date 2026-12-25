@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use crate::parser::ast::{ClassConst, ClassMethod, ClassProperty, TypeExpr};
+use crate::parser::ast::{BinOp, ClassConst, ClassMethod, ClassProperty, TypeExpr};
 use crate::types::traits::FlattenedClass;
 
 use super::common::*;
@@ -51,6 +51,10 @@ fn recursive_iterator_iterator_properties() -> Vec<ClassProperty> {
         storage_property("depth", TypeExpr::Int),
         storage_property("slot", TypeExpr::Int),
         storage_property("currentValid", TypeExpr::Bool),
+        storage_property("maxDepth", TypeExpr::Int),
+        // php guards `beginIteration()`/`endIteration()` with an `in_iteration` flag so a nested
+        // rewind cannot re-fire the begin hook and an exhausted `valid()` fires the end hook once.
+        storage_property("inIteration", TypeExpr::Bool),
     ]
 }
 
@@ -60,7 +64,9 @@ fn spl_recursive_iterator_iterator_methods() -> Vec<ClassMethod> {
         method_with_body(
             "__construct",
             vec![
-                param("iterator", named_type("RecursiveIterator")),
+                // PHP declares this as `Traversable`; the constructor validates at runtime that a
+                // `RecursiveIterator` was supplied, so the stored root goes through the assume hook.
+                param("iterator", named_type("Traversable")),
                 param_default("mode", TypeExpr::Int, int_expr(0)),
                 param_default("flags", TypeExpr::Int, int_expr(0)),
             ],
@@ -79,15 +85,68 @@ fn spl_recursive_iterator_iterator_methods() -> Vec<ClassMethod> {
             recursive_iterator_iterator_get_depth_body(),
         ),
         method_with_body(
+            "setMaxDepth",
+            vec![param_default("depth", TypeExpr::Int, int_expr(-1))],
+            Some(TypeExpr::Void),
+            vec![
+                if_stmt(
+                    binary_expr(var_expr("depth"), BinOp::Lt, int_expr(-1)),
+                    vec![throw_stmt(new_object_expr(
+                        "ValueError",
+                        vec![string_expr(
+                            "RecursiveIteratorIterator::setMaxDepth(): Argument #1 ($maxDepth) must be greater than or equal to -1",
+                        )],
+                    ))],
+                    None,
+                ),
+                property_assign_stmt(this_expr(), "maxDepth", var_expr("depth")),
+            ],
+        ),
+        method_with_body(
+            "getMaxDepth",
+            Vec::new(),
+            Some(mixed_type()),
+            vec![
+                if_stmt(
+                    binary_expr(property_access(this_expr(), "maxDepth"), BinOp::StrictEq, int_expr(-1)),
+                    vec![return_stmt(bool_expr(false))],
+                    Some(vec![return_stmt(property_access(this_expr(), "maxDepth"))]),
+                ),
+            ],
+        ),
+        method_with_body(
             "getInnerIterator",
             Vec::new(),
             Some(TypeExpr::Nullable(Box::new(named_type("Iterator")))),
             recursive_iterator_iterator_get_inner_iterator_body(),
         ),
         method_with_body(
+            "callHasChildren",
+            Vec::new(),
+            Some(TypeExpr::Bool),
+            return_body(method_call(
+                method_call(this_expr(), "getSubIterator", Vec::new()),
+                "hasChildren",
+                Vec::new(),
+            )),
+        ),
+        method_with_body(
+            "callGetChildren",
+            Vec::new(),
+            Some(mixed_type()),
+            return_body(method_call(
+                method_call(this_expr(), "getSubIterator", Vec::new()),
+                "getChildren",
+                Vec::new(),
+            )),
+        ),
+        method_with_body(
             "getSubIterator",
             vec![param_default("level", TypeExpr::Int, int_expr(-1))],
-            Some(TypeExpr::Nullable(Box::new(named_type("RecursiveIterator")))),
+            // php declares `?RecursiveIterator`, but the active sub-iterator is a caching iterator
+            // whose `hasNext()` is not on that interface, and user code (`getArrayCopy()`) reaches
+            // past it too. A `mixed` result defers the member lookup to runtime dispatch.
+            Some(mixed_type()),
             recursive_iterator_iterator_get_sub_iterator_body(),
         ),
         method_with_body(
@@ -106,8 +165,20 @@ fn spl_recursive_iterator_iterator_methods() -> Vec<ClassMethod> {
             "__elephcAssumeRecursiveIterator",
             vec![param("iterator", mixed_type())],
             Some(named_type("RecursiveIterator")),
-            return_body(var_expr("iterator")),
+            assume_recursive_iterator_body("RecursiveCachingIterator::__construct()"),
         ),
+        method_with_body(
+            "__elephcResolveRoot",
+            vec![param("iterator", mixed_type())],
+            Some(named_type("RecursiveIterator")),
+            super::recursive_iterator_iterator_traversal::recursive_iterator_iterator_resolve_root_body(),
+        ),
+        // php's traversal hooks; the traversal calls them, subclasses override them.
+        method_with_body("beginIteration", Vec::new(), Some(TypeExpr::Void), Vec::new()),
+        method_with_body("endIteration", Vec::new(), Some(TypeExpr::Void), Vec::new()),
+        method_with_body("beginChildren", Vec::new(), Some(TypeExpr::Void), Vec::new()),
+        method_with_body("endChildren", Vec::new(), Some(TypeExpr::Void), Vec::new()),
+        method_with_body("nextElement", Vec::new(), Some(TypeExpr::Void), Vec::new()),
     ]
 }
 

@@ -35,7 +35,6 @@ fn test_eliminate_dead_code_drops_unreachable_catches_after_non_throwing_try() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -47,7 +46,6 @@ fn test_eliminate_dead_code_drops_unreachable_catches_after_non_throwing_try() {
                 StmtKind::Try {
                     try_body: vec![Stmt::echo(Expr::int_lit(7))],
                     catches: vec![crate::parser::ast::CatchClause {
-                        exception_type_args: Vec::new(),
                         exception_types: vec!["Exception".into()],
                         variable: Some("e".into()),
                         body: vec![Stmt::echo(Expr::int_lit(9))],
@@ -78,7 +76,6 @@ fn test_eliminate_dead_code_drops_unreachable_catches_before_finally() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -90,7 +87,6 @@ fn test_eliminate_dead_code_drops_unreachable_catches_before_finally() {
                 StmtKind::Try {
                     try_body: vec![Stmt::echo(Expr::int_lit(7))],
                     catches: vec![crate::parser::ast::CatchClause {
-                        exception_type_args: Vec::new(),
                         exception_types: vec!["Exception".into()],
                         variable: Some("e".into()),
                         body: vec![Stmt::echo(Expr::int_lit(9))],
@@ -121,7 +117,6 @@ fn test_eliminate_dead_code_drops_catches_shadowed_by_throwable() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -137,13 +132,11 @@ fn test_eliminate_dead_code_drops_catches_shadowed_by_throwable() {
                     )],
                     catches: vec![
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Throwable".into()],
                             variable: Some("t".into()),
                             body: vec![Stmt::echo(Expr::int_lit(7))],
                         },
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Exception".into()],
                             variable: Some("e".into()),
                             body: vec![Stmt::echo(Expr::int_lit(8))],
@@ -181,7 +174,6 @@ fn test_eliminate_dead_code_drops_duplicate_shadowed_catch_types() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -197,13 +189,11 @@ fn test_eliminate_dead_code_drops_duplicate_shadowed_catch_types() {
                     )],
                     catches: vec![
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Exception".into()],
                             variable: Some("first".into()),
                             body: vec![Stmt::echo(Expr::int_lit(7))],
                         },
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Exception".into()],
                             variable: Some("second".into()),
                             body: vec![Stmt::echo(Expr::int_lit(8))],
@@ -243,7 +233,6 @@ fn test_eliminate_dead_code_merges_identical_catches_exposed_by_shadow_drop() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -259,19 +248,16 @@ fn test_eliminate_dead_code_merges_identical_catches_exposed_by_shadow_drop() {
                     )],
                     catches: vec![
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Exception".into()],
                             variable: Some("e".into()),
                             body: vec![Stmt::echo(Expr::int_lit(7))],
                         },
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Exception".into()],
                             variable: Some("shadowed".into()),
                             body: vec![Stmt::echo(Expr::int_lit(8))],
                         },
                         crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec!["Error".into()],
                             variable: Some("e".into()),
                             body: vec![Stmt::echo(Expr::int_lit(7))],

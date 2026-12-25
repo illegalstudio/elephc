@@ -25,12 +25,11 @@ builtin! {
 /// Validates the argument type for a `shuffle` call.
 ///
 /// Requires the argument be an indexed or associative array. Arity (exactly 1) is
-/// pre-validated by the registry. Returns `Ok(PhpType::Bool)` on success.
+/// pre-validated by the registry. Returns `Ok(PhpType::Void)` on success.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    let ty = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty, true);
     if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
         return Err(CompileError::new(cx.span, &format!("{}() argument must be array", cx.name)));
     }
-    Ok(PhpType::Bool)
+    Ok(PhpType::Void)
 }

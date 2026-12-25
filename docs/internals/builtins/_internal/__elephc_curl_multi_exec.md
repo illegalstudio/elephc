@@ -1,6 +1,8 @@
 ---
 title: "__elephc_curl_multi_exec() - internals"
 description: "Compiler internals for __elephc_curl_multi_exec(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1098
 ---
 
 ## `__elephc_curl_multi_exec()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_curl_multi_exec(): lowering path, 
 ## Where it lives
 
 - **Signature**: [`src/builtins/curl/__elephc_curl_multi_exec.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/curl/__elephc_curl_multi_exec.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

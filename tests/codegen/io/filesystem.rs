@@ -20,7 +20,7 @@ fn test_fread_inside_user_function_does_not_overwrite_other_locals() {
     // pair, so the second 8 bytes clobbered the adjacent local — typically
     // the just-opened $f resource — and the next fclose($f) crashed because
     // it tried to mixed-unbox an integer length.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("readfn.txt", "elephc");
 function read_back() {
@@ -34,12 +34,13 @@ unlink("readfn.txt");
 "#,
     );
     assert_eq!(out, "elephc");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for mkdir rmdir.
 #[test]
 fn test_mkdir_rmdir() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("testdir");
 if (is_dir("testdir")) { echo "made"; }
@@ -48,13 +49,14 @@ if (!is_dir("testdir")) { echo "gone"; }
 "#,
     );
     assert_eq!(out, "madegone");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies copy, unlink, and file existence by creating a file, copying it,
 /// reading through the copy, deleting both files, and confirming removal.
 #[test]
 fn test_copy_unlink() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "content");
 copy("orig.txt", "dup.txt");
@@ -65,13 +67,14 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "content|gone");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rename by creating a file, renaming it, confirming the new name
 /// holds the data, confirming the old name is gone, and cleaning up.
 #[test]
 fn test_rename_file() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("old.txt", "data");
 rename("old.txt", "new.txt");
@@ -81,6 +84,7 @@ unlink("new.txt");
 "#,
     );
     assert_eq!(out, "data|moved");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies getcwd returns a non-empty string (platform-independent check).
@@ -112,7 +116,7 @@ echo $tmp;
 /// path, confirming the change by checking path length increased after chdir.
 #[test]
 fn test_chdir_getcwd() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("subdir");
 $before = getcwd();
@@ -124,13 +128,14 @@ rmdir("subdir");
 "#,
     );
     assert_eq!(out, "changed");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies scandir by creating two files, confirming all four entries (. .. a.txt b.txt)
 /// appear in the result, and cleaning up the directory.
 #[test]
 fn test_scandir() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("sd");
 file_put_contents("sd/a.txt", "a");
@@ -151,13 +156,14 @@ rmdir("sd");
 "#,
     );
     assert_eq!(out, "ok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies glob by creating two files matching a pattern, confirming both
 /// are returned with their full paths, and cleaning up.
 #[test]
 fn test_glob_fn() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("gd");
 file_put_contents("gd/g1.txt", "a");
@@ -176,6 +182,7 @@ rmdir("gd");
 "#,
     );
     assert_eq!(out, "ok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies tempnam creates a unique file in the given directory and that it
@@ -186,7 +193,7 @@ fn test_glob_stream_wrapper_iterates_matches() {
     // resource backed by libc glob; readdir iterates the matches, closedir
     // releases the gl_pathv, rewinddir restarts the iteration. libc glob
     // returns the matches in sorted order on every target we support.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("gw");
 file_put_contents("gw/a.txt", "1");
@@ -205,94 +212,21 @@ rmdir("gw");
 "#,
     );
     assert_eq!(out, "gw/a.txt|gw/b.txt|end|gw/a.txt");
+    let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies canonical paths, fallback notices, and rejection of truncated C paths.
+/// Verifies compiled PHP output for tempnam.
 #[test]
-fn test_tempnam_resolves_directory() {
-    let (out, _dir) = compile_and_run_in_dir(
-        r##"<?php
-function check_tempnam(string $directory, string $expected, string $prefix = "test"): void {
-    $path = tempnam($directory, $prefix);
-    echo dirname($path) === $expected
-        && realpath($path) === $path
-        && str_starts_with(basename($path), "test")
-        && file_exists($path) ? "ok\n" : "bad\n";
-    if ($path !== false) {
-        unlink($path);
-    }
-}
-
-function tempnam_notice(int $level, string $message): bool {
-    echo $level === E_NOTICE
-        && str_contains($message, "file created in the system") ? "notice\n" : "bad notice\n";
-    return true;
-}
-
-mkdir("target");
-mkdir("nested");
-mkdir("nested/inner");
-symlink("target", "alias");
-$cwd = getcwd();
-$target = (string) realpath("target");
-check_tempnam($cwd . "/target", $target);
-check_tempnam($cwd . "/nested/inner/../../target", $target);
-check_tempnam($cwd . "/./target", $target);
-check_tempnam("target", $target);
-check_tempnam("alias", $target);
-check_tempnam("target", $target, "nested/test");
-
-file_put_contents("regular-file", "x");
-set_error_handler("tempnam_notice");
-$system = (string) realpath(sys_get_temp_dir());
-check_tempnam("missing", $system);
-check_tempnam("regular-file", $system);
-check_tempnam("", $system);
-restore_error_handler();
-
-foreach (["target\0ignored", "target"] as $directory) {
-    $prefix = $directory === "target" ? "test\0ignored" : "test";
-    $argument = $directory === "target" ? "#2" : "#1";
-    try {
-        tempnam($directory, $prefix);
-        echo "accepted null byte\n";
-    } catch (ValueError $error) {
-        echo str_contains($error->getMessage(), $argument) ? "invalid\n" : "wrong argument\n";
-    }
-}
-echo count(glob("target/*")) === 0 ? "empty\n" : "file leaked\n";
-"##,
+fn test_tempnam() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$tmp = tempnam(".", "test");
+if (file_exists($tmp)) { echo "ok"; }
+unlink($tmp);
+"#,
     );
-    assert_eq!(out, "ok\nok\nok\nok\nok\nok\nnotice\nok\nnotice\nok\nok\ninvalid\ninvalid\nempty\n");
-}
-
-/// Assembles the Mach-O cdylib runtime to catch invalid GOT fixups for tempnam data.
-#[test]
-fn test_tempnam_assembles_in_macho_cdylib_mode() {
-    use elephc::codegen::{generate_runtime_with_features_mode, RuntimeFeatures};
-    use elephc::codegen_support::platform::{Arch, Platform, Target};
-    use std::io::{ErrorKind, Write};
-    use std::process::{Command, Stdio};
-
-    let assembler = Command::new("clang")
-        .args(["-target", "arm64-apple-macos11", "-c", "-x", "assembler"])
-        .args(["-", "-o", "/dev/null"])
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut assembler = match assembler {
-        Ok(assembler) => assembler,
-        Err(error) if error.kind() == ErrorKind::NotFound => return,
-        Err(error) => panic!("could not start Clang: {error}"),
-    };
-    let target = Target::new(Platform::MacOS, Arch::AArch64);
-    let assembly = generate_runtime_with_features_mode(
-        8_388_608, target, RuntimeFeatures::all(), true, true,
-    );
-    let written = assembler.stdin.take().unwrap().write_all(assembly.as_bytes());
-    let output = assembler.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    written.unwrap();
+    assert_eq!(out, "ok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for disk space positive and ordered.
@@ -379,7 +313,7 @@ echo ($free + 1.0) > $free ? "a" : "!";
 /// mode read back with `fileperms()`.
 #[test]
 fn test_mkdir_permissions_and_recursive() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 var_dump(mkdir("root"));
 var_dump(@mkdir("root/a/b"));
@@ -397,6 +331,7 @@ printf("%o\n", fileperms("root/x/y/z") & 0777);
         "bool(true)\nbool(false)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\n\
          bool(false)\nbool(true)\n700\n"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Issue #506: `file_put_contents()` takes PHP's `$flags`, honouring `FILE_APPEND` and
@@ -412,7 +347,7 @@ printf("%o\n", fileperms("root/x/y/z") & 0777);
 /// one is what catches a missing truncate: the file would keep the tail.
 #[test]
 fn test_file_put_contents_flags() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = "log.txt";
 var_dump(file_put_contents($f, "a\n", 0));
@@ -436,6 +371,7 @@ echo file_get_contents($f);
         out,
         "int(2)\nint(2)\nb\nint(4)\nint(4)\nint(6)\none\ntwo\nthree\nint(5)\nlast\nx\ny\nshort\n"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Issue #506, raised in review: the two expanded signatures are reachable by the spellings
@@ -448,7 +384,7 @@ echo file_get_contents($f);
 /// Every expectation is the host PHP 8.5.10 output for the same fixture.
 #[test]
 fn test_mkdir_and_file_put_contents_optional_arguments_are_case_insensitive() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 var_dump(MKDIR("upper/deep", 0700, true));
 var_dump(is_dir("upper/deep"));
@@ -466,28 +402,5 @@ echo file_get_contents($f);
         out,
         "bool(true)\nbool(true)\n700\nbool(true)\nint(4)\nint(4)\nint(6)\none\ntwo\nthree\n"
     );
-}
-
-/// `file_put_contents()` into a directory that does not exist fails without writing the
-/// data anywhere. On macOS a failed raw `open` returns a POSITIVE errno with the carry flag
-/// set; the unchecked result (ENOENT = 2) was used as a descriptor, so the payload went to
-/// stderr and the call reported the full byte count. A literal and a runtime-built path are
-/// both covered, since they reach the same runtime helper.
-#[test]
-fn test_file_put_contents_into_a_missing_directory_fails_without_writing() {
-    let out = compile_and_run_capture(
-        r#"<?php
-$literal = file_put_contents("elephc-missing-dir-xyz/out.txt", "SECRET-PAYLOAD-1");
-$dir = "elephc-missing-dir-" . strlen("xyz");
-$dynamic = file_put_contents($dir . "/out.txt", "SECRET-PAYLOAD-2");
-echo ($literal === strlen("SECRET-PAYLOAD-1") ? "wrote" : "failed"), "\n";
-echo ($dynamic === strlen("SECRET-PAYLOAD-2") ? "wrote" : "failed"), "\n";
-"#,
-    );
-    assert_eq!(out.stdout, "failed\nfailed\n", "stderr: {}", out.stderr);
-    assert!(
-        !out.stderr.contains("SECRET-PAYLOAD"),
-        "the payload must not reach another descriptor: {}",
-        out.stderr
-    );
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -30,38 +30,34 @@ pub(crate) fn check_iterator_source(
     if iterator_source_supported(checker, &ty) {
         return Ok(ty);
     }
-    Err(CompileError::new(
+    // php defers the argument TypeError of these internal functions to run time
+    // (`iterator_count('1')` throws `must be of type Traversable|array, string given`);
+    // a statically-decidable mismatch is recorded as a runtime throw site.
+    let message = format!(
+        "{}: Argument #1 ($iterator) must be of type Traversable|array, {} given",
+        label,
+        Checker::php_error_type_name(&ty),
+    );
+    crate::types::checker::record_throw_access_site(
+        &mut checker.throw_access_sites,
         span,
-        &format!(
-            "{} first argument must be a statically known array or Traversable",
-            label
-        ),
-    ))
+        crate::types::ThrowAccessInfo {
+            span,
+            kind: crate::types::ThrowAccessKind::ParamType { message },
+        },
+    );
+    Ok(ty)
 }
 
 /// Provides the Iterator source supported helper used by the SPL module.
 fn iterator_source_supported(checker: &Checker, ty: &PhpType) -> bool {
     match ty {
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => true,
-        // FFI objects are checked at runtime: php-src raises its TypeError for these sources
-        // instead of failing the AOT build on a statically non-Traversable class.
-        PhpType::Object(name) if is_ffi_iterator_source(name) => true,
         PhpType::Object(name) => traversable_object_supported(checker, name),
-        // A union that can yield an array or Traversable at run time is accepted; EIR
-        // lowering dispatches on the boxed value and raises php's TypeError otherwise.
-        PhpType::Union(members) => members
-            .iter()
-            .any(|member| iterator_source_supported(checker, member)),
+        // `mixed` is judged at run time; scalar/other types are recorded as runtime throws.
+        PhpType::Mixed | PhpType::Never | PhpType::Void => true,
         _ => false,
     }
-}
-
-/// Returns whether an FFI class gets php-src's runtime `iterator_to_array()` TypeError.
-fn is_ffi_iterator_source(name: &str) -> bool {
-    let name = name.trim_start_matches('\\');
-    name.eq_ignore_ascii_case("FFI")
-        || name.eq_ignore_ascii_case("FFI\\CData")
-        || name.eq_ignore_ascii_case("FFI\\CType")
 }
 
 /// Checks iterator apply source and reports a compile error when it is invalid.
@@ -215,11 +211,28 @@ pub(crate) fn iterator_apply_callback_args<'a>(
                     associative: args_ty.is_php_array()
                         || matches!(args_ty, PhpType::AssocArray { .. }),
                 })
+            } else if matches!(args_ty, PhpType::Mixed | PhpType::Never | PhpType::Void) {
+                // judged at run time
+                Ok(IteratorApplyArgs::Dynamic {
+                    associative: false,
+                })
             } else {
-                Err(CompileError::new(
+                // php defers the argument TypeError to run time.
+                let message = format!(
+                    "iterator_apply(): Argument #3 ($args) must be of type ?array, {} given",
+                    Checker::php_error_type_name(&args_ty),
+                );
+                crate::types::checker::record_throw_access_site(
+                    &mut checker.throw_access_sites,
                     span,
-                    "iterator_apply() args must be null, a literal array, or an array value",
-                ))
+                    crate::types::ThrowAccessInfo {
+                        span,
+                        kind: crate::types::ThrowAccessKind::ParamType { message },
+                    },
+                );
+                Ok(IteratorApplyArgs::Dynamic {
+                    associative: false,
+                })
             }
         }
     }
@@ -324,7 +337,7 @@ pub(crate) fn check_iterator_apply_dynamic_callback(
     if callback_ty == PhpType::Str {
         return Ok(());
     }
-    if callback_ty.is_callable_like() {
+    if callback_ty == PhpType::Callable {
         return Ok(());
     }
     if super::callables::runtime_callable_array_type(&callback_ty) {
@@ -356,7 +369,7 @@ pub(crate) fn check_iterator_apply_static_callback(
         Ok(_) => Ok(()),
         Err(error) if error.message == ITERATOR_APPLY_UNKNOWN_STATIC_CALLBACK_SIG => {
             let callback_ty = checker.infer_type(callback, env)?;
-            if !callback_ty.is_callable_like() && callback_ty != PhpType::Str {
+            if callback_ty != PhpType::Callable && callback_ty != PhpType::Str {
                 return Err(error);
             }
             for arg in callback_args {

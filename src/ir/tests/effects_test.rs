@@ -9,21 +9,6 @@
 
 use crate::ir::{Effects, Op, RuntimeFnId};
 
-/// Every direct output opcode can cross into a throwing hosted PHP callback.
-#[test]
-fn hosted_output_opcodes_are_throwing_effect_boundaries() {
-    let required = Effects::OUTPUT | Effects::MAY_THROW;
-    for op in [
-        Op::EchoValue,
-        Op::PrintValue,
-        Op::WriteStrStdout,
-        Op::WriteStdout,
-        Op::Warn,
-    ] {
-        assert!(op.default_effects().contains(required), "{op:?}");
-    }
-}
-
 /// Replacement results use independent scratch storage rather than borrowing their inputs.
 #[test]
 fn string_replacement_results_do_not_keep_argument_owners_alive() {
@@ -66,7 +51,6 @@ fn array_callback_effects_preserve_barriers_without_claiming_io_boundaries() {
     for target in [
         RuntimeFnId::ArrayFilter,
         RuntimeFnId::ArrayFind,
-        RuntimeFnId::ArrayFindKey,
         RuntimeFnId::ArrayAny,
         RuntimeFnId::ArrayAll,
         RuntimeFnId::ArrayReduce,
@@ -80,18 +64,6 @@ fn array_callback_effects_preserve_barriers_without_claiming_io_boundaries() {
         assert!(expected.may_observe() && expected.may_mutate() && expected.is_observable());
         assert!(!target.monitoring_policy().is_evented(), "{target:?}");
     }
-}
-
-/// `array_map()` validates a boxed source at run time and raises PHP's TypeError.
-///
-/// The checker admits `mixed`/union sources, so the lowering owns the
-/// `Argument #2 ($array) must be of type array` guard. A discarded call must stay observable
-/// and a surrounding `try` must keep its handler for the error to remain catchable.
-#[test]
-fn array_map_intrinsic_effects_keep_the_boxed_source_type_error() {
-    let effects = RuntimeFnId::ArrayMap.intrinsic_effects();
-    assert!(effects.contains(Effects::MAY_THROW), "{effects:?}");
-    assert!(effects.contains(Effects::READS_HEAP | Effects::ALLOC_HEAP), "{effects:?}");
 }
 
 /// Joins may invoke string conversions and destructors even when their string result is discarded.
@@ -205,14 +177,6 @@ fn instance_call_opcodes_default_to_may_throw() {
     assert_eq!(Op::NullsafeMethodCall.default_effects(), expected);
 }
 
-/// Constructorless factories allocate owning objects and must survive effect-based pruning.
-#[test]
-fn constructorless_object_allocation_preserves_heap_effects() {
-    let effects = Op::DynamicObjectNewWithoutConstructorMixed.default_effects();
-    assert!(effects.contains(Effects::READS_HEAP | Effects::WRITES_HEAP | Effects::ALLOC_HEAP
-        | Effects::REFCOUNT_OP | Effects::MAY_THROW | Effects::MAY_FATAL));
-}
-
 /// Read-only runtime probes avoid the former all-effects fallback.
 #[test]
 fn runtime_function_probes_expose_targeted_effects() {
@@ -298,47 +262,5 @@ fn array_flip_effects_preserve_warning_handlers() {
     let effects = RuntimeFnId::ArrayFlip.effects();
     for required in [Effects::MAY_THROW, Effects::WRITES_GLOBAL, Effects::REFCOUNT_OP, Effects::OUTPUT] {
         assert!(effects.contains(required));
-    }
-}
-
-/// Heap metric reads observe allocations and reset writes cannot disappear as unused calls.
-#[test]
-fn memory_metrics_effects_observe_heap_and_peak_resets() {
-    for target in [RuntimeFnId::MemoryGetUsage, RuntimeFnId::MemoryGetPeakUsage,
-        RuntimeFnId::MemoryGetAllocations, RuntimeFnId::MemoryGetFrees] {
-        assert!(target.effects().contains(Effects::READS_GLOBAL | Effects::READS_HEAP));
-        assert!(!target.effects().contains(Effects::ALLOC_HEAP));
-        assert_eq!(target.result_ownership(), crate::builtins::semantics::BuiltinResultOwnership::NonHeap);
-    }
-    assert!(RuntimeFnId::MemoryResetPeakUsage.effects().contains(Effects::WRITES_GLOBAL));
-}
-
-/// Proven scalar flags retain read-only sampling, while dynamic errors and NAN warnings remain visible.
-#[test]
-fn memory_metrics_effects_follow_flag_types() {
-    use crate::builtins::semantics::{BuiltinSemanticInput, resolve_builtin_effects};
-    use crate::types::PhpType;
-    for name in ["memory_get_usage", "memory_get_peak_usage"] {
-        let definition = crate::builtins::registry::lookup(name).unwrap();
-        for ty in [PhpType::Bool, PhpType::Int, PhpType::Str, PhpType::Void] {
-            let input = BuiltinSemanticInput { name, args: &[], arg_types: &[ty], span: crate::span::Span::dummy() };
-            let effects = resolve_builtin_effects(definition, &input);
-            assert_eq!(effects, Effects::READS_GLOBAL | Effects::READS_HEAP);
-            assert!(!effects.contains(Effects::MAY_WARN));
-        }
-        let input = BuiltinSemanticInput { name, args: &[], arg_types: &[PhpType::Float], span: crate::span::Span::dummy() };
-        assert!(resolve_builtin_effects(definition, &input).contains(Effects::MAY_WARN));
-        let input = BuiltinSemanticInput { name, args: &[], arg_types: &[PhpType::Mixed], span: crate::span::Span::dummy() };
-        assert!(resolve_builtin_effects(definition, &input).contains(Effects::MAY_THROW));
-        let input = BuiltinSemanticInput { name, args: &[], arg_types: &[PhpType::Array(Box::new(PhpType::Int))], span: crate::span::Span::dummy() };
-        assert!(resolve_builtin_effects(definition, &input).contains(Effects::MAY_THROW));
-    }
-}
-
-/// The int boundary conversions can run a warning handler on a float-form string.
-#[test]
-fn int_boundary_conversions_may_warn() {
-    for op in [Op::EnumBackingStringToInt, Op::EnumBackingMixedToInt, Op::ReturnBoundaryMixedToInt] {
-        assert!(op.default_effects().contains(Effects::MAY_WARN | Effects::MAY_THROW), "{op:?}");
     }
 }

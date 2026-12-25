@@ -1,14 +1,16 @@
 ---
 title: "mysqli_sqlstate() - internals"
 description: "Compiler internals for mysqli_sqlstate(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 158
 ---
 
 ## `mysqli_sqlstate()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_sqlstate`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:672](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L672) (`mysqli_sqlstate`)
 - **Function symbol**: `mysqli_sqlstate()`
 
 

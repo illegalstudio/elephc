@@ -33,10 +33,6 @@ mod tests {
         ("callable", include_str!("../eval_ir/callable.rs")),
         ("classes", include_str!("../eval_ir/classes.rs")),
         ("enums", include_str!("../eval_ir/enums.rs")),
-        ("generics", include_str!("../eval_ir/generics.rs")),
-        ("generic-types", include_str!("../../../elephc-generics/src/lib.rs")),
-        ("tokens", include_str!("../lexer/token.rs")),
-        ("namespace-imports", include_str!("../parser/state.rs")),
         ("expressions", include_str!("../eval_ir/expressions.rs")),
         ("interfaces", include_str!("../eval_ir/interfaces.rs")),
         ("methods", include_str!("../eval_ir/methods.rs")),
@@ -80,42 +76,7 @@ mod tests {
     /// BUMPED TO 10 WITH THIS VALUE: an included file is one parsed program, and
     /// `ScriptSegment::Output` is gone.
     /// BUMPED TO 11 WITH THIS VALUE: the open-tag separator became a shared function.
-    /// BUMPED TO 12 with the same fingerprint: call-name contents retain source spelling,
-    /// while the serialized shape stays unchanged. Older entries must be reparsed.
-    /// BUMPED TO 13 with the same fingerprint: first-class function callable names
-    /// also retain source spelling without changing the serialized shape.
-    /// BUMPED TO 14: retained generic templates, structural types, and typed locals are serialized
-    /// alongside main's source-spelling semantics. The combined layout has a fresh cache identity.
-    /// BUMPED TO 15 with the same fingerprint: case-insensitive native class-like scopes
-    /// now retain member PHPDoc types that earlier parsers silently omitted.
-    /// BUMPED TO 16 with the same fingerprint: complete-list lookahead preserves class
-    /// comparisons, invalidating stored parse failures without changing the serialized shape.
-    /// BUMPED TO 17: generic declarations and native deferred-default Error expressions
-    /// now coexist, requiring a fingerprint of the complete merged source inventory.
-    /// BUMPED TO 18: retained readonly setter contracts coexist with generic declarations.
-    /// Format 17 belongs to the distinct native deferred-default expression layout.
-    /// BUMPED TO 19: retained readonly setter contracts and main's caller-scope access
-    /// mask need a fresh cache identity for their combined serialized layout.
-    /// BUMPED TO 20: deferred-default expressions coexist with caller-scope access masks.
-    /// BUMPED TO 21: both branches' deferred-default expressions and retained readonly
-    /// setter contracts now share generic declarations and caller-scope access masks.
-    /// BUMPED TO 22: retained token streams distinguish reserved qualified-name segments.
-    /// BUMPED TO 23 on the SimpleXML branch: array casts.
-    /// BUMPED TO 24: retained method reference-return flags and dimension-write statements.
-    /// BUMPED TO 25: main's assignment expressions coexist with the SimpleXML layout.
-    /// BUMPED TO 26: property updates return values and retain dynamic name evaluation.
-    /// BUMPED TO 27: SimpleXML property updates coexist with native variable increment statements.
-    /// BUMPED TO 28: function metadata carries a skipped bytecode cache. The source guard
-    /// requires a new identity even though the serialized field layout is unchanged.
-    /// BUMPED TO 29: `EvalStmt::Goto` and `EvalStmt::Label`, plus `EvalParseError::InvalidJump`.
-    /// BUMPED TO 31: eval callables and generic templates record their defining
-    /// `strict_types` mode, which changes the serialized payload.
-    /// BUMPED TO 32: strict_types declarations must precede every other eval statement.
-    /// BUMPED TO 33: Chopper scans and parses included scripts and eval fragments.
-    /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
-    /// the by-reference return flag of eval functions and closures.
-    /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
-    const RECORDED_FINGERPRINT: u64 = 5241366233980699535;
+    const RECORDED_FINGERPRINT: u64 = 17666271573136969314;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

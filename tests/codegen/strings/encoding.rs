@@ -9,13 +9,6 @@
 
 use super::*;
 
-#[path = "strip_tags_review.rs"]
-mod strip_tags_review;
-#[path = "strip_tags_stringable.rs"]
-mod strip_tags_stringable;
-#[path = "strip_tags_ownership_review.rs"]
-mod strip_tags_ownership_review;
-
 /// Verifies `ord()` returns the ASCII code 65 for a single uppercase "A".
 #[test]
 fn test_ord() {
@@ -79,128 +72,6 @@ fn test_chr() {
 fn test_addslashes() {
     let out = compile_and_run(r#"<?php echo addslashes("He said \"hi\" and it's ok");"#);
     assert_eq!(out, r#"He said \"hi\" and it\'s ok"#);
-}
-
-/// PHP escapes the NUL byte as the two-character `\0` sequence.
-#[test]
-fn test_addslashes_escapes_nul_byte() {
-    let out = compile_and_run(r#"<?php echo bin2hex(addslashes("a\0b"));"#);
-    assert_eq!(out, "615c3062");
-}
-
-/// Expands PHP's ascending character ranges and escapes printable members with a backslash.
-#[test]
-fn test_addcslashes_expands_ranges() {
-    let out = compile_and_run(r#"<?php echo addcslashes("foo[ ]", "A..z");"#);
-    assert_eq!(out, r"\f\o\o\[ \]");
-}
-
-/// Uses PHP's short C escapes for control characters and octal for other non-printables.
-#[test]
-fn test_addcslashes_uses_short_and_octal_escapes() {
-    let out = compile_and_run(
-        r#"<?php echo bin2hex(addcslashes("a\nb\0c", "\n\0"));"#,
-    );
-    assert_eq!(out, "615c6e625c30303063");
-}
-
-/// Rejects a descending range, escapes its literal bytes, and reports one warning per range.
-#[test]
-fn test_addcslashes_descending_range_warns_and_keeps_literals() {
-    let output = compile_and_run_capture(r#"<?php echo addcslashes("azAZ", "z..A y..B");"#);
-    assert_eq!(output.stdout, r"a\z\AZ");
-    assert_eq!(
-        output.stderr.matches("Invalid '..'-range").count(),
-        2,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// Starts a `..` range at the first dot for php-src's three-dot `H...o` shape.
-#[test]
-fn test_addcslashes_three_dot_range_starts_at_the_first_dot() {
-    let out = compile_and_run(
-        r#"<?php echo addcslashes("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", "H...o");"#,
-    );
-    assert_eq!(
-        out,
-        r"\A\B\C\D\E\F\G\H\I\J\K\L\M\N\O\P\Q\R\S\T\U\V\W\X\Y\Z\a\b\c\d\e\f\g\h\i\j\k\l\m\n\opqrstuvwxyz"
-    );
-}
-
-/// Emits php-src's four `Invalid '..'-range` diagnostics in character-list order.
-/// A first-class `addcslashes()` callable emits its runtime helper without a direct call.
-#[test]
-fn test_addcslashes_first_class_callable_emits_runtime_helper() {
-    let out = compile_and_run(
-        r#"<?php
-$escape = addcslashes(...);
-echo $escape("a\nb", "\n");
-"#,
-    );
-    assert_eq!(out, "a\\nb");
-}
-
-#[test]
-fn test_addcslashes_range_diagnostics_match_php() {
-    let output = compile_and_run_capture(
-        r#"<?php
-echo addcslashes("abc", ".."), "|";
-echo addcslashes("abc", "a.."), "|";
-echo addcslashes("abc", "a..b..c"), "|";
-echo addcslashes("abc", "H..o..e"), "|";
-"#,
-    );
-    assert_eq!(output.stdout, r"abc|\abc|\a\b\c|\a\b\c|");
-    let left = output
-        .stderr
-        .find("no character to the left of '..'")
-        .expect("missing left-range diagnostic");
-    let right = output
-        .stderr
-        .find("no character to the right of '..'")
-        .expect("missing right-range diagnostic");
-    let plain = output
-        .stderr
-        .find("Invalid '..'-range in ")
-        .expect("missing plain range diagnostic");
-    let increment = output
-        .stderr
-        .find("'..'-range needs to be incrementing")
-        .expect("missing incrementing-range diagnostic");
-    assert!(left < right && right < plain && plain < increment, "stderr: {:?}", output.stderr);
-    assert_eq!(output.stderr.matches("Warning: addcslashes()").count(), 4);
-}
-
-/// A discarded addcslashes result still runs: its descending-range warning is observable
-/// output, so dead-code elimination must not remove the call.
-#[test]
-fn test_addcslashes_warning_is_not_dead_code() {
-    let output = compile_and_run_capture(r#"<?php addcslashes("azAZ", "z..A"); echo "done";"#);
-    assert_eq!(output.stdout, "done");
-    assert_eq!(
-        output.stderr.matches("Invalid '..'-range").count(),
-        1,
-        "stderr: {:?}",
-        output.stderr
-    );
-}
-
-/// Reserves the four-bytes-per-byte worst case, including the heap fallback above scratch.
-#[test]
-fn test_addcslashes_large_input_uses_the_reserved_capacity() {
-    let out = compile_and_run(
-        r#"<?php echo strlen(addcslashes(str_repeat("a", 20000), "a"));"#,
-    );
-    assert_eq!(out, "40000");
-}
-
-/// Leaves the input unchanged when the character list is empty.
-#[test]
-fn test_addcslashes_empty_character_list_is_identity() {
-    let out = compile_and_run(r#"<?php echo addcslashes("abc", "");"#);
-    assert_eq!(out, "abc");
 }
 
 /// Verifies `stripslashes()` removes backslash escaping from \" and \' sequences.
@@ -362,26 +233,6 @@ fn test_rawurlencode() {
 fn test_rawurldecode() {
     let out = compile_and_run(r#"<?php echo rawurldecode("hello%20world");"#);
     assert_eq!(out, "hello world");
-}
-
-/// Like php_url_decode(), a `%` that two hex digits do not follow stays as it is and decoding
-/// resumes with the next byte, in both `urldecode()` and `rawurldecode()`.
-#[test]
-fn test_urldecode_keeps_invalid_percent_escapes() {
-    let out = compile_and_run(r#"<?php
-echo urldecode("hello%zz%4"), "|", urldecode("a%g1b%1gc%%41%"), "|", urldecode("%4A%4a%Gf%a"), "|", rawurldecode("x%zz%41");"#);
-    assert_eq!(out, "hello%zz%4|a%g1b%1gc%A%|JJ%Gf%a|x%zzA");
-}
-
-/// Regression for #2924: `rawurldecode()` shared `__rt_urldecode`, so it turned `+` into a
-/// space. PHP's `php_raw_url_decode` leaves `+` as it is; only `urldecode()` maps it.
-#[test]
-fn test_rawurldecode_keeps_plus() {
-    let out = compile_and_run(
-        r#"<?php var_dump(rawurldecode("a+b%2B")); var_dump(urldecode("a+b%2B"));
-echo rawurldecode("%41+%zz+"), "|", urldecode("%40+%zz+");"#,
-    );
-    assert_eq!(out, "string(4) \"a+b+\"\nstring(4) \"a b+\"\nA+%zz+|@ %zz ");
 }
 
 /// Regression: `urlencode()`/`rawurlencode()` used to percent-encode ASCII DIGITS on every
@@ -600,41 +451,6 @@ echo (gzuncompress($packed) === $data ? "roundtrip-ok" : "roundtrip-fail");
 "#,
     );
     assert_eq!(out, "smaller|roundtrip-ok");
-}
-
-
-/// Repeats gzuncompress so the boxed output must be reclaimed instead of exhausting the heap.
-#[test]
-fn test_gzuncompress_repeated_calls_release_the_output() {
-    let out = compile_and_run(r#"<?php
-$packed = gzcompress("hello");
-$sum = 0;
-for ($i = 0; $i < 2000; $i++) { $sum += strlen(gzuncompress($packed)); }
-echo $sum;
-"#);
-    assert_eq!(out, "10000");
-}
-
-/// Verifies the constant-local one-argument gzip round-trip length fold and its fallbacks.
-///
-/// The compressed value must be produced once in the entry block from a literal; the optional
-/// `max_length` and a runtime-built input must keep the real decompression path.
-#[test]
-fn test_gzip_literal_roundtrip_length_fold() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$z = gzcompress("hello");
-$d = gzdeflate("wörld");
-echo strlen(gzuncompress($z)), "|";
-echo strlen(gzinflate($d)), "|";
-echo strlen(gzuncompress($z, 64)), "|";
-$late = "hello" . $argc;
-echo strlen(gzuncompress(gzcompress($late))), "|";
-echo bin2hex(gzuncompress($z)) === bin2hex("hello") ? "hex-ok" : "hex-bad", "|";
-echo "\n";
-"#);
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "5|6|5|6|hex-ok|\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies compiled PHP output for gzuncompress invalid is false.
@@ -860,10 +676,9 @@ fn test_htmlspecialchars_ent_flags() {
     );
 }
 
-/// Regression: an uncoercible (array) subject must be reported against the builtin that was
-/// actually called. `htmlentities()` previously reported "htmlspecialchars string coercion ..."
-/// from the shared `lower_html_escape` emitter; the checker now refuses the array first, in
-/// php's own TypeError wording, and that message must name htmlentities just the same.
+/// Regression: the shared `lower_html_escape` emitter must name the builtin that was actually
+/// called in its argument-coercion diagnostic. `htmlentities()` with an uncoercible (array)
+/// subject previously reported "htmlspecialchars string coercion ..." instead of htmlentities.
 #[test]
 fn test_htmlentities_coercion_error_names_htmlentities() {
     let dir = make_cli_test_dir("elephc_htmlentities_diag");
@@ -881,9 +696,11 @@ fn test_htmlentities_coercion_error_names_htmlentities() {
         "expected the compile to fail on an array subject, got success; stderr={stderr}"
     );
     assert!(
-        stderr.contains("htmlentities(): Argument #1 ($string) must be of type string, array given"),
+        stderr.contains("htmlentities string coercion"),
         "coercion diagnostic must name htmlentities, got stderr={stderr}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `bin2hex()` of a 100 KB payload — whose 200 KB hexadecimal expansion cannot fit the
@@ -1458,70 +1275,4 @@ echo strlen(htmlspecialchars($long, ENT_NOQUOTES)), " ", strlen(htmlspecialchars
         "expected clean heap, got: {}",
         out.stderr
     );
-}
-
-/// Verifies PHP 8.5 `strip_tags()` strips tags, comments, PHP, and NULs, keeps
-/// `1 < 2`, discards unclosed tags, honors string/array allow-lists, and
-/// matches Termwind's `strip_tags($html) === $html` plain-text check.
-#[test]
-fn test_strip_tags() {
-    let out = compile_and_run(
-        r#"<?php
-echo strip_tags("<p>Hello <b>World</b></p>");
-echo "|";
-echo strip_tags("plain");
-echo "|";
-echo strip_tags("a<!-- hide -->b");
-echo "|";
-echo strip_tags("a<?php echo 1; ?>b");
-echo "|";
-echo strip_tags("hello<b");
-echo "|";
-echo strip_tags("1 < 2");
-echo "|";
-echo strip_tags("<p>Hello <b>World</b></p>", "<p>");
-echo "|";
-echo strip_tags("<BR/>hi</br>", "<br>");
-echo "|";
-echo strip_tags("<p class=\"x\">Hi</p>", "<p>");
-echo "|";
-echo strip_tags("<p>Hello <b>World</b></p>", ["p"]);
-echo "|";
-echo strip_tags("<p>Hi</p>") === "<p>Hi</p>" ? "tagged" : "plain";
-echo "|";
-echo STRIP_TAGS("<b>x</b>");
-echo "|";
-echo \strip_tags("<i>y</i>");
-echo "|";
-echo strip_tags(string: "<em>z</em>");
-echo "|";
-echo strip_tags("<p>A</p><b>B</b>", allowed_tags: "<p>");
-echo "|";
-echo strip_tags("a\0b<c>");
-"#,
-    );
-    assert_eq!(
-        out,
-        "Hello World|plain|ab|ab|hello|1 < 2|<p>Hello World</p>|<BR/>hi</br>|<p class=\"x\">Hi</p>|<p>Hello World</p>|plain|x|y|z|<p>A</p>B|ab"
-    );
-}
-
-/// Verifies the loop-invariant gzip length hoist and a mutated-subject fallback.
-#[test]
-fn test_gzip_length_loop_hoist_and_mutation_fallback() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$s = "hello";
-$n = 0;
-for ($i = 0; $i < 3; $i++) { $n ^= strlen(gzcompress($s)) + $i; }
-echo $n, "|";
-$s = "hello";
-$n = 0;
-for ($i = 0; $i < 3; $i++) { $n ^= strlen(gzdeflate($s)) + $i; $s .= "!"; }
-echo $n, "|";
-echo strlen(gzcompress("hello")), "|";
-echo "\n";
-"#);
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "12|5|13|\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

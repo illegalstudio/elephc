@@ -6,7 +6,7 @@
 //! - `crate::types::checker::stmt_check::control_flow` when checking `StmtKind::If`.
 //!
 //! Key details:
-//! - Recognizes scalar, null, array, resource, and callable `is_*($var)` predicates (and aliases),
+//! - Recognizes scalar, null, array, and callable `is_*($var)` predicates (and aliases),
 //!   `$var instanceof Class`, `=== null` / `=== false` and their `!==` forms, and single-operand
 //!   `isset(...)`. `!==` and `isset` are self-negating guards, which combine with a leading `!`
 //!   the same way two negations cancel. Narrowing is applied to each clause in an if/elseif*/else
@@ -20,8 +20,7 @@
 //! - Guarded places are locals, simple instance properties (`$var->p`, `$this->p`) and simple
 //!   static properties (`self::$p`, `Cls::$p`); `static::$p` is excluded because late static
 //!   binding can select a different storage. Property places are keyed under a `\x01` sigil, so
-//!   `purge_property_narrowings` drops all of them after any call, except a `readonly` property
-//!   of `$this` in a hierarchy that declares no `__clone` (`purge_property_narrowings_after_call`).
+//!   `purge_property_narrowings` drops all of them after any call.
 //! - A completed `$this->p = <non-null>` / `self::$p = <non-null>` write re-establishes the fact
 //!   for that place (as the DECLARED type minus null), and `control_flow` joins that branch-exit
 //!   fact with the guard complement. Together these make PHP's lazy-initialization idiom
@@ -40,9 +39,6 @@ use crate::types::{PhpType, TypeEnv};
 
 use super::super::Checker;
 
-mod conditions;
-mod operand_writes;
-
 /// A detected type-guard narrowing: the guarded binding's env key and the types it takes in the
 /// then-branch (guard true) and else-branch (guard false).
 pub(crate) struct GuardNarrowing {
@@ -55,64 +51,25 @@ pub(crate) struct GuardNarrowing {
     pub else_ty: PhpType,
 }
 
-/// Describes an exact guard type or a family of types matched by one predicate.
+/// Describes an exact guard type or the element-agnostic array family.
 enum GuardTarget {
     /// An exact scalar, null, callable, or object target.
     Exact(PhpType),
     /// Any indexed or associative array, regardless of its element types.
     AnyArray,
-    /// Any live resource, regardless of its kind.
-    AnyResource,
 }
 
 impl GuardTarget {
     /// Returns the conservative type used when the current type has no matching union member.
-    fn fallback_type(&self, current: &PhpType) -> PhpType {
+    fn fallback_type(&self) -> PhpType {
         match self {
             Self::Exact(ty) => ty.clone(),
             Self::AnyArray => PhpType::Mixed,
-            // A generic resource would satisfy every kind-specific parameter.
-            Self::AnyResource => current.clone(),
         }
     }
 }
 
 impl Checker {
-    /// Checks a branch under its guarded read views while retaining the original storage types.
-    pub(crate) fn with_flow_narrowings<T>(
-        &mut self,
-        guards: &[GuardNarrowing],
-        then_branch: bool,
-        env: &mut TypeEnv,
-        body: impl FnOnce(&mut Self, &mut TypeEnv) -> Result<T, CompileError>,
-    ) -> Result<T, CompileError> {
-        let storage_entry = self.guarded_union_types.clone();
-        let mut saved = Vec::with_capacity(guards.len());
-        for guard in guards {
-            let view = if then_branch { &guard.then_ty } else { &guard.else_ty };
-            let previous = env.get(&guard.var).cloned();
-            saved.push((self.enter_flow_narrowing(&guard.var, previous.as_ref(), view), previous));
-            env.insert(guard.var.clone(), view.clone());
-        }
-        let result = body(self, env);
-        for (origin, previous) in saved.into_iter().rev() {
-            // A guard-only view refines the existing value without rebinding its storage.
-            // Close an unrepresentable view before the arm's exit is joined.
-            let guard_only = self.narrowed_local_origins.get(&origin.name).is_some_and(|entry|
-                !entry.stored_in_region && entry.view.as_ref() == env.get(&origin.name));
-            if let Some(previous) = previous {
-                if guard_only && env.get(&origin.name).is_some_and(|view|
-                    !self.type_contains_values(&previous, view))
-                {
-                    env.insert(origin.name.clone(), previous);
-                }
-            }
-            self.exit_flow_narrowing(origin);
-        }
-        self.restore_guarded_storage_provenance(&storage_entry);
-        result
-    }
-
     /// Detects a type-predicate guard in an `if`/ternary condition and computes the then/else
     /// narrowing for the guarded binding against the current environment. Handles the scalar
     /// `is_*` predicates, `is_null`, `instanceof Class`, and `=== false` / `=== null`, each with an
@@ -134,13 +91,6 @@ impl Checker {
             return Ok(None);
         };
         let negated = prefix_negated ^ comparison_negated;
-        // `instanceof Coll` where `Coll` is a generic template tests its member-less MARKER
-        // interface (`crate::generics::classes`), which every instantiation implements. Narrowing
-        // to it would hide every method the value has; see `template_guard_narrowing`.
-        let template_guard = matches!(
-            &target,
-            GuardTarget::Exact(PhpType::Object(class)) if self.names_generic_template(class)
-        );
         let Some(key) = self.guard_env_key(receiver) else {
             return Ok(None);
         };
@@ -171,27 +121,8 @@ impl Checker {
             }
             None => return Ok(None),
         };
-        let (matched, complement) = if template_guard {
-            (template_guard_narrowing(&current), current.clone())
-        } else if current == PhpType::Iterable && self.local_slot_is_boxed_union(receiver, env) {
-            // A lone `iterable` read out of a boxed union slot is still that union's member:
-            // an earlier guard dropped the others. It splits into its halves like one, which
-            // a local typed plain `iterable` cannot, because its raw slot is not read per member.
-            let member = PhpType::Union(vec![current.clone()]);
-            (
-                self.normalize_union_type(vec![self.narrow_to(&member, &target)]),
-                self.normalize_union_type(vec![self.narrow_complement(&member, &target)]),
-            )
-        } else {
-            (self.narrow_to(&current, &target), self.narrow_complement(&current, &target))
-        };
-        let matched = preserve_boxed_resource_view(&current, matched);
-        let complement = preserve_boxed_resource_view(&current, complement);
-        // Only publish a resource guard when it selects a subset of the known types.
-        // An unchanged view would still mark the local as guarded storage.
-        if matches!(target, GuardTarget::AnyResource) && matched == complement {
-            return Ok(None);
-        }
+        let matched = self.narrow_to(&current, &target);
+        let complement = self.narrow_complement(&current, &target);
         // `!` on the condition and a self-negating guard (`isset(...)`, `!== null`) each swap the
         // branches, so two negations cancel out — `negated` is already that XOR.
         let (then_ty, else_ty) = if negated {
@@ -200,30 +131,6 @@ impl Checker {
             (matched, complement)
         };
         Ok(Some(GuardNarrowing { var: key, then_ty, else_ty }))
-    }
-
-    /// Whether a guard receiver is a local whose slot is a boxed union, whatever it reads as.
-    fn local_slot_is_boxed_union(&self, receiver: &Expr, env: &TypeEnv) -> bool {
-        matches!(receiver.kind, ExprKind::Variable(_))
-            && self.guarded_local_storage_type(receiver, env).is_some_and(|storage|
-                matches!(storage, PhpType::Union(_)) && storage.codegen_repr() == PhpType::Mixed)
-    }
-
-    /// Whether `class` names a generic class or interface TEMPLATE, which after monomorphization
-    /// is only the member-less marker interface its instantiations share
-    /// (`crate::generics::classes`). An `instanceof` against it is not a narrowing.
-    pub(crate) fn names_generic_template(&self, class: &str) -> bool {
-        let key = crate::generics::classes::template_key(class);
-        self.class_templates.iter().any(|template| template.key == key)
-    }
-
-    /// Whether `name` is a generic CLASS template, whose marker interface is hidden from
-    /// reflection (see `InterfaceInfo::reflection_hidden`).
-    pub(crate) fn names_generic_class_template(&self, name: &str) -> bool {
-        let key = crate::generics::classes::template_key(name);
-        self.class_templates
-            .iter()
-            .any(|template| template.is_class && template.key == key)
     }
 
     /// Synthetic `TypeEnv` key for a narrowed simple property access `$var->prop` (`None` for a
@@ -358,53 +265,6 @@ impl Checker {
         env.retain(|key, _| !key.starts_with('\u{1}'));
     }
 
-    /// Drops the property narrowings a call may invalidate. A call can reassign any reachable
-    /// property, except an initialized `readonly` one reached through `$this`: the property
-    /// cannot be written again and `$this` cannot be rebound, so a guard on `$this->plugin`
-    /// still holds after the call (`$this->plugin->name() . $this->plugin->count()` inside
-    /// `instanceof Sold`). Any other root can be rebound by the call (a by-reference parameter,
-    /// a `=&` alias, a global, a by-reference closure capture), so its facts are dropped.
-    pub(crate) fn purge_property_narrowings_after_call(&self, env: &mut TypeEnv) {
-        let kept: Vec<String> = env
-            .keys()
-            .filter(|key| self.narrowed_property_survives_calls(key))
-            .cloned()
-            .collect();
-        env.retain(|key, _| !key.starts_with('\u{1}') || kept.contains(key));
-    }
-
-    /// Returns whether an instance-property narrowing key names a `readonly` property of `$this`
-    /// that no call can change. PHP 8.3+ lets a readonly property be reinitialized while an
-    /// object is cloned, from `__clone` or any method it calls, so a hierarchy that declares
-    /// `__clone` anywhere keeps no fact across a call. Constructors keep none either: lowering
-    /// carries no receiver fact there, although a second write would be an `Error` in PHP.
-    fn narrowed_property_survives_calls(&self, key: &str) -> bool {
-        let Some(property) = key.strip_prefix("\u{1}prop\u{1}$this->") else {
-            return false;
-        };
-        if self.current_method.as_deref().is_some_and(|method| method.eq_ignore_ascii_case("__construct")) {
-            return false;
-        }
-        let Some(class_name) = self.current_class.as_deref() else {
-            return false;
-        };
-        let class_name = class_name.trim_start_matches('\\');
-        self.classes.get(class_name).is_some_and(|info| {
-            info.is_readonly_class || info.readonly_properties.contains(property)
-        }) && !self.hierarchy_declares_clone(class_name)
-    }
-
-    /// Returns whether `class_name`, one of its ancestors or one of its descendants has a
-    /// `__clone` method, any of which may run while an object of that class is cloned.
-    fn hierarchy_declares_clone(&self, class_name: &str) -> bool {
-        self.classes.iter().any(|(name, info)| {
-            (name == class_name
-                || self.is_subclass_of(name, class_name)
-                || self.is_subclass_of(class_name, name))
-                && info.methods.contains_key("__clone")
-        })
-    }
-
     /// Drops synthetic property narrowings rooted at one local variable after that local is
     /// rebound. Other receivers remain valid and keep their precision.
     pub(crate) fn purge_property_narrowings_for_root(env: &mut TypeEnv, root: &str) {
@@ -444,20 +304,16 @@ impl Checker {
     fn narrow_to(&self, current: &PhpType, target: &GuardTarget) -> PhpType {
         match current {
             PhpType::Union(members) => {
-                let kept: Vec<PhpType> = members.iter()
-                    .filter_map(|m| guard_true_part(self, m, target)).collect();
+                let kept: Vec<PhpType> =
+                    members.iter().filter(|m| guard_matches(m, target)).cloned().collect();
                 if kept.is_empty() {
-                    target.fallback_type(current)
+                    target.fallback_type()
                 } else {
                     self.normalize_union_type(kept)
                 }
             }
-            _ if guard_matches(self, current, target) => current.clone(),
-            // An array guard on a value of unknown shape (`is_array($mixed)`) gives the type a
-            // bare `array` declaration has. On a concrete non-array type the branch is dead, and
-            // the conservative fallback keeps a reassignment there legal.
-            PhpType::Mixed if matches!(target, GuardTarget::AnyArray) => PhpType::php_array(),
-            _ => target.fallback_type(current),
+            _ if guard_matches(current, target) => current.clone(),
+            _ => target.fallback_type(),
         }
     }
 
@@ -465,14 +321,10 @@ impl Checker {
     /// drops its matching members, while `Mixed` and concrete types are returned unchanged (the
     /// complement of `Mixed` is not representable). An empty result falls back to `current`.
     fn narrow_complement(&self, current: &PhpType, target: &GuardTarget) -> PhpType {
-        // Closed handles retain their resource type but fail is_resource().
-        if matches!(target, GuardTarget::AnyResource) {
-            return current.clone();
-        }
         match current {
             PhpType::Union(members) => {
-                let kept: Vec<PhpType> = members.iter()
-                    .filter_map(|m| guard_false_part(self, m, target)).collect();
+                let kept: Vec<PhpType> =
+                    members.iter().filter(|m| !guard_matches(m, target)).cloned().collect();
                 if kept.is_empty() {
                     current.clone()
                 } else {
@@ -559,7 +411,7 @@ fn guard_receiver_place(expr: &Expr) -> Option<&Expr> {
 /// Extracts the guarded receiver, the target, and whether the guard is self-negating from a
 /// (syntactically non-negated) guard expression.
 ///
-/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_resource`, `is_callable`,
+/// Recognizes the scalar `is_*` predicates, `is_null`, `is_array`, `is_callable`,
 /// `instanceof <Name>`, `=== false` / `=== null`, their `!==` counterparts, and single-operand
 /// `isset()`. The third tuple element is `true` for guards that are true when the target does
 /// NOT match (`isset`, `!==`), so `guard_narrowing` can combine it with a leading `!`. The
@@ -582,7 +434,6 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
                 "is_null" => GuardTarget::Exact(PhpType::Void),
                 "is_callable" => GuardTarget::Exact(PhpType::Callable),
                 "is_array" => GuardTarget::AnyArray,
-                "is_resource" => GuardTarget::AnyResource,
                 // `isset($x)` is the exact negation of `$x === null` for a keyable place: true
                 // exactly when the storage holds a non-null value. This is what makes
                 // `if (!isset(self::$inst)) { self::$inst = new S(); }` narrow.
@@ -639,89 +490,25 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
 ///
 /// `Mixed` and `Never` are treated as possibly-null because neither carries enough information
 /// to prove otherwise; a union is non-null only when every member is.
-pub(in crate::types::checker) fn type_is_definitely_non_null(ty: &PhpType) -> bool {
+fn type_is_definitely_non_null(ty: &PhpType) -> bool {
     match ty {
-        PhpType::Void | PhpType::Never | PhpType::Mixed | PhpType::TaggedScalar => false,
+        PhpType::Void | PhpType::Never | PhpType::Mixed => false,
         PhpType::Union(members) => members.iter().all(type_is_definitely_non_null),
         _ => true,
     }
 }
 
-/// The type a local takes where `instanceof <Template>` holds.
-///
-/// An object keeps its own class (the class already carries every method the marker would hide),
-/// a union keeps its object members, and anything else — `mixed`, or a scalar the guard can never
-/// match at runtime — becomes `mixed`, so a call dispatches on the runtime class and a store under
-/// the guard merges against `mixed` the way one under `instanceof Shape` merges against `Shape`.
-fn template_guard_narrowing(current: &PhpType) -> PhpType {
-    match current {
-        PhpType::Object(_) => current.clone(),
-        PhpType::Union(members) => {
-            let objects: Vec<PhpType> = members
-                .iter()
-                .filter(|member| matches!(member, PhpType::Object(_)))
-                .cloned()
-                .collect();
-            match objects.len() {
-                0 => PhpType::Mixed,
-                1 => objects.into_iter().next().expect("one object member"),
-                _ => PhpType::Union(objects),
-            }
-        }
-        _ => PhpType::Mixed,
-    }
-}
-
-/// The part of one union member that a TRUE guard keeps, `None` when it keeps nothing.
-///
-/// `iterable` is `array|Traversable`, so a guard can keep one half of that member: `is_array`
-/// keeps the array half and an `instanceof` keeps the tested class, since an object the guard
-/// accepted came from the `Traversable` half. Every other member is kept whole or dropped.
-fn guard_true_part(checker: &Checker, member: &PhpType, target: &GuardTarget) -> Option<PhpType> {
-    match (member, target) {
-        (PhpType::Iterable, GuardTarget::AnyArray) => Some(PhpType::php_array()),
-        (PhpType::Iterable, GuardTarget::Exact(class @ PhpType::Object(_))) => Some(class.clone()),
-        _ => guard_matches(checker, member, target).then(|| member.clone()),
-    }
-}
-
-/// The part of one union member that a FALSE guard keeps, `None` when it keeps nothing.
-///
-/// The `iterable` halves mirror [`guard_true_part`]: a failed `is_array` leaves the
-/// `Traversable` half, and a failed `instanceof Traversable` leaves the array half. A failed
-/// `instanceof` of any narrower class says nothing about the other `Traversable` objects, so
-/// the member stays whole.
-fn guard_false_part(checker: &Checker, member: &PhpType, target: &GuardTarget) -> Option<PhpType> {
-    let traversable = PhpType::Object("Traversable".to_string());
-    match (member, target) {
-        (PhpType::Iterable, GuardTarget::AnyArray) => Some(traversable),
-        (PhpType::Iterable, GuardTarget::Exact(class @ PhpType::Object(_)))
-            if checker.type_accepts(class, &traversable) => Some(PhpType::php_array()),
-        _ => (!guard_matches(checker, member, target)).then(|| member.clone()),
-    }
-}
-
 /// Returns true when a union member is compatible with a guard target, used to keep (then) or drop
 /// (else) members. Exact targets require a matching variant; an `Object` target matches an object
-/// member compatible with the target class or interface. Family guards preserve
-/// the matching member's array shape or resource kind.
-fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> bool {
+/// member with the same class name (inheritance-aware narrowing is left for the future), and
+/// `AnyArray` matches either array shape.
+fn guard_matches(member: &PhpType, target: &GuardTarget) -> bool {
     match target {
         GuardTarget::AnyArray => matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. }),
-        GuardTarget::AnyResource => matches!(member, PhpType::Resource(_)),
-        GuardTarget::Exact(target @ PhpType::Object(_)) => {
-            matches!(member, PhpType::Object(_)) && checker.type_accepts(target, member)
+        GuardTarget::Exact(PhpType::Object(target_class)) => {
+            matches!(member, PhpType::Object(member_class) if member_class == target_class)
         }
         GuardTarget::Exact(PhpType::Bool) => matches!(member, PhpType::Bool | PhpType::False),
         GuardTarget::Exact(target) => member == target,
-    }
-}
-
-/// Keeps the resource box and its cleanup ownership when a guard selects its resource value.
-fn preserve_boxed_resource_view(storage: &PhpType, view: PhpType) -> PhpType {
-    if matches!(view, PhpType::Resource(_)) && storage.codegen_repr() == PhpType::Mixed {
-        PhpType::Union(vec![view])
-    } else {
-        view
     }
 }

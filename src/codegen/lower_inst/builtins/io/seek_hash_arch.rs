@@ -8,7 +8,6 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
-use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Emits the ARM64 `fseek()` syscall path after fd, offset, and whence are staged.
 pub(super) fn lower_fseek_aarch64(
@@ -26,16 +25,20 @@ pub(super) fn lower_fseek_aarch64(
     ctx.emitter.instruction("cmp x0, x9");                                      // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("b.ge {}", wrapper_label));                // dispatch synthetic handles to stream_seek
     abi::emit_push_reg(ctx.emitter, "x0");
-    abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                         // seek the logical position of a possibly buffered stream
-    ctx.emitter.instruction("cmp x0, #0");                                      // the helper reports a failed seek as -1
-    ctx.emitter.instruction(&format!("b.ge {}", success_label));                // continue only when the seek succeeds
+    ctx.emitter.syscall(199);
+    if ctx.emitter.platform.needs_cmp_before_error_branch() {
+        ctx.emitter.instruction("cmp x0, #0");                                  // Linux reports lseek failure as a negative result
+    }
+    ctx.emitter.instruction(
+        &ctx.emitter.platform.branch_on_syscall_success(success_label)
+    );                                                                          // continue only when lseek succeeds
     abi::emit_pop_reg(ctx.emitter, "x9");
     ctx.emitter.instruction("mov x0, #-1");                                     // fseek returns -1 when lseek fails
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip EOF reset after a failed seek
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "x9");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
-    ctx.emitter.instruction("strb wzr, [x10]");                                 // clear EOF state for the successfully repositioned stream
+    abi::emit_symbol_address(ctx.emitter, "x10", "_eof_flags");
+    ctx.emitter.instruction("strb wzr, [x10, x9]");                             // clear EOF state for the successfully repositioned stream
     ctx.emitter.instruction("mov x0, #0");                                      // fseek returns 0 after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("b {}", after_dispatch_label));            // skip wrapper stream_seek after the native path
@@ -59,7 +62,7 @@ pub(super) fn lower_fseek_x86_64(
     ctx.emitter.instruction("cmp rdi, r9");                                     // test whether this stream is a userspace-wrapper handle
     ctx.emitter.instruction(&format!("jge {}", wrapper_label));                 // dispatch synthetic handles to stream_seek
     abi::emit_push_reg(ctx.emitter, "rdi");
-    abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                         // seek the logical position of a possibly buffered stream
+    ctx.emitter.instruction("call lseek");                                      // reposition the stream through libc lseek()
     ctx.emitter.instruction("cmp rax, 0");                                      // test whether lseek returned a non-negative offset
     ctx.emitter.instruction(&format!("jge {}", success_label));                 // continue only when lseek succeeds
     abi::emit_pop_reg(ctx.emitter, "r10");
@@ -67,8 +70,8 @@ pub(super) fn lower_fseek_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip EOF reset after a failed seek
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "r10");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
-    ctx.emitter.instruction("mov BYTE PTR [r11], 0");                           // clear EOF state for the successfully repositioned stream
+    ctx.emitter.instruction("lea r11, [rip + _eof_flags]");                     // materialize the EOF-flag table base
+    ctx.emitter.instruction("mov BYTE PTR [r11 + r10], 0");                     // clear EOF state for the successfully repositioned stream
     ctx.emitter.instruction("xor eax, eax");                                    // fseek returns 0 after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("jmp {}", after_dispatch_label));          // skip wrapper stream_seek after the native path
@@ -92,16 +95,20 @@ pub(super) fn lower_rewind_aarch64(
     abi::emit_push_reg(ctx.emitter, "x0");
     ctx.emitter.instruction("mov x1, #0");                                      // use offset 0 for rewind
     ctx.emitter.instruction("mov x2, #0");                                      // use SEEK_SET for rewind
-    abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                         // rewind; a failed seek keeps the buffered bytes
-    ctx.emitter.instruction("cmp x0, #0");                                      // the helper reports a failed seek as -1
-    ctx.emitter.instruction(&format!("b.ge {}", success_label));                // continue only when rewind succeeds
+    ctx.emitter.syscall(199);
+    if ctx.emitter.platform.needs_cmp_before_error_branch() {
+        ctx.emitter.instruction("cmp x0, #0");                                  // Linux reports lseek failure as a negative result
+    }
+    ctx.emitter.instruction(
+        &ctx.emitter.platform.branch_on_syscall_success(success_label)
+    );                                                                          // continue only when rewind succeeds
     abi::emit_pop_reg(ctx.emitter, "x9");
     ctx.emitter.instruction("mov x0, #0");                                      // rewind returns false when lseek fails
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip EOF reset after a failed rewind
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "x9");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "x9", "x10", "x11");
-    ctx.emitter.instruction("strb wzr, [x10]");                                 // clear EOF state after rewinding the stream
+    abi::emit_symbol_address(ctx.emitter, "x10", "_eof_flags");
+    ctx.emitter.instruction("strb wzr, [x10, x9]");                             // clear EOF state after rewinding the stream
     ctx.emitter.instruction("mov x0, #1");                                      // rewind returns true after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("b {}", after_dispatch_label));            // skip wrapper stream_seek after the native path
@@ -129,7 +136,7 @@ pub(super) fn lower_rewind_x86_64(
     abi::emit_push_reg(ctx.emitter, "rdi");
     ctx.emitter.instruction("xor esi, esi");                                    // use offset 0 for rewind
     ctx.emitter.instruction("xor edx, edx");                                    // use SEEK_SET for rewind
-    abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                         // rewind; a failed seek keeps the buffered bytes
+    ctx.emitter.instruction("call lseek");                                      // rewind the stream through libc lseek()
     ctx.emitter.instruction("cmp rax, 0");                                      // test whether lseek returned a non-negative offset
     ctx.emitter.instruction(&format!("jge {}", success_label));                 // continue only when rewind succeeds
     abi::emit_pop_reg(ctx.emitter, "r10");
@@ -137,8 +144,8 @@ pub(super) fn lower_rewind_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip EOF reset after a failed rewind
     ctx.emitter.label(success_label);
     abi::emit_pop_reg(ctx.emitter, "r10");
-    fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::EofFlags, "r10", "r11", "rcx");
-    ctx.emitter.instruction("mov BYTE PTR [r11], 0");                           // clear EOF state after rewinding the stream
+    ctx.emitter.instruction("lea r11, [rip + _eof_flags]");                     // materialize the EOF-flag table base
+    ctx.emitter.instruction("mov BYTE PTR [r11 + r10], 0");                     // clear EOF state after rewinding the stream
     ctx.emitter.instruction("mov rax, 1");                                      // rewind returns true after a successful seek
     ctx.emitter.label(done_label);
     ctx.emitter.instruction(&format!("jmp {}", after_dispatch_label));          // skip wrapper stream_seek after the native path

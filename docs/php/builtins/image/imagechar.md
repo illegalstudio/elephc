@@ -1,6 +1,8 @@
 ---
 title: "imagechar()"
 description: "Draws one character horizontally with a built-in font."
+sidebar:
+  order: 462
 ---
 
 ## imagechar()
@@ -23,9 +25,8 @@ Draws one character horizontally with a built-in font.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

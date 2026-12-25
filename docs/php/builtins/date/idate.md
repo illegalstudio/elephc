@@ -1,6 +1,8 @@
 ---
 title: "idate()"
 description: "Formats a timestamp with a single format character and returns it as an integer."
+sidebar:
+  order: 227
 ---
 
 ## idate()
@@ -19,9 +21,8 @@ Formats a timestamp with a single format character and returns it as an integer.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

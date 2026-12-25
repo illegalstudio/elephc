@@ -1,12 +1,14 @@
 ---
 title: "stream_socket_accept()"
 description: "Accept a connection on a socket created by stream_socket_server()."
+sidebar:
+  order: 385
 ---
 
 ## stream_socket_accept()
 
 ```php
-function stream_socket_accept(resource $socket, float $timeout = null, string &$peer_name = null): mixed
+function stream_socket_accept(resource $socket, float $timeout = null, string $peer_name = null): mixed
 ```
 
 Accept a connection on a socket created by stream_socket_server().
@@ -20,9 +22,8 @@ Accept a connection on a socket created by stream_socket_server().
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_accept.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_accept.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -53,7 +53,7 @@
 //! shared by every callable call — so the cells below all use INT-valued sources.
 //!
 //! Called from:
-//! - `cargo test --test integration array_map_result_heap_tests::` through Rust's test harness.
+//! - `cargo test --test array_map_result_heap_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - WHY EVERY TEST ASSERTS OUTPUT AS WELL AS `live_blocks=0`. The failure mode on the other side
@@ -75,17 +75,20 @@
 //!   warnings (GNU `ld` on Linux, silent on macOS) cannot fail the suite.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -131,9 +134,7 @@ fn assert_program_output_and_clean_heap(prefix: &str, source: &str, expected_std
     fs::write(&php, source).unwrap();
 
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg("--heap-debug");
     cmd.arg(&php);
@@ -168,6 +169,7 @@ fn assert_program_output_and_clean_heap(prefix: &str, source: &str, expected_std
         stderr.contains("leak summary: clean"),
         "heap summary is not clean:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The `var_dump` block reference PHP 8.5.6 prints for the mapped `[1,2,3]` source, plus the

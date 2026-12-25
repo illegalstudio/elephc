@@ -1,6 +1,8 @@
 ---
 title: "basename()"
 description: "Returns the trailing name component of a path."
+sidebar:
+  order: 254
 ---
 
 ## basename()
@@ -19,9 +21,8 @@ Returns the trailing name component of a path.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/basename.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/basename.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

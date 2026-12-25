@@ -8,7 +8,7 @@
 //! disabled (nothing happens — not even path validation).
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_preload_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_preload_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expectation here is PINNED FROM REFERENCE PHP 8.5.6 (Homebrew, `Zend OPcache`
@@ -72,13 +72,13 @@ if (is_array($s)) {
 /// CANONICALIZED so a preload path built from it matches the spelling elephc resolves to (on
 /// macOS `std::env::temp_dir()` lives under `/var/folders/...`, which resolves to
 /// `/private/var/folders/...`).
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -100,9 +100,7 @@ fn try_compile(dir: &Path, stem: &str, ini: &[String]) -> (bool, String, String,
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, PROBE).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     for assignment in ini {
@@ -183,9 +181,7 @@ fn compile_source(dir: &Path, stem: &str, source: &str, ini: &[String]) -> PathB
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     for assignment in ini {

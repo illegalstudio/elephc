@@ -10,9 +10,6 @@
 //!   mutation (ir_lower reads `ref_params` from the registry sig).
 //! - `check` derives the comparator element type from the array value type and validates both
 //!   callback parameters contextually, including object and opaque element types. Returns `Void`.
-//! - Packed lists are promoted to int-keyed hashes before the comparator runs, so the value
-//!   order can change without renumbering the keys. The `UserValueSort` lowering still types
-//!   an unannotated object comparator.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -33,7 +30,7 @@ builtin! {
 /// Infers the array value element type and validates both comparator arguments with that type.
 /// Closure bodies receive contextual hints for unannotated
 /// parameters, while `Mixed`/`Never` elements leave explicit declarations authoritative.
-/// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Bool)`.
+/// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Void)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let cmp_ty = crate::types::checker::builtins::array_element_type(&arr_ty);
@@ -47,5 +44,5 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         cx.env,
         &label,
     )?;
-    Ok(PhpType::Bool)
+    Ok(PhpType::Void)
 }

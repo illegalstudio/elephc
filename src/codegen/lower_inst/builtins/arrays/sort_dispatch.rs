@@ -10,6 +10,71 @@
 use super::*;
 use crate::codegen::lower_inst::receiver_place::ReceiverPlace;
 
+/// Calls a value set-operation helper after validating compatible indexed-array layouts.
+pub(super) fn lower_indexed_array_set_op(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    scalar_helper: &str,
+    refcounted_helper: &str,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, name, 2)?;
+    let first = expect_operand(inst, 0)?;
+    let second = expect_operand(inst, 1)?;
+    let first_elem_ty = set_op_indexed_array_element_type(ctx.value_php_type(first)?, name)?;
+    let second_elem_ty = set_op_indexed_array_element_type(ctx.value_php_type(second)?, name)?;
+    require_set_op_compatible_element_types(name, &first_elem_ty, &second_elem_ty)?;
+    require_set_op_result_type(name, &first_elem_ty, &inst.result_php_type.codegen_repr())?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(first, "x0")?;
+            ctx.load_value_to_reg(second, "x1")?;
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(first, "rdi")?;
+            ctx.load_value_to_reg(second, "rsi")?;
+        }
+    }
+    let helper = if first_elem_ty.is_refcounted() {
+        refcounted_helper
+    } else {
+        scalar_helper
+    };
+    abi::emit_call_label(ctx.emitter, helper);
+    crate::codegen::emit_array_value_type_stamp(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        &first_elem_ty,
+    );
+    store_if_result(ctx, inst)
+}
+
+/// Calls a key set-operation helper after validating associative-array hash operands.
+pub(super) fn lower_assoc_array_key_set_op(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    helper: &str,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, name, 2)?;
+    let first = expect_operand(inst, 0)?;
+    let second = expect_operand(inst, 1)?;
+    let first_ty = assoc_array_key_set_operand_type(ctx.value_php_type(first)?, name, "first")?;
+    let _second_ty = assoc_array_key_set_operand_type(ctx.value_php_type(second)?, name, "second")?;
+    require_assoc_array_key_set_result_type(name, &first_ty, &inst.result_php_type.codegen_repr())?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.load_value_to_reg(first, "x0")?;
+            ctx.load_value_to_reg(second, "x1")?;
+        }
+        Arch::X86_64 => {
+            ctx.load_value_to_reg(first, "rdi")?;
+            ctx.load_value_to_reg(second, "rsi")?;
+        }
+    }
+    abi::emit_call_label(ctx.emitter, helper);
+    store_if_result(ctx, inst)
+}
 
 /// Sorts a hash receiver by value and republishes it re-keyed `0..n-1`, the way `sort()` does.
 ///
@@ -44,19 +109,9 @@ pub(super) fn lower_hash_reindexing_sort(
         )));
     };
     let value_ty = value.codegen_repr();
-    // A Mixed-valued hash is where reference cells hide. Sorting the extracted values would
-    // dereference and detach them, so relink the hash chain by value and renumber its keys
-    // instead: `__rt_hash_asort` already dereferences tag-11 entries for comparison and moves
-    // no payload, and the dense rebuild preserves each entry's runtime tag.
-    if value_ty == PhpType::Mixed {
-        return lower_hash_link_reindex_sort(ctx, inst, name);
-    }
     let helper = match value_ty {
-        PhpType::Str => Some(str_helper),
-        PhpType::Int => Some(int_helper),
-        // A key-preserving sort of floats leaves a hash. `sort`/`rsort` still renumber,
-        // and the extracted list uses the same float-slot sorter as a packed float array.
-        PhpType::Float => None,
+        PhpType::Str => str_helper,
+        PhpType::Int => int_helper,
         ref other => {
             return Err(CodegenIrError::unsupported(format!(
                 "{} for hash values of PHP type {:?}",
@@ -65,7 +120,6 @@ pub(super) fn lower_hash_reindexing_sort(
         }
     };
 
-    super::boxed_mutation::require_non_null_hash_receiver(ctx, array, name)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
     // Same opening as the key-preserving hash sorts: drop the slot's ownership and split a shared
@@ -88,18 +142,8 @@ pub(super) fn lower_hash_reindexing_sort(
     // Sort the fresh list in place. The sorters answer nothing useful and clobber the argument
     // registers, so the list pointer is parked rather than read back afterwards.
     abi::emit_push_reg(ctx.emitter, result_reg);
-    match helper {
-        Some(helper) => {
-            abi::emit_reg_move(ctx.emitter, arg0, result_reg);
-            abi::emit_call_label(ctx.emitter, helper);
-        }
-        None => {
-            // `emit_float_slot_sort` reads its array from the first argument register, so move it
-            // there first (a no-op on AArch64, where that is also the result register).
-            abi::emit_reg_move(ctx.emitter, arg0, result_reg);
-            emit_float_slot_sort(ctx, name)?;
-        }
-    }
+    abi::emit_reg_move(ctx.emitter, arg0, result_reg);
+    abi::emit_call_label(ctx.emitter, helper);
 
     // Rebuild a hash keyed 0..n-1 out of the sorted list. `__rt_array_slice_to_hash` reads
     // (array, offset, length, length_present), and a zero flag means "to the end", so the length
@@ -118,7 +162,7 @@ pub(super) fn lower_hash_reindexing_sort(
     // Publish the rebuilt table as the receiver's value, then release the two intermediates in
     // the order they were stacked: the sorted list, then the table its values came from.
     ctx.store_result_value(array)?;
-    receiver.store_back_after_consuming_split(ctx, array)?;
+    receiver.store_back_value(ctx, array)?;
     // Both release helpers read their pointer from the RESULT register, not the first argument
     // register — `x0` on ARM64, `rax` on x86_64. Passing it in `arg0` happened to work on ARM64,
     // where the two are the same register, and released a garbage pointer on x86_64.
@@ -130,79 +174,8 @@ pub(super) fn lower_hash_reindexing_sort(
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        1,
+        0x7fff_ffff_ffff_fffe,
     );
-    store_if_result(ctx, inst)
-}
-
-/// Sorts a Mixed-valued hash by relinking its chain and then renumbers the keys from zero.
-///
-/// `__rt_hash_asort`/`__rt_hash_arsort` order the insertion-order links in place: the entry
-/// payloads, including tag-11 managed reference cells, never move and are never dereferenced
-/// into the result. `__rt_hash_reindex_dense` then builds the dense `0..n-1` hash PHP returns
-/// from `sort()`/`rsort()` by moving each entry under its new integer key; the emptied source
-/// shell is released through the receiver's ordinary store-back, so ownership stays balanced.
-fn lower_hash_link_reindex_sort(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-) -> Result<()> {
-    let helper = match name {
-        "sort" => "__rt_hash_asort",
-        "rsort" => "__rt_hash_arsort",
-        other => {
-            return Err(CodegenIrError::unsupported(format!(
-                "{other} reindexing sort over a hash"
-            )))
-        }
-    };
-    lower_hash_relink_reindex(ctx, inst, name, Some(helper))
-}
-
-/// Relinks a Mixed-valued hash in place, rebuilds it under dense keys, and releases the shell.
-///
-/// `relink_helper` is `Some(__rt_hash_asort/arsort)` for a sort, or `None` for the shuffle
-/// helper (which also needs the random function pointers published). The table being replaced
-/// is parked before the rebuild because the dense helper moves its entries and leaves an
-/// emptied shell this call owns; publishing with a retiring store would drop it twice.
-fn lower_hash_relink_reindex(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-    relink_helper: Option<&str>,
-) -> Result<()> {
-    let array = expect_operand(inst, 0)?;
-    super::boxed_mutation::require_non_null_hash_receiver(ctx, array, name)?;
-    let receiver = ReceiverPlace::resolve(ctx, array)?;
-    receiver.require_writable(name)?;
-    receiver.prepare_consuming_storeback(ctx, array)?;
-    ensure_unique_hash_sort_source(ctx, array)?;
-    let result = abi::int_result_reg(ctx.emitter);
-    ctx.load_value_to_result(array)?;
-    abi::emit_push_reg(ctx.emitter, result);
-    ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
-    match relink_helper {
-        Some(helper) => {
-            // The value sorter compares every live entry; refuse containers before the
-            // merge mutates the chain, exactly like the packed Mixed sorter does.
-            abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_scalars");
-            ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
-            abi::emit_call_label(ctx.emitter, helper);
-        }
-        None => {
-            crate::codegen::random::publish_elephc_random_function_pointers(ctx.emitter);
-            abi::emit_call_label(ctx.emitter, "__rt_hash_shuffle_links");
-        }
-    }
-    // The dense rebuild reads its table from the integer result register on both targets;
-    // the first-argument register is only the same register on AArch64.
-    ctx.load_value_to_result(array)?;
-    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
-    ctx.store_result_value(array)?;
-    receiver.store_back_after_consuming_split(ctx, array)?;
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
     store_if_result(ctx, inst)
 }
 
@@ -236,29 +209,17 @@ pub(super) fn lower_indexed_array_sort(
             ctx.load_value_to_reg(array, "rdi")?;
         }
     }
-    if elem_ty == PhpType::Float {
-        // A float slot holds the value, not a pointer to it, so neither the integer helper
-        // (which would compare the bit patterns) nor the string one can order it. The float
-        // sorter follows PHP's comparison schedule and uses the shared scalar ordering.
-        emit_float_slot_sort(ctx, name)?;
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            1,
-        );
-        return store_if_result(ctx, inst);
-    }
     if elem_ty == PhpType::Mixed {
         // A boxed cell has no ordering of its own, so this is the slot permuter
         // driven by PHP's ordering table, the same one `<` and `<=>` use. The
-        // array is already in the first argument register; the stable sorter
-        // keeps float values arriving through declared array receivers coherent
-        // with the homogeneous float path above.
+        // array is already in the first argument register; `__rt_usort` wants it
+        // second, behind the comparator address, and takes no capture
+        // environment.
         emit_mixed_slot_sort(ctx, name)?;
         abi::emit_load_int_immediate(
             ctx.emitter,
             abi::int_result_reg(ctx.emitter),
-            1,
+            0x7fff_ffff_ffff_fffe,
         );
         return store_if_result(ctx, inst);
     }
@@ -271,7 +232,7 @@ pub(super) fn lower_indexed_array_sort(
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        1,
+        0x7fff_ffff_ffff_fffe,
     );
     store_if_result(ctx, inst)
 }
@@ -280,12 +241,6 @@ pub(super) fn lower_indexed_array_sort(
 pub(super) fn lower_indexed_array_shuffle(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "shuffle", 1)?;
     let array = expect_operand(inst, 0)?;
-    if matches!(
-        ctx.value_php_type(array)?.codegen_repr(),
-        PhpType::AssocArray { .. }
-    ) {
-        return lower_hash_shuffle(ctx, inst, array);
-    }
     eight_byte_indexed_array_element_type(ctx.value_php_type(array)?, "shuffle")?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable("shuffle")?;
@@ -300,27 +255,13 @@ pub(super) fn lower_indexed_array_shuffle(ctx: &mut FunctionContext<'_>, inst: &
             ctx.load_value_to_reg(array, "rdi")?;
         }
     }
-    crate::codegen::random::publish_elephc_random_function_pointers(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_shuffle");
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        1,
+        0x7fff_ffff_ffff_fffe,
     );
     store_if_result(ctx, inst)
-}
-
-/// Shuffles a hash-backed array by permuting its insertion-order chain and renumbering keys.
-///
-/// `__rt_hash_shuffle_links` moves only the `prev`/`next` links, so every entry payload and
-/// managed reference cell stays in place; `__rt_hash_reindex_dense` then renumbers the keys
-/// `0..n-1` in the new chain order and moves the entries into a fresh dense hash.
-fn lower_hash_shuffle(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    _array: ValueId,
-) -> Result<()> {
-    lower_hash_relink_reindex(ctx, inst, "shuffle", None)
 }
 
 /// Calls the user-sort helper with a static comparator and optional late-static environment.
@@ -332,33 +273,13 @@ pub(super) fn lower_user_sort_static_callback(
     super::super::ensure_arg_count(inst, name, 2)?;
     let array = expect_operand(inst, 0)?;
     let callback = expect_operand(inst, 1)?;
-    let preserving_hash = hash_preserving_user_sort(ctx, array, name)?;
-    let elem_ty = if preserving_hash {
-        hash_user_sort_compared_type(ctx, array, name)?
-    } else {
-        user_sort_element_type(ctx.value_php_type(array)?, name)?
-    };
-    let sort_helper = if !preserving_hash {
-        user_sort_runtime_label(&elem_ty)
-    } else if name == "uksort" && elem_ty == PhpType::Mixed {
-        // Mixed keys are integers and strings side by side: the runtime boxes each one.
-        "__rt_hash_uksort_boxed"
-    } else if name == "uksort" {
-        "__rt_hash_uksort"
-    } else {
-        "__rt_hash_uasort"
-    };
+    let elem_ty = user_sort_element_type(ctx.value_php_type(array)?, name)?;
+    let sort_helper = user_sort_runtime_label(&elem_ty);
     let callback_arg_types = [elem_ty.clone(), elem_ty];
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
-    if preserving_hash {
-        if !super::hash_sort_source_is_published_mixed_cell(ctx, array)? {
-            ensure_unique_hash_sort_source(ctx, array)?;
-        }
-    } else {
-        ensure_unique_sort_source(ctx, array)?;
-    }
+    ensure_unique_sort_source(ctx, array)?;
     // The comparator is user code: publish with the retain deferred until the helper is back,
     // so a throwing comparator leaves no retained reference behind.
     let retain_owed = receiver.store_back_value_before_callback(ctx, array)?;
@@ -378,7 +299,6 @@ pub(super) fn lower_user_sort_static_callback(
             callback_binding,
             sort_helper,
             retain_owed,
-            preserving_hash,
         );
     }
     match callback_ty {
@@ -389,21 +309,23 @@ pub(super) fn lower_user_sort_static_callback(
                 callback_arg_types.to_vec(),
                 PhpType::Int,
                 |ctx, wrapper_label, env_bytes| {
-                    emit_user_sort_invocation(
-                        ctx,
-                        array,
-                        wrapper_label,
-                        env_bytes,
-                        sort_helper,
-                        preserving_hash,
-                        retain_owed,
-                    )
+                    let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+                    let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+                    let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+                    abi::emit_symbol_address(ctx.emitter, callback_arg_reg, wrapper_label);
+                    ctx.load_value_to_reg(array, array_arg_reg)?;
+                    load_static_callback_env_arg(ctx, env_arg_reg, env_bytes);
+                    abi::emit_call_label(ctx.emitter, sort_helper);
+                    if retain_owed {
+                        ctx.retain_receiver_after_callback(array)?;
+                    }
+                    Ok(())
                 },
             )?;
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 abi::int_result_reg(ctx.emitter),
-                1,
+                0x7fff_ffff_ffff_fffe,
             );
             store_if_result(ctx, inst)?;
             return Ok(());
@@ -418,21 +340,23 @@ pub(super) fn lower_user_sort_static_callback(
                 super::super::instruction_strict_php_profile(inst),
                 name,
                 |ctx, wrapper_label, env_bytes| {
-                    emit_user_sort_invocation(
-                        ctx,
-                        array,
-                        wrapper_label,
-                        env_bytes,
-                        sort_helper,
-                        preserving_hash,
-                        retain_owed,
-                    )
+                    let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+                    let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+                    let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+                    abi::emit_symbol_address(ctx.emitter, callback_arg_reg, wrapper_label);
+                    ctx.load_value_to_reg(array, array_arg_reg)?;
+                    load_static_callback_env_arg(ctx, env_arg_reg, env_bytes);
+                    abi::emit_call_label(ctx.emitter, sort_helper);
+                    if retain_owed {
+                        ctx.retain_receiver_after_callback(array)?;
+                    }
+                    Ok(())
                 },
             )?;
             abi::emit_load_int_immediate(
                 ctx.emitter,
                 abi::int_result_reg(ctx.emitter),
-                1,
+                0x7fff_ffff_ffff_fffe,
             );
             store_if_result(ctx, inst)?;
             return Ok(());
@@ -452,92 +376,7 @@ pub(super) fn lower_user_sort_static_callback(
         callback_binding,
         sort_helper,
         retain_owed,
-        preserving_hash,
     )
-}
-
-/// Reports whether `uasort` or `uksort` should relink a hash instead of permuting packed slots.
-fn hash_preserving_user_sort(
-    ctx: &FunctionContext<'_>,
-    array: ValueId,
-    name: &str,
-) -> Result<bool> {
-    if !matches!(name, "uasort" | "uksort") {
-        return Ok(false);
-    }
-    Ok(matches!(
-        ctx.value_php_type(array)?.codegen_repr(),
-        PhpType::AssocArray { .. }
-    ))
-}
-
-/// Returns the type the user comparator receives for a hash-preserving sort.
-///
-/// `uksort` compares integer keys raw, or `mixed` keys (integers and strings side by side) as
-/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads.
-/// Statically string keys and string values stay unsupported: the comparator ABI for those is
-/// two registers per operand.
-fn hash_user_sort_compared_type(
-    ctx: &FunctionContext<'_>,
-    array: ValueId,
-    name: &str,
-) -> Result<PhpType> {
-    let PhpType::AssocArray { key, value } = ctx.value_php_type(array)?.codegen_repr() else {
-        return Err(CodegenIrError::unsupported(format!(
-            "{name} hash sort requires an associative array"
-        )));
-    };
-    let compared = if name == "uksort" {
-        key.codegen_repr()
-    } else {
-        value.codegen_repr()
-    };
-    if matches!(
-        compared,
-        PhpType::Int
-            | PhpType::Bool
-            | PhpType::Mixed
-            | PhpType::Object(_)
-            | PhpType::Void
-            | PhpType::Never
-    ) {
-        return Ok(compared);
-    }
-    Err(CodegenIrError::unsupported(format!(
-        "{name} for PHP type {:?}",
-        ctx.value_php_type(array)?
-    )))
-}
-
-/// Calls a user-sort runtime with the callback, receiver, and optional capture environment.
-///
-/// Indexed helpers take `(callback, array, env)`. Hash helpers take `(array, callback, env)`
-/// because the shared link sorter already owns the first argument as the table.
-fn emit_user_sort_invocation(
-    ctx: &mut FunctionContext<'_>,
-    array: ValueId,
-    wrapper_label: &str,
-    env_bytes: usize,
-    sort_helper: &str,
-    preserving_hash: bool,
-    retain_owed: bool,
-) -> Result<()> {
-    let callback_reg = abi::int_arg_reg_name(ctx.emitter.target, if preserving_hash { 1 } else { 0 });
-    let array_reg = abi::int_arg_reg_name(ctx.emitter.target, if preserving_hash { 0 } else { 1 });
-    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
-    if preserving_hash {
-        ctx.load_value_to_reg(array, array_reg)?;
-        abi::emit_symbol_address(ctx.emitter, callback_reg, wrapper_label);
-    } else {
-        abi::emit_symbol_address(ctx.emitter, callback_reg, wrapper_label);
-        ctx.load_value_to_reg(array, array_reg)?;
-    }
-    load_static_callback_env_arg(ctx, env_reg, env_bytes);
-    abi::emit_call_label(ctx.emitter, sort_helper);
-    if retain_owed {
-        ctx.retain_receiver_after_callback(array)?;
-    }
-    Ok(())
 }
 
 /// Calls the user-sort runtime with a statically recovered callback binding.
@@ -554,26 +393,26 @@ pub(super) fn lower_user_sort_with_static_callback_binding(
     callback_binding: StaticSortCallbackBinding,
     sort_helper: &str,
     retain_owed: bool,
-    preserving_hash: bool,
 ) -> Result<()> {
     let callback_label = sort_callback_label_returning_int(ctx, &callback_binding)?;
     let env_bytes = reserve_static_callback_env(ctx, callback_binding.env_source)?;
-    emit_user_sort_invocation(
-        ctx,
-        array,
-        &callback_label,
-        env_bytes,
-        sort_helper,
-        preserving_hash,
-        retain_owed,
-    )?;
+    let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    abi::emit_symbol_address(ctx.emitter, callback_arg_reg, &callback_label);
+    ctx.load_value_to_reg(array, array_arg_reg)?;
+    load_static_callback_env_arg(ctx, env_arg_reg, env_bytes);
+    abi::emit_call_label(ctx.emitter, sort_helper);
+    if retain_owed {
+        ctx.retain_receiver_after_callback(array)?;
+    }
     if env_bytes != 0 {
         abi::emit_release_temporary_stack(ctx.emitter, env_bytes);
     }
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        1,
+        0x7fff_ffff_ffff_fffe,
     );
     store_if_result(ctx, inst)
 }
@@ -730,57 +569,54 @@ pub(super) fn lower_array_key_sort(
     }
 }
 
-/// Sorts raw float slots with PHP's stable comparison schedule, including NAN placement.
-fn emit_float_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()> {
-    let descending = match name {
-        "sort" => 0,
-        "rsort" => 1,
-        other => return Err(CodegenIrError::unsupported(format!(
-            "{other} over indexed-array elements of PHP type Float"
-        ))),
-    };
-    let direction_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_load_int_immediate(ctx.emitter, direction_reg, descending);
-    abi::emit_call_label(ctx.emitter, "__rt_sort_float");
-    Ok(())
-}
-
-/// Sorts boxed scalar slots with the same stable PHP schedule as raw float slots.
-/// The guard rejects unsupported container, object, resource and callable comparisons first.
+/// Sorts an indexed array of boxed `Mixed` cells through `__rt_usort`.
+///
+/// The comparator is a runtime callback rather than a user function, so no
+/// capture environment is passed and `__rt_usort` keeps its two-argument path.
+/// A runtime guard first rejects container, object, resource, and callable tags,
+/// whose PHP ordering is not implemented by the shared comparator.
 pub(super) fn emit_mixed_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()> {
-    let descending = match name {
-        "sort" => 0,
-        "rsort" => 1,
-        other => return Err(CodegenIrError::unsupported(format!(
-            "{other} over indexed-array elements of PHP type Mixed"
-        ))),
+    let comparator = match name {
+        "sort" => "__rt_php_compare_slots",
+        "rsort" => "__rt_php_compare_slots_desc",
+        other => {
+            return Err(CodegenIrError::unsupported(format!(
+                "{other} over indexed-array elements of PHP type Mixed"
+            )))
+        }
     };
     abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
-    let array_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, array_reg, result_reg);
-    let direction_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
-    abi::emit_load_int_immediate(ctx.emitter, direction_reg, descending);
-    abi::emit_call_label(ctx.emitter, "__rt_sort_mixed");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x1, x0");                              // the array moves behind the comparator address
+            abi::emit_symbol_address(ctx.emitter, "x0", comparator);
+            ctx.emitter.instruction("mov x2, #0");                              // no capture environment
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rsi, rax");                            // the validated array moves behind the comparator address
+            abi::emit_symbol_address(ctx.emitter, "rdi", comparator);
+            ctx.emitter.instruction("xor edx, edx");                            // no capture environment
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_usort");
     Ok(())
 }
 
 /// Returns the indexed-array element type accepted by the selected sort helper.
 ///
-/// `Mixed` and `Float` are accepted wherever strings are, because those are the sorts that
-/// reach the shared `__rt_php_compare` ordering: `Mixed` uses `__rt_sort_mixed` after a runtime
-/// scalar guard, while raw floats use `__rt_sort_float`. Both use PHP's comparison schedule
-/// for NAN placement and the comparator used by `<` and `<=>`. A float needs that route because its slot holds the value
-/// itself rather than a pointer, so neither the integer nor the string helper can order it.
-/// The sorts that pass `allow_strings = false` (`asort`, `natsort`, etc.) keep refusing both
-/// because they have no comparator to hand a slot to, and a loud refusal is the right answer
-/// until they do.
+/// `Mixed` is accepted wherever strings are, because those are the two sorts that
+/// have an ordering for scalar values whose type is only known at run time: the
+/// slot is permuted by `__rt_usort`, after a runtime guard rejects non-scalars,
+/// and the ordering comes from `__rt_php_compare`, which is what `<` and `<=>`
+/// already use. The sorts that pass `allow_strings = false`
+/// (`asort`, `natsort`, etc.) keep refusing it because they have no comparator to hand a
+/// boxed cell to, and a loud refusal is the right answer until they do.
 pub(super) fn indexed_sort_element_type(ty: PhpType, name: &str, allow_strings: bool) -> Result<PhpType> {
     match ty.codegen_repr() {
         PhpType::Array(elem) => {
             let elem = elem.codegen_repr();
             if matches!(elem, PhpType::Int | PhpType::Void | PhpType::Never)
-                || (allow_strings && matches!(elem, PhpType::Str | PhpType::Mixed | PhpType::Float))
+                || (allow_strings && matches!(elem, PhpType::Str | PhpType::Mixed))
             {
                 return Ok(elem);
             }

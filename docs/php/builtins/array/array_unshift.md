@@ -1,12 +1,14 @@
 ---
 title: "array_unshift()"
 description: "Prepends one or more elements to the beginning of an array."
+sidebar:
+  order: 44
 ---
 
 ## array_unshift()
 
 ```php
-function array_unshift(array &$array, ...$values): int
+function array_unshift(array $array, ...$values): int
 ```
 
 Prepends one or more elements to the beginning of an array.
@@ -19,9 +21,8 @@ Prepends one or more elements to the beginning of an array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_unshift.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_unshift.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

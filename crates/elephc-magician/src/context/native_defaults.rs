@@ -12,39 +12,17 @@ use super::*;
 /// Default value for a native AOT callable parameter visible to eval fragments.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NativeCallableDefault {
-    /// The declared default exists but raises this Error when it is materialized.
-    DeferredError(String),
-    /// Compiler-generated default expression data, evaluated with its declaring class scope.
-    Expression {
-        expression: Box<crate::eval_ir::EvalExpr>,
-        lexical_class: String,
-        /// Persistent capture-free descriptor used only by protected native Reflection getters.
-        reflection_factory: Option<usize>,
-    },
     Null,
     Bool(bool),
     Int(i64),
     Float(f64),
     String(String),
-    /// PHP string bytes whose contents are not valid UTF-8.
-    Bytes(Vec<u8>),
-    ExecutablePath,
     EmptyArray,
     Array(Vec<NativeCallableArrayDefaultElement>),
     Object {
         class_name: String,
         args: Vec<NativeCallableObjectDefaultArg>,
     },
-}
-
-impl NativeCallableDefault {
-    /// Retains UTF-8 strings or binary bytes without changing either PHP payload.
-    pub(crate) fn from_php_bytes(value: Vec<u8>) -> Self {
-        match String::from_utf8(value) {
-            Ok(value) => Self::String(value),
-            Err(error) => Self::Bytes(error.into_bytes()),
-        }
-    }
 }
 
 /// One element in an array-valued native AOT callable default.
@@ -74,8 +52,6 @@ impl NativeCallableArrayDefaultElement {
 pub enum NativeCallableArrayDefaultKey {
     Int(i64),
     String(String),
-    /// Binary PHP string key retained without UTF-8 replacement or source markers.
-    Bytes(Vec<u8>),
 }
 
 /// Constructor argument for an object-valued native AOT callable default.
@@ -471,11 +447,6 @@ impl NativeCallableSignature {
     /// Returns the resolved PHP-visible / compiler-internal partition of the physical slots.
     pub fn frame_shape(&self) -> NativeCallableFrameShape {
         NativeCallableFrameShape::new(self.param_count, self.variadic_index, self.shape)
-    }
-
-    /// Returns whether generated code registered an explicit source/physical signature shape.
-    pub fn has_explicit_shape(&self) -> bool {
-        self.shape.is_some()
     }
 
     /// Returns the minimum number of arguments this callable requires.

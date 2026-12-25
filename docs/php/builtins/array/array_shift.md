@@ -1,12 +1,14 @@
 ---
 title: "array_shift()"
 description: "Shifts an element off the beginning of array."
+sidebar:
+  order: 37
 ---
 
 ## array_shift()
 
 ```php
-function array_shift(array &$array): mixed
+function array_shift(array $array): mixed
 ```
 
 Shifts an element off the beginning of array.
@@ -18,9 +20,8 @@ Shifts an element off the beginning of array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_shift.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_shift.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

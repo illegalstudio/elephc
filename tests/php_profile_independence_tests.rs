@@ -6,7 +6,7 @@
 //! differently under at least one.
 //!
 //! Called from:
-//! - `cargo test --test integration php_profile_independence_tests::` through Rust's test harness.
+//! - `cargo test --test php_profile_independence_tests` through Rust's test harness.
 //!
 //! Key details:
 //!
@@ -48,7 +48,7 @@ use std::fs;
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -173,11 +173,13 @@ const CORPUS: &[Case] = &[
 ];
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -207,9 +209,7 @@ fn compile_and_run(dir: &Path, source: &str, profile: &str, case: &str) -> Strin
     fs::write(&php, source).expect("failed to write corpus program");
 
     let mut command = Command::new(elephc_bin());
-    command.arg("build");
     command.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    command.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     managed_pcre2_support::configure_host_managed_pcre2(&mut command, dir);
     let compile = command
         .args(["--php-version", profile, "prog.php"])
@@ -267,7 +267,7 @@ fn check_case(name: &str) {
         // A directory per PROFILE, not per case: the managed-PCRE2 fixture copies read-only
         // archives into the project, so preparing it twice in one directory fails on the
         // second copy. One profile, one project.
-        let mut dirs: Vec<crate::test_dir::TestDir> = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
         let outputs: Vec<(String, String)> = PhpVersion::MAINTAINED
             .iter()
             .map(|profile| {
@@ -303,8 +303,9 @@ fn check_case(name: &str) {
             },
         );
 
-        // The guards in `dirs` stay alive until here and remove their directories on drop.
-        drop(dirs);
+        for dir in &dirs {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 ---
 title: "cal_info()"
 description: "Returns a calendar's month names, abbreviations, and day count."
+sidebar:
+  order: 186
 ---
 
 ## cal_info()
@@ -18,9 +20,8 @@ Returns a calendar's month names, abbreviations, and day count.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

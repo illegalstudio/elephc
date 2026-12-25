@@ -8,8 +8,7 @@
 //!
 //! Key details:
 //! - Existence probes fail closed as `false` on invalid ABI inputs.
-//! - Constant fetch retains the boxed cell before handing it back to generated code; an
-//!   undefined constant comes back as PHP's `Error` throwable.
+//! - Constant fetch retains the boxed cell before handing it back to generated code.
 
 use super::util::abi_name_to_string;
 #[cfg(not(test))]
@@ -17,8 +16,6 @@ use super::util::clear_result;
 #[cfg(not(test))]
 use crate::abi::ElephcEvalResult;
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
-#[cfg(not(test))]
-use crate::context::live_native_context_constant;
 #[cfg(not(test))]
 use crate::errors::EvalStatus;
 #[cfg(not(test))]
@@ -176,19 +173,8 @@ unsafe fn eval_constant_fetch_inner(
         return EvalStatus::RuntimeFatal.code();
     };
     clear_result(out);
-    // PHP constants are global. A compiled frame can lower the fetch with its own activation
-    // context (or a fresh one) and still need a constant another live activation defined, such
-    // as a property initializer reading a name an earlier `eval()` created.
-    let value = context
-        .constant(&name)
-        .or_else(|| unsafe { live_native_context_constant(ctx, &name) });
-    let Some(value) = value else {
-        // PHP throws a catchable `Error` for an undefined constant.
-        let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
-        return match crate::interpreter::execute_context_undefined_constant(context, &name, &mut values) {
-            Ok(outcome) => super::util::write_outcome(outcome, out).code(),
-            Err(status) => status.code(),
-        };
+    let Some(value) = context.constant(&name) else {
+        return EvalStatus::RuntimeFatal.code();
     };
     if out.is_null() {
         return EvalStatus::Ok.code();

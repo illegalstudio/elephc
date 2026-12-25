@@ -1,5 +1,5 @@
 //! Purpose:
-//! Declares getenv semantics and its argument-dependent result type.
+//! Declares getenv semantics and its argument-dependent boxed result type.
 //!
 //! Called from:
 //! - Checker, EIR, optimizer, ownership, and callable consumers through the builtin registry.
@@ -50,13 +50,10 @@ fn eir_result_type(input: &BuiltinSemanticInput<'_>) -> PhpType {
     result_type(input.arg_types.first())
 }
 
-/// Returns a string hash for enumeration and keeps runtime-dependent calls boxed.
+/// Keeps the array alternative whenever the name may hold null at runtime.
 fn result_type(name: Option<&PhpType>) -> PhpType {
     match name {
-        None | Some(PhpType::Void) => PhpType::AssocArray {
-            key: Box::new(PhpType::Str),
-            value: Box::new(PhpType::Str),
-        },
+        None => PhpType::Mixed,
         Some(ty) if may_be_null(ty) => PhpType::Mixed,
         Some(_) => PhpType::Union(vec![PhpType::Str, PhpType::False]),
     }

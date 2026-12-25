@@ -1,6 +1,8 @@
 ---
 title: "mysqli_savepoint()"
 description: "Creates a named savepoint in the open transaction."
+sidebar:
+  order: 154
 ---
 
 ## mysqli_savepoint()
@@ -19,9 +21,8 @@ Creates a named savepoint in the open transaction.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

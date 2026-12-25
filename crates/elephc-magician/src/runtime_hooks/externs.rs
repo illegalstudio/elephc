@@ -17,20 +17,6 @@ use crate::value::RuntimeCell;
 
 #[cfg(not(test))]
 unsafe extern "C" {
-    /// Casts one borrowed Mixed value to a fresh boxed PHP array.
-    pub(super) fn __elephc_eval_value_cast_array(value: *mut RuntimeCell) -> *mut RuntimeCell;
-    /// Shares find (0), push (1), and saved-depth restore (2) with the native debug walk.
-    pub(super) fn __elephc_eval_debug_guard(value: *mut RuntimeCell, operation: u64, depth: u64) -> u64;
-
-    /// Boxes a borrowed persistent native descriptor for a lazy Reflection default factory.
-    pub(super) fn __elephc_eval_value_callable_from_raw(descriptor: usize) -> *mut RuntimeCell;
-    /// Contains a three-argument descriptor invocation and transfers only a successful owned result.
-    pub(super) fn __elephc_eval_invoke_native_callable_v2(
-        callback: *mut RuntimeCell,
-        arguments: *mut RuntimeCell,
-        invocation_scope: i64,
-        output: *mut *mut RuntimeCell,
-    ) -> u64;
     /// Wraps a PHP value in an independently owned runtime reference cell.
     pub(super) fn __elephc_eval_value_reference_new(value: *mut RuntimeCell) -> *mut RuntimeCell;
     /// Reports whether a boxed value is a runtime reference cell.
@@ -45,15 +31,6 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_resource_state(resource: *mut RuntimeCell, subtype: i64);
     /// Writes an already-dispatched diagnostic without invoking the user handler again.
     pub(super) fn __elephc_eval_warning_raw(message: *const u8, length: u64);
-    /// Records the error `error_get_last()` reports; the host copies both strings.
-    pub(super) fn __elephc_eval_record_last_error(
-        level: i64,
-        message: *const u8,
-        message_length: u64,
-        file: *const u8,
-        file_length: u64,
-        line: i64,
-    );
     /// Returns one owned boxed native backtrace frame or null after the final visible frame.
     pub(super) fn __elephc_eval_backtrace_entry(index: u64, options: i64) -> *mut RuntimeCell;
     /// Returns an owned boxed snapshot of the shared native resource inventory.
@@ -99,17 +76,11 @@ unsafe extern "C" {
     /// Collects native cycles and transfers an escaping Throwable as an owned boxed output.
     #[link_name = "__elephc_eval_gc_collect_cycles_v2"]
     pub(super) fn __elephc_eval_gc_collect_cycles(throwable_out: *mut *mut RuntimeCell) -> i64;
-    /// Disables native automatic cycle collection and returns the internal void-result placeholder.
     pub(super) fn __elephc_eval_gc_disable() -> i64;
-    /// Enables native automatic cycle collection and returns the internal void-result placeholder.
     pub(super) fn __elephc_eval_gc_enable() -> i64;
-    /// Reports whether native cycle collection is enabled.
     pub(super) fn __elephc_eval_gc_enabled() -> i64;
-    /// Returns the native allocator-cache reclamation result.
     pub(super) fn __elephc_eval_gc_mem_caches() -> i64;
-    /// Reads one native cycle-collector status metric selected by its ABI identifier.
     pub(super) fn __elephc_eval_gc_status_metric(metric: u64) -> i64;
-    /// Allocates an owned boxed indexed array with the requested initial capacity.
     pub(super) fn __elephc_eval_value_array_new(capacity: u64) -> *mut RuntimeCell;
     /// Allocates boxed array storage specialized for string elements.
     pub(super) fn __elephc_eval_value_string_array_new(capacity: u64) -> *mut RuntimeCell;
@@ -118,13 +89,6 @@ unsafe extern "C" {
         array: *mut RuntimeCell,
         value_ptr: *const u8,
         value_len: u64,
-    ) -> *mut RuntimeCell;
-    /// Allocates boxed array storage specialized for direct object elements.
-    pub(super) fn __elephc_eval_value_object_array_new(capacity: u64) -> *mut RuntimeCell;
-    /// Appends a boxed object to a boxed direct-object array, retaining it for the array.
-    pub(super) fn __elephc_eval_value_object_array_push(
-        array: *mut RuntimeCell,
-        object: *mut RuntimeCell,
     ) -> *mut RuntimeCell;
     /// Allocates a boxed associative array with the requested initial capacity.
     pub(super) fn __elephc_eval_value_assoc_new(capacity: u64) -> *mut RuntimeCell;
@@ -151,23 +115,8 @@ unsafe extern "C" {
         index: *mut RuntimeCell,
         value: *mut RuntimeCell,
     ) -> *mut RuntimeCell;
-    /// Fetches or mutates attached SPL storage behind one protected versioned boundary.
-    pub(super) fn __elephc_eval_spl_storage_write_v1(
-        operation: u64,
-        array: *mut RuntimeCell,
-        index: *mut RuntimeCell,
-        payload: *mut RuntimeCell,
-    ) -> u64;
     /// Reads an instance property using the supplied visibility scope.
     pub(super) fn __elephc_eval_value_property_get(
-        object: *mut RuntimeCell,
-        name_ptr: *const u8,
-        name_len: u64,
-        scope_ptr: *const u8,
-        scope_len: u64,
-    ) -> *mut RuntimeCell;
-    /// Returns an owned alias of eligible native property storage, or null when unsupported.
-    pub(super) fn __elephc_eval_value_property_reference(
         object: *mut RuntimeCell,
         name_ptr: *const u8,
         name_len: u64,
@@ -191,14 +140,12 @@ unsafe extern "C" {
         scope_ptr: *const u8,
         scope_len: u64,
     ) -> u64;
-    /// Registers a receiver/property guard and reports whether the magic setter may be entered.
     pub(super) fn __elephc_eval_magic_set_guard_push(
         object_identity: u64,
         name_ptr: *const u8,
         name_len: u64,
         node: *mut u64,
     ) -> u64;
-    /// Removes the supplied magic-setter guard from the native guard chain.
     pub(super) fn __elephc_eval_magic_set_guard_pop(node: *mut u64);
     /// Clears a native typed slot and returns any escaping exception through the owned output box.
     #[link_name = "__elephc_eval_value_typed_property_unset_v2"]
@@ -210,17 +157,7 @@ unsafe extern "C" {
         scope_len: u64,
         throwable_out: *mut *mut RuntimeCell,
     ) -> u64;
-    /// Returns an owned boxed native static-property value using the supplied access scope.
     pub(super) fn __elephc_eval_value_static_property_get(
-        class_ptr: *const u8,
-        class_len: u64,
-        name_ptr: *const u8,
-        name_len: u64,
-        scope_ptr: *const u8,
-        scope_len: u64,
-    ) -> *mut RuntimeCell;
-    /// Retains an eligible native static property reference under the supplied access scope.
-    pub(super) fn __elephc_eval_value_static_property_reference(
         class_ptr: *const u8,
         class_len: u64,
         name_ptr: *const u8,
@@ -272,13 +209,11 @@ unsafe extern "C" {
         position: u64,
     ) -> *mut RuntimeCell;
 
-    /// Reports whether the native object stores the named dynamic property.
     pub(super) fn __elephc_eval_value_dynamic_property_exists(
         object: *mut RuntimeCell,
         property_ptr: *const u8,
         property_len: u64,
     ) -> u64;
-    /// Invokes a scoped native instance method over the boxed argument array.
     pub(super) fn __elephc_eval_value_method_call(
         object: *mut RuntimeCell,
         name_ptr: *const u8,
@@ -432,7 +367,6 @@ unsafe extern "C" {
         context: *const c_void,
     ) -> u64;
     #[link_name = "__elephc_eval_value_take_pending_throwable_v2"]
-    /// Transfers the pending native Throwable box to the caller, clearing its pending slot.
     pub(super) fn __elephc_eval_value_take_pending_throwable() -> *mut RuntimeCell;
     /// Consumes an owned Mixed value and returns a contained native exception status.
     pub(super) fn __elephc_eval_value_release_protected(value: *mut RuntimeCell) -> u64;
@@ -473,22 +407,6 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_value_invoker_ref_cell(
         slot: *mut *mut crate::value::RuntimeCell,
     ) -> *mut RuntimeCell;
-    /// Allocates a managed native Mixed slot that owns the existing PHP reference.
-    pub(super) fn __elephc_eval_value_native_mixed_reference_cell(
-        reference: *mut RuntimeCell,
-        pin: *mut c_void,
-    ) -> u64;
-    /// Retains an existing reference in a caller-owned invisible argument record.
-    pub(super) fn __elephc_eval_value_native_reference_owner_pin_v1(
-        reference: *mut RuntimeCell, pin: *mut c_void, cell: u64, staging: *mut c_void,
-    ) -> u64;
-    /// Unlinks an argument root and transfers its owner without running native or eval destructors.
-    pub(super) fn __elephc_eval_value_native_reference_owner_take_v1(pin: *mut c_void) -> *mut RuntimeCell;
-    /// Unlinks a staging root before consuming its owner and updating the boxed Throwable chain.
-    pub(super) fn __elephc_eval_value_native_reference_pin_release_v1(
-        pin: *mut c_void,
-        thrown: *mut *mut RuntimeCell,
-    ) -> u64;
     /// Wraps a typed raw slot for native callable reference binding.
     pub(super) fn __elephc_eval_value_invoker_raw_ref_cell(
         slot: *mut c_void,
@@ -525,8 +443,6 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_value_object_handle(value: *mut RuntimeCell) -> u64;
     /// Emits the supplied warning bytes through the native diagnostic path.
     pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64);
-    /// Emits warning bytes through the native diagnostic path at the supplied source line.
-    pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64);
     /// Emits a fatal diagnostic and terminates through the native runtime path.
     pub(super) fn __elephc_eval_fatal(message_ptr: *const u8, message_len: u64);
     /// Mirrors Magician's signal-dispatch region into the generated runtime Fiber guard.
@@ -617,10 +533,8 @@ unsafe extern "C" {
         right: *mut RuntimeCell,
         op: u64,
     ) -> *mut RuntimeCell;
-    /// Borrows a value and publishes an owned complement, returning protected native status.
-    pub(super) fn __elephc_eval_value_bit_not_v1(
-        value: *mut RuntimeCell, result: *mut *mut RuntimeCell,
-    ) -> u64;
+    /// Returns the boxed bitwise complement of the input value.
+    pub(super) fn __elephc_eval_value_bit_not(value: *mut RuntimeCell) -> *mut RuntimeCell;
     /// Returns the boxed concatenation of the supplied PHP values.
     pub(super) fn __elephc_eval_value_concat(
         left: *mut RuntimeCell,
@@ -667,8 +581,6 @@ unsafe extern "C" {
         -> i64;
     /// Updates native implicit-flush behavior from the supplied boolean flag.
     pub(super) fn __elephc_eval_ob_implicit_flush(enable: i64);
-    /// Runs the compiled runtime's `flush()`, which may send the response head.
-    pub(super) fn __elephc_eval_flush();
     /// Releases a string returned by an output-buffer contents adapter.
     pub(super) fn __elephc_eval_ob_release_string(ptr: *const u8);
     /// Returns chunk size, operation flags, and started state for a buffer slot.
@@ -691,7 +603,6 @@ unsafe extern "C" {
     /// Consumes a boxed owner, preserving or chaining the owned Throwable already held by the slot.
     /// Returns nonzero only if this release caught a new exception.
     pub(super) fn __elephc_eval_value_release_v3(value: *mut RuntimeCell, throwable: *mut *mut RuntimeCell) -> i32;
-    /// Retains a boxed native value and returns the same pointer.
     pub(super) fn __elephc_eval_value_retain(value: *mut RuntimeCell) -> *mut RuntimeCell;
     /// Retains the original boxed handler value installed by compiled AOT code.
     pub(super) fn __elephc_eval_pcntl_aot_signal_handler(signal: i64) -> *mut RuntimeCell;
@@ -710,11 +621,6 @@ unsafe extern "C" {
     /// Installs the callback `__rt_closure_bind` uses to rebind an eval closure's `$this`.
     #[link_name = "__elephc_eval_install_closure_bind_hook_v1"]
     pub(super) fn __elephc_eval_install_closure_bind_hook(callback: usize);
-
-    /// Installs the highlight scan and its release that the generated `highlight_*()` and
-    /// `php_strip_whitespace()` read, in place of the tokenizer bridge an eval host lacks.
-    #[link_name = "__elephc_eval_install_highlight_scan_hook_v1"]
-    pub(super) fn __elephc_eval_install_highlight_scan_hook(scan: usize, release: usize);
 
     /// Reports whether one natively built array entry still belongs to a live PHP reference set.
     /// Every argument is borrowed; the query allocates nothing and cannot throw.

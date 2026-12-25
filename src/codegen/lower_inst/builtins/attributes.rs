@@ -31,8 +31,6 @@ struct ReflectionAttributeLayout {
     property_count: usize,
     name_lo: usize,
     name_hi: usize,
-    public_name_lo: usize,
-    public_name_hi: usize,
     args_lo: usize,
     args_hi: usize,
     factory_lo: usize,
@@ -193,7 +191,6 @@ fn reflection_attribute_layout(ctx: &FunctionContext<'_>) -> Result<ReflectionAt
         .get("ReflectionAttribute")
         .ok_or_else(|| CodegenIrError::missing_entry("class", 0))?;
     let name_lo = reflection_property_offset(info, "__name")?;
-    let public_name_lo = reflection_property_offset(info, "name")?;
     let args_lo = reflection_property_offset(info, "__args")?;
     let factory_lo = reflection_property_offset(info, "__factory")?;
     let target_lo = reflection_property_offset(info, "__target")?;
@@ -203,8 +200,6 @@ fn reflection_attribute_layout(ctx: &FunctionContext<'_>) -> Result<ReflectionAt
         property_count: info.properties.len(),
         name_lo,
         name_hi: name_lo + 8,
-        public_name_lo,
-        public_name_hi: public_name_lo + 8,
         args_lo,
         args_hi: args_lo + 8,
         factory_lo,
@@ -266,9 +261,6 @@ fn emit_reflection_attribute_object(
 }
 
 /// Stores the reflected attribute name into the object currently parked on the stack.
-///
-/// The private `__name` slot owns a heap copy. The public `name` mirror points at the read-only
-/// literal, the representation `new` gives a declared string default, so it costs no heap block.
 fn emit_set_name_property(
     ctx: &mut FunctionContext<'_>,
     attr_name: &str,
@@ -276,31 +268,22 @@ fn emit_set_name_property(
 ) {
     let (label, len) = ctx.data.add_string(attr_name.as_bytes());
     let object_reg = abi::symbol_scratch_reg(ctx.emitter);
-    for (low_offset, high_offset, owns_copy) in [
-        (layout.name_lo, layout.name_hi, true),
-        (layout.public_name_lo, layout.public_name_hi, false),
-    ] {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                abi::emit_symbol_address(ctx.emitter, "x1", &label);
-                abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
-                if owns_copy {
-                    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-                }
-                abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
-                abi::emit_store_to_address(ctx.emitter, "x1", object_reg, low_offset);
-                abi::emit_store_to_address(ctx.emitter, "x2", object_reg, high_offset);
-            }
-            Arch::X86_64 => {
-                abi::emit_symbol_address(ctx.emitter, "rax", &label);
-                abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
-                if owns_copy {
-                    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-                }
-                abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
-                abi::emit_store_to_address(ctx.emitter, "rax", object_reg, low_offset);
-                abi::emit_store_to_address(ctx.emitter, "rdx", object_reg, high_offset);
-            }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x1", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
+            abi::emit_store_to_address(ctx.emitter, "x1", object_reg, layout.name_lo);
+            abi::emit_store_to_address(ctx.emitter, "x2", object_reg, layout.name_hi);
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(ctx.emitter, "rax", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+            abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
+            abi::emit_store_to_address(ctx.emitter, "rax", object_reg, layout.name_lo);
+            abi::emit_store_to_address(ctx.emitter, "rdx", object_reg, layout.name_hi);
         }
     }
 }
@@ -633,7 +616,7 @@ fn emit_box_scalar_arg_aarch64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue
         AttrArgValue::Array(_) => {
             unreachable!("array attribute arguments are boxed by emit_box_arg")
         }
-        AttrArgValue::ConstRef(..) | AttrArgValue::ScopedConst(..) => {
+        AttrArgValue::ConstRef(_) | AttrArgValue::ScopedConst(..) => {
             // Deferred symbolic references (global/class constants, enum cases)
             // are materialized by the factory-dispatched getArguments()/
             // newInstance() bodies; the fallback $__args array stores a null
@@ -681,7 +664,7 @@ fn emit_box_scalar_arg_x86_64(ctx: &mut FunctionContext<'_>, arg: &AttrArgValue)
         AttrArgValue::Array(_) => {
             unreachable!("array attribute arguments are boxed by emit_box_arg")
         }
-        AttrArgValue::ConstRef(..) | AttrArgValue::ScopedConst(..) => {
+        AttrArgValue::ConstRef(_) | AttrArgValue::ScopedConst(..) => {
             // Deferred symbolic references (global/class constants, enum cases)
             // are materialized by the factory-dispatched getArguments()/
             // newInstance() bodies; the fallback $__args array stores a null
@@ -731,6 +714,5 @@ fn const_string_operand(
         .strings
         .get(data.as_raw() as usize)
         .cloned()
-        .map(|value| crate::names::literal_symbol_name(&value).unwrap_or(value))
         .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))
 }

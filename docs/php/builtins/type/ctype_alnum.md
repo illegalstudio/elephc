@@ -1,26 +1,27 @@
 ---
 title: "ctype_alnum()"
 description: "Checks if all characters in the string are alphanumeric."
+sidebar:
+  order: 947
 ---
 
 ## ctype_alnum()
 
 ```php
-function ctype_alnum(mixed $text): bool
+function ctype_alnum(string $text): bool
 ```
 
 Checks if all characters in the string are alphanumeric.
 
 **Parameters**:
-- `$text` (`mixed`)
+- `$text` (`string`)
 
 **Returns**: `bool`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/ctype_alnum.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/ctype_alnum.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,25 +1,27 @@
 ---
 title: "mysqli_get_client_version()"
 description: "Returns the client library version as an integer."
+sidebar:
+  order: 131
 ---
 
 ## mysqli_get_client_version()
 
 ```php
-function mysqli_get_client_version(): int
+function mysqli_get_client_version(mixed $mysql): int
 ```
 
 Returns the client library version as an integer.
 
-**Parameters**: none.
+**Parameters**:
+- `$mysql` (`mixed`)
 
 **Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

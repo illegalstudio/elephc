@@ -5,7 +5,6 @@
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` before runtime-cache preparation.
-//! - `crate::cli::capability_report` for the native packages a forced capability needs.
 //!
 //! Key details:
 //! - Direct `preg_*` calls and emitted regex iterator classes both enable regex
@@ -72,8 +71,6 @@ pub struct RuntimeFeatures {
     /// this bit keeps the address-of reference resolvable without pulling the body
     /// into non-PDO programs.
     pub pdo_udf: bool,
-    /// True when the program links the ext/sodium prelude and needs its zeroization helper.
-    pub sodium: bool,
     /// True when the program registers the builtin `Fiber` class, and therefore when a Fiber
     /// object can exist to be collected.
     ///
@@ -91,17 +88,12 @@ pub struct RuntimeFeatures {
     /// `_munmap` still imported, binary unchanged at 52 064 bytes. Both arms have to go for the
     /// helper to become unreferenced and collectable.
     pub generator: bool,
-    /// True when the program uses `FFI`: selects the output writer that honors the
-    /// replaceable `zend_write` hook owned by the `elephc_ffi` bridge.
-    pub ffi: bool,
     /// True when the program can hold a `popen()` pipe resource, i.e. when its EIR calls
     /// `RuntimeFnId::Popen` — the only producer of resource kind 3.
     ///
     /// Scope cleanup reaps such a pipe through `__rt_pclose`, and that reference was the only
     /// thing keeping `__rt_pclose` alive in every binary, which imported `pclose`.
     pub popen_resource: bool,
-    /// PHP 8.0 registers the four PostgreSQL resource type names.
-    pub pgsql_legacy_resources: bool,
     /// True when the program can hold an `opendir()` directory resource, i.e. when its EIR calls
     /// `RuntimeFnId::Opendir` — the only producer of resource kind 4.
     ///
@@ -116,26 +108,6 @@ pub struct RuntimeFeatures {
     /// True when lowered native code can clone an object. The boxed clone adapter is also
     /// required by the full eval bridge, which exposes the same operation to Magician.
     pub object_clone: bool,
-    /// True when native property publishers use the weak source registry and validation coordinator.
-    pub native_reference_validation: bool,
-    /// True when the program injects the ext/filter prelude and therefore links
-    /// `elephc_filter`, whose regexp object references the `__rt_filter_*` helpers.
-    pub filter: bool,
-    /// True when lowered EIR can call `addcslashes()`, either directly or through the
-    /// descriptor invoker's builtin table.
-    pub addcslashes: bool,
-    /// True when the program can register or reach a user-space stream wrapper.
-    ///
-    /// The zip prelude's `zip://` and `elephc-zip-memory://` wrappers, PDO's blob
-    /// wrappers, SimpleXML's wrapper, and any direct `stream_wrapper_register()` call
-    /// all route through `__rt_fopen` and the synthetic-wrapper metadata tables. When
-    /// false those helpers and their ~74 KiB of `.bss` are omitted.
-    pub user_stream_wrapper: bool,
-    /// True when the program answers UTF-8 case mapping (`mb_strtolower()`, `mb_strtoupper()`,
-    /// `mb_convert_case()`, `mb_stripos()`, `mb_strripos()`) in the native runtime instead of
-    /// the mbstring bridge. Selects `__rt_mb_case_utf8`, `__rt_mb_stripos_utf8` and the
-    /// Unicode case tables they read, about 58 KiB of data.
-    pub mb_case: bool,
 }
 
 impl RuntimeFeatures {
@@ -171,14 +143,6 @@ impl RuntimeFeatures {
             | ((self.object_clone as u64) << 13)
             | ((self.mbregex as u64) << 14)
             | ((self.mbstring_mime as u64) << 15)
-            | ((self.native_reference_validation as u64) << 16)
-            | ((self.filter as u64) << 17)
-            | ((self.addcslashes as u64) << 18)
-            | ((self.user_stream_wrapper as u64) << 19)
-            | ((self.sodium as u64) << 20)
-            | ((self.pgsql_legacy_resources as u64) << 21)
-            | ((self.ffi as u64) << 22)
-            | ((self.mb_case as u64) << 23)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -189,7 +153,6 @@ impl RuntimeFeatures {
             mbregex: false,
             mbstring_mime: false,
             phar_archive: false,
-            sodium: false,
             descriptor_invoker: false,
             eval_bridge: false,
             eval_scope: false,
@@ -198,16 +161,9 @@ impl RuntimeFeatures {
             fiber: false,
             generator: false,
             popen_resource: false,
-            pgsql_legacy_resources: false,
             directory_resource: false,
             handler_state: false,
             object_clone: false,
-            native_reference_validation: false,
-            filter: false,
-            addcslashes: false,
-            user_stream_wrapper: false,
-            ffi: false,
-            mb_case: false,
         }
     }
 
@@ -220,7 +176,6 @@ impl RuntimeFeatures {
             mbregex: true,
             mbstring_mime: true,
             phar_archive: true,
-            sodium: true,
             descriptor_invoker: true,
             eval_bridge: true,
             eval_scope: true,
@@ -229,16 +184,9 @@ impl RuntimeFeatures {
             fiber: true,
             generator: true,
             popen_resource: true,
-            pgsql_legacy_resources: true,
             directory_resource: true,
             handler_state: true,
             object_clone: true,
-            native_reference_validation: true,
-            filter: true,
-            addcslashes: true,
-            user_stream_wrapper: true,
-            ffi: true,
-            mb_case: true,
         }
     }
 }
@@ -255,26 +203,6 @@ pub fn runtime_features_for_program_and_classes(
     classes: &HashMap<String, ClassInfo>,
 ) -> RuntimeFeatures {
     runtime_features_for_program_and_classes_opt(program, Some(classes))
-}
-
-/// Turns on the runtime features a `--with-<flag>` capability forces.
-///
-/// Dynamic source is opaque to AOT feature detection, so these flags enable the
-/// runtime families and their native requirements explicitly: `regex` the PCRE2
-/// runtime (which eval setup then registers with Magician), and `mbstring` the
-/// multibyte, `mb_ereg*`, and MIME families. Bridge-only flags change nothing
-/// here. The backend applies this to compiled programs and `--print-capabilities`
-/// applies it to report each flag's managed native packages.
-pub fn force_runtime_features_for_flag(features: &mut RuntimeFeatures, flag: &str) {
-    match flag {
-        "regex" => features.regex = true,
-        "mbstring" => {
-            features.mbstring = true;
-            features.mbregex = true;
-            features.mbstring_mime = true;
-        }
-        _ => {}
-    }
 }
 
 /// Returns typed final-link requirements for the selected optional runtime features.
@@ -304,15 +232,6 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         // Regex is a separate optional capability registered only when enabled.
         requirements.push(LinkRequirement::Bridge("elephc_magician"));
         requirements.push(LinkRequirement::Bridge("elephc_bcmath"));
-        // The eval catalog registers the callable wrapper of every runtime-bridge builtin,
-        // and a wrapper references the bridge its builtin calls (`str_shuffle` and the
-        // Mt19937 state) whether or not the AOT source names that builtin.
-        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
-            requirements.push(LinkRequirement::Bridge(library));
-        }
-    }
-    if features.native_reference_validation {
-        requirements.push(LinkRequirement::Bridge("elephc_reference"));
     }
     if features.mbstring || features.mbregex || features.eval_bridge {
         requirements.push(LinkRequirement::Bridge("elephc_mbstring"));
@@ -326,21 +245,10 @@ fn runtime_features_for_program_and_classes_opt(
     classes: Option<&HashMap<String, ClassInfo>>,
 ) -> RuntimeFeatures {
     let mut features = RuntimeFeatures::none();
-    features.regex = program_requires_regex(program, classes)
-        || filter_default_selects_regexp();
+    features.regex = program_requires_regex(program, classes);
     features.phar_archive = class_emission_can_reference_phar_archive(program, classes);
     features.descriptor_invoker = program_requires_descriptor_invoker(program);
     features
-}
-
-/// Returns true when the configured `filter.default` selects `validate_regexp`.
-fn filter_default_selects_regexp() -> bool {
-    let overrides = crate::codegen_support::ini_overrides();
-    crate::filter_prelude::request::config_from_overrides(&overrides).name == "validate_regexp"
-        || overrides.iter().any(|(name, value)| {
-            name == "filter.default"
-                && value.trim().parse::<i64>().ok() == Some(272)
-        })
 }
 
 /// Returns true when user code or emitted builtin class methods can call regex helpers.
@@ -420,21 +328,12 @@ fn required_classes_include_phar_archive_helpers(program: &Program) -> bool {
         .any(|name| is_phar_archive_helper_class_name(name))
 }
 
-/// Returns true when a class belongs to the optional PHAR bridge surface.
-///
-/// Those method bodies call `elephc_phar_*` entry points, so they may only be emitted when
-/// `phar_archive` is enabled and the bridge is linked. `SplFileObject` and
-/// `SplTempFileObject` are core SPL classes and stay available without the bridge.
-pub(crate) fn is_phar_bridge_backed_class_name(name: &str) -> bool {
-    matches!(
-        php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "phar" | "phardata" | "pharfileinfo"
-    )
-}
-
 /// Returns true when a class has generated methods that publish PHAR bridge pointers.
 fn is_phar_archive_helper_class_name(name: &str) -> bool {
-    is_phar_bridge_backed_class_name(name)
+    matches!(
+        php_symbol_key(name.trim_start_matches('\\')).as_str(),
+        "phar" | "phardata" | "splfileobject" | "spltempfileobject"
+    )
 }
 
 /// Returns true when a statement body contains a direct regex builtin call.
@@ -518,16 +417,8 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
         }
         StmtKind::Synthetic(body)
         | StmtKind::NamespaceBlock { body, .. }
-        | StmtKind::IncludeOnceGuard { body, .. } => body_has_regex_call(body),
-        // The injected filter helpers pass the caller's filter id through variables;
-        // scanning their bodies would turn every filter program into a PCRE2 user.
-        // The public call site that reaches the helper is scanned instead.
-        StmtKind::FunctionDecl { name, body, .. }
-            if php_symbol_key(name.trim_start_matches('\\')).starts_with("__elephc_filter_") =>
-        {
-            false
-        }
-        StmtKind::FunctionDecl { body, .. } => body_has_regex_call(body),
+        | StmtKind::IncludeOnceGuard { body, .. }
+        | StmtKind::FunctionDecl { body, .. } => body_has_regex_call(body),
         StmtKind::ClassDecl { methods, .. }
         | StmtKind::TraitDecl { methods, .. }
         | StmtKind::InterfaceDecl { methods, .. } => methods
@@ -545,8 +436,6 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
         StmtKind::Return(None)
         | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -565,8 +454,6 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
 /// Returns true when an expression contains a direct regex builtin call.
 fn expr_has_regex_call(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_has_regex_call),
-        ExprKind::Reference(inner) => expr_has_regex_call(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => {
@@ -575,7 +462,6 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
         ExprKind::FunctionCall { name, args } => {
             is_regex_builtin_name(name.as_str())
                 || regex_callback_dispatch_call(name.as_str(), args)
-                || filter_call_selects_regexp(name.as_str(), args)
                 || args.iter().any(expr_has_regex_call)
         }
         ExprKind::BinaryOp { left, right, .. } => {
@@ -585,7 +471,6 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
             expr_has_regex_call(value)
                 || match target {
                     InstanceOfTarget::Name(_) => false,
-                    InstanceOfTarget::Generic(_) => false,
                     // Dynamic class targets make codegen include the builtin class universe.
                     // That universe contains RegexIterator methods that call preg runtime helpers.
                     InstanceOfTarget::Expr(_) => true,
@@ -656,7 +541,6 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
         ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. } => args.iter().any(expr_has_regex_call),
         ExprKind::NewDynamicObject {
             class_name,
@@ -712,13 +596,6 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
         ExprKind::NewDynamic { name_expr, args } => {
             expr_has_regex_call(name_expr) || args.iter().any(expr_has_regex_call)
         }
-        // FILTER_VALIDATE_REGEXP selects the filter bridge's PCRE2 diagnostic path. The
-        // constant is the only link-time marker the user program carries for it; the filter
-        // switch itself uses the numeric id.
-        ExprKind::ConstRef(name) => name
-            .as_str()
-            .trim_start_matches('\\')
-            .eq_ignore_ascii_case("FILTER_VALIDATE_REGEXP"),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -729,151 +606,9 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
         | ExprKind::PostIncrement(_)
         | ExprKind::PreDecrement(_)
         | ExprKind::PostDecrement(_)
+        | ExprKind::ConstRef(_)
         | ExprKind::This
         | ExprKind::MagicConstant(_) => false,
-    }
-}
-
-/// Returns true when a filter call can select `FILTER_VALIDATE_REGEXP`.
-///
-/// A literal filter id or a literal array specification is decided exactly. A computed id
-/// (including `filter_id('validate_regexp')` and a runtime variable) is conservatively
-/// treated as selecting the regexp filter, because the managed PCRE2 path is the only one
-/// that matches php-src's byte-exact semantics. The filter prelude's own dispatch helper is
-/// not a user selection: without a selecting call the bridge uses its negative stubs and
-/// the Rust fallback, so a simple `FILTER_VALIDATE_INT` program never needs PCRE2.
-fn filter_call_selects_regexp(name: &str, args: &[Expr]) -> bool {
-    let name = php_symbol_key(name.trim_start_matches('\\'));
-    match name.as_str() {
-        "filter_var" | "__elephc_filter_var_strict" => {
-            filter_argument_may_select_regexp(args.get(1))
-        }
-        "filter_input" | "__elephc_filter_input_strict" => {
-            filter_argument_may_select_regexp(args.get(2))
-        }
-        "filter_var_array"
-        | "filter_input_array"
-        | "__elephc_filter_var_array_strict"
-        | "__elephc_filter_input_array_strict" => {
-            filter_argument_may_select_regexp(args.get(1))
-        }
-        "call_user_func" | "forward_static_call" => dispatcher_may_select_regexp(args),
-        "call_user_func_array" | "forward_static_call_array" => {
-            dispatcher_array_may_select_regexp(args)
-        }
-        _ => false,
-    }
-}
-
-/// Returns whether an optional filter argument may select `FILTER_VALIDATE_REGEXP`.
-fn filter_argument_may_select_regexp(arg: Option<&Expr>) -> bool {
-    // An omitted filter uses FILTER_DEFAULT/FILTER_UNSAFE_RAW, never regexp.
-    arg.is_some_and(|arg| regexp_filter_id(arg) != Some(false))
-}
-
-/// Returns `Some(true)` for the regexp filter id, `Some(false)` for a literal non-regexp id
-/// or a literal spec that cannot reach it, and `None` when the value is runtime-dependent.
-fn regexp_filter_id(expr: &Expr) -> Option<bool> {
-    match &expr.kind {
-        ExprKind::IntLiteral(272) => Some(true),
-        ExprKind::IntLiteral(_) => Some(false),
-        ExprKind::ConstRef(name) => Some(
-            name.as_str()
-                .trim_start_matches('\\')
-                .eq_ignore_ascii_case("FILTER_VALIDATE_REGEXP"),
-        ),
-        ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) => regexp_filter_id(value),
-        ExprKind::ArrayLiteral(items) => array_may_select_regexp(items.iter()),
-        ExprKind::ArrayLiteralAssoc(entries) => {
-            array_may_select_regexp(entries.iter().map(|(_, value)| value))
-        }
-        ExprKind::ArrayLiteralMixed(entries) => {
-            array_may_select_regexp(entries.iter().filter_map(|entry| match entry {
-                crate::parser::ast::ArrayEntry::Keyed(_, value)
-                | crate::parser::ast::ArrayEntry::KeyReference(_, value)
-                | crate::parser::ast::ArrayEntry::Value(value)
-                | crate::parser::ast::ArrayEntry::Reference(value) => Some(value),
-                crate::parser::ast::ArrayEntry::Spread(_) => None,
-            }))
-        }
-        _ => None,
-    }
-}
-
-/// Combines literal spec entries without weakening a literal non-regexp result.
-fn array_may_select_regexp<'a>(items: impl Iterator<Item = &'a Expr>) -> Option<bool> {
-    let mut dynamic = false;
-    for item in items {
-        match regexp_filter_id(item) {
-            Some(true) => return Some(true),
-            Some(false) => {}
-            None => dynamic = true,
-        }
-    }
-    if dynamic { None } else { Some(false) }
-}
-
-/// Returns whether a `call_user_func()` callback and its arguments may select regexp.
-fn dispatcher_may_select_regexp(args: &[Expr]) -> bool {
-    let Some(callback) = args.first().and_then(literal_callback_name) else {
-        return false;
-    };
-    match callback.as_str() {
-        "filter_var" => filter_argument_may_select_regexp(args.get(2)),
-        "filter_input" => filter_argument_may_select_regexp(args.get(3)),
-        "filter_var_array" | "filter_input_array" => {
-            filter_argument_may_select_regexp(args.get(2))
-        }
-        _ => false,
-    }
-}
-
-/// Returns whether a `call_user_func_array()` literal argument list may select regexp.
-fn dispatcher_array_may_select_regexp(args: &[Expr]) -> bool {
-    let Some(callback) = args.first().and_then(literal_callback_name) else {
-        return false;
-    };
-    let Some(array) = args.get(1) else { return false };
-    match callback.as_str() {
-        "filter_var" => call_array_element(array, 1).is_none_or(|arg| regexp_filter_id(arg) != Some(false)),
-        "filter_input" => call_array_element(array, 2).is_none_or(|arg| regexp_filter_id(arg) != Some(false)),
-        "filter_var_array" | "filter_input_array" => {
-            call_array_element(array, 1).is_none_or(|arg| regexp_filter_id(arg) != Some(false))
-        }
-        _ => false,
-    }
-}
-
-/// Returns the literal callback name of a dispatcher's first argument.
-fn literal_callback_name(expr: &Expr) -> Option<String> {
-    match &expr.kind {
-        ExprKind::StringLiteral(name) => Some(php_symbol_key(name.trim_start_matches('\\'))),
-        ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) => {
-            literal_callback_name(value)
-        }
-        _ => None,
-    }
-}
-
-/// Returns one element of a literal `call_user_func_array()` argument array.
-fn call_array_element<'a>(array: &'a Expr, index: usize) -> Option<&'a Expr> {
-    match &array.kind {
-        ExprKind::ArrayLiteral(items) => items.get(index),
-        ExprKind::ArrayLiteralAssoc(entries) => entries.get(index).map(|(_, value)| value),
-        ExprKind::ArrayLiteralMixed(entries) => {
-            let values = entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    crate::parser::ast::ArrayEntry::Keyed(_, value)
-                    | crate::parser::ast::ArrayEntry::KeyReference(_, value)
-                    | crate::parser::ast::ArrayEntry::Value(value)
-                    | crate::parser::ast::ArrayEntry::Reference(value) => Some(value),
-                    crate::parser::ast::ArrayEntry::Spread(_) => None,
-                })
-                .collect::<Vec<_>>();
-            values.get(index).copied()
-        }
-        _ => None,
     }
 }
 
@@ -881,7 +616,7 @@ fn call_array_element<'a>(array: &'a Expr, index: usize) -> Option<&'a Expr> {
 fn regex_callback_dispatch_call(name: &str, args: &[Expr]) -> bool {
     if !matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "call_user_func" | "call_user_func_array" | "forward_static_call" | "forward_static_call_array"
+        "call_user_func" | "call_user_func_array"
     ) {
         return false;
     }
@@ -899,21 +634,11 @@ fn expr_is_regex_callback_string(expr: &Expr) -> bool {
 
 /// Returns true when a static receiver expression can contain a regex call.
 fn static_receiver_has_regex_call(receiver: &StaticReceiver) -> bool {
-    // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-    // it, and this pass can run on a generic function's template body — which is
-    // walked and then stripped, never instantiated.
-    let receiver = &receiver.written_class_receiver();
     match receiver {
-        // A generic receiver is instantiated into an ordinary named one before type checking;
-        // a template has no class to reach through.
-        StaticReceiver::Generic(_) => unreachable!(
-            "StaticReceiver::Generic must be instantiated by generics::classes"
-        ),
         StaticReceiver::Named(_)
         | StaticReceiver::Self_
         | StaticReceiver::Static
-        | StaticReceiver::Parent
-        | StaticReceiver::Dynamic(_) => false,
+        | StaticReceiver::Parent => false,
     }
 }
 
@@ -921,14 +646,7 @@ fn static_receiver_has_regex_call(receiver: &StaticReceiver) -> bool {
 fn is_regex_builtin_name(name: &str) -> bool {
     matches!(
         php_symbol_key(name.trim_start_matches('\\')).as_str(),
-        "preg_match"
-            | "preg_match_all"
-            | "preg_replace"
-            | "preg_replace_callback"
-            | "preg_split"
-            | "__elephc_preg_compile"
-            | "__elephc_preg_match_compiled"
-            | "__elephc_preg_free"
+        "preg_match" | "preg_match_all" | "preg_replace" | "preg_replace_callback" | "preg_split"
     )
 }
 
@@ -1058,8 +776,6 @@ fn stmt_needs_descriptor_invoker(stmt: &Stmt) -> bool {
         StmtKind::Return(None)
         | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -1081,8 +797,6 @@ fn expr_needs_descriptor_invoker(expr: &Expr) -> bool {
         return true;
     }
     match &expr.kind {
-        ExprKind::Runtime(_) => true,
-        ExprKind::Reference(inner) => expr_needs_descriptor_invoker(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => {
@@ -1168,7 +882,6 @@ fn expr_needs_descriptor_invoker(expr: &Expr) -> bool {
         ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. } => args.iter().any(expr_needs_descriptor_invoker),
         ExprKind::NewDynamicObject {
             class_name, args, ..
@@ -1289,23 +1002,11 @@ fn function_call_needs_descriptor_invoker(name: &str, args: &[Expr]) -> bool {
         // Literal function names also need argument adaptation: a declared PHP `array`
         // parameter is boxed and cannot receive the regex runtime's raw match array.
         "preg_replace_callback" => return true,
-        "call_user_func" | "call_user_func_array" | "forward_static_call"
-        | "forward_static_call_array" | "array_map" | "register_shutdown_function"
-        | "register_tick_function" | "unregister_tick_function" => args.first(),
+        "call_user_func" | "call_user_func_array" | "array_map" => args.first(),
         "array_filter" | "array_walk" | "array_walk_recursive" | "array_reduce" | "usort"
-        | "uasort" | "uksort" | "iterator_apply" | "array_find" | "array_find_key"
+        | "uasort" | "uksort" | "iterator_apply" | "array_find"
         | "array_any" | "array_all" => args.get(1),
-        "array_udiff" | "array_uintersect" | "array_diff_ukey" | "array_intersect_ukey"
-        | "array_diff_uassoc" | "array_intersect_uassoc" | "array_udiff_assoc"
-        | "array_uintersect_assoc" => args.get(2),
-        // Two comparators: either one may be a runtime callable.
-        "array_udiff_uassoc" | "array_uintersect_uassoc" => {
-            return args
-                .iter()
-                .skip(2)
-                .take(2)
-                .any(callback_arg_may_be_runtime_dispatch);
-        }
+        "array_udiff" | "array_uintersect" => args.get(2),
         _ => return false,
     };
     callback.is_some_and(callback_arg_may_be_runtime_dispatch)
@@ -1415,8 +1116,7 @@ mod tests {
         assert!(link_requirements_for_runtime_features(RuntimeFeatures::none()).is_empty());
     }
 
-    /// Verifies eval requests Magician, the runtime-bridge libraries (`elephc_random`) and the
-    /// shared scalar bridges without an unused MIME provider.
+    /// Verifies eval requests Magician and shared scalar bridges without an unused MIME provider.
     #[test]
     fn test_eval_runtime_features_require_magician_and_bcmath_bridges() {
         assert_eq!(
@@ -1427,32 +1127,12 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
-                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
     }
 
-    /// Native reference coordination links its Rust owner without enabling the eval runtime.
-    #[test]
-    fn test_native_reference_validation_selects_an_independent_bridge_and_cache_bit() {
-        let features = RuntimeFeatures { native_reference_validation: true, ..RuntimeFeatures::none() };
-        assert!(!features.eval_bridge);
-        assert_eq!(features.cache_key_bits(), 1 << 16);
-        let expected = vec![LinkRequirement::Bridge("elephc_reference")];
-        assert_eq!(link_requirements_for_runtime_features(features), expected);
-        assert_eq!(link_requirements_for_runtime_features(RuntimeFeatures {
-            descriptor_invoker: true, ..features
-        }), vec![LinkRequirement::Bridge("elephc_crypto"), LinkRequirement::Bridge("elephc_reference")],
-            "native coordination does not carry the interpreter's crypto dependency");
-        let combined = link_requirements_for_runtime_features(RuntimeFeatures {
-            eval_bridge: true, ..features
-        });
-        assert_eq!(combined.iter().filter(|entry| **entry == LinkRequirement::Bridge("elephc_reference")).count(), 1);
-    }
-
-    /// Verifies eval plus regex requests PCRE2, the eval bridge archives and the runtime-bridge
-    /// libraries.
+    /// Verifies eval plus regex requests PCRE2 and both eval bridge archives.
     #[test]
     fn test_eval_with_regex_requires_managed_pcre2_and_magician_bridge() {
         assert_eq!(
@@ -1465,7 +1145,6 @@ mod tests {
                 LinkRequirement::NativePackage("pcre2"),
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
-                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );
@@ -1656,7 +1335,6 @@ mod tests {
             vec![
                 LinkRequirement::Bridge("elephc_magician"),
                 LinkRequirement::Bridge("elephc_bcmath"),
-                LinkRequirement::Bridge("elephc_random"),
                 LinkRequirement::Bridge("elephc_mbstring")
             ]
         );

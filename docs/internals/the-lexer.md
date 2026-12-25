@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-**Source:** `crates/elephc-chopper/src/syntax/lexer/` — `mod.rs`, `scan.rs`, `cursor.rs`, `token.rs`, `qualified_names.rs`, `literals.rs` (with the `literals/` submodules `identifiers.rs`, `numbers.rs`, `strings.rs`)
+**Source:** `src/lexer/` — `mod.rs`, `scan.rs`, `cursor.rs`, `token.rs`, `literals.rs` (with the `literals/` submodules `identifiers.rs`, `numbers.rs`, `strings.rs`)
 
 The lexer (also called tokenizer or scanner) is the first phase of compilation. It takes raw source text and breaks it into **tokens** — the smallest meaningful units of the language.
 
@@ -32,7 +32,7 @@ Some tokens carry data (the variable name, the number value). Others are just ma
 
 ## The Cursor
 
-**File:** `crates/elephc-chopper/src/syntax/lexer/cursor.rs`
+**File:** `src/lexer/cursor.rs`
 
 The cursor is the lowest-level component. It walks through the source text one character at a time, tracking the current position:
 
@@ -43,7 +43,6 @@ pub struct Cursor<'a> {
     line: usize,              // current line number (1-indexed)
     col: usize,               // current column (1-indexed)
     text: Option<&'a str>,    // source as &str, sliced in O(1) by remaining()
-    source_id: u32,           // identity of the physical file being scanned (0 = entry file)
 }
 ```
 
@@ -55,35 +54,36 @@ It provides three essential operations:
 | `advance()` | Move to the next character, return the one we just passed |
 | `remaining()` | Get the rest of the source as a string slice |
 
-The cursor automatically tracks line and column — when it sees a `\n`, it increments `line` and resets `col` to 1. This information is stored in a `Span` and attached to every token, so error messages can say "error at line 5, column 12". A `Span` (`crates/elephc-chopper/src/syntax/span.rs`) carries both the start position (`line`, `col`) and an *exclusive* end position (`end_line`, `end_col`); the scanner fills in the end position from the cursor position after the token is consumed.
+The cursor automatically tracks line and column — when it sees a `\n`, it increments `line` and resets `col` to 1. This information is stored in a `Span` and attached to every token, so error messages can say "error at line 5, column 12". A `Span` (`src/span.rs`) carries both the start position (`line`, `col`) and an *exclusive* end position (`end_line`, `end_col`); the scanner fills in the end position from the cursor position after the token is consumed.
 
-`Span` stays 16 bytes, so it has no separate field for the source file. For a token of an included or autoloaded file, `end_col` also carries that file's source identity (`Span::new_in_source`): bit 31 marks the packed form, bits 16 to 29 hold the identity, and bits 0 to 15 hold the end column. A pair that does not fit (an end column past 65535, as on a long minified line, or an identity past 16383) goes to a process-wide table instead: bit 30 is set and the low bits index the exact `(source identity, end column)` pair. A pair always gets the same index and entries are never removed, so equal positions still compare equal and spans stay usable as map keys. A root-file end column is stored bare unless it reaches bit 31, where it is interned with identity 0. Read positions through `Span::end_column()` and `Span::source_id()`, never the raw `end_col` field.
+`Span` stays 16 bytes, so it has no separate field for the source file. For a token of an included file, `end_col` also carries that file's source identity (`Span::new_in_source`): bit 31 marks the packed form, bits 16 to 29 hold the identity, and bits 0 to 15 hold the end column. A pair that does not fit (an end column past 65535, as on a long minified line, or an identity past 16383) goes to a process-wide table instead: bit 30 is set and the low bits index the exact `(source identity, end column)` pair. A pair always gets the same index and entries are never removed, so equal positions still compare equal and spans stay usable as map keys. A root-file end column is stored bare unless it reaches bit 31, where it is interned with identity 0. Read positions through `Span::end_column()` and `Span::source_id()`, never the raw `end_col` field.
 
-The entry file keeps identity 0. Every other physical file the compile loads takes the next identity from `Span::fresh_source_id()`: each include execution (`resolver::files::parse_file`), each Composer `autoload.files` entry and PSR-4 or SPL-rule class file (`autoload::load_autoloaded_file`), and the includes those class files pull in. Only the root include resolution (`resolver::resolve_collecting_includes_with_defines`) rewinds the counter with `Span::reset_source_ids`; an autoloaded file resolves its own includes through `resolve_collecting_includes_continuing`, which does not. Two files therefore never share an identity within one compile, so a statement at the same line and column of two class files is two distinct keys in span-keyed checker maps (`throw_access_sites`, `builtin_call_types`, `loop_storage_types`, the local binding decisions). Autoloaded files used to be lexed with identity 0, which handed one class's readonly write guard to a plain write at the same position in another class (issue #1445).
-
-Each loader also records the file behind its identity with `Span::register_source_path`. A checker diagnostic carries only a span, and the pipeline tags lowering, export and `--emit-ir` refusals with the entry filename whatever file they come from, so the diagnostic printer (`errors::report`, `errors::report_warning`) asks `Span::source_path()` first and uses a tag only for a span with no registered source. An error inside an included or autoloaded file therefore prints as `error[path:line:col]`. The pipeline registers the entry file as identity 0 before frontend and autoload processing, so its diagnostics also name that file. The registry is per thread, like the identity counter it names.
-
-A literal `eval` fragment parsed at EIR lowering carries its own identity from `Span::fresh_synthetic_source_id()`: a counter separate from the include one that `Span::reset_source_ids` rewinds at the start of every compile, and starting above the packed identity range. A fragment span therefore cannot alias the root file's or an included file's coordinates in span-keyed maps such as `builtin_call_types`.
+A literal `eval` fragment parsed at EIR lowering carries its own identity from `Span::fresh_synthetic_source_id()`: a counter separate from the include one that `Span::reset_source_ids` rewinds per include-resolution unit, and starting above the packed identity range. A fragment span therefore cannot alias the root file's or an included file's coordinates in span-keyed maps such as `builtin_call_types`.
 
 ## The Scanner
 
-**File:** `crates/elephc-chopper/src/syntax/lexer/scan.rs`
+**File:** `src/lexer/scan.rs`
 
-The scanner applies the source profile, then reads tokens through the end of the file.
-It uses Chopper to recognize whitespace and comments, operator prefixes, identifiers,
-digit runs, quoted boundaries, braced interpolation expressions, and heredoc labels.
-Cursor positions remain one-based character coordinates. The lexer converts these ranges
-to compiler tokens and expands interpolation into concatenation.
+The scanner is the main loop. It uses the cursor to read characters and decides what token each sequence represents:
 
-`SpannedToken` (defined in `crates/elephc-chopper/src/syntax/lexer/token.rs`) is `(Token, TokenMetadata)` — every token is paired with metadata that carries its `Span` and, for word-like tokens, an optionally retained source spelling (see [Token metadata](#token-metadata) below).
+```rust
+pub fn scan_tokens(source: &str) -> Result<Vec<SpannedToken>, CompileError> {
+    // 1. Skip whitespace
+    // 2. Must start with <?php
+    // 3. Loop: skip whitespace, look at next char, produce a token
+    // 4. When EOF reached, push Eof token and return
+}
+```
 
-The public lexer entry point used by the rest of the compiler is `tokenize()` in `crates/elephc-chopper/src/syntax/lexer/mod.rs`, which wraps `scan_tokens_in_source()` and returns the final `Vec<SpannedToken>`.
+`SpannedToken` (defined in `src/lexer/token.rs`) is `(Token, TokenMetadata)` — every token is paired with metadata that carries its `Span` and, for word-like tokens, an optionally retained source spelling (see [Token metadata](#token-metadata) below).
+
+The public lexer entry point used by the rest of the compiler is `tokenize()` in `src/lexer/mod.rs`, which wraps `scan_tokens()` and returns the final `Vec<SpannedToken>`.
 
 ### The scanning algorithm
 
 For each token, the scanner looks at the current character and decides:
 
-1. **`"`** → Start of a double-quoted string. May contain interpolation (`$var`). Delegates to `literals::decode_double_quoted_body()`.
+1. **`"`** → Start of a double-quoted string. May contain interpolation (`$var`). Delegates to `literals::scan_double_string_interpolated()`.
 
 2. **`'`** → Start of a single-quoted string. No interpolation, only `\\` and `\'` escapes.
 
@@ -110,14 +110,14 @@ These are discarded entirely — they don't produce tokens.
 
 ## Token types
 
-**File:** `crates/elephc-chopper/src/syntax/lexer/token.rs`
+**File:** `src/lexer/token.rs`
 
 The full set of tokens elephc recognizes:
 
 Complete `Token` enum variants:
 
 ```text
-OpenTag  InlineHtml  Semicolon  LParen  RParen  LBrace  DollarBrace  RBrace  StringLiteral  IntLiteral
+OpenTag  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
 FloatLiteral  Variable  Identifier  Echo  If  IfDef  Else  ElseIf
 While  For  Break  Continue  Function  Return  True  False
 Null  Do  Foreach  As  Try  Catch  Finally  Throw
@@ -179,10 +179,6 @@ public  protected  private  readonly  parent  insteadof  instanceof  enum  packe
 
 Each keyword is a distinct token variant (e.g., `Token::If`, `Token::While`, `Token::Switch`). Multi-word keyword spellings use camel-cased variants such as `Token::IncludeOnce` and `Token::RequireOnce`; `readonly` is `Token::ReadOnly`, while the alternative-syntax terminators map to `Token::EndDeclare`, `Token::EndIf`, `Token::EndWhile`, `Token::EndFor`, `Token::EndForeach`, and `Token::EndSwitch`. `declare` / `enddeclare` drive the `declare(directive=literal)` statement and its alternative `declare(...): ... enddeclare;` block form. Keywords are matched case-insensitively; non-canonical casing is preserved in `TokenMetadata` (see [Token metadata](#token-metadata)).
 
-#### Reserved words inside a qualified name
-
-PHP 8 lexes a whole qualified name (`Default\Theme\Palette`, `\Demo\Namespace\Subject`) as one token, so a reserved word inside it is never a keyword. elephc lexes the segments separately, so after scanning a source (or an interpolated `{$...}` fragment) `lexer::qualified_names::identify_reserved_name_segments()` turns such a word back into `Token::Identifier` with its source spelling: a word glued to a preceding `\`, or a leading word glued to a `\` that is itself glued to a further word. "Glued" is read from the token spans (no whitespace or comment between them). Every parser position then sees an ordinary name, including the keyword checks that run before a statement is dispatched (`switch` case labels, `match` arms, `else`/`endif`, member modifiers, `use function`). Three exceptions keep their tokens: a keyword separated from the `\` by a space (`new \Foo`, `use function \f`), a leading `namespace\` (the relative-name prefix), and the literal and predefined-constant tokens (`\true`, `\PHP_EOL`), which are values the parser reads as the global constant.
-
 ### Constants (keyword tokens)
 
 ```
@@ -212,7 +208,7 @@ PHP magic constants are tokenized as `Token::DunderDir`, `Token::DunderFile`, `T
 &&  ||  and  or  xor  !
 instanceof
 &  |  ^  ~  @  <<  >>
-??  ->  ?->  ::
+??  ->  ::
 |>
 ++  --
 ...
@@ -228,10 +224,8 @@ instanceof
 
 | Token | Meaning |
 |---|---|
-| `OpenTag` | PHP code entry at `<?php`. Tagged source requires an opening tag; `.lfc` starts in code mode. |
-| `InlineHtml` | Text outside PHP code after `?>`, emitted as output by the parser. An empty marker still records the implicit statement terminator when no text follows. |
+| `OpenTag` | `<?php` — required at the start of every file |
 | `AttrOpen` | `#[` — starts a PHP 8 attribute group; bare `#` is a line comment |
-| `DollarBrace` | `${` opens a computed variable name, including after a member access operator |
 | `Eof` | End of file — signals the parser to stop |
 
 ## String interpolation
@@ -256,12 +250,10 @@ Dot
 StringLiteral("!")
 ```
 
-This is handled by `literals::decode_double_quoted_body()`, which walks
+This is handled by `literals::scan_double_string_interpolated()`, which walks
 through the string character by character and emits the expression fragments
 needed by the parser. The `${...}` spellings are retained for PHP compatibility
-even though PHP 8.2 deprecates them. A `$` that is not followed by an
-identifier start (a letter, `_`, or a non-ASCII character) stays literal text,
-so the `preg_replace()` references in `"$1-$2"` reach the function unchanged.
+even though PHP 8.2 deprecates them.
 
 ## Escape sequences
 
@@ -275,20 +267,14 @@ In double-quoted strings, the lexer resolves escape sequences during scanning:
 | `\\` | Literal backslash |
 | `\"` | Literal double quote |
 | `\$` | Literal dollar sign |
+| `\0` | Null byte (0x00) |
 | `\e` | Escape (0x1B) |
-| `\v` | Vertical tab (0x0B) |
-| `\f` | Form feed (0x0C) |
-| `\0` to `\777` | The byte with that octal value (one to three octal digits, kept to its low 8 bits); `\0` is the null byte |
-| `\xHH` | The byte with that hex value (one or two hex digits); `\x` with no hex digit stays literal |
-| `\u{...}` | The UTF-8 encoding of that Unicode code point |
-
-Any other character after a backslash keeps the backslash: `"\q"` is the two characters `\q`.
 
 Single-quoted strings only support `\\` and `\'` — everything else is literal.
 
 ## Heredoc and nowdoc
 
-**File:** `crates/elephc-chopper/src/syntax/lexer/literals/strings.rs` — `scan_heredoc()`
+**File:** `src/lexer/literals/strings.rs` — `scan_heredoc()`
 
 Heredoc and nowdoc are multi-line string syntaxes from PHP. The lexer recognizes `<<<` followed by a label:
 

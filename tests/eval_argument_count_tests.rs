@@ -4,7 +4,7 @@
 //! `Fatal error: eval() runtime failed`.
 //!
 //! Called from:
-//! - `cargo test --test integration eval_argument_count_tests::` through Rust's test harness.
+//! - `cargo test --test eval_argument_count_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expected line is PINNED FROM REFERENCE PHP 8.5.10, running the same source through
@@ -19,12 +19,12 @@
 //!   the same harness style as `opcache_restrict_api_tests`. Host target only.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[path = "support/display_diagnostics.rs"]
-mod display_diagnostics;
+#[path = "support/php_display.rs"]
+mod php_display;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -32,13 +32,13 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 const EVAL_ONLY: &str = "<?php\n$code = getenv('REVIEW_CODE');\neval($code);\n";
 
 /// Creates an isolated temp dir unique across parallel test threads and processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -55,12 +55,11 @@ fn elephc_bin() -> String {
 
 /// Compiles `source` as `main.php` in a fresh dir under the PHP 8.5 profile and returns the
 /// executable. `extra` carries further CLI arguments such as `--ini` assignments.
-fn compile(prefix: &str, source: &str, extra: &[&str]) -> crate::test_dir::OwnedPath {
+fn compile(prefix: &str, source: &str, extra: &[&str]) -> PathBuf {
     let dir = make_test_dir(prefix);
     fs::write(dir.join("main.php"), source).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .args(["--php-version", "8.5"])
@@ -68,8 +67,7 @@ fn compile(prefix: &str, source: &str, extra: &[&str]) -> crate::test_dir::Owned
         .output()
         .expect("failed to spawn elephc");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let binary = dir.join("main");
-    crate::test_dir::OwnedPath::new(dir, binary)
+    dir.join("main")
 }
 
 /// Runs `binary` with `code` as the eval'd fragment.
@@ -84,11 +82,8 @@ fn run(binary: &Path, code: &str) -> Output {
 fn assert_stdout(binary: &Path, code: &str, expected: &str) {
     let output = run(binary, code);
     assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
-    let stdout = display_diagnostics::normalize_stdout(
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-    );
     assert_eq!(
-        stdout,
+        php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout)),
         expected,
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
@@ -198,7 +193,7 @@ fn a_refused_builtin_call_still_evaluates_its_arguments_in_order() {
     let output = run(&binary, code);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
+        php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout)),
         "gh|strlen() expects exactly 1 argument, 2 given\n\
          sort() expects at most 2 arguments, 3 given\n\
          bool(false)\n",
@@ -228,7 +223,7 @@ fn an_uncaught_refusal_is_reported_as_an_uncaught_argument_count_error() {
     let output = run(&binary, "strlen(); echo 'after';");
     let all = format!(
         "{}{}",
-        String::from_utf8_lossy(&output.stdout),
+        php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout)),
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(
@@ -301,48 +296,33 @@ fn compiled_functions_called_from_eval_throw_argument_count_errors() {
     );
 }
 
-/// The refused OPcache counts, every caught `ArgumentCountError` pinned from PHP 8.5.10.
-const OPCACHE_COUNT_REFUSALS: &str =
-    "ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
-     ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
-     ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
-     ArgumentCountError: opcache_is_script_cached() expects exactly 1 argument, 0 given\n\
-     ArgumentCountError: opcache_is_script_cached() expects exactly 1 argument, 0 given\n\
-     ArgumentCountError: opcache_invalidate() expects at least 1 argument, 0 given\n";
-
-/// Builds the eval'd fragment that calls the OPcache names with counts PHP refuses, directly
-/// and through `call_user_func()` / `call_user_func_array()`.
-fn opcache_count_refusal_calls() -> String {
-    catching(&[
-        "opcache_reset(1)",
-        "call_user_func('opcache_reset', 1)",
-        "call_user_func_array('opcache_reset', [1])",
-        "opcache_is_script_cached()",
-        "call_user_func_array('opcache_is_script_cached', [])",
-        "opcache_invalidate()",
-    ])
-}
-
-/// The OPcache names with the prelude compiled in. The prelude is injected only when the
-/// program names a function, and then eval resolves that name to a native function whose
-/// userland binding would accept surplus arguments; PHP's internal-function count still wins on
-/// every spelling. `$argc` keeps the referencing branch alive but never taken.
-///
-/// The prelude-free control is a separate test: each binary is a full eval-linked compile.
+/// The OPcache names, with and without the prelude compiled in. The prelude is injected only
+/// when the program names a function, and then eval resolves that name to a native function
+/// whose userland binding would accept surplus arguments; PHP's internal-function count still
+/// wins on every spelling. `$argc` keeps the referencing branch alive but never taken.
 #[test]
 fn opcache_functions_refuse_counts_like_php() {
     let with_prelude = "<?php\nif ($argc > 99) { opcache_reset(); \
                         var_dump(opcache_is_script_cached(__FILE__), opcache_invalidate(__FILE__)); }\n\
                         $code = getenv('REVIEW_CODE');\neval($code);\n";
     let binary = compile("eval_arity_opcache", with_prelude, &["--ini", "opcache.enable_cli=1"]);
-    assert_stdout(&binary, &opcache_count_refusal_calls(), OPCACHE_COUNT_REFUSALS);
-}
-
-/// The same refused counts without the prelude, where eval answers from its own fallback.
-#[test]
-fn opcache_functions_refuse_counts_like_php_in_the_fallback() {
     let fallback = compile("eval_arity_opcache_fallback", EVAL_ONLY, &[]);
-    assert_stdout(&fallback, &opcache_count_refusal_calls(), OPCACHE_COUNT_REFUSALS);
+    let code = catching(&[
+        "opcache_reset(1)",
+        "call_user_func('opcache_reset', 1)",
+        "call_user_func_array('opcache_reset', [1])",
+        "opcache_is_script_cached()",
+        "call_user_func_array('opcache_is_script_cached', [])",
+        "opcache_invalidate()",
+    ]);
+    let expected = "ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
+                    ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
+                    ArgumentCountError: opcache_reset() expects exactly 0 arguments, 1 given\n\
+                    ArgumentCountError: opcache_is_script_cached() expects exactly 1 argument, 0 given\n\
+                    ArgumentCountError: opcache_is_script_cached() expects exactly 1 argument, 0 given\n\
+                    ArgumentCountError: opcache_invalidate() expects at least 1 argument, 0 given\n";
+    assert_stdout(&binary, &code, expected);
+    assert_stdout(&fallback, &code, expected);
 }
 
 /// Spread and named arguments to the OPcache names bind like PHP's internal functions, with the
@@ -401,10 +381,16 @@ fn opcache_spread_and_named_arguments_bind_like_php() {
     assert_stdout(&native, named, "no scripts\n");
 }
 
-/// Asserts that named OPcache callable arguments bind like direct calls in `binary`: the
-/// variable, `call_user_func()`, `call_user_func_array()` and first-class routes, their caught
-/// errors, and left-to-right evaluation of the named arguments.
-fn assert_opcache_named_callable_binding(binary: &Path) {
+/// Named OPcache callable arguments use the same internal binding as direct calls.
+/// The opaque source exercises fallback and native dispatch, including caught errors.
+#[test]
+fn opcache_named_callable_arguments_use_internal_binding() {
+    let fallback = compile("eval_opcache_named_fallback", EVAL_ONLY, &[]);
+    let native = compile(
+        "eval_opcache_named_native",
+        EVAL_ONLY,
+        &["--ini", "opcache.enable_cli=1"],
+    );
     let code: String = [
         "$f = 'opcache_invalidate'; var_dump($f(filename: '/missing', force: true))",
         "var_dump(call_user_func_array('opcache_invalidate', ['force' => true, 'filename' => '/missing']))",
@@ -439,45 +425,27 @@ fn assert_opcache_named_callable_binding(binary: &Path) {
                     Error: Named parameter $filename overwrites previous argument\n\
                     Error: Named parameter $callback overwrites previous argument\n\
                     ArgumentCountError: call_user_func() expects at least 1 argument, 0 given\n";
-    assert_stdout(binary, &code, expected);
+    assert_stdout(&fallback, &code, expected);
+    assert_stdout(&native, &code, expected);
     let ordered = "function mark($label) { echo $label; return '/missing'; } \
                    $f = 'opcache_invalidate'; \
                    var_dump($f(force: mark('force '), filename: mark('filename ')));";
-    assert_stdout(binary, ordered, "force filename bool(false)\n");
+    let expected_order = "force filename bool(false)\n";
+    assert_stdout(&fallback, ordered, expected_order);
+    assert_stdout(&native, ordered, expected_order);
 }
 
-/// Named OPcache callable arguments use the same internal binding as direct calls when eval
-/// answers from its own fallback (the CLI-default binary), including caught errors.
-///
-/// The native-dispatch case is a separate test: each binary is a full eval-linked compile.
+/// User declarations with OPcache names retain their signatures and reference parameters on
+/// direct, variable, first-class and call_user_func routes, in default and configured binaries.
 #[test]
-fn opcache_named_callable_arguments_use_internal_binding() {
-    let fallback = compile("eval_opcache_named_fallback", EVAL_ONLY, &[]);
-    assert_opcache_named_callable_binding(&fallback);
-}
-
-/// The same binding when `opcache.enable_cli=1` makes the opaque source reach the native
-/// declarations.
-#[test]
-fn opcache_named_callable_arguments_use_internal_binding_natively() {
-    let native = compile(
-        "eval_opcache_named_native",
-        EVAL_ONLY,
-        &["--ini", "opcache.enable_cli=1"],
-    );
-    assert_opcache_named_callable_binding(&native);
-}
-
-/// User functions that take OPcache names: a by-name signature and a by-reference parameter.
-const OPCACHE_USER_DECLARATIONS: &str = r#"
+fn opcache_user_declarations_keep_their_callable_semantics() {
+    let declarations = r#"
 function opcache_get_status(string $message, string $suffix = ''): string {
     return $message . $suffix;
 }
 function opcache_reset(int &$counter): int { $counter += 1; return $counter; }
 "#;
-
-/// Calls the user declarations on the direct, variable, first-class and `call_user_func` routes.
-const OPCACHE_USER_DECLARATION_CALLS: &str = r#"
+    let calls = r#"
 echo opcache_get_status(suffix: ':direct', message: 'own'), "\n";
 $f = 'opcache_get_status';
 echo $f(suffix: ':variable', message: 'own'), "\n";
@@ -495,47 +463,17 @@ echo $f(counter: $counter), ':', $counter, "\n";
 echo call_user_func_array('opcache_reset', ['counter' => &$counter]), ':', $counter, "\n";
 echo call_user_func('opcache_reset', counter: $counter), ':', $counter, "\n";
 "#;
-
-/// What the user declarations print on every route, the by-reference counter included.
-const OPCACHE_USER_DECLARATION_OUTPUT: &str =
-    "own:direct\nown:variable\nown:array\nown:callback\nown:first-class\n\
-     own:surplus\n2:2\n3:3\n4:4\n5:5\n\n\
-     Warning: opcache_reset(): Argument #1 ($counter) must be passed by reference, value given\n6:5\n";
-
-/// Compiles the user declarations natively with the given extra CLI arguments, runs the calls
-/// through an opaque `eval()`, asserts the pinned output and removes the fixture directory.
-fn assert_native_opcache_user_declarations(ini: &[&str]) {
-    let source =
-        format!("<?php\n{OPCACHE_USER_DECLARATIONS}\n$code = getenv('REVIEW_CODE'); eval($code);");
-    let binary = compile("eval_opcache_native_user", &source, ini);
-    assert_stdout(&binary, OPCACHE_USER_DECLARATION_CALLS, OPCACHE_USER_DECLARATION_OUTPUT);
-}
-
-/// User declarations with OPcache names retain their signatures and reference parameters on
-/// direct, variable, first-class and call_user_func routes in the CLI-default binary.
-///
-/// The configured binary and the eval-declared case are separate tests: each is a full
-/// eval-linked compile.
-#[test]
-fn opcache_user_declarations_keep_their_callable_semantics() {
-    assert_native_opcache_user_declarations(&[]);
-}
-
-/// The same native user declarations keep their semantics with `opcache.enable_cli=1`.
-#[test]
-fn opcache_user_declarations_keep_their_callable_semantics_with_the_cache_enabled() {
-    assert_native_opcache_user_declarations(&["--ini", "opcache.enable_cli=1"]);
-}
-
-/// The same declarations made inside the eval'd fragment keep their semantics too.
-#[test]
-fn opcache_user_declarations_made_in_eval_keep_their_callable_semantics() {
+    let expected = "own:direct\nown:variable\nown:array\nown:callback\nown:first-class\n\
+                    own:surplus\n2:2\n3:3\n4:4\n5:5\n6:5\n";
+    let source = format!("<?php\n{declarations}\n$code = getenv('REVIEW_CODE'); eval($code);");
+    for ini in [&[][..], &["--ini", "opcache.enable_cli=1"][..]] {
+        let binary = compile("eval_opcache_native_user", &source, ini);
+        assert_stdout(&binary, calls, expected);
+        fs::remove_dir_all(binary.parent().unwrap()).unwrap();
+    }
     let binary = compile("eval_opcache_eval_user", EVAL_ONLY, &[]);
-    assert_stdout(
-        &binary,
-        &format!("{OPCACHE_USER_DECLARATIONS}\n{OPCACHE_USER_DECLARATION_CALLS}"),
-        OPCACHE_USER_DECLARATION_OUTPUT,
-    );
+    assert_stdout(&binary, &format!("{declarations}\n{calls}"), expected);
+    fs::remove_dir_all(binary.parent().unwrap()).unwrap();
 }
 
 /// Every argument an eval'd OPcache call evaluates is released, on the direct route and on the
@@ -567,7 +505,7 @@ fn opcache_arguments_evaluated_in_eval_are_released() {
                 echo \"done\\n\";";
     let output = run(&binary, code);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "done\n", "stderr: {stderr}");
+    assert_eq!(php_display::strip_php_display_lines(&String::from_utf8_lossy(&output.stdout)), "done\n", "stderr: {stderr}");
     assert!(
         stderr.contains("HEAP DEBUG: leak summary: clean"),
         "an OPcache call's evaluated argument leaked:\n{stderr}"

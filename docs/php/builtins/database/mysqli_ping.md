@@ -1,6 +1,8 @@
 ---
 title: "mysqli_ping()"
 description: "Checks the connection and reconnects when that is enabled."
+sidebar:
+  order: 145
 ---
 
 ## mysqli_ping()
@@ -18,9 +20,8 @@ Checks the connection and reconnects when that is enabled.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

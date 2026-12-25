@@ -41,12 +41,10 @@ mod parse_misc;
 mod procedural_methods;
 mod setter_helpers;
 mod setters;
-mod static_returns;
 mod strftime;
 mod strptime;
 mod sun_sources;
 mod timezone;
-mod zone_parse;
 
 #[allow(unused_imports)]
 use ast::*;
@@ -77,8 +75,6 @@ use setter_helpers::*;
 #[allow(unused_imports)]
 use setters::*;
 #[allow(unused_imports)]
-use static_returns::*;
-#[allow(unused_imports)]
 use strftime::*;
 #[allow(unused_imports)]
 use strptime::*;
@@ -86,12 +82,9 @@ use strptime::*;
 use sun_sources::*;
 #[allow(unused_imports)]
 use timezone::*;
-#[allow(unused_imports)]
-use zone_parse::*;
 
 pub(crate) use gate::program_may_reference_datetime;
 pub(crate) use injection::inject_builtin_datetime;
-pub(crate) use static_returns::is_tentative_late_static_return;
 
 #[cfg(test)]
 mod bodies_oracle {
@@ -197,64 +190,6 @@ mod bodies_oracle {
             strip_spans(&format!("{:?}", parsed[0])),
             "listIdentifiers: the built array literal differs from the PHP fragment"
         );
-    }
-
-    /// The canonical lookup is a binary search, so its keys must stay sorted and every
-    /// `ALL_WITH_BC` identifier must have exactly one lower-cased key.
-    #[test]
-    fn canonical_identifier_table_is_sorted_and_complete() {
-        let table = super::timezone_ids::TIMEZONE_CANONICAL_NAMES;
-        let keys: Vec<&str> = table.iter().map(|(key, _)| *key).collect();
-        assert!(
-            keys.windows(2).all(|pair| pair[0] < pair[1]),
-            "canonical identifier keys must be strictly sorted for the binary search"
-        );
-        for identifier in super::timezone_ids::TIMEZONE_IDENTIFIERS_WITH_BC {
-            let key = identifier.to_ascii_lowercase();
-            assert!(
-                keys.binary_search(&key.as_str()).is_ok(),
-                "ALL_WITH_BC identifier {identifier} is missing from the canonical table"
-            );
-        }
-    }
-
-    /// The tz lookup must stay a data-driven loop, not an `if` tree that grows with the table.
-    ///
-    /// The tree was 342 `strcmp` branches and 598 `===` leaves: about 1,300 string literals and
-    /// 940 `if` statements, which assembled to ~2.9 MB per class. The counter is the size of the
-    /// built body, not a timing, so it does not flake: a handful of statements, a handful of
-    /// literals (the table plus the pad and the call arguments), and no `if` growing with the
-    /// table. The bounds leave room for small edits and sit ~60x under the old tree.
-    #[test]
-    fn tz_identifier_body_does_not_grow_with_the_table() {
-        let body = bodies::tz_identifier();
-        let rendered = strip_spans(&format!("{body:?}"));
-        let literals = rendered.matches("StringLiteral").count();
-        let branches = rendered.matches("If {").count();
-        assert!(body.len() <= 12, "tz_identifier has {} top-level statements", body.len());
-        assert!(literals <= 20, "tz_identifier carries {literals} string literals");
-        assert!(branches <= 10, "tz_identifier carries {branches} if statements");
-    }
-
-    /// The `ALL_WITH_BC` list must contain the backward-compatible identifiers that the
-    /// default `ALL` list omits, while staying a strict superset of `ALL`.
-    #[test]
-    fn with_bc_identifier_list_adds_backward_compatible_zones() {
-        let all = super::timezone_ids::TIMEZONE_IDENTIFIERS;
-        let with_bc = super::timezone_ids::TIMEZONE_IDENTIFIERS_WITH_BC;
-        assert!(with_bc.len() > all.len());
-        for legacy in ["Europe/Kiev", "US/Eastern", "Asia/Calcutta", "CET", "GMT"] {
-            assert!(
-                with_bc.contains(&legacy),
-                "ALL_WITH_BC must contain the legacy identifier {legacy}"
-            );
-        }
-        for legacy in ["Europe/Kiev", "US/Eastern", "Asia/Calcutta", "CET"] {
-            assert!(
-                !all.contains(&legacy),
-                "the default ALL list must not contain {legacy}"
-            );
-        }
     }
 
     /// Removes span payloads so a built node and a parsed node compare on structure alone.

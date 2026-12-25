@@ -112,7 +112,6 @@ fn packed_field_refs_tz(_field: &PackedField) -> bool {
 fn instanceof_target_refs_tz(target: &InstanceOfTarget) -> bool {
     match target {
         InstanceOfTarget::Name(_) => false,
-        InstanceOfTarget::Generic(_) => false,
         InstanceOfTarget::Expr(expr) => expr_refs_tz(expr),
     }
 }
@@ -122,8 +121,6 @@ fn instanceof_target_refs_tz(target: &InstanceOfTarget) -> bool {
 /// `ExprKind` cannot silently bypass detection.
 fn expr_refs_tz(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_tz),
-        ExprKind::Reference(inner) => expr_refs_tz(inner),
         // `require`/`include` in expression position: recurse into the path expression. This is a
         // transient parser node expanded by the resolver before later passes, but the match must
         // stay exhaustive so a new `ExprKind` cannot silently bypass detection.
@@ -230,9 +227,7 @@ fn expr_refs_tz(expr: &Expr) -> bool {
         ExprKind::ExprCall { callee, args } => {
             expr_refs_tz(callee) || args.iter().any(expr_refs_tz)
         }
-        ExprKind::NewObject { args, .. } | ExprKind::NewGeneric { args, .. } => {
-            args.iter().any(expr_refs_tz)
-        }
+        ExprKind::NewObject { args, .. } => args.iter().any(expr_refs_tz),
         ExprKind::NewDynamic { name_expr, args } => {
             expr_refs_tz(name_expr) || args.iter().any(expr_refs_tz)
         }
@@ -266,8 +261,6 @@ fn stmt_refs_tz(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

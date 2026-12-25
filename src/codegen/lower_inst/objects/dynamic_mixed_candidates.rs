@@ -50,7 +50,6 @@ pub(super) fn dynamic_new_mixed_candidates(
     ctx: &FunctionContext<'_>,
     arg_count: Option<usize>,
     inst: &Instruction,
-    reflection_construction: bool,
 ) -> Result<Vec<DynamicNewCandidate>> {
     let mut candidates = Vec::new();
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
@@ -59,16 +58,8 @@ pub(super) fn dynamic_new_mixed_candidates(
         if !is_dynamic_new_mixed_aot_candidate(class_name) {
             continue;
         }
-        // Reflection has no lexical-scope privilege, so a non-public constructor is never a
-        // candidate for `newInstance()` even inside the declaring class; the refusal arm below
-        // raises the ReflectionException instead.
-        if reflection_construction
-            && reflection_constructor_visibility_refusal(ctx, class_name, class_info).is_some()
-        {
-            continue;
-        }
         if let Some(candidate) =
-            dynamic_new_candidate(ctx, class_name, class_info, arg_count, inst, false)?
+            dynamic_new_candidate(ctx, class_name, class_info, arg_count, inst)?
         {
             candidates.push(candidate);
         }
@@ -82,14 +73,10 @@ pub(super) fn dynamic_new_without_constructor_mixed_candidates(
     inst: &Instruction,
 ) -> Result<Vec<DynamicNewCandidate>> {
     let mut candidates = Vec::new();
-    let required_parent = ctx.module.constructorless_required_parent(inst);
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in sorted_classes {
         if !is_dynamic_new_mixed_aot_candidate(class_name) {
-            continue;
-        }
-        if required_parent.is_some_and(|parent| !class_is_same_or_descends_from(ctx, class_name, parent)) {
             continue;
         }
         if let Some(candidate) =
@@ -161,10 +148,9 @@ pub(super) fn dynamic_new_uncastable_collector(
 /// reaches the fallback for reasons this function has not measured, and stays there.
 pub(super) fn dynamic_new_mixed_refusals(
     ctx: &FunctionContext<'_>,
-    arg_count: Option<usize>,
+    arg_count: usize,
     line: u32,
     matched: &[String],
-    reflection_construction: bool,
 ) -> Vec<DynamicNewRefusal> {
     let constructor_key = php_symbol_key("__construct");
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
@@ -176,27 +162,7 @@ pub(super) fn dynamic_new_mixed_refusals(
         {
             continue;
         }
-        let visibility_refusal = if reflection_construction {
-            reflection_constructor_visibility_refusal(ctx, class_name, class_info)
-        } else {
-            constructor_visibility_refusal(ctx, class_name, class_info)
-        };
-        if let Some(refusal) = visibility_refusal {
-            refusals.push(refusal);
-            continue;
-        }
-        // A runtime argument container carries no constant arity, so only the
-        // visibility question above can be settled at compile time.
-        let Some(arg_count) = arg_count else { continue };
-        // A descendant of a class with a private constructor carries no `__construct` entry of
-        // its own, but PHP still runs the ancestor's. Resolve the owner here too, so an arity or
-        // collector refusal names and measures the signature that will actually run.
-        let Some((constructor_class_name, constructor_class_info)) =
-            crate::types::constructor_owner(&ctx.module.class_infos, class_name)
-        else {
-            continue;
-        };
-        let Some(constructor) = constructor_class_info.methods.get(&constructor_key) else {
+        let Some(constructor) = class_info.methods.get(&constructor_key) else {
             continue;
         };
         // SAME DEFINITION THE CHECKER USES for a static call — `checker::functions::
@@ -215,32 +181,15 @@ pub(super) fn dynamic_new_mixed_refusals(
         if arg_count < required {
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
-                class_id: class_info.class_id,
                 message: too_few_arguments_message(
-                    constructor_class_name,
+                    class_name,
                     ctx.module.source_path.as_deref().unwrap_or(""),
                     line,
                     arg_count,
                     required,
                     required == regular && constructor.variadic.is_none(),
                 ),
-                kind: DynamicNewRefusalKind::ArgumentCount,
-            });
-            continue;
-        }
-        // A builtin constructor counts its arguments like any internal function and refuses
-        // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
-        if constructor.variadic.is_none()
-            && arg_count > regular
-            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
-        {
-            let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
-                .map_or(constructor_class_name, String::as_str);
-            refusals.push(DynamicNewRefusal {
-                class_name: class_name.to_string(),
-                class_id: class_info.class_id,
-                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
-                kind: DynamicNewRefusalKind::ArgumentCount,
+                argument_count: true,
             });
             continue;
         }
@@ -252,166 +201,21 @@ pub(super) fn dynamic_new_mixed_refusals(
         if let Some(element) = dynamic_new_uncastable_collector(constructor, arg_count) {
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
-                class_id: class_info.class_id,
-                message: cannot_coerce_message(constructor_class_name, regular + 1, &element),
-                kind: DynamicNewRefusalKind::TypeError,
+                message: cannot_coerce_message(class_name, regular + 1, &element),
+                argument_count: false,
             });
         }
     }
     refusals
 }
 
-/// Returns the Error refusal for a constructor the current lexical scope cannot access.
-///
-/// PHP checks constructor visibility after resolving a dynamic class name. The AOT ladder has
-/// already matched a known class at this point, so the check is a compile-time scope test and
-/// the branch only has to raise the same `Error` php-src would.
-pub(super) fn constructor_visibility_refusal(
-    ctx: &FunctionContext<'_>,
-    class_name: &str,
-    class_info: &ClassInfo,
-) -> Option<DynamicNewRefusal> {
-    let constructor_key = php_symbol_key("__construct");
-    let (owner_name, owner_info) =
-        crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
-    let visibility = owner_info.method_visibilities.get(&constructor_key)?;
-    let scope = ctx.lexical_class();
-    let allowed = match visibility {
-        Visibility::Public => true,
-        Visibility::Private => scope.is_some_and(|scope| {
-            php_symbol_key(scope) == php_symbol_key(owner_name)
-        }),
-        Visibility::Protected => scope.is_some_and(|scope| {
-            scope_is_same_or_descendant(ctx, scope, owner_name)
-                || scope_is_same_or_descendant(ctx, owner_name, scope)
-        }),
-    };
-    if allowed {
-        return None;
-    }
-    let label = match visibility {
-        Visibility::Private => "private",
-        Visibility::Protected => "protected",
-        Visibility::Public => return None,
-    };
-    let scope = scope.map_or_else(
-        || "from global scope".to_string(),
-        |scope| format!("from scope {scope}"),
-    );
-    Some(DynamicNewRefusal {
-        class_name: class_name.to_string(),
-        class_id: class_info.class_id,
-        message: format!("Call to {label} {owner_name}::__construct() {scope}"),
-        kind: DynamicNewRefusalKind::Error,
-    })
-}
-
-/// Returns the ReflectionException refusal for a constructor `ReflectionClass::newInstance()`
-/// cannot call.
-///
-/// Reflection has no lexical-scope privilege: unlike `new $class` inside the declaring class,
-/// it refuses every non-public constructor, matching php-src and the eval bridge.
-pub(super) fn reflection_constructor_visibility_refusal(
-    ctx: &FunctionContext<'_>,
-    class_name: &str,
-    class_info: &ClassInfo,
-) -> Option<DynamicNewRefusal> {
-    let constructor_key = php_symbol_key("__construct");
-    let (owner_name, owner_info) =
-        crate::types::constructor_owner(&ctx.module.class_infos, class_name)?;
-    let visibility = owner_info.method_visibilities.get(&constructor_key)?;
-    if matches!(visibility, Visibility::Public) {
-        return None;
-    }
-    // PHP does not inherit a private constructor: the descendant has none, so the ordinary
-    // call reports `Call to private Owner::__construct() from scope Descendant` instead of
-    // reflection's `Access to non-public constructor`.
-    let owner_is_class = owner_name
-        .trim_start_matches('\\')
-        .eq_ignore_ascii_case(class_name.trim_start_matches('\\'));
-    if !owner_is_class && matches!(visibility, Visibility::Private) {
-        return Some(DynamicNewRefusal {
-            class_name: class_name.to_string(),
-            class_id: class_info.class_id,
-            message: format!(
-                "Call to private {}::__construct() from scope {}",
-                owner_name.trim_start_matches('\\'),
-                class_name.trim_start_matches('\\')
-            ),
-            kind: DynamicNewRefusalKind::Error,
-        });
-    }
-    Some(DynamicNewRefusal {
-        class_name: class_name.to_string(),
-        class_id: class_info.class_id,
-        message: format!(
-            "Access to non-public constructor of class {}",
-            class_name.trim_start_matches('\\')
-        ),
-        kind: DynamicNewRefusalKind::Reflection,
-    })
-}
-
-/// Returns every constructor this lexical scope cannot access under one dynamic-factory parent.
-pub(super) fn dynamic_new_visibility_refusals(
-    ctx: &FunctionContext<'_>,
-    required_parent: &str,
-) -> Vec<DynamicNewRefusal> {
-    let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
-    sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
-    let mut refusals = Vec::new();
-    for (class_name, class_info) in sorted_classes {
-        if class_info.is_abstract
-            || ctx.module.enum_infos.contains_key(class_name)
-            || !class_is_same_or_descends_from(ctx, class_name, required_parent)
-        {
-            continue;
-        }
-        if let Some(refusal) = constructor_visibility_refusal(ctx, class_name, class_info) {
-            refusals.push(refusal);
-        }
-    }
-    refusals
-}
-
-/// Returns true when `class_name` is `ancestor` or descends from it.
-fn scope_is_same_or_descendant(ctx: &FunctionContext<'_>, class_name: &str, ancestor: &str) -> bool {
-    let mut cursor = Some(class_name);
-    while let Some(name) = cursor {
-        if php_symbol_key(name.trim_start_matches('\\'))
-            == php_symbol_key(ancestor.trim_start_matches('\\'))
-        {
-            return true;
-        }
-        cursor = ctx
-            .module
-            .class_infos
-            .get(name)
-            .and_then(|class_info| class_info.parent.as_deref());
-    }
-    false
-}
-
 /// One class a `new $c(...)` site NAMES but must refuse, and which throwable says why.
 pub(super) struct DynamicNewRefusal {
     pub(super) class_name: String,
-    pub(super) class_id: u64,
     pub(super) message: String,
-    pub(super) kind: DynamicNewRefusalKind,
-}
-
-/// The throwable a dynamic-new refusal raises.
-#[derive(Clone, Copy)]
-pub(super) enum DynamicNewRefusalKind {
-    /// Too few arguments to a user or internal constructor.
-    ArgumentCount,
-    /// An argument the constructor's collector cannot accept.
-    TypeError,
-    /// A constructor the current lexical scope cannot access.
-    Error,
-    /// A constructor `ReflectionClass::newInstance()` cannot access; PHP raises
-    /// `ReflectionException` with the non-public-constructor message.
-    Reflection,
+    /// `true` raises `ArgumentCountError`, `false` raises `TypeError` — php's two answers to the
+    /// two questions this ladder settles before it will construct anything.
+    pub(super) argument_count: bool,
 }
 
 /// php's wording for a constructor the site passes too few arguments to.
@@ -439,25 +243,6 @@ fn too_few_arguments_message(
         "Too few arguments to function {}::__construct(), {} passed in {} on line {} and {} {} expected",
         class_name, given, source_path, line, bound, required
     )
-}
-
-/// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from
-/// one by a user subclass that does not redeclare it).
-pub(super) fn constructor_is_builtin(
-    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
-    owner: &str,
-) -> bool {
-    let declaring = classes.get(owner)
-        .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
-        .map_or(owner, String::as_str);
-    known_dynamic_new_builtin_class_names().contains(&declaring)
-}
-
-/// php's wording for a builtin constructor the site passes too many arguments to.
-fn too_many_arguments_message(class_name: &str, given: usize, accepted: usize, exact: bool) -> String {
-    let bound = if exact { "exactly" } else { "at most" };
-    let plural = if accepted == 1 { "argument" } else { "arguments" };
-    format!("{class_name}::__construct() expects {bound} {accepted} {plural}, {given} given")
 }
 
 /// elephc's wording for a collector no cast can fill.
@@ -499,10 +284,6 @@ pub(super) fn supported_dynamic_new_builtin_class_names() -> &'static [&'static 
         "ArrayIterator",
         "ArrayObject",
         "AssertionError",
-        "ClosedGeneratorException",
-        "CompileError",
-        "ParseError",
-        "RequestParseBodyException",
         "BadFunctionCallException",
         "BadMethodCallException",
         "CallbackFilterIterator",
@@ -522,7 +303,6 @@ pub(super) fn supported_dynamic_new_builtin_class_names() -> &'static [&'static 
         "OutOfRangeException",
         "OverflowException",
         "RangeException",
-        "RecursiveArrayIterator",
         "RecursiveCallbackFilterIterator",
         "ReflectionException",
         "RuntimeException",
@@ -547,10 +327,6 @@ pub(super) fn known_dynamic_new_builtin_class_names() -> &'static [&'static str]
         "ArrayIterator",
         "ArrayObject",
         "AssertionError",
-        "ClosedGeneratorException",
-        "CompileError",
-        "ParseError",
-        "RequestParseBodyException",
         "BadFunctionCallException",
         "BadMethodCallException",
         "CachingIterator",
@@ -630,29 +406,7 @@ pub(super) fn known_dynamic_new_builtin_class_names() -> &'static [&'static str]
 }
 
 /// Branches when the saved dynamic class-string matches one AOT candidate class.
-///
-/// A class that owns its PHP-visible name (`ClassInfo::owns_php_name`, an instantiation of a
-/// PHPDoc template) also matches that name, so `new $name()` with the `get_class()` result runs
-/// the constructor of the instantiation `__rt_new_by_name` would allocate.
 pub(super) fn emit_branch_if_dynamic_new_mixed_class_name_matches(
-    ctx: &mut FunctionContext<'_>,
-    class_name: &str,
-    matched_label: &str,
-) {
-    emit_branch_if_saved_class_string_matches(ctx, class_name, matched_label);
-    let php_name = ctx
-        .module
-        .class_infos
-        .get(class_name)
-        .filter(|info| info.owns_php_name)
-        .and_then(|info| info.php_name.clone());
-    if let Some(php_name) = php_name {
-        emit_branch_if_saved_class_string_matches(ctx, &php_name, matched_label);
-    }
-}
-
-/// Branches when the saved dynamic class-string matches `class_name` case-insensitively.
-fn emit_branch_if_saved_class_string_matches(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     matched_label: &str,
@@ -712,22 +466,16 @@ pub(super) fn emit_dynamic_new_mixed_candidate(
     )?;
     let object_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, object_reg);
-    let needs_construction_guard =
-        candidate.constructor_impl.is_some() || candidate.property_initialization.uses_thunk();
-    let construction_guard_bytes = if needs_construction_guard {
-        callable_guards::begin_unconstructed_object(ctx.emitter)
-    } else {
-        0
-    };
-    emit_stacked_property_initialization(
-        ctx,
-        construction_guard_bytes,
-        &candidate.property_initialization,
-    )?;
-    if super::super::is_throwable_like_class(ctx, &candidate.class_name) {
-        abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, construction_guard_bytes);
-        emit_regular_throwable_creation_line(ctx, result, object_reg, candidate.class_id);
+    let object_base_reg = abi::secondary_scratch_reg(ctx.emitter);
+    for default in &candidate.property_defaults {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, object_base_reg, 0);
+        emit_property_default(ctx, object_base_reg, default)?;
     }
+    let construction_guard_bytes = candidate
+        .constructor_impl
+        .as_ref()
+        .map(|_| callable_guards::begin_unconstructed_object(ctx.emitter))
+        .unwrap_or(0);
     if let Some(constructor) = &candidate.constructor_impl {
         if let Some(arg_container) = constructor_arg_container {
             emit_dynamic_new_mixed_constructor_container_call_at_offset(
@@ -747,8 +495,6 @@ pub(super) fn emit_dynamic_new_mixed_candidate(
                 construction_guard_bytes,
             )?;
         }
-    }
-    if needs_construction_guard {
         callable_guards::end_unconstructed_object(ctx.emitter, construction_guard_bytes);
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
@@ -776,14 +522,10 @@ pub(super) fn emit_dynamic_new_without_constructor_mixed_candidate(
     )?;
     let object_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, object_reg);
-    let guard_bytes = if candidate.property_initialization.uses_thunk() {
-        callable_guards::begin_unconstructed_object(ctx.emitter)
-    } else {
-        0
-    };
-    emit_stacked_property_initialization(ctx, guard_bytes, &candidate.property_initialization)?;
-    if guard_bytes > 0 {
-        callable_guards::end_unconstructed_object(ctx.emitter, guard_bytes);
+    let object_base_reg = abi::secondary_scratch_reg(ctx.emitter);
+    for default in &candidate.property_defaults {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, object_base_reg, 0);
+        emit_property_default(ctx, object_base_reg, default)?;
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 0);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -843,7 +585,6 @@ pub(super) fn emit_dynamic_new_mixed_spl_dll_candidate(
         abi::int_arg_reg_name(ctx.emitter.target, 0),
         class_id as i64,
     );
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
     abi::emit_call_label(ctx.emitter, "__rt_spl_dll_new");
     emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
     ctx.store_result_value(result)
@@ -860,7 +601,6 @@ pub(super) fn emit_dynamic_new_mixed_constructor_call(
 ) -> Result<()> {
     let object_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, object_stack_offset);
-    let constructor_args = constructor.declared_args(constructor_args);
     let mut operands = Vec::with_capacity(constructor_args.len() + 1);
     operands.push(dummy_receiver_operand);
     operands.extend(constructor_args.iter().copied());

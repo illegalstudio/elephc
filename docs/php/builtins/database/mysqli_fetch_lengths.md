@@ -1,12 +1,14 @@
 ---
 title: "mysqli_fetch_lengths()"
 description: "Returns the byte lengths of the columns in the current row."
+sidebar:
+  order: 122
 ---
 
 ## mysqli_fetch_lengths()
 
 ```php
-function mysqli_fetch_lengths(mixed $result): mixed
+function mysqli_fetch_lengths(mixed $result): ?array
 ```
 
 Returns the byte lengths of the columns in the current row.
@@ -14,13 +16,12 @@ Returns the byte lengths of the columns in the current row.
 **Parameters**:
 - `$result` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `?array`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

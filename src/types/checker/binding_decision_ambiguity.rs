@@ -144,12 +144,6 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
                 .map(|(span, name)| (span, name, &tally.unset_args)),
         );
     for (span, name, sites) in decisions {
-        // Parser-generated incdec captures are statement-local temporaries. The same
-        // include spliced twice clones the node and repeats its assignment, but the two
-        // captures never interact, so the position-ambiguity refusal does not apply.
-        if name.starts_with("__elephc_element_incdec_") {
-            continue;
-        }
         let count = sites.get(&(*span, name.clone())).copied().unwrap_or(0);
         if count > 1 {
             // ONE message for both shapes, deliberately. Structural equality of the sites would
@@ -297,7 +291,7 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
         }
         StmtKind::Try { try_body, catches, finally_body } => {
             count_block(try_body, tally);
-            for CatchClause { exception_type_args: _, exception_types: _, variable: _, body } in catches {
+            for CatchClause { exception_types: _, variable: _, body } in catches {
                 count_block(body, tally);
             }
             if let Some(finally_body) = finally_body {
@@ -336,8 +330,6 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
         | StmtKind::ExternGlobalDecl { .. }
         // Leaves: no sub-statements and no sub-expressions.
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::Global { vars: _ }
         | StmtKind::IncludeOnceMark { label: _ }
@@ -401,12 +393,6 @@ fn count_expr(expr: &Expr, tally: &mut Tally) {
         }
     }
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                count_expr(value, tally);
-            }
-        },
-        ExprKind::Reference(inner) => count_expr(inner, tally),
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
             count_expr(target, tally);
             count_expr(value, tally);
@@ -419,7 +405,6 @@ fn count_expr(expr: &Expr, tally: &mut Tally) {
         | ExprKind::StaticMethodCall { receiver: _, method: _, args }
         | ExprKind::NewScopedObject { receiver: _, args }
         | ExprKind::NewObject { class_name: _, args }
-        | ExprKind::NewGeneric { class_type: _, args }
         | ExprKind::ClosureCall { var: _, args } => count_exprs(args, tally),
         ExprKind::MethodCall { object, method: _, args }
         | ExprKind::NullsafeMethodCall { object, method: _, args } => {

@@ -3,7 +3,7 @@
 //! may span the tags, and every shape prints what reference PHP 8.5.10 prints.
 //!
 //! Called from:
-//! - `cargo test --test integration eval_include_template_tests::` through Rust's test harness.
+//! - `cargo test --test eval_include_template_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Each block of an included file used to be parsed on its own, so the most common template
@@ -14,14 +14,14 @@
 //! - Expected bytes are compared RAW: one template keeps Latin-1 bytes in its HTML.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -31,7 +31,7 @@ fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
         id
     ));
     fs::create_dir_all(dir.join("tpl")).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -81,9 +81,8 @@ fn run_templates(prefix: &str, templates: &[(&str, &[u8])]) -> Output {
 
 /// Compiles `main.php` in `dir`.
 fn compile(dir: &Path) {
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(dir)
         .arg(dir.join("main.php"))
         .output()

@@ -21,27 +21,27 @@ pub(super) unsafe fn register_native_method_inner(
     method_key_len: u64,
     is_static: bool,
     param_count: u64,
-) -> Result<i32, ()> {
+) -> i32 {
     let Some(context) = ctx.as_mut() else {
-        return Err(());
+        return 0;
     };
     if context.abi_version() != ABI_VERSION {
-        return Err(());
+        return 0;
     }
     let Ok(method_key) = abi_name_to_string(method_key_ptr, method_key_len) else {
-        return Err(());
+        return 0;
     };
     let Some((class_name, method_name)) = split_method_key(&method_key) else {
-        return Err(());
+        return 0;
     };
     let Ok(param_count) = usize::try_from(param_count) else {
-        return Err(());
+        return 0;
     };
     let signature = NativeCallableSignature::new(param_count);
     if is_static {
-        Ok(i32::from(context.define_native_static_method_signature(class_name, method_name, signature)))
+        i32::from(context.define_native_static_method_signature(class_name, method_name, signature))
     } else {
-        Ok(i32::from(context.define_native_method_signature(class_name, method_name, signature)))
+        i32::from(context.define_native_method_signature(class_name, method_name, signature))
     }
 }
 
@@ -493,7 +493,7 @@ pub(super) unsafe fn register_native_method_param_default_string_inner(
     default_ptr: *const u8,
     default_len: u64,
 ) -> i32 {
-    let Ok(default) = crate::ffi::util::abi_data_bytes(default_ptr, default_len) else {
+    let Ok(default) = abi_name_to_string(default_ptr, default_len) else {
         return 0;
     };
     register_native_method_param_default_inner(
@@ -502,7 +502,7 @@ pub(super) unsafe fn register_native_method_param_default_string_inner(
         method_key_len,
         is_static,
         param_index,
-        NativeCallableDefault::from_php_bytes(default),
+        NativeCallableDefault::String(default),
     )
 }
 

@@ -1,6 +1,8 @@
 ---
 title: "imagecolorallocatealpha()"
 description: "Allocates a color with alpha in a palette image."
+sidebar:
+  order: 465
 ---
 
 ## imagecolorallocatealpha()
@@ -22,9 +24,8 @@ Allocates a color with alpha in a palette image.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

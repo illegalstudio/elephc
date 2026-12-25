@@ -1,12 +1,14 @@
 ---
 title: "settype()"
 description: "Sets the type of a variable."
+sidebar:
+  order: 973
 ---
 
 ## settype()
 
 ```php
-function settype(mixed &$var, string $type): bool
+function settype(mixed $var, string $type): bool
 ```
 
 Sets the type of a variable.
@@ -19,9 +21,8 @@ Sets the type of a variable.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/types/settype.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/types/settype.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

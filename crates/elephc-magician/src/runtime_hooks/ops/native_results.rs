@@ -9,8 +9,6 @@
 //! - Null without a pending Throwable remains a runtime fatal error.
 
 use super::*;
-#[cfg(not(test))]
-use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 
 #[cfg(not(test))]
 impl ElephcRuntimeOps {
@@ -27,27 +25,20 @@ impl ElephcRuntimeOps {
         }
     }
 
-    /// Keeps an argument owner visible while adopting a result, then detaches it before release.
-    pub(super) fn finish_native_call_releasing(
+    /// Cleans native arguments and discards an interrupted result without replacing a pending throw.
+    pub(super) fn finish_native_call(
         &mut self,
         result: *mut RuntimeCell,
-        arguments: impl FnOnce() -> RuntimeCellHandle,
+        arguments: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let outcome = self.handle_native_call_result(result).map(RuntimeOwnerSlot::new);
-        // The native result already owns its lease while argument destruction can suspend.
-        // Its actual slot must remain an edge of this activation until it is transferred.
-        with_runtime_owners(&outcome.as_ref().ok(), || {
-            if let Err(status) = self.release_cells([arguments()]) {
-                if let Ok(value) = &outcome {
-                    self.release_cells([value.take()])?;
-                }
-                return Err(status);
+        let outcome = self.handle_native_call_result(result);
+        if let Err(status) = self.release_cells([arguments]) {
+            if let Ok(value) = outcome {
+                self.release_cells([value])?;
             }
-            match &outcome {
-                Ok(value) => Ok(value.take()),
-                Err(status) => Err(*status),
-            }
-        })
+            return Err(status);
+        }
+        outcome
     }
 
     /// Converts a generated native method-call result into an eval result status.

@@ -5,7 +5,7 @@
 //! on a bad setting rather than ignoring it.
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_file_cache_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_file_cache_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expectation here was VERIFIED against reference PHP 8.5.10 before being
@@ -39,13 +39,13 @@ const READ_ONLY_WITHOUT_PATH: &str =
 const ACCEL_FATAL_STATUS: i32 = 254;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -78,9 +78,7 @@ fn compile(dir: &Path, ini: &[&str]) -> PathBuf {
 /// Compiles a fixture with additional mode flags, preserving the ordinary INI setup.
 fn compile_with_flags(dir: &Path, ini: &[&str], flags: &[&str]) -> PathBuf {
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(dir.join("main.php"));
     for assignment in ini {
@@ -118,7 +116,7 @@ fn field<'a>(output: &'a str, key: &str) -> &'a str {
 }
 
 /// Builds a fixture with the given directives and runs it, returning the raw output.
-fn compile_and_run(prefix: &str, ini: &[&str]) -> (crate::test_dir::TestDir, Output) {
+fn compile_and_run(prefix: &str, ini: &[&str]) -> (PathBuf, Output) {
     let dir = make_test_dir(prefix);
     write_fixture(&dir);
     let bin = compile(&dir, ini);
@@ -412,6 +410,7 @@ fn assert_native_literal_eval_skips_validation(mode: &str) {
 
     assert_ran_cleanly(&output);
     assert_eq!(String::from_utf8_lossy(&output.stdout), "RAN:1\n");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Verifies `opcache.error_log` redirects the accelerator channel away from stderr.
@@ -759,9 +758,7 @@ fn file_cache_operations_link_the_bridge_only_under_a_file_cache() {
         )
         .unwrap();
         let mut cmd = Command::new(elephc_bin());
-        cmd.arg("build");
         cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-        cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
         cmd.current_dir(&dir);
         cmd.arg(dir.join("main.php")).arg("--emit-asm");
         cmd.arg("--ini").arg("opcache.enable_cli=1");
@@ -811,9 +808,7 @@ fn a_web_worker_survives_its_file_cache_directory_being_removed() {
     )
     .unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(&dir);
     cmd.arg(dir.join("main.php")).arg("--web");
     for assignment in [

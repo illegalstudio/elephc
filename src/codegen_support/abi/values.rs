@@ -27,7 +27,7 @@ use crate::codegen_support::sentinels::tagged_scalar_tag_reg;
 /// incrementing the refcount—the caller owns the result register value.
 pub fn emit_store(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
     match ty {
-        PhpType::Bool | PhpType::False | PhpType::Int | PhpType::Resource(_) | PhpType::Narrow(_) => {
+        PhpType::Bool | PhpType::False | PhpType::Int | PhpType::Resource(_) => {
             store_at_offset(emitter, int_result_reg(emitter), offset); // store scalar integer-like value to stack
         }
         PhpType::Float => {
@@ -48,7 +48,7 @@ pub fn emit_store(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
             // store tagged scalar tag word
         }
         PhpType::Iterable
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Union(_)
         | PhpType::Array(_)
         | PhpType::AssocArray { .. }
@@ -176,7 +176,7 @@ fn emit_local_ref_cell_cleanup(emitter: &mut Emitter, cell_reg: &str, value_ty: 
 /// sentinel. For compound types (array, object, callable, pointer, etc.), loads the heap pointer.
 pub fn emit_load(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
     match ty {
-        PhpType::Bool | PhpType::False | PhpType::Int | PhpType::Resource(_) | PhpType::Narrow(_) => {
+        PhpType::Bool | PhpType::False | PhpType::Int | PhpType::Resource(_) => {
             load_at_offset(emitter, int_result_reg(emitter), offset); // load scalar integer-like value from stack
         }
         PhpType::Float => {
@@ -196,7 +196,7 @@ pub fn emit_load(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
             // load tagged scalar tag word
         }
         PhpType::Iterable
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Union(_)
         | PhpType::Array(_)
         | PhpType::AssocArray { .. }
@@ -217,39 +217,19 @@ pub fn emit_load(emitter: &mut Emitter, ty: &PhpType, offset: usize) {
 /// of `cbz`'s +/-1 MiB range, which large generated PDO/class functions can exceed.
 /// The integer result represents a coerced PHP truthiness value used in conditional contexts.
 pub fn emit_branch_if_int_result_zero(emitter: &mut Emitter, label: &str) {
-    let register = int_result_reg(emitter);
-    emit_branch_if_zero_wide(emitter, register, label);
-}
-
-/// Tests a raw integer register with a short inverse branch around a wide AArch64 transfer.
-pub fn emit_branch_if_zero_wide(emitter: &mut Emitter, register: &str, label: &str) {
     match emitter.target.arch {
         crate::codegen_support::platform::Arch::AArch64 => {
-            emitter.instruction(&format!("cbnz {register}, 1f"));               // skip the long transfer when the tested register is nonzero
+            emitter.instruction(&format!("cbnz {}, 1f", int_result_reg(emitter))); // skip the long branch when the coerced truthiness result is nonzero
             emitter.instruction(&format!("b {}", label));                       // branch with the wider unconditional range when the result is zero
             emitter.label("1");
         }
         crate::codegen_support::platform::Arch::X86_64 => {
             emitter.instruction(&format!(                                       // test whether the integer result is zero
                 "test {}, {}",
-                register,
-                register
+                int_result_reg(emitter),
+                int_result_reg(emitter)
             ));
             emitter.instruction(&format!("je {}", label));                      // branch when the coerced integer truthiness result is zero
-        }
-    }
-}
-
-/// Uses a wide AArch64 transfer when the caller's previous comparison was unequal.
-pub fn emit_branch_if_not_equal_wide(emitter: &mut Emitter, label: &str) {
-    match emitter.target.arch {
-        crate::codegen_support::platform::Arch::AArch64 => {
-            emitter.instruction("b.eq 1f");                                     // skip the transfer when the preceding comparison was equal
-            emitter.instruction(&format!("b {label}"));                         // take the unequal edge with the wider branch range
-            emitter.label("1");                                                // resume after the conditional transfer
-        }
-        crate::codegen_support::platform::Arch::X86_64 => {
-            emitter.instruction(&format!("jne {label}"));                       // x86_64 conditional transfers already span the generated helper
         }
     }
 }
@@ -374,13 +354,6 @@ pub fn emit_float_result_to_int_result(emitter: &mut Emitter) {
 /// x86_64: a single `mov` instruction handles any immediate since x86_64 immediates are 32-bit
 /// sign-extended to 64-bit.
 pub fn emit_load_int_immediate(emitter: &mut Emitter, reg: &str, value: i64) {
-    emitter.row_capture_enter();
-    emit_load_int_immediate_uncaptured(emitter, reg, value);
-    emitter.row_capture_value(reg, None, value);
-}
-
-/// Body of [`emit_load_int_immediate`] without the inventory row-capture bookkeeping.
-fn emit_load_int_immediate_uncaptured(emitter: &mut Emitter, reg: &str, value: i64) {
     match emitter.target.arch {
         Arch::AArch64 => {
             if (0..=65535).contains(&value) {
@@ -435,7 +408,7 @@ pub fn emit_write_stdout(emitter: &mut Emitter, ty: &PhpType) {
         PhpType::Str => {
             emit_write_current_string_stdout(emitter);
         }
-        PhpType::Bool | PhpType::False | PhpType::Int | PhpType::Narrow(_) => {
+        PhpType::Bool | PhpType::False | PhpType::Int => {
             emit_call_label(emitter, "__rt_itoa");
             emit_write_current_string_stdout(emitter);
         }
@@ -454,7 +427,7 @@ pub fn emit_write_stdout(emitter: &mut Emitter, ty: &PhpType) {
             emit_call_label(emitter, "__rt_ptoa");
             emit_write_current_string_stdout(emitter);
         }
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => {
+        PhpType::Mixed | PhpType::Union(_) => {
             emit_call_label(emitter, "__rt_mixed_write_stdout");
         }
         PhpType::Iterable => {
@@ -492,121 +465,6 @@ fn emit_write_current_string_stdout(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov rsi, {}", len_reg));              // stdout_write len arg = current string length
             emitter.instruction(&format!("mov rdi, {}", ptr_reg));              // stdout_write ptr arg = current string pointer
             emit_call_label(emitter, "__rt_stdout_write"); // route the terminal write through the stdout-write indirection
-        }
-    }
-}
-
-/// Widens a C integer return of `bits` width in the integer result register to a PHP `int`.
-///
-/// Both supported ABIs leave the register bits above a narrow return value unspecified, so
-/// the callee's leftovers are replaced by sign or zero extension before the value is stored.
-/// A 64-bit return is already a PHP `int` and passes through.
-pub fn emit_extend_int_result(emitter: &mut Emitter, bits: u8, signed: bool) {
-    match (emitter.target.arch, bits, signed) {
-        (_, 64, _) => {}
-        (Arch::AArch64, 32, true) => {
-            emitter.instruction("sxtw x0, w0");                                 // sign-extend the C int32 return into the 64-bit PHP int
-        }
-        (Arch::AArch64, 32, false) => {
-            emitter.instruction("mov w0, w0");                                  // zero-extend the C uint32 return; writing w0 clears the upper half of x0
-        }
-        (Arch::AArch64, 16, true) => {
-            emitter.instruction("sxth x0, w0");                                 // sign-extend the C int16 return into the 64-bit PHP int
-        }
-        (Arch::AArch64, 16, false) => {
-            emitter.instruction("uxth w0, w0");                                 // zero-extend the C uint16 return; writing w0 clears the upper half of x0
-        }
-        (Arch::AArch64, 8, true) => {
-            emitter.instruction("sxtb x0, w0");                                 // sign-extend the C int8 return into the 64-bit PHP int
-        }
-        (Arch::AArch64, 8, false) => {
-            emitter.instruction("uxtb w0, w0");                                 // zero-extend the C uint8 or bool return; writing w0 clears the upper half of x0
-        }
-        (Arch::X86_64, 32, true) => {
-            emitter.instruction("movsxd rax, eax");                             // sign-extend the C int32 return into the 64-bit PHP int
-        }
-        (Arch::X86_64, 32, false) => {
-            emitter.instruction("mov eax, eax");                                // zero-extend the C uint32 return; writing eax clears the upper half of rax
-        }
-        (Arch::X86_64, 16, true) => {
-            emitter.instruction("movsx rax, ax");                               // sign-extend the C int16 return into the 64-bit PHP int
-        }
-        (Arch::X86_64, 16, false) => {
-            emitter.instruction("movzx eax, ax");                               // zero-extend the C uint16 return; writing eax clears the upper half of rax
-        }
-        (Arch::X86_64, 8, true) => {
-            emitter.instruction("movsx rax, al");                               // sign-extend the C int8 return into the 64-bit PHP int
-        }
-        (Arch::X86_64, 8, false) => {
-            emitter.instruction("movzx eax, al");                               // zero-extend the C uint8 or bool return; writing eax clears the upper half of rax
-        }
-        (_, other, _) => unreachable!("unsupported extern integer width {other}"),
-    }
-}
-
-/// Truncates a narrow C integer argument in the integer result register and extends it to 32 bits.
-///
-/// Apple's arm64 ABI requires the caller to extend arguments narrower than 32 bits, and clang
-/// relies on the same convention on every target, so a PHP `int` outside the C range is
-/// reduced modulo 2^bits here and then sign- or zero-extended. Arguments of 32 bits or more
-/// pass through: the callee reads only the bits it declared.
-pub fn emit_normalize_narrow_int_arg(emitter: &mut Emitter, bits: u8, signed: bool) {
-    match (emitter.target.arch, bits, signed) {
-        (_, 32 | 64, _) => {}
-        (Arch::AArch64, 16, true) => {
-            emitter.instruction("sxth w0, w0");                                 // truncate the argument to int16 and sign-extend it to 32 bits for the callee
-        }
-        (Arch::AArch64, 16, false) => {
-            emitter.instruction("uxth w0, w0");                                 // truncate the argument to uint16 and zero-extend it to 32 bits for the callee
-        }
-        (Arch::AArch64, 8, true) => {
-            emitter.instruction("sxtb w0, w0");                                 // truncate the argument to int8 and sign-extend it to 32 bits for the callee
-        }
-        (Arch::AArch64, 8, false) => {
-            emitter.instruction("uxtb w0, w0");                                 // truncate the argument to uint8 and zero-extend it to 32 bits for the callee
-        }
-        (Arch::X86_64, 16, true) => {
-            emitter.instruction("movsx eax, ax");                               // truncate the argument to int16 and sign-extend it to 32 bits for the callee
-        }
-        (Arch::X86_64, 16, false) => {
-            emitter.instruction("movzx eax, ax");                               // truncate the argument to uint16 and zero-extend it to 32 bits for the callee
-        }
-        (Arch::X86_64, 8, true) => {
-            emitter.instruction("movsx eax, al");                               // truncate the argument to int8 and sign-extend it to 32 bits for the callee
-        }
-        (Arch::X86_64, 8, false) => {
-            emitter.instruction("movzx eax, al");                               // truncate the argument to uint8 and zero-extend it to 32 bits for the callee
-        }
-        (_, other, _) => unreachable!("unsupported extern integer width {other}"),
-    }
-}
-
-/// Widens the IEEE 754 single in the low half of the float result register to the PHP double.
-///
-/// A C `float` return arrives in `s0` / the low 32 bits of `xmm0` with the upper bits unspecified;
-/// the conversion reads only the single.
-pub fn emit_float_result_single_to_double(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("fcvt d0, s0");                                 // widen the C float in s0 to the PHP double in d0
-        }
-        Arch::X86_64 => {
-            emitter.instruction("cvtss2sd xmm0, xmm0");                         // widen the C float in the low half of xmm0 to the PHP double
-        }
-    }
-}
-
-/// Rounds the PHP double in the float result register to an IEEE 754 single in its low half.
-///
-/// A C `float` argument or store reads only the low 32 bits afterwards; rounding is IEEE
-/// round-to-nearest and values outside the single range become infinity, as in C.
-pub fn emit_float_result_double_to_single(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("fcvt s0, d0");                                 // round the PHP double in d0 to the C float in s0
-        }
-        Arch::X86_64 => {
-            emitter.instruction("cvtsd2ss xmm0, xmm0");                         // round the PHP double to the C float in the low half of xmm0
         }
     }
 }

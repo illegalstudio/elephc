@@ -9,7 +9,7 @@ From the repository root, either use the committed lock directly:
 ```bash
 cd examples/date-json-regex
 elephc native install --locked
-elephc build main.php
+elephc main.php
 ./main
 ```
 
@@ -19,7 +19,7 @@ is idempotent):
 ```bash
 cd examples/date-json-regex
 elephc native add pcre2
-elephc build main.php
+elephc main.php
 ./main
 ```
 

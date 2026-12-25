@@ -13,11 +13,20 @@ use super::*;
 ///
 /// Type checking widens only reachable untyped slots to boxed `Mixed`. Packed fields and
 /// reference-cell slots keep their distinct layouts and must never be interpreted this way.
+///
+/// An UNTYPED slot is one php cannot distinguish a never-set value from an unset one: its
+/// "removed" state is exactly the uninitialized marker, and its read answers the undefined
+/// property warning plus boxed null. `is_declared` here means "has a declared PHP type", so an
+/// untyped property — with no default, or with the implicit `= null` php gives it — is
+/// `is_declared == false` with a slot type of Mixed or the implicit-null `Void`.
 pub(super) fn slot_supports_untyped_unset_marker(slot: &PropertySlot) -> bool {
     !slot.is_declared
         && !slot.is_packed
         && !slot.is_reference
-        && slot.php_type.codegen_repr() == PhpType::Mixed
+        && matches!(
+            slot.php_type.codegen_repr(),
+            PhpType::Mixed | PhpType::Void
+        )
 }
 
 /// Result representation one guarded property read must materialize on an absent slot.
@@ -30,8 +39,8 @@ pub(super) enum PropertyReadMissingResult<'a> {
 
 /// Guards one fixed-slot read against both typed-uninitialized and untyped-removed states.
 ///
-/// Typed value reads retain their catchable `Error`; probes yield null for an uninitialized slot.
-/// A removed untyped slot warns for a value read, stays silent for a probe, and yields null. The
+/// Typed slots retain their catchable `Error`. A removed untyped slot reports PHP's undefined
+/// property warning for a value read, stays silent for a probe, and materializes boxed null. The
 /// returned label must be emitted after the caller's initialized-value materialization so both
 /// branches converge with the same `Mixed` result shape.
 pub(super) fn emit_property_read_state_guard(
@@ -41,7 +50,7 @@ pub(super) fn emit_property_read_state_guard(
     mode: PropertyFetchMode,
     missing_result: PropertyReadMissingResult<'_>,
 ) -> Result<Option<String>> {
-    if slot.is_declared && mode.is_read() {
+    if slot.is_declared {
         if slot.is_reference {
             let cell_reg = reference_pointer_reg(ctx, object_reg);
             abi::emit_load_from_address(ctx.emitter, cell_reg, object_reg, slot.offset);
@@ -51,21 +60,15 @@ pub(super) fn emit_property_read_state_guard(
         }
         return Ok(None);
     }
-    if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
+    if !slot_supports_untyped_unset_marker(slot) {
         return Ok(None);
     }
 
-    let initialized_label = ctx.next_label("property_present");
-    let done_label = ctx.next_label("property_read_done");
+    let initialized_label = ctx.next_label("untyped_prop_present");
+    let done_label = ctx.next_label("untyped_prop_read_done");
     let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
     let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
-    if slot.is_reference {
-        let cell_reg = reference_pointer_reg(ctx, object_reg);
-        abi::emit_load_from_address(ctx.emitter, cell_reg, object_reg, slot.offset);
-        abi::emit_load_from_address(ctx.emitter, marker_reg, cell_reg, 0);
-    } else {
-        abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset + 8);
-    }
+    abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset + 8);
     abi::emit_load_int_immediate(
         ctx.emitter,
         sentinel_reg,
@@ -73,20 +76,16 @@ pub(super) fn emit_property_read_state_guard(
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // compare the property marker with the uninitialized sentinel
-                &format!("cmp {}, {}", marker_reg, sentinel_reg)
-            );
-            ctx.emitter.instruction(                                            // read the fixed slot only while the property remains initialized
-                &format!("b.ne {}", initialized_label)
-            );
+            ctx.emitter
+                .instruction(&format!("cmp {}, {}", marker_reg, sentinel_reg)); // compare the untyped property marker with the removed-state sentinel
+            ctx.emitter
+                .instruction(&format!("b.ne {}", initialized_label)); // read the fixed slot only while the property remains present
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // compare the property marker with the uninitialized sentinel
-                &format!("cmp {}, {}", marker_reg, sentinel_reg)
-            );
-            ctx.emitter.instruction(                                            // read the fixed slot only while the property remains initialized
-                &format!("jne {}", initialized_label)
-            );
+            ctx.emitter
+                .instruction(&format!("cmp {}, {}", marker_reg, sentinel_reg)); // compare the untyped property marker with the removed-state sentinel
+            ctx.emitter
+                .instruction(&format!("jne {}", initialized_label)); // read the fixed slot only while the property remains present
         }
     }
     if mode.is_read() {
@@ -170,67 +169,6 @@ pub(super) fn emit_uninitialized_owned_ref_property_guard(
     ctx.emitter.label(&initialized_label);
 }
 
-/// Prepares an uninitialized typed property for a by-reference fetch of its cell.
-///
-/// PHP initializes a nullable property to null when a reference to it is taken, and raises an
-/// `Error` for any other type. The cell pointer in the integer result register survives.
-pub(super) fn emit_reference_fetch_initialization(
-    ctx: &mut FunctionContext<'_>,
-    slot: &PropertySlot,
-    cell_reg: &str,
-) {
-    let initialized_label = ctx.next_label("ref_fetch_prop_initialized");
-    let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
-    let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_load_from_address(ctx.emitter, marker_reg, cell_reg, 0);
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        sentinel_reg,
-        UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-    );
-    let branch = match ctx.emitter.target.arch {
-        Arch::AArch64 => "b.ne",
-        Arch::X86_64 => "jne",
-    };
-    ctx.emitter.instruction(&format!("cmp {}, {}", marker_reg, sentinel_reg));  // compare the cell payload against the uninitialized sentinel
-    ctx.emitter.instruction(&format!("{} {}", branch, initialized_label));      // publish the cell unchanged once the property has a value
-    let storage = slot.php_type.codegen_repr();
-    let becomes_null = storage == PhpType::TaggedScalar
-        || (storage == PhpType::Mixed
-            && crate::types::checker::Checker::declared_type_accepts_null(&slot.php_type));
-    if becomes_null {
-        // -- a nullable property becomes null before its cell is shared --
-        abi::emit_push_reg(ctx.emitter, cell_reg);
-        if storage == PhpType::TaggedScalar {
-            crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
-        } else {
-            emit_boxed_null(ctx);
-        }
-        let address_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_pop_reg(ctx.emitter, address_reg);
-        abi::emit_store_to_address(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            address_reg,
-            0,
-        );
-        if storage == PhpType::TaggedScalar {
-            let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_store_to_address(ctx.emitter, tag_reg, address_reg, 8);
-        }
-        abi::emit_reg_move(ctx.emitter, cell_reg, address_reg);
-    } else {
-        super::super::exceptions::emit_error(
-            ctx,
-            &format!(
-                "Cannot access uninitialized non-nullable property {}::${} by reference",
-                slot.class_name, slot.property
-            ),
-        );
-    }
-    ctx.emitter.label(&initialized_label);
-}
-
 /// Compares a typed instance-property marker with the uninitialized sentinel.
 pub(super) fn emit_typed_property_initialized_bool(
     ctx: &mut FunctionContext<'_>,
@@ -289,7 +227,55 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
         &fatal_label,
         fatal_len,
     );
-    super::super::exceptions::emit_error(ctx, &message);
+    let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #56");                             // request Throwable payload storage (message/code/previous)
+            ctx.emitter.instruction("bl __rt_heap_alloc");                      // allocate the Error object payload
+            ctx.emitter.instruction("mov x9, #6");                              // heap kind 6 = object instance
+            ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp allocation as a runtime object
+            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            abi::emit_symbol_address(ctx.emitter, "x9", "_spl_error_class_id");   // load Error's runtime class id symbol
+            ctx.emitter.instruction("ldr x9, [x9]");                            // load Error's runtime class id for this program
+            ctx.emitter.instruction("str x9, [x0]");                            // store class id at the object header
+            abi::emit_symbol_address(ctx.emitter, "x9", &message_label);          // materialize static Error message pointer
+            ctx.emitter.instruction("str x9, [x0, #8]");                        // store static Error message pointer
+            ctx.emitter.instruction(&format!("mov x9, #{}", message_len));      // load Error message length
+            ctx.emitter.instruction("str x9, [x0, #16]");                       // store exception message length
+            ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
+            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
+            ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
+            abi::emit_symbol_address(ctx.emitter, "x9", "_exc_value");             // materialize the active exception cell
+            ctx.emitter.instruction("str x0, [x9]");                            // publish the active exception object
+            ctx.emitter.instruction("b __rt_throw_current");                    // enter the standard exception unwinder
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("push rbp");                                // preserve caller frame pointer for exception allocation
+            ctx.emitter.instruction("mov rbp, rsp");                            // establish aligned helper frame
+            ctx.emitter.instruction("sub rsp, 16");                             // keep the nested heap allocation call 16-byte aligned
+            ctx.emitter.instruction("mov rax, 56");                             // request Throwable payload storage (message/code/previous)
+            ctx.emitter.instruction("call __rt_heap_alloc");                    // allocate the Error object payload
+            ctx.emitter.instruction(                                            // stamp the canonical x86_64 heap-kind word (magic + kind 6 throwable)
+                &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))
+            );
+            ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp allocation as a runtime object
+            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_spl_error_class_id", 0); // load Error's runtime class id for this program
+            ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store class id at the object header
+            abi::emit_symbol_address(ctx.emitter, "r10", &message_label);          // materialize static Error message pointer
+            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");            // store static Error message pointer
+            ctx.emitter.instruction(                                            // store Error message length
+                &format!("mov QWORD PTR [rax + 16], {}", message_len)
+            );
+            ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
+            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
+            ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
+            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);   // publish the active exception object
+            ctx.emitter.instruction("mov rsp, rbp");                            // release helper frame before throwing
+            ctx.emitter.instruction("pop rbp");                                 // restore caller frame pointer before throwing
+            ctx.emitter.instruction("jmp __rt_throw_current");                  // enter the standard exception unwinder
+        }
+    }
 }
 
 /// Emits a no-handler fast path that preserves the specific typed-property fatal text.

@@ -1,12 +1,14 @@
 ---
 title: "prev()"
 description: "Rewinds the array's internal pointer and returns the new element."
+sidebar:
+  order: 62
 ---
 
 ## prev()
 
 ```php
-function prev(array &$array): mixed
+function prev(array $array): mixed
 ```
 
 Rewinds the array's internal pointer and returns the new element.
@@ -18,9 +20,8 @@ Rewinds the array's internal pointer and returns the new element.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/prev.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/prev.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

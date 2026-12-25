@@ -15,23 +15,13 @@
 //!   the guaranteed final lowering of that same region reports it again.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use crate::errors::CompileError;
-use crate::ir::Module;
 use crate::span::Span;
-
-use super::reference_storage::ReadOnlyCallee;
-
-/// One recorded refusal, with the callee property that would withdraw it.
-struct Refusal {
-    error: CompileError,
-    unless: Option<ReadOnlyCallee>,
-}
 
 thread_local! {
     /// Refusals recorded while lowering the current program, in emission order.
-    static REFUSALS: RefCell<Vec<Refusal>> = const { RefCell::new(Vec::new()) };
+    static REFUSALS: RefCell<Vec<CompileError>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Clears the sink before a lowering run so no earlier run's refusal is reported.
@@ -45,28 +35,10 @@ pub(crate) fn begin_collection() {
 /// the emitted EIR stays well formed; `take_first` turns the record into the compile
 /// error `program::lower` returns before the module is handed to codegen.
 pub(crate) fn refuse(span: Span, message: &str) {
-    refuse_unless(span, message, None);
-}
-
-/// Records a refusal that `discharge` withdraws when the callee turns out to satisfy `unless`.
-///
-/// A caller can be lowered before its callee, whose body is only known later.
-pub(crate) fn refuse_unless(span: Span, message: &str, unless: Option<ReadOnlyCallee>) {
     REFUSALS.with(|refusals| {
-        refusals.borrow_mut().push(Refusal { error: CompileError::new(span, message), unless });
-    });
-}
-
-/// Withdraws the conditional refusals whose callee, now lowered in `module`, is harmless.
-pub(crate) fn discharge(module: &Module) {
-    // Many calls can share a callee, whose whole body is scanned for the proof.
-    let mut proven: HashMap<ReadOnlyCallee, bool> = HashMap::new();
-    REFUSALS.with(|refusals| {
-        refusals.borrow_mut().retain(|refusal| {
-            !refusal.unless.as_ref().is_some_and(|callee| {
-                *proven.entry(callee.clone()).or_insert_with(|| callee.holds_in(module))
-            })
-        });
+        refusals
+            .borrow_mut()
+            .push(CompileError::new(span, message));
     });
 }
 
@@ -97,7 +69,7 @@ pub(crate) fn take_first() -> Option<CompileError> {
         if refusals.is_empty() {
             return None;
         }
-        Some(refusals.remove(0).error)
+        Some(refusals.remove(0))
     })
 }
 

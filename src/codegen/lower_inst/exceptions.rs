@@ -12,10 +12,13 @@
 //!   `__rt_report_uncaught_exception` and shares none of its logic. The exit status is therefore
 //!   imported rather than spelled out: an uncaught `DivisionByZeroError` and an uncaught
 //!   `throw new RuntimeException(...)` must not leave a script with different `$?` values.
-//! - These messages carry no ` in <file>:<line>` suffix, unlike the unwinder's. The error is
-//!   synthesized by a codegen guard rather than by a user `new`, and the message string is baked
-//!   at emit time from a caller that passes no span — so there is no origin to print. Reference
-//!   PHP does report one here (the operation's own line), which stays a known gap.
+//! - The ` in <file>:<line>` suffix and the following `Stack trace:` / `#0 {main}` /
+//!   `  thrown in <file> on line <n>` block are printed only when the caller supplies a location.
+//!   A guard that belongs to a statement the user wrote — a by-reference `foreach` over an
+//!   iterator — passes the instruction's span and gets php's full report; a guard with no origin
+//!   (an internal call site) keeps the previous single-line wording rather than inventing one.
+//!   `emit_error_at()` / `emit_type_error_at()` / `emit_argument_count_error()` are the located
+//!   entry points; `emit_error()` / `emit_type_error()` / `emit_value_error()` stay location-less.
 //! - `emit_value_error_unless()` is the shared builtin argument-range guard: it keeps
 //!   out-of-range arguments (empty separators, non-positive lengths, negative counts,
 //!   oversized array lengths) from ever reaching a runtime helper that would read
@@ -36,15 +39,6 @@ use super::super::Result;
 /// Throws a catchable PHP `Error` carrying a static message.
 pub(in crate::codegen) fn emit_error(ctx: &mut FunctionContext<'_>, message: &str) {
     emit_static_exception(ctx, "Error", "_spl_error_class_id", message);
-}
-
-/// Throws a catchable PHP `Error` carrying a static message and a source location.
-pub(super) fn emit_error_at(
-    ctx: &mut FunctionContext<'_>,
-    message: &str,
-    location: Option<(String, u32)>,
-) {
-    emit_static_exception_at(ctx, "Error", "_spl_error_class_id", message, location);
 }
 
 /// Throws a catchable PHP `TypeError` carrying a static message.
@@ -288,6 +282,20 @@ pub(super) fn emit_argument_count_error(
     );
 }
 
+/// Throws a catchable PHP `Error` carrying a static message and a source location.
+///
+/// The located sibling of `emit_error`, for the codegen guards whose refusal belongs to a
+/// statement the user wrote (a by-reference `foreach` over an iterator) rather than to an
+/// internal call site. php reports that statement's own line, so the uncaught report ends in
+/// ` in FILE:LINE` and `getLine()` answers when the error is caught.
+pub(super) fn emit_error_at(
+    ctx: &mut FunctionContext<'_>,
+    message: &str,
+    location: Option<(String, u32)>,
+) {
+    emit_static_exception_at(ctx, "Error", "_spl_error_class_id", message, location);
+}
+
 /// Throws a catchable PHP `TypeError` carrying a static message and a source location.
 ///
 /// The located sibling of `emit_type_error`, for the same reason
@@ -299,24 +307,6 @@ pub(super) fn emit_type_error_at(
     location: Option<(String, u32)>,
 ) {
     emit_static_exception_at(ctx, "TypeError", "_spl_type_error_class_id", message, location);
-}
-
-/// Throws a catchable PHP `ReflectionException` carrying a static message and source location.
-///
-/// `ReflectionClass::newInstance()` reports an inaccessible constructor through
-/// `ReflectionException`, unlike a direct `new`, which raises `Error`.
-pub(super) fn emit_reflection_exception_at(
-    ctx: &mut FunctionContext<'_>,
-    message: &str,
-    location: Option<(String, u32)>,
-) {
-    emit_static_exception_at(
-        ctx,
-        "ReflectionException",
-        "_spl_reflection_exception_class_id",
-        message,
-        location,
-    );
 }
 
 /// Throws a catchable PHP `Error` whose message is a runtime string value.
@@ -373,9 +363,7 @@ fn emit_static_exception(
     class_id_symbol: &str,
     message: &str,
 ) {
-    // php locates an error raised inside an internal call (`intdiv(1, 0)`) at that call's line.
-    let location = ctx.current_source_location();
-    emit_static_exception_at(ctx, class_name, class_id_symbol, message, location);
+    emit_static_exception_at(ctx, class_name, class_id_symbol, message, None);
 }
 
 /// Same, for an emitter that KNOWS the source location the throwable belongs to.
@@ -401,34 +389,21 @@ fn emit_static_exception_at(
         None => String::new(),
     };
     let creation_line = location.as_ref().map_or(0, |(_, line)| *line);
-    let fatal_message = format!(
-        "\nFatal error: Uncaught {}: {}{}\n",
-        class_name, message, suffix
-    );
-    if ctx.backtrace_enabled {
-        emit_uncaught_profile_publish_if_no_handler(ctx);
+    // Reference PHP continues an uncaught report with the throwable's trace and the re-stated
+    // construction site. A LOCATED guard (a by-reference `foreach` over an iterator, a
+    // runtime type refusal) publishes its stamped throwable and throws through the standard
+    // unwinder: with no handler, the runtime report prints the location, the activation-chain
+    // trace, and the thrown-in tail — which beats the `#0 {main}` frame this path used to
+    // hardcode. An unlocated guard has no file to name, so it keeps its previous single-line
+    // wording rather than fabricating one.
+    if location.is_some() {
+        // The throwable below is built either way; the throw label skips the inline fatal.
     } else {
+        let fatal_message = format!("\nFatal error: Uncaught {}: {}{}\n", class_name, message, suffix);
         let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
         emit_uncaught_exception_fatal_if_no_handler(ctx, &fatal_label, fatal_len);
     }
 
-    emit_static_throwable_owner(ctx, class_id_symbol, message, creation_line);
-    abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
-    // This is an inline PHP-frame guard, so the runtime entry needs an ordinary call.
-    // On x86_64 its prologue relies on the return address for SysV stack alignment.
-    abi::emit_call_label(ctx.emitter, "__rt_throw_current");
-}
-
-/// Allocates an owned TypeError without throwing before guarded eval writeback has completed.
-pub(in crate::codegen) fn emit_type_error_owner(ctx: &mut FunctionContext<'_>, message: &str) {
-    let line = ctx.current_source_location().map_or(0, |(_, line)| line);
-    emit_static_throwable_owner(ctx, "_spl_type_error_class_id", message, line);
-}
-
-/// Initializes the standard compact Throwable layout and returns its acquired object owner.
-fn emit_static_throwable_owner(
-    ctx: &mut FunctionContext<'_>, class_id_symbol: &str, message: &str, creation_line: u32,
-) {
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -451,6 +426,8 @@ fn emit_static_throwable_owner(
                 creation_line,
             );
             ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
+            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
+            abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
@@ -471,42 +448,13 @@ fn emit_static_throwable_owner(
                 creation_line,
             );
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
+            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
+            abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
     }
-}
-
-/// Publishes an active exact profile when no catch handler is active, then falls through to the
-/// standard throw.
-///
-/// The frame-reader build sends an uncaught generated error to `__rt_report_uncaught_exception`,
-/// which exits without returning here; the short report this replaces published the profile in
-/// `emit_uncaught_exit`, so the publication moves ahead of the throw. Emits nothing unless the
-/// module is instrumented.
-fn emit_uncaught_profile_publish_if_no_handler(ctx: &mut FunctionContext<'_>) {
-    if !ctx.shared.instrument.is_on() {
-        return;
-    }
-    let throw_label = ctx.next_label("uncaught_profile_throw");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
-            ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // a catch handler may still receive the error: keep profiling
-        }
-        Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
-            ctx.emitter.instruction(&format!("jnz {}", throw_label));           // a catch handler may still receive the error: keep profiling
-        }
-    }
-    crate::codegen::frame::emit_instr_terminate(ctx);
-    ctx.emitter.label(&throw_label);
 }
 
 /// Writes the specific uncaught diagnostic and exits when no catch handler is active.
-///
-/// Only emitted when the module keeps no frame readers. With readers live, the standard unwinder
-/// reaches the full uncaught report, which prints PHP's `Stack trace:` through the user frames
-/// the error escaped; this short form cannot.
 fn emit_uncaught_exception_fatal_if_no_handler(
     ctx: &mut FunctionContext<'_>,
     fatal_label: &str,
@@ -523,7 +471,8 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain buffered output before the fatal report
             abi::emit_symbol_address(ctx.emitter, "x1", fatal_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", fatal_len as i64);
-            ctx.emitter.instruction("bl __rt_fatal_raw_write");                 // write the report to the stream display_errors selects (nothing when off)
+            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout, where PHP writes this report
+            ctx.emitter.syscall(4);
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
@@ -540,7 +489,9 @@ fn emit_uncaught_exception_fatal_if_no_handler(
             ctx.emitter.instruction("mov rsp, r15");                            // restore the entry rsp once the flush returns
             abi::emit_symbol_address(ctx.emitter, "rsi", fatal_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", fatal_len as i64);
-            ctx.emitter.instruction("call __rt_fatal_raw_write");               // write the report to the stream display_errors selects (nothing when off)
+            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout, where PHP writes this report
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // emit the specific fatal message
             emit_uncaught_exit(ctx);
         }
     }
@@ -556,11 +507,6 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
 ) {
-    if ctx.backtrace_enabled {
-        // See `emit_uncaught_exception_fatal_if_no_handler`: the full report prints the trace.
-        emit_uncaught_profile_publish_if_no_handler(ctx);
-        return;
-    }
     let throw_label = ctx.next_label("dynamic_error_throw");
     let prefix = format!("\nFatal error: Uncaught {}: ", class_name);
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
@@ -573,15 +519,18 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             // exit without flushing, discarding everything a program had buffered. `bl` leaves sp
             // untouched, so the message slots read below are unaffected.
             ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain buffered output before the fatal report
+            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout for the dynamic-error prefix
             abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", prefix_len as i64);
-            ctx.emitter.instruction("bl __rt_fatal_raw_write");                 // write the dynamic-error prefix to the stream display_errors selects
+            ctx.emitter.syscall(4);
+            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout for the runtime error message
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", 8);
-            ctx.emitter.instruction("bl __rt_fatal_raw_write");                 // write the runtime error message to the same stream
+            ctx.emitter.syscall(4);
+            ctx.emitter.instruction("mov x0, #1");                              // fd = stdout to terminate the diagnostic
             abi::emit_symbol_address(ctx.emitter, "x1", &suffix_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", suffix_len as i64);
-            ctx.emitter.instruction("bl __rt_fatal_raw_write");                 // terminate the diagnostic on the same stream
+            ctx.emitter.syscall(4);
             emit_uncaught_exit(ctx);
         }
         Arch::X86_64 => {
@@ -598,13 +547,19 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
             ctx.emitter.instruction("mov rsp, r15");                            // restore the entry rsp so the message stack slots stay addressable
             abi::emit_symbol_address(ctx.emitter, "rsi", &prefix_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", prefix_len as i64);
-            ctx.emitter.instruction("call __rt_fatal_raw_write");               // write the dynamic-error prefix to the stream display_errors selects
+            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout for the dynamic-error prefix
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // emit the dynamic-error prefix
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", 0);
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdx", 8);
-            ctx.emitter.instruction("call __rt_fatal_raw_write");               // write the runtime error message to the same stream
+            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout for the runtime error message
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // emit the runtime error message
             abi::emit_symbol_address(ctx.emitter, "rsi", &suffix_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", suffix_len as i64);
-            ctx.emitter.instruction("call __rt_fatal_raw_write");               // terminate the diagnostic on the same stream
+            ctx.emitter.instruction("mov edi, 1");                              // fd = stdout to terminate the diagnostic
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // emit the dynamic-error suffix
             emit_uncaught_exit(ctx);
         }
     }
@@ -641,7 +596,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
-            abi::emit_call_label(ctx.emitter, "__rt_throw_current");
+            abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rax", 56); // compact Throwable: message/code/previous
@@ -660,7 +615,180 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
-            abi::emit_call_label(ctx.emitter, "__rt_throw_current");
+            abi::emit_jump(ctx.emitter, "__rt_throw_current");
         }
     }
+}
+
+/// Pushes a synthetic activation record so an `Error` raised by an internal method call shows
+/// up in the uncaught trace as `#N <file>(<line>): Class->method(args...)`, the frame php prints
+/// for a disabled internal method. The record links onto `_exc_call_frame_top` before the throw,
+/// so `__rt_throw_current` snapshots it as frame #0; a caught throw unwinds and unlinks it again.
+/// Call arguments are boxed into the record at push time and rendered by the frame reader with
+/// the same compact formatter `debug_print_backtrace()` uses.
+pub(in crate::codegen) fn emit_internal_method_trace_frame(
+    ctx: &mut FunctionContext<'_>,
+    class_name: Option<&str>,
+    method_name: &str,
+    args: &[ValueId],
+    location: Option<(String, u32)>,
+) -> Result<()> {
+    let reader_label = ctx.next_label("internal_method_frame_reader");
+    let done_label = ctx.next_label("internal_method_frame_done");
+    let ret_label = ctx.next_label("internal_method_frame_ret");
+    let line = location.as_ref().map_or(0, |(_, l)| *l) as i64;
+    let file = location.as_ref().map(|(f, _)| f.clone()).unwrap_or_default();
+    let (hash_label, hash_len) = ctx.data.add_string(b"#");
+    let callee = match class_name {
+        Some(class_name) => format!("{}->{}", class_name, method_name),
+        None => method_name.to_string(),
+    };
+    let (prefix_label, prefix_len) =
+        ctx.data.add_string(format!(" {}({}): {}(", file, line, callee).as_bytes());
+    let (sep_label, sep_len) = ctx.data.add_string(b", ");
+    let (suffix_label, suffix_len) = ctx.data.add_string(b")\n");
+    let arg_count = args.len();
+    let record_size = 40 + 8 * arg_count;
+    let arg_types = args
+        .iter()
+        .map(|v| ctx.value_php_type(*v).map(|t| t.codegen_repr()))
+        .collect::<Result<Vec<_>>>()?;
+    match ctx.emitter.target.arch {
+        Arch::X86_64 => {
+            abi::emit_load_int_immediate(ctx.emitter, "rax", record_size as i64);
+            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+            ctx.emitter.instruction("push rax"); // keep the record pointer across argument boxing
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_call_frame_top", 0);
+            ctx.emitter.instruction("mov QWORD PTR [rax], r10");
+            abi::emit_load_int_immediate(ctx.emitter, "r10", 0);
+            ctx.emitter.instruction("mov QWORD PTR [rax + 8], r10");
+            abi::emit_load_int_immediate(ctx.emitter, "r10", 1);
+            ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");
+            abi::emit_symbol_address(ctx.emitter, "r10", &reader_label);
+            ctx.emitter.instruction("mov QWORD PTR [rax + 24], r10");
+            abi::emit_load_int_immediate(ctx.emitter, "r10", line);
+            ctx.emitter.instruction("mov QWORD PTR [rax + 32], r10");
+            abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_call_frame_top", 0);
+            for (i, ty) in arg_types.iter().enumerate() {
+                ctx.load_value_to_result(args[i])?;
+                if !matches!(ty, crate::types::PhpType::Mixed | crate::types::PhpType::Union(_)) {
+                    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, ty);
+                }
+                ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");
+                ctx.emitter.instruction(&format!("mov QWORD PTR [r10 + {}], rax", 40 + 8 * i));
+            }
+            ctx.emitter.instruction("pop rax");
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&reader_label);
+            // rdi = record, rsi = options, rdx = print index; print only in print mode.
+            ctx.emitter.instruction("push rbp");
+            ctx.emitter.instruction("mov rbp, rsp");
+            ctx.emitter.instruction("push rdx");
+            ctx.emitter.instruction("push rdi");
+            ctx.emitter.instruction("cmp QWORD PTR [rbp - 8], 0");
+            ctx.emitter.instruction(&format!("jl {}", ret_label));
+            ctx.emitter.instruction("mov edi, 1");
+            abi::emit_symbol_address(ctx.emitter, "rsi", &hash_label);
+            ctx.emitter.instruction(&format!("mov edx, {}", hash_len));
+            ctx.emitter.instruction("mov eax, 1");
+            ctx.emitter.instruction("syscall");
+            ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 8]");
+            abi::emit_call_label(ctx.emitter, "__rt_itoa");
+            ctx.emitter.instruction("mov rsi, rax");
+            ctx.emitter.instruction("mov edi, 1");
+            ctx.emitter.instruction("mov eax, 1");
+            ctx.emitter.instruction("syscall");
+            abi::emit_symbol_address(ctx.emitter, "rsi", &prefix_label);
+            ctx.emitter.instruction(&format!("mov edx, {}", prefix_len));
+            ctx.emitter.instruction("mov edi, 1");
+            ctx.emitter.instruction("mov eax, 1");
+            ctx.emitter.instruction("syscall");
+            for i in 0..arg_count {
+                if i > 0 {
+                    abi::emit_symbol_address(ctx.emitter, "rsi", &sep_label);
+                    ctx.emitter.instruction(&format!("mov edx, {}", sep_len));
+                    ctx.emitter.instruction("mov edi, 1");
+                    ctx.emitter.instruction("mov eax, 1");
+                    ctx.emitter.instruction("syscall");
+                }
+                ctx.emitter.instruction("mov rax, QWORD PTR [rbp - 16]");
+                ctx.emitter.instruction(&format!("mov rax, QWORD PTR [rax + {}]", 40 + 8 * i));
+                abi::emit_call_label(ctx.emitter, "__rt_backtrace_print_arg");
+            }
+            abi::emit_symbol_address(ctx.emitter, "rsi", &suffix_label);
+            ctx.emitter.instruction(&format!("mov edx, {}", suffix_len));
+            ctx.emitter.instruction("mov edi, 1");
+            ctx.emitter.instruction("mov eax, 1");
+            ctx.emitter.instruction("syscall");
+            ctx.emitter.label(&ret_label);
+            ctx.emitter.instruction("add rsp, 16");
+            ctx.emitter.instruction("pop rbp");
+            ctx.emitter.instruction("ret");
+            ctx.emitter.label(&done_label);
+        }
+        Arch::AArch64 => {
+            abi::emit_load_int_immediate(ctx.emitter, "x0", record_size as i64);
+            abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+            ctx.emitter.instruction("str x0, [sp, #-16]!"); // keep the record pointer across argument boxing
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_call_frame_top", 0);
+            ctx.emitter.instruction("str x9, [x0]");
+            ctx.emitter.instruction("str xzr, [x0, #8]");
+            ctx.emitter.instruction("mov x9, #1");
+            ctx.emitter.instruction("str x9, [x0, #16]");
+            abi::emit_symbol_address(ctx.emitter, "x9", &reader_label);
+            ctx.emitter.instruction("str x9, [x0, #24]");
+            abi::emit_load_int_immediate(ctx.emitter, "x9", line);
+            ctx.emitter.instruction("str x9, [x0, #32]");
+            abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_call_frame_top", 0);
+            for (i, ty) in arg_types.iter().enumerate() {
+                ctx.load_value_to_result(args[i])?;
+                if !matches!(ty, crate::types::PhpType::Mixed | crate::types::PhpType::Union(_)) {
+                    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, ty);
+                }
+                ctx.emitter.instruction("ldr x9, [sp]");
+                ctx.emitter.instruction(&format!("str x0, [x9, #{}]", 40 + 8 * i));
+            }
+            ctx.emitter.instruction("add sp, sp, #16");
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&reader_label);
+            ctx.emitter.instruction("stp x29, x30, [sp, #-64]!");
+            ctx.emitter.instruction("mov x29, sp");
+            ctx.emitter.instruction("str x2, [sp, #16]");
+            ctx.emitter.instruction("str x0, [sp, #24]");
+            ctx.emitter.instruction("cmp x2, #0");
+            ctx.emitter.instruction("b.lt 1f");
+            ctx.emitter.instruction("mov x0, #1");
+            abi::emit_symbol_address(ctx.emitter, "x1", &hash_label);
+            ctx.emitter.instruction(&format!("mov x2, #{}", hash_len));
+            ctx.emitter.syscall(4);
+            ctx.emitter.instruction("ldr x0, [sp, #16]");
+            abi::emit_call_label(ctx.emitter, "__rt_itoa");
+            ctx.emitter.instruction("mov x0, #1");
+            ctx.emitter.syscall(4);
+            abi::emit_symbol_address(ctx.emitter, "x1", &prefix_label);
+            ctx.emitter.instruction(&format!("mov x2, #{}", prefix_len));
+            ctx.emitter.instruction("mov x0, #1");
+            ctx.emitter.syscall(4);
+            for i in 0..arg_count {
+                if i > 0 {
+                    abi::emit_symbol_address(ctx.emitter, "x1", &sep_label);
+                    ctx.emitter.instruction(&format!("mov x2, #{}", sep_len));
+                    ctx.emitter.instruction("mov x0, #1");
+                    ctx.emitter.syscall(4);
+                }
+                ctx.emitter.instruction("ldr x9, [sp, #24]");
+                ctx.emitter.instruction(&format!("ldr x0, [x9, #{}]", 40 + 8 * i));
+                abi::emit_call_label(ctx.emitter, "__rt_backtrace_print_arg");
+            }
+            abi::emit_symbol_address(ctx.emitter, "x1", &suffix_label);
+            ctx.emitter.instruction(&format!("mov x2, #{}", suffix_len));
+            ctx.emitter.instruction("mov x0, #1");
+            ctx.emitter.syscall(4);
+            ctx.emitter.instruction("1:");
+            ctx.emitter.instruction("ldp x29, x30, [sp], #64");
+            ctx.emitter.instruction("ret");
+            ctx.emitter.label(&done_label);
+        }
+    }
+    Ok(())
 }

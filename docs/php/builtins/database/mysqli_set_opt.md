@@ -1,6 +1,8 @@
 ---
 title: "mysqli_set_opt()"
 description: "Alias of mysqli_options()."
+sidebar:
+  order: 157
 ---
 
 ## mysqli_set_opt()
@@ -20,9 +22,8 @@ Alias of mysqli_options().
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

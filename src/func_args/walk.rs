@@ -30,10 +30,8 @@
 //!   A surviving dynamic `include`/`require` is deliberately not a trigger: it lowers to a
 //!   runtime stub that cannot execute PHP source, so it can reach no new frame.
 
-use std::collections::HashSet;
-
 use crate::errors::CompileError;
-use crate::names::{php_symbol_key, Name, NameKind};
+use crate::names::{Name, NameKind};
 use crate::parser::ast::{
     AttributeGroup, CallableTarget, ClassMethod, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind,
     TypeExpr,
@@ -64,14 +62,6 @@ pub(super) struct Rewriter {
     capture_all_frames: bool,
     rewrite_introspection: bool,
     saw_backtrace: bool,
-    /// True for the backtrace detector, which must not walk compiler-injected prelude bodies.
-    detect_only: bool,
-    /// True inside a class-like member body, where `forward_static_call()` has a class scope:
-    /// a method, or a closure created in one. A function declared in a method body has none.
-    class_scope: bool,
-    /// Keys of the user functions named `forward_static_call*` the program declares in a
-    /// namespace, which a call spelled like the builtin resolves to.
-    declared_forwarders: HashSet<String>,
 }
 
 impl Rewriter {
@@ -83,23 +73,6 @@ impl Rewriter {
             capture_all_frames,
             rewrite_introspection,
             saw_backtrace: false,
-            detect_only: false,
-            class_scope: false,
-            declared_forwarders: HashSet::new(),
-        }
-    }
-
-    /// Records the user functions named `forward_static_call*` the program declares.
-    pub(super) fn with_declared_forwarders(mut self, declared_forwarders: HashSet<String>) -> Self {
-        self.declared_forwarders = declared_forwarders;
-        self
-    }
-
-    /// Creates the read-only backtrace detector used before the rewrite pass.
-    pub(super) fn new_detector() -> Self {
-        Self {
-            detect_only: true,
-            ..Self::new(false, false)
         }
     }
 
@@ -117,25 +90,10 @@ impl Rewriter {
 
     /// Rewrites one statement, recursing into every nested statement and expression.
     fn walk_stmt(&mut self, stmt: &mut Stmt) {
-        if self.detect_only
-            && stmt.source_mode == crate::source::SourceMode::Internal
-            && matches!(
-                stmt.kind,
-                StmtKind::FunctionDecl { .. }
-                    | StmtKind::ClassDecl { .. }
-                    | StmtKind::EnumDecl { .. }
-                    | StmtKind::TraitDecl { .. }
-                    | StmtKind::InterfaceDecl { .. }
-            )
-        {
-            return;
-        }
         match &mut stmt.kind {
             // Statements with no expression and no nested body.
             StmtKind::Break(_)
             | StmtKind::Continue(_)
-            | StmtKind::Goto(_)
-            | StmtKind::GotoLabel(_)
             | StmtKind::IncludeOnceMark { .. }
             | StmtKind::NamespaceDecl { .. }
             | StmtKind::UseDecl { .. }
@@ -284,7 +242,6 @@ impl Rewriter {
                 ..
             } => {
                 let label = format!("function '{}'", name);
-                let outer = std::mem::replace(&mut self.class_scope, false);
                 self.walk_function_scope(
                     label,
                     params,
@@ -293,7 +250,6 @@ impl Rewriter {
                     variadic_type,
                     body,
                 );
-                self.class_scope = outer;
             }
             StmtKind::ClassDecl {
                 name,
@@ -326,7 +282,6 @@ impl Rewriter {
     /// Rewrites every method body of a class, trait, interface or enum. Each method is its
     /// own argument frame.
     fn walk_methods(&mut self, owner: &str, methods: &mut [ClassMethod]) {
-        let outer = std::mem::replace(&mut self.class_scope, true);
         for method in methods.iter_mut() {
             let label = format!("method '{}::{}'", owner, method.name);
             let ClassMethod {
@@ -346,7 +301,6 @@ impl Rewriter {
                 body,
             );
         }
-        self.class_scope = outer;
     }
 
     /// Walks a function-like body in its own argument frame and installs its argument snapshot.
@@ -369,9 +323,7 @@ impl Rewriter {
                 .iter()
                 .find(|(_, _, default, _)| default.is_some())
                 .map(|(name, ..)| name.clone()),
-            // Compiler-provided collectors already contain the passed-count metadata.
-            // They must not be snapshotted again as a PHP-declared variadic tail.
-            source_variadic: variadic.clone().filter(|name| name != HIDDEN_ARGS_PARAM),
+            source_variadic: variadic.clone(),
             used: self.capture_all_frames,
         };
         let outer = self.scope.replace(scope);
@@ -423,12 +375,6 @@ impl Rewriter {
     /// three introspection calls.
     fn walk_expr(&mut self, expr: &mut Expr) {
         match &mut expr.kind {
-            ExprKind::Runtime(runtime) => {
-                for value in runtime.exprs_mut() {
-                    self.walk_expr(value);
-                }
-            },
-            ExprKind::Reference(inner) => self.walk_expr(inner),
             // A string literal is the only leaf that can name a callable, and every
             // dynamic backtrace form (literal `call_user_func*`, a callable held in a
             // variable, a callable array entry) spells the name through one.
@@ -567,7 +513,6 @@ impl Rewriter {
             ExprKind::StaticMethodCall { args, .. }
             | ExprKind::NewScopedObject { args, .. }
             | ExprKind::NewObject { args, .. }
-            | ExprKind::NewGeneric { args, .. }
             | ExprKind::ClosureCall { args, .. } => self.walk_exprs(args),
             ExprKind::NewDynamic { name_expr, args } => {
                 self.walk_expr(name_expr);
@@ -642,14 +587,10 @@ impl Rewriter {
         let ExprKind::FunctionCall { name, args } = &expr.kind else {
             return;
         };
-        if (name_is_backtrace(name) && !backtrace_ignores_arguments(args)) || name_is_eval(name) {
+        if name_is_backtrace(name) || name_is_eval(name) {
             self.saw_backtrace = true;
         }
         if !self.rewrite_introspection {
-            return;
-        }
-        if let Some(message) = self.forward_static_call_introspection_refusal(name, args) {
-            self.errors.push(CompileError::new(expr.span, &message));
             return;
         }
         let replacement = IntrospectionCall::from_name(name)
@@ -662,63 +603,6 @@ impl Rewriter {
             Ok(kind) => expr.kind = kind,
             Err(error) => self.errors.push(error),
         }
-    }
-
-    /// Returns the diagnostic for a `forward_static_call*()` call whose callback is the literal
-    /// name of `func_get_args()`, `func_get_arg()` or `func_num_args()`, `None` for any other
-    /// call.
-    ///
-    /// php-src compiles only the literal `call_user_func*()` forms into direct calls, so this
-    /// callback is a dynamic call that always throws once the arguments are evaluated: an
-    /// `ArgumentCountError` when their number does not fit the function, otherwise the
-    /// dynamic-call `Error`. It is refused here with that message, as a direct call with the
-    /// wrong arity is; the dynamic-call message stands for a count known only at run time.
-    ///
-    /// php-src binds the wrapper's own parameters first, so a call it refuses for those, a user
-    /// function the name resolves to, and `forward_static_call()` outside a class scope (whose
-    /// scope `Error` the lowering throws) are left to the later passes.
-    fn forward_static_call_introspection_refusal(&self, name: &Name, args: &[Expr]) -> Option<String> {
-        let function = name.last_segment()?;
-        let array_form = if function.eq_ignore_ascii_case("forward_static_call") {
-            false
-        } else if function.eq_ignore_ascii_case("forward_static_call_array") {
-            true
-        } else {
-            return None;
-        };
-        if self
-            .declared_forwarders
-            .contains(&php_symbol_key(name.as_str().trim_start_matches('\\')))
-            || (!array_form && !self.class_scope)
-        {
-            return None;
-        }
-        let (callback, forwarded) = if array_form {
-            let (callback, list) = forward_static_call_array_operands(args)?;
-            (callback, forwarded_list(list))
-        } else {
-            forward_static_call_operands(args)?
-        };
-        let ExprKind::StringLiteral(callback) = &callback.kind else {
-            return None;
-        };
-        let call = IntrospectionCall::from_segment(callback.strip_prefix('\\').unwrap_or(callback))?;
-        let expected = call.arity();
-        Some(match forwarded {
-            Forwarded::NotAnArray => {
-                "forward_static_call_array() second argument must be an array".to_string()
-            }
-            Forwarded::Count(given) if given != expected => format!(
-                "{}() expects exactly {} argument{}, {} given",
-                call.php_name(),
-                expected,
-                if expected == 1 { "" } else { "s" },
-                given
-            ),
-            Forwarded::Count(_) | Forwarded::AtRunTime => {
-                format!("Cannot call {}() dynamically", call.php_name())
-            }
-        })
     }
 
     /// Validates that `call` can be rewritten in the current scope and, if so, marks the
@@ -806,90 +690,6 @@ fn literal_call_user_func_introspection(
     }
 }
 
-/// The arguments a `forward_static_call*()` call hands its callback.
-enum Forwarded {
-    /// This many, known before run time.
-    Count(usize),
-    /// Known only at run time: a spread, or an argument list that is not a literal.
-    AtRunTime,
-    /// `forward_static_call_array()`'s list is a scalar literal, which its `array` parameter
-    /// refuses.
-    NotAnArray,
-}
-
-/// Returns the callback of a `forward_static_call()` call php-src binds, a positional one or
-/// the lone `callback:`, with the arguments it forwards; `None` for a call the wrapper refuses
-/// itself (a named variadic argument, a repeated `callback`, or a positional argument after a
-/// spread).
-fn forward_static_call_operands(args: &[Expr]) -> Option<(&Expr, Forwarded)> {
-    let (first, rest) = args.split_first()?;
-    match &first.kind {
-        ExprKind::NamedArg { name, value } if name == "callback" => {
-            rest.is_empty().then_some((value.as_ref(), Forwarded::Count(0)))
-        }
-        ExprKind::NamedArg { .. } | ExprKind::Spread(_) => None,
-        _ => {
-            let mut spread = false;
-            for arg in rest {
-                match arg.kind {
-                    ExprKind::NamedArg { .. } => return None,
-                    ExprKind::Spread(_) => spread = true,
-                    _ if spread => return None,
-                    _ => {}
-                }
-            }
-            let forwarded = if spread { Forwarded::AtRunTime } else { Forwarded::Count(rest.len()) };
-            Some((first, forwarded))
-        }
-    }
-}
-
-/// Returns the callback and the argument list of a `forward_static_call_array()` call php-src
-/// binds: exactly `callback` and `args`, positional or named; `None` for any other call.
-fn forward_static_call_array_operands(args: &[Expr]) -> Option<(&Expr, &Expr)> {
-    let [first, second] = args else {
-        return None;
-    };
-    match (&first.kind, &second.kind) {
-        (ExprKind::NamedArg { name: first_name, value: first_value }, ExprKind::NamedArg { name: second_name, value: second_value }) => {
-            match (first_name.as_str(), second_name.as_str()) {
-                ("callback", "args") => Some((first_value.as_ref(), second_value.as_ref())),
-                ("args", "callback") => Some((second_value.as_ref(), first_value.as_ref())),
-                _ => None,
-            }
-        }
-        (ExprKind::NamedArg { .. } | ExprKind::Spread(_), _) => None,
-        (_, ExprKind::NamedArg { name, value }) if name == "args" => Some((first, value.as_ref())),
-        (_, ExprKind::NamedArg { .. } | ExprKind::Spread(_)) => None,
-        _ => Some((first, second)),
-    }
-}
-
-/// Classifies the argument list `forward_static_call_array()` forwards.
-fn forwarded_list(list: &Expr) -> Forwarded {
-    match &list.kind {
-        ExprKind::ArrayLiteral(items)
-            if items.iter().all(|item| !matches!(item.kind, ExprKind::Spread(_))) =>
-        {
-            Forwarded::Count(items.len())
-        }
-        ExprKind::IntLiteral(_)
-        | ExprKind::FloatLiteral(_)
-        | ExprKind::StringLiteral(_)
-        | ExprKind::BoolLiteral(_)
-        | ExprKind::Null => Forwarded::NotAnArray,
-        _ => Forwarded::AtRunTime,
-    }
-}
-
-/// A direct metadata-only backtrace never needs argument snapshots in caller frames.
-fn backtrace_ignores_arguments(args: &[Expr]) -> bool {
-    matches!(args.first().map(|arg| &arg.kind),
-        Some(ExprKind::IntLiteral(options)) if options & 2 != 0)
-        || matches!(args.first().map(|arg| &arg.kind),
-            Some(ExprKind::ConstRef(name)) if name.as_str() == "DEBUG_BACKTRACE_IGNORE_ARGS")
-}
-
 /// Returns whether an unqualified name segment spells one of PHP's Core backtrace builtins.
 ///
 /// Both spellings are matched case-insensitively, exactly as PHP resolves function names.
@@ -950,7 +750,7 @@ fn string_literal_names_backtrace(literal: &str) -> bool {
 /// this gate off the compiler's allocation path for every program, including the ones that
 /// never mention a backtrace.
 pub(super) fn program_uses_backtrace(program: &mut [Stmt]) -> bool {
-    let mut detector = Rewriter::new_detector();
+    let mut detector = Rewriter::new(false, false);
     detector.walk_stmts(program);
     detector.saw_backtrace
 }

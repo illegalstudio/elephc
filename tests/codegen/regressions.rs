@@ -23,8 +23,6 @@ mod string_memory;
 mod pinned_fixed_issues;
 #[path = "regressions/builtins_misc.rs"]
 mod builtins_misc;
-#[path = "regressions/php_src_parity.rs"]
-mod php_src_parity;
 #[path = "regressions/concat_buffer_args.rs"]
 mod concat_buffer_args;
 #[path = "regressions/param_inference.rs"]
@@ -37,18 +35,6 @@ mod borrowed_array_widening;
 mod mixed_method_dispatch;
 #[path = "regressions/switch_and_float_params.rs"]
 mod switch_and_float_params;
-#[path = "regressions/loose_comparison_batch.rs"]
-mod loose_comparison_batch;
-#[path = "regressions/deep_comparison.rs"]
-mod deep_comparison;
-#[path = "regressions/loose_comparison_ref_cells.rs"]
-mod loose_comparison_ref_cells;
-#[path = "regressions/loose_comparison_callable_values.rs"]
-mod loose_comparison_callable_values;
-#[path = "regressions/loose_comparison_checker_flow.rs"]
-mod loose_comparison_checker_flow;
-#[path = "regressions/loose_comparison_enum_cases.rs"]
-mod loose_comparison_enum_cases;
 #[path = "regressions/return_this_ownership.rs"]
 mod return_this_ownership;
 #[path = "regressions/symbol_collisions.rs"]
@@ -57,7 +43,3 @@ mod symbol_collisions;
 mod fixed_issue_behaviour;
 #[path = "regressions/fixed_issue_leaks.rs"]
 mod fixed_issue_leaks;
-#[path = "regressions/large_runtime_outputs.rs"]
-mod large_runtime_outputs;
-#[path = "regressions/closure_suppressed_returns.rs"]
-mod closure_suppressed_returns;

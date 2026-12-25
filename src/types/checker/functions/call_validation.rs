@@ -17,32 +17,6 @@ use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::Checker;
 
-/// Which of PHP's parameter-binding rules a callee's declared parameters get.
-///
-/// The checker may accept a binding only when EIR lowering performs the matching rewrite of the
-/// argument, so the mode follows what lowering does for that callee.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CalleeParamBinding {
-    /// Arguments must already be compatible with the declared type.
-    Strict,
-    /// A callee declared in user source: scalar coercion, runtime-checked class-like and
-    /// `array` boundaries, and every other rewrite `lower_args_with_signature` performs.
-    Coercive,
-    /// A method of a compiler-injected class (`Exception`, SPL, reflection, ...). Several of
-    /// those lower through bespoke emitters that read an operand in its declared storage, so
-    /// only a binding that reaches the callee in storage a typed argument already uses is
-    /// accepted: a `mixed` argument at an already boxed class-like parameter such as
-    /// `?Throwable $previous`, or at the generic `array` parameter a declared `array` is
-    /// unboxed into (`ArrayIterator::__construct`).
-    InjectedClass,
-    /// A user-declared method PHP selects from the receiver's runtime class (`$o->m()`,
-    /// `static::m()`), with another implementation below the receiver's static class.
-    /// `Coercive`, except that a runtime-typed argument is refused at an `array` parameter:
-    /// the caller-side array check reads the static signature, while the override PHP runs may
-    /// declare a wider parameter and accept the value.
-    CoerciveLateBound,
-}
-
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
 /// with a human-readable message that references the callee description and parameter names.
 fn call_arg_plan_error(
@@ -83,13 +57,6 @@ fn call_arg_plan_error(
             span,
             &format!(
                 "{} cannot use positional arguments after spread arguments",
-                callee_desc
-            ),
-        ),
-        CallArgPlanError::PositionalAfterNamedUnpack { span } => CompileError::new(
-            span,
-            &format!(
-                "{} cannot use positional argument after named argument during unpacking",
                 callee_desc
             ),
         ),
@@ -161,315 +128,34 @@ fn is_assoc_spread_source(expr: &Expr, env: &TypeEnv) -> bool {
     }
 }
 
-/// Maps shared signature-independent ordering rules for checker and parser call surfaces.
-pub(crate) fn validate_unresolved_call_argument_order(args: &[Expr], callee_desc: &str) -> Result<(), CompileError> {
-    elephc_chopper::syntax::call_args::validate_call_argument_order(args, callee_desc)
-}
-
-/// Strips the named/spread wrappers from a by-reference argument so its storage place is visible.
-fn unwrap_ref_argument(mut arg: &Expr) -> &Expr {
-    while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &arg.kind {
-        arg = value;
-    }
-    arg
-}
-
 impl Checker {
-    /// Enforces PHP's syntactic argument ordering on a callee not resolvable at compile time
+    /// Enforces PHP's syntactic "no argument unpacking after named arguments"
+    /// rule on a call surface whose callee is not resolvable at compile time
     /// (string callables, `new $class(...)`), where no signature is available to
     /// run the shared planner against.
     ///
     /// The rule itself stays in `crate::types::call_args`; this only maps its
     /// error onto the same diagnostic the planner-backed surfaces produce.
-    pub(crate) fn require_valid_unresolved_call_argument_order(
+    pub(crate) fn require_no_spread_after_named_args(
         &self,
         args: &[Expr],
         callee_desc: &str,
     ) -> Result<(), CompileError> {
-        validate_unresolved_call_argument_order(args, callee_desc)
-    }
-
-    /// Returns true when a by-reference argument is an object-property place whose declared
-    /// parameter and property both carry object storage.
-    ///
-    /// The direct user method/constructor lowering rewrites such a place through a hidden
-    /// boxed temporary and writes it back after the call. Scalar/array places stay rejected:
-    /// their write-back needs a conversion the object-only rewrite does not provide.
-    pub(crate) fn by_ref_property_place(
-        &mut self,
-        arg: &Expr,
-        expected_ty: &PhpType,
-        env: &TypeEnv,
-    ) -> Result<bool, CompileError> {
-        if !crate::types::param_binding::by_ref_property_writeback_supported(expected_ty) {
-            return Ok(false);
-        }
-        let mut arg = arg;
-        while let ExprKind::NamedArg { value, .. } = &arg.kind {
-            arg = value;
-        }
-        if !matches!(
-            arg.kind,
-            ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }
-        ) {
-            return Ok(false);
-        }
-        let property_ty = self.infer_type(arg, env)?;
-        let compatible = crate::types::param_binding::by_ref_property_storage_compatible(expected_ty, &property_ty);
-        if compatible && *expected_ty == PhpType::Mixed && property_ty == PhpType::Mixed {
-            self.promote_live_mixed_property_argument(arg, env)?;
-        }
-        Ok(compatible)
-    }
-
-    /// Gives plain Mixed property arguments stable cell storage before EIR call lowering.
-    fn promote_live_mixed_property_argument(&mut self, arg: &Expr, env: &TypeEnv) -> Result<(), CompileError> {
-        let ExprKind::PropertyAccess { object, property } = &arg.kind else { return Ok(()); };
-        let Some((class_name, true)) = self.ref_property_slot_addressability(object, property, env)? else {
-            return Ok(());
-        };
-        let (access_class, index) = match crate::types::resolve_property_name(
-            &self.classes, &class_name, property, self.current_class.as_deref(),
-        ) {
-            crate::types::PropertyNameResolution::ScopePrivate { scope, index } => (scope, index),
-            crate::types::PropertyNameResolution::Visible => {
-                let Some(index) = self.classes[&class_name].visible_property_index(property) else { return Ok(()); };
-                (class_name, index)
+        call_args::validate_no_spread_after_named(args).map_err(|err| match err {
+            CallArgPlanError::SpreadAfterNamed { span } => {
+                spread_after_named_error(span, callee_desc)
             }
-            _ => return Ok(()),
-        };
-        let info = &self.classes[&access_class];
-        if info.properties.get(index).is_none_or(|(_, ty)| *ty != PhpType::Mixed)
-            || info.is_internal || info.readonly_properties.contains(property)
-            || info.property_hooks.get(property).is_some_and(|hooks| hooks.any())
-        { return Ok(()); }
-        let mut owner = info.property_declaring_classes.get(property).cloned().unwrap_or(access_class);
-        // Public/protected redeclarations reuse their ancestor's physical slot. Every view
-        // of that storage must agree on indirection before inherited method bodies are emitted.
-        for _ in 0..self.classes.len() {
-            let Some(parent) = self.classes.get(&owner).and_then(|info| info.parent.clone()) else { break; };
-            let Some(info) = self.classes.get(&parent) else { break; };
-            if info.visible_property_index(property) != Some(index)
-                || info.properties.get(index).is_none_or(|(_, ty)| *ty != PhpType::Mixed) { break; }
-            if info.is_internal { return Ok(()); }
-            owner = parent;
-        }
-        self.reference_property_promotions.insert((owner, property.clone()));
-        Ok(())
-    }
-
-    /// Returns whether a direct property argument can bind a by-reference parameter.
-    ///
-    /// A `mixed`/union parameter receives a boxed temporary of any declared property type.
-    /// A concretely typed parameter is accepted only when the property's declared type is
-    /// compatible with it, so the temporary can carry the property's own representation and
-    /// the callee's writes can be stored back.
-    pub(crate) fn property_ref_argument_supported(
-        &mut self,
-        arg: &Expr,
-        param_ty: &PhpType,
-        env: &TypeEnv,
-    ) -> Result<bool, CompileError> {
-        let arg = unwrap_ref_argument(arg);
-        let property_arg = match &arg.kind {
-            ExprKind::PropertyAccess { .. } => arg,
-            ExprKind::ArrayAccess { array, .. } => {
-                let Some(property_arg) = Self::root_property_access(array) else {
-                    return Ok(true);
-                };
-                // A nested element binds the property's array slot. Only a property whose
-                // inferred storage is a PHP array provides one; a declared `mixed`/union slot
-                // has no element storage the lowering can address.
-                let storage = self.infer_type(property_arg, env)?;
-                if !storage.is_php_array()
-                    && !matches!(
-                        storage.codegen_repr(),
-                        PhpType::Array(_) | PhpType::AssocArray { .. }
-                    )
-                {
-                    return Ok(false);
-                }
-                property_arg
+            // The rule only reports `SpreadAfterNamed`; the remaining variants
+            // need a signature to plan against and cannot originate here. Keep
+            // the match exhaustive so a future rule still reports a real span.
+            CallArgPlanError::UnknownNamed { span, .. }
+            | CallArgPlanError::Duplicate { span, .. }
+            | CallArgPlanError::PositionalAfterNamed { span }
+            | CallArgPlanError::PositionalAfterSpread { span }
+            | CallArgPlanError::MissingRequired { span, .. } => {
+                CompileError::new(span, &format!("{} has invalid arguments", callee_desc))
             }
-            _ => return Ok(true),
-        };
-        let ExprKind::PropertyAccess { object, property } = &property_arg.kind else {
-            return Ok(true);
-        };
-        let Some((class_name, addressable)) =
-            self.ref_property_slot_addressability(object, property, env)?
-        else {
-            return Ok(false);
-        };
-        let Some(info) = self.classes.get(class_name.as_str()) else {
-            return Ok(false);
-        };
-        if !addressable {
-            return Ok(false);
-        }
-        let declared = info.visible_property_is_declared(property);
-        let Some(property_ty) = info
-            .visible_property(property)
-            .map(|(_, (_, ty))| ty.codegen_repr())
-        else {
-            return Ok(false);
-        };
-        let param_ty = param_ty.codegen_repr();
-        // A declared `mixed` property already has the boxed cell a `mixed`/union parameter
-        // needs. Promoting it keeps the live-argument path the untyped-slot branch below
-        // provides; union-typed storage stays on the copy-in/out path so its declared type is
-        // still enforced on every write-back.
-        let exact_property_ty = info.visible_property(property).map(|(_, (_, ty))| ty);
-        if declared
-            && matches!(arg.kind, ExprKind::PropertyAccess { .. })
-            && matches!(param_ty, PhpType::Mixed | PhpType::Union(_))
-            && exact_property_ty == Some(&PhpType::Mixed)
-            && !info.is_internal
-            && !info.readonly_properties.contains(property)
-            && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
-        {
-            self.reference_property_promotions
-                .insert((class_name.clone(), property.clone()));
-        }
-        if declared
-            && matches!(arg.kind, ExprKind::PropertyAccess { .. })
-            && crate::types::param_binding::by_ref_property_storage_compatible(&param_ty, &property_ty)
-            && param_ty.codegen_repr() == property_ty.codegen_repr()
-            && !matches!(
-                param_ty.codegen_repr(),
-                PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_)
-            )
-            && !info.is_internal
-            && !info.readonly_properties.contains(property)
-            && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
-        {
-            // The callee's writes are typed exactly like the property declaration, so sharing
-            // the property's cell is safe and publishes them while the call is still running.
-            self.reference_property_promotions
-                .insert((class_name.clone(), property.clone()));
-        }
-        if !declared {
-            if matches!(param_ty, PhpType::Mixed | PhpType::Union(_))
-                && !info.is_internal
-                && !info.readonly_properties.contains(property)
-                && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
-            {
-                self.reference_property_storage_widenings
-                    .insert((class_name.clone(), property.clone()));
-                // A direct property and an array ELEMENT both bind the property's cell rather
-                // than using the boxed-temporary write-back, so the widened untyped slot must
-                // become an owned reference property for `LoadPropRefCell` to resolve and for
-                // the callee's writes to stay visible while the call is still running.
-                self.reference_property_promotions
-                    .insert((class_name.clone(), property.clone()));
-                return Ok(true);
-            }
-            // An UNTYPED property is PHP's ordinary writable zval: a weak call coerces its
-            // current value to the declared parameter, and a strict call raises the call-site
-            // `TypeError`. Either way it is a legal PLACE, handled by the temporary
-            // read/write-back path rather than refused as "not a variable".
-            if matches!(arg.kind, ExprKind::PropertyAccess { .. })
-                && crate::types::param_binding::by_ref_property_writeback_supported(&param_ty)
-            {
-                // A weak conversion can replace the slot's inferred initializer type with the
-                // parameter type (and the callee can replace it again), so an untyped slot
-                // reached this way needs boxed `Mixed` storage instead of its narrow default.
-                if !info.is_internal
-                    && !info.readonly_properties.contains(property)
-                    && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
-                {
-                    self.reference_property_storage_widenings
-                        .insert((class_name.clone(), property.clone()));
-                }
-                return Ok(true);
-            }
-            return Ok(false);
-        }
-        Ok(matches!(param_ty, PhpType::Mixed | PhpType::Union(_))
-            || Self::types_compatible(&param_ty, &property_ty)
-            || self.type_accepts(&param_ty, &property_ty)
-            // A declared property whose current type the parameter cannot accept is still a
-            // legal PLACE: PHP binds the reference and raises its argument `TypeError` at the
-            // call boundary. `require_bound_param_arg_type` records that exact message, which
-            // lowering raises before the callee body runs.
-            || (crate::types::param_binding::by_ref_property_writeback_supported(&param_ty)
-                && crate::types::param_binding::by_ref_property_writeback_supported(&property_ty)))
-    }
-
-    /// Widens an untyped property that a BUILTIN receives by reference to boxed `Mixed` storage.
-    ///
-    /// Builtins bypass `property_ref_argument_supported`; `settype($obj->prop, ...)` is the
-    /// common case. Only a `mixed`/union parameter is eligible, and only an untyped slot: a
-    /// declared slot has its own storage contract.
-    pub(crate) fn widen_untyped_builtin_ref_property(
-        &mut self,
-        arg: &Expr,
-        param_ty: &PhpType,
-        env: &TypeEnv,
-    ) -> Result<(), CompileError> {
-        let arg = unwrap_ref_argument(arg);
-        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
-            return Ok(());
-        };
-        if !matches!(
-            param_ty.codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_)
-        ) {
-            return Ok(());
-        }
-        // A native array property is already served by the dedicated array-place path, which
-        // promotes the slot to a reference property without changing its array layout. Widening
-        // it to boxed Mixed here would make the array mutator lowering reject the receiver.
-        let inferred = self.infer_type(arg, env)?;
-        if matches!(
-            inferred.codegen_repr(),
-            PhpType::Array(_) | PhpType::AssocArray { .. }
-        ) || inferred.is_php_array()
-        {
-            return Ok(());
-        }
-        let Some((class_name, addressable)) =
-            self.ref_property_slot_addressability(object, property, env)?
-        else {
-            return Ok(());
-        };
-        let Some(info) = self.classes.get(class_name.as_str()) else {
-            return Ok(());
-        };
-        if addressable && !info.visible_property_is_declared(property) {
-            self.reference_property_storage_widenings
-                .insert((class_name, property.clone()));
-        }
-        Ok(())
-    }
-
-    /// Returns the property access at the root of a possibly nested array-element expression.
-    fn root_property_access<'a>(expr: &'a Expr) -> Option<&'a Expr> {
-        match &expr.kind {
-            ExprKind::PropertyAccess { .. } => Some(expr),
-            ExprKind::ArrayAccess { array, .. } => Self::root_property_access(array),
-            _ => None,
-        }
-    }
-
-    /// Returns whether a direct property is an addressable place WITHOUT promoting it to a
-    /// reference property: the boxed-temporary write-back path needs the property's typed slot,
-    /// not a reference cell.
-    pub(crate) fn is_addressable_direct_property_place(
-        &mut self,
-        arg: &Expr,
-        env: &TypeEnv,
-    ) -> Result<bool, CompileError> {
-        let arg = unwrap_ref_argument(arg);
-        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
-            return Ok(false);
-        };
-        if !self.is_stable_ref_object_receiver(object, env)? {
-            return Ok(false);
-        }
-        Ok(self
-            .ref_property_slot_addressability(object, property, env)?
-            .is_some_and(|(_, addressable)| addressable))
+        })
     }
 
     /// Returns true when an argument expression is an l-value supported by by-reference calls.
@@ -478,37 +164,13 @@ impl Checker {
         arg: &Expr,
         env: &TypeEnv,
     ) -> Result<bool, CompileError> {
-        if self.is_native_selection_reference_argument(arg, env)? {
-            return Ok(true);
-        }
         match &arg.kind {
             ExprKind::Variable(_) => Ok(true),
-            // `call_user_func_array('f', [&$x])` expands the literal entry into a direct
-            // by-reference argument; the marker's inner expression is the caller's place.
-            ExprKind::Reference(inner) => self.is_by_ref_argument_lvalue(inner, env),
             ExprKind::ArrayAccess { array, .. } => {
                 self.is_addressable_ref_array_receiver(array, env)
             }
             _ => Ok(false),
         }
-    }
-
-    /// Recognizes XML selections before ordinary property/array reference-place validation.
-    pub(crate) fn is_native_selection_reference_argument(
-        &mut self, arg: &Expr, env: &TypeEnv,
-    ) -> Result<bool, CompileError> {
-        if let ExprKind::NamedArg { value, .. } = &arg.kind {
-            return self.is_native_selection_reference_argument(value, env);
-        }
-        let Some(receiver) = crate::types::param_binding::native_selection_reference_receiver(arg) else {
-            return Ok(false);
-        };
-        let ty = self.infer_type(receiver, env)?;
-        if crate::types::param_binding::native_selection_reference_receiver_type(&ty, &self.classes) {
-            self.record_member_receiver_type(arg.span, &ty);
-            return Ok(true);
-        }
-        self.is_native_selection_reference_argument(receiver, env)
     }
 
     /// Validates one source value collected by a user-visible by-reference variadic.
@@ -534,9 +196,6 @@ impl Checker {
             ExprKind::NamedArg { value, .. } => value.as_ref(),
             _ => arg,
         };
-        if self.is_native_selection_reference_argument(storage_arg, caller_env)? {
-            return Ok(());
-        }
         if matches!(storage_arg.kind, ExprKind::ArrayAccess { .. }) {
             let detail = if descriptor_invocation {
                 "through callable descriptor dispatch"
@@ -550,14 +209,6 @@ impl Checker {
                     callee_desc, variadic_name, detail
                 ),
             ));
-        }
-        if self.by_ref_property_place(storage_arg, &PhpType::Mixed, caller_env)? {
-            // The property rewrite stages the place at its source position and writes it back
-            // after the collector runs. That works for array properties too: the collector
-            // transports the boxed container through the reference marker, and the write-back
-            // repacks the mutated payload into the declared property slot.
-            self.record_reference_alias_root(arg);
-            return Ok(());
         }
         if !self.is_by_ref_argument_lvalue(storage_arg, caller_env)? {
             return Err(CompileError::new(
@@ -574,9 +225,7 @@ impl Checker {
             arg,
             caller_env,
             can_widen_local,
-            false,
             &format!("{} variadic parameter ${}", callee_desc, variadic_name),
-            false,
         )?;
         self.record_boxed_reference_output(
             arg,
@@ -584,8 +233,7 @@ impl Checker {
             actual_ty,
             call_span,
             caller_env,
-            false,
-        )?;
+        );
         self.record_reference_alias_root(arg);
         Ok(())
     }
@@ -598,9 +246,6 @@ impl Checker {
     ) -> Result<bool, CompileError> {
         let inferred_ty = self.infer_type(receiver, env)?;
         let receiver_ty = inferred_ty.codegen_repr();
-        if matches!(&receiver_ty, PhpType::Object(class) if class.eq_ignore_ascii_case("WeakMap")) {
-            return Ok(true);
-        }
         let array_like = matches!(
             &receiver_ty,
             PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_)
@@ -623,62 +268,6 @@ impl Checker {
             }
             _ => Ok(false),
         }
-    }
-
-    /// Makes a declared array property independently referenceable by a mutating builtin or
-    /// a callable that may bind it by reference.
-    ///
-    /// EIR evaluates the object expression once; the property's managed cell can then outlive
-    /// the object. Only the storage is promoted, never a passing mode, so by-value callees still
-    /// snapshot their argument. A readonly property stays unpromoted: lowering raises PHP's
-    /// `Cannot indirectly modify readonly property` Error at the reference-binding point.
-    /// With `live_receiver` (the argument is the mutated receiver of `array_unshift`), a
-    /// receiver whose class is unknown also widens every untyped slot of that name.
-    pub(crate) fn promote_array_property_reference_slot(
-        &mut self,
-        arg: &Expr,
-        env: &TypeEnv,
-        live_receiver: bool,
-    ) -> Result<(), CompileError> {
-        let arg = match &arg.kind {
-            ExprKind::NamedArg { value, .. } => value.as_ref(),
-            _ => arg,
-        };
-        let ExprKind::PropertyAccess { object, property } = &arg.kind else {
-            return Ok(());
-        };
-        let ty = self.infer_type(arg, env)?;
-        if !ty.is_php_array()
-            && !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed)
-        {
-            return Ok(());
-        }
-        match self.ref_property_slot_addressability(object, property, env)? {
-            Some((class, true)) => {
-                if self.classes.get(&class).is_some_and(|info| info.readonly_properties.contains(property)) {
-                    return Ok(());
-                }
-                self.reference_property_promotions.insert((class, property.clone()));
-            }
-            Some(_) => {}
-            None if live_receiver => {
-                // The receiver's class is only known at run time. The call then lowers through
-                // its read/mutate/write-back sequence, whose write-back stores a boxed value;
-                // every untyped slot of that name must accept one.
-                let candidates: Vec<String> = self.classes.iter()
-                    .filter(|(_, info)| !info.is_internal
-                        && info.visible_property(property).is_some()
-                        && !info.visible_property_is_declared(property)
-                        && !info.readonly_properties.contains(property))
-                    .map(|(class, _)| class.clone())
-                    .collect();
-                for class in candidates {
-                    self.reference_property_storage_widenings.insert((class, property.clone()));
-                }
-            }
-            None => {}
-        }
-        Ok(())
     }
 
     /// Returns whether a named property is a declared slot under a stable object root.
@@ -706,7 +295,7 @@ impl Checker {
     }
 
     /// Resolves a stable declared property without changing its storage representation.
-    pub(super) fn ref_property_slot_addressability(
+    fn ref_property_slot_addressability(
         &mut self,
         object: &Expr,
         property: &str,
@@ -886,31 +475,107 @@ impl Checker {
     /// Returns true if `expected` and `actual` are compatible according to PHP assignment
     /// coercion rules (e.g., int is compatible with float, float is compatible with int/bool/void,
     /// `Mixed` is compatible with everything, `Never` is compatible with everything).
+    /// Spells a type the way php-src spells it in a `TypeError` message.
+    pub(crate) fn php_error_type_name(ty: &PhpType) -> String {
+        match ty {
+            PhpType::Int => "int".to_string(),
+            PhpType::Float => "float".to_string(),
+            PhpType::Str => "string".to_string(),
+            PhpType::Bool | PhpType::False => "bool".to_string(),
+            PhpType::Void | PhpType::Never => "null".to_string(),
+            PhpType::Mixed => "mixed".to_string(),
+            PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
+            PhpType::Iterable => "iterable".to_string(),
+            PhpType::Callable => "callable".to_string(),
+            PhpType::Object(name) if name.is_empty() => "object".to_string(),
+            PhpType::Object(name) => name.trim_start_matches('\\').to_string(),
+            PhpType::Union(members) => members
+                .iter()
+                .map(Self::php_error_type_name)
+                .collect::<Vec<_>>()
+                .join("|"),
+            other => format!("{:?}", other),
+        }
+    }
+
+    /// True when a coercive-mode (strict_types=0) INTERNAL call binding of `actual` to a
+    /// declared `expected` parameter throws `TypeError` at run time in php.
+    ///
+    /// Scalar-to-scalar bindings coerce silently (except a non-numeric string literal into an
+    /// int/float parameter, which php rejects), null coerces with a deprecation, and `mixed`
+    /// accepts everything; every other mismatch (array/object/resource into a scalar or class
+    /// parameter, unrelated object, ...) is a runtime `TypeError`.
+    pub(crate) fn internal_param_type_mismatch(
+        &self,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+    ) -> bool {
+        if Self::types_compatible(expected, actual) || self.type_accepts(expected, actual) {
+            return false;
+        }
+        match expected {
+            PhpType::Mixed => false,
+            PhpType::Callable => {
+                // php accepts closures, function-name strings and [obj, method] arrays;
+                // an int/float/bool/object literal argument is a runtime TypeError.
+                match actual {
+                    PhpType::Callable | PhpType::Array(_) | PhpType::AssocArray { .. }
+                    | PhpType::Mixed | PhpType::Never => false,
+                    PhpType::Str => !matches!(&arg.kind, ExprKind::StringLiteral(_)),
+                    _ => true,
+                }
+            }
+            PhpType::Union(members) => members
+                .iter()
+                .all(|member| self.internal_param_type_mismatch(member, actual, arg)),
+            PhpType::Int | PhpType::Float => {
+                let actual_scalar = matches!(
+                    actual,
+                    PhpType::Int
+                        | PhpType::Float
+                        | PhpType::Bool
+                        | PhpType::False
+                        | PhpType::Void
+                        | PhpType::Never
+                        | PhpType::Mixed
+                        | PhpType::Str
+                );
+                if actual_scalar {
+                    // A non-numeric string literal into an int/float parameter is a runtime
+                    // TypeError in php even in coercive mode.
+                    if matches!(actual, PhpType::Str)
+                        && matches!(&arg.kind, ExprKind::StringLiteral(lit) if !is_numeric_literal(lit))
+                    {
+                        return true;
+                    }
+                    return false;
+                }
+                true
+            }
+            PhpType::Str | PhpType::Bool | PhpType::False => matches!(
+                actual,
+                PhpType::Array(_)
+                    | PhpType::AssocArray { .. }
+                    | PhpType::Object(_)
+                    | PhpType::Resource(_)
+                    | PhpType::Pointer(_)
+            ),
+            _ => !matches!(actual, PhpType::Mixed | PhpType::Never | PhpType::Void),
+        }
+    }
+
     pub(crate) fn types_compatible(expected: &PhpType, actual: &PhpType) -> bool {
         if expected == actual {
             return true;
-        }
-        // `int|callable` and other unions with a coercible scalar keep the descriptor-typed
-        // callable member: only a value-preserving `callable` accepts any string or array.
-        if let PhpType::Union(members) = expected {
-            if PhpType::callable_union_needs_descriptor(members) {
-                let members = members
-                    .iter()
-                    .map(|member| match member {
-                        PhpType::DeclaredCallable => PhpType::Callable,
-                        other => other.clone(),
-                    })
-                    .collect();
-                return Self::types_compatible(&PhpType::Union(members), actual);
-            }
         }
         match (expected, actual) {
             (PhpType::Mixed, _) => true,
             (_, PhpType::Never) => true, // never is the bottom type — compatible with any expected type
             (PhpType::Bool, PhpType::False) => true,
             // The backend has explicit boxed-Mixed cast funnels for scalar boundaries.
-            // Object parameters use the narrower `ParamBinding::ObjectGuard` route below;
-            // accepting them here would also admit unchecked Mixed function returns.
+            // Refcounted/object boundaries do not yet validate the runtime tag, so keep
+            // those statically rejected instead of treating Mixed as universally safe.
             (PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str, PhpType::Mixed) => true,
             (PhpType::Iterable, PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable) => true,
             (PhpType::Union(expected_members), PhpType::Union(actual_members)) => actual_members
@@ -931,33 +596,10 @@ impl Checker {
             (PhpType::Int, PhpType::Bool | PhpType::False | PhpType::Void) => true,
             (PhpType::Bool, PhpType::Int | PhpType::Void) => true,
             (PhpType::Pointer(_), PhpType::Pointer(_) | PhpType::Void) => true,
-            // `buffer<mixed>` is the internal any-buffer parameter of the `buffer_len(...)` and
-            // `buffer_ptr(...)` callable wrappers, which take the raw handle of every buffer; a
-            // program cannot declare it, so it never widens a user signature.
-            (PhpType::Buffer(expected_elem), PhpType::Buffer(_))
-                if **expected_elem == PhpType::Mixed =>
-            {
-                true
-            }
             (PhpType::Resource(_), PhpType::Resource(_)) => {
                 PhpType::resource_types_compatible(expected, actual)
             }
             (PhpType::Callable, PhpType::Callable) => true,
-            // A declared `callable` keeps the value PHP passed: a Closure, a function or
-            // `Class::method` string, a callable array, or an invokable object. Whether it is
-            // actually callable is PHP's runtime check; literal names are still resolved where
-            // the binding happens (`require_declared_callable_arg`).
-            (
-                PhpType::DeclaredCallable,
-                PhpType::Callable
-                | PhpType::Mixed
-                | PhpType::Str
-                | PhpType::Array(_)
-                | PhpType::AssocArray { .. }
-                | PhpType::Object(_),
-            ) => true,
-            // A Closure slot materializes a descriptor from the declared value when it is used.
-            (PhpType::Callable, PhpType::DeclaredCallable) => true,
             _ => false,
         }
     }
@@ -974,12 +616,10 @@ impl Checker {
         if Self::types_compatible(expected, actual) || self.type_accepts(expected, actual) {
             Ok(())
         } else {
-            let mut message = format!("{} expects {}, got {}", context, expected, actual);
-            if let Some(hint) = self.variance_refusal_hint(expected, actual) {
-                message.push_str(" — ");
-                message.push_str(&hint);
-            }
-            Err(CompileError::new(span, &message))
+            Err(CompileError::new(
+                span,
+                &format!("{} expects {:?}, got {:?}", context, expected, actual),
+            ))
         }
     }
 
@@ -1010,8 +650,6 @@ impl Checker {
             caller_env,
             callee_desc,
             false,
-            CalleeParamBinding::Strict,
-            false,
             false,
             false,
         )
@@ -1024,8 +662,7 @@ impl Checker {
     /// that is where the matching argument rewrite runs, and accepting a binding without it
     /// would hand raw storage to a differently typed parameter slot. Compiler-injected classes
     /// (SPL, `Exception`, reflection, …) lower several of their members through bespoke
-    /// emitters instead, so they get only the storage-preserving subset described by
-    /// [`CalleeParamBinding::InjectedClass`].
+    /// emitters instead, so they stay on the strict path.
     pub(crate) fn check_user_declared_call(
         &mut self,
         sig: &FunctionSig,
@@ -1035,10 +672,7 @@ impl Checker {
         callee_desc: &str,
         owner_class: &str,
     ) -> Result<PhpType, CompileError> {
-        let binding = self.class_callee_param_binding(owner_class);
-        let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
-        let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
-        let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
+        let coercive = self.class_is_user_declared(owner_class);
         self.check_known_callable_call_with_options(
             sig,
             args,
@@ -1046,9 +680,7 @@ impl Checker {
             caller_env,
             callee_desc,
             false,
-            binding,
-            false,
-            true,
+            coercive,
             false,
         )
     }
@@ -1064,10 +696,7 @@ impl Checker {
         callee_desc: &str,
         owner_class: &str,
     ) -> Result<PhpType, CompileError> {
-        let binding = self.class_callee_param_binding(owner_class);
-        let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
-        let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
-        let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
+        let coercive = self.class_is_user_declared(owner_class);
         self.check_known_callable_call_with_options(
             sig,
             args,
@@ -1075,123 +704,8 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            binding,
+            coercive,
             true,
-            true,
-            false,
-        )
-    }
-
-    /// Accepts weak float inputs whose internal Number parameter adapter performs the binding.
-    /// The declaration and its boxed union ABI remain authoritative outside this call check.
-    fn internal_operand_binding_signature(&self, owner: &str, sig: &FunctionSig) -> Option<FunctionSig> {
-        if self.strict_types || !owner.trim_start_matches('\\').eq_ignore_ascii_case("BcMath\\Number") {
-            return None;
-        }
-        let mut accepted = sig.clone();
-        for (_, ty) in &mut accepted.params {
-            if let PhpType::Union(members) = ty {
-                if members.contains(&PhpType::Str) && members.contains(&PhpType::Int) {
-                    members.push(PhpType::Float);
-                }
-            }
-        }
-        Some(accepted)
-    }
-
-    /// Returns whether EIR lowering checks a `mixed` argument at run time when it is bound to
-    /// parameter type `expected` of a compiler-injected class.
-    ///
-    /// Two shapes qualify, both of which reach the callee in the storage a statically typed
-    /// argument already uses: an already boxed class-like parameter, and the generic `array`
-    /// parameter (raw `array<mixed>`), which a declared `array` argument is unboxed into.
-    fn injected_param_checks_mixed_at_run_time(expected: &PhpType, actual: &PhpType) -> bool {
-        let boxed_class_like = expected.codegen_repr() == PhpType::Mixed
-            && crate::types::object_boundary::runtime_param_boundary(expected, actual)
-                .is_some_and(|boundary| !boundary.array);
-        let generic_array = *actual == PhpType::Mixed
-            && matches!(expected, PhpType::Array(element) if **element == PhpType::Mixed);
-        boxed_class_like || generic_array
-    }
-
-    /// Returns the parameter-binding rules of a method declared by `class_name`.
-    ///
-    /// A name that is not a registered class (an interface, an unresolved receiver) is
-    /// `Strict`: its call names no single callee whose lowering the checker could rely on.
-    fn class_callee_param_binding(&self, class_name: &str) -> CalleeParamBinding {
-        match self.classes.get(class_name) {
-            Some(_) if self.class_is_user_declared(class_name) => CalleeParamBinding::Coercive,
-            Some(_) => CalleeParamBinding::InjectedClass,
-            None => CalleeParamBinding::Strict,
-        }
-    }
-
-    /// Returns the parameter-binding rules of a call PHP dispatches on the runtime class of a
-    /// receiver statically typed `class_name`: [`CalleeParamBinding::CoerciveLateBound`] when a
-    /// class below it has its own implementation of `method_key` and the method is not private.
-    fn late_bound_callee_param_binding(&mut self, class_name: &str, method_key: &str) -> CalleeParamBinding {
-        let binding = self.class_callee_param_binding(class_name);
-        if binding != CalleeParamBinding::Coercive {
-            return binding;
-        }
-        // A private method is never dispatched on the runtime class: PHP runs the one the
-        // calling scope declares, whatever its subclasses declare under the same name.
-        let private = self.classes.get(class_name).is_some_and(|info| {
-            info.method_visibilities
-                .get(method_key)
-                .or_else(|| info.static_method_visibilities.get(method_key))
-                == Some(&crate::parser::ast::Visibility::Private)
-        });
-        if private {
-            return binding;
-        }
-        let implementation = |info: &crate::types::ClassInfo| {
-            info.method_impl_classes
-                .get(method_key)
-                .or_else(|| info.static_method_impl_classes.get(method_key))
-                .cloned()
-        };
-        let selected = self.classes.get(class_name).and_then(implementation);
-        let overridden = self.class_and_descendants(class_name).iter().any(|descendant| {
-            self.classes.get(descendant).and_then(implementation) != selected
-        });
-        if overridden {
-            CalleeParamBinding::CoerciveLateBound
-        } else {
-            binding
-        }
-    }
-
-    /// `check_user_declared_call` for a method call PHP dispatches on the receiver's runtime
-    /// class (`$o->m()`, `static::m()`), where `owner_class` is only the receiver's static
-    /// class. `method_key` is the method's symbol key.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn check_late_bound_method_call(
-        &mut self,
-        sig: &FunctionSig,
-        args: &[Expr],
-        span: crate::span::Span,
-        caller_env: &TypeEnv,
-        callee_desc: &str,
-        owner_class: &str,
-        method_key: &str,
-        allow_by_ref_spread: bool,
-    ) -> Result<PhpType, CompileError> {
-        let binding = self.late_bound_callee_param_binding(owner_class, method_key);
-        let tidy_sig = self.prelude_strict_adapter_signature(None, Some(owner_class), Some(callee_desc), sig);
-        let internal_sig = self.internal_operand_binding_signature(owner_class, sig);
-        let sig = tidy_sig.as_ref().or(internal_sig.as_ref()).unwrap_or(sig);
-        self.check_known_callable_call_with_options(
-            sig,
-            args,
-            span,
-            caller_env,
-            callee_desc,
-            allow_by_ref_spread,
-            binding,
-            allow_by_ref_spread,
-            true,
-            false,
         )
     }
 
@@ -1200,7 +714,7 @@ impl Checker {
     /// Compiler-injected classes carry `Span::dummy()` as their declaration span, which is the
     /// only marker distinguishing them from user declarations. An unknown name is treated as
     /// not user-declared so an unresolved receiver never silently gains coercive binding.
-    fn class_is_user_declared(&self, class_name: &str) -> bool {
+    pub(crate) fn class_is_user_declared(&self, class_name: &str) -> bool {
         self.classes
             .get(class_name)
             .is_some_and(|info| info.declaration_span != crate::span::Span::dummy())
@@ -1223,35 +737,6 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            CalleeParamBinding::Strict,
-            true,
-            false,
-            false,
-        )
-    }
-
-    /// Validates a `call_user_func*` callback call, which passes every argument by value.
-    ///
-    /// The callback signature may declare by-reference parameters, but PHP's helpers never bind
-    /// caller storage: each one receives a temporary copy and the engine warns. Skipping the
-    /// lvalue and boxed-storage rules here mirrors that runtime contract.
-    pub(crate) fn check_known_callable_call_by_value(
-        &mut self,
-        sig: &FunctionSig,
-        args: &[Expr],
-        span: crate::span::Span,
-        caller_env: &TypeEnv,
-        callee_desc: &str,
-    ) -> Result<PhpType, CompileError> {
-        self.check_known_callable_call_with_options(
-            sig,
-            args,
-            span,
-            caller_env,
-            callee_desc,
-            true,
-            CalleeParamBinding::Strict,
-            true,
             false,
             true,
         )
@@ -1259,8 +744,8 @@ impl Checker {
 
     /// Shared implementation for known callable call validation.
     ///
-    /// `param_binding` says which of PHP's parameter-binding rules the callee's declared
-    /// parameters get; see [`CalleeParamBinding`] and `check_user_declared_call`.
+    /// `coercive_param_binding` opts the callee into PHP's coercive parameter binding for its
+    /// declared parameters; see `check_user_declared_call` for when that is sound.
     /// `descriptor_invocation` selects the descriptor binder as one indivisible contract:
     /// Traversable sources, runtime key planning and by-value Mixed projections are enabled
     /// together, so no caller can accidentally request only one part of that representation.
@@ -1272,14 +757,9 @@ impl Checker {
         caller_env: &TypeEnv,
         callee_desc: &str,
         allow_by_ref_spread: bool,
-        param_binding: CalleeParamBinding,
+        coercive_param_binding: bool,
         descriptor_invocation: bool,
-        allow_property_ref_places: bool,
-        by_value_reference_params: bool,
     ) -> Result<PhpType, CompileError> {
-        // Before planning: the plan rewrites a literal unpack into spread-element projections
-        // that the binding loop below leaves to runtime.
-        self.require_strict_types_static_spread_bindings(sig, args, span, caller_env, callee_desc)?;
         let plan = if descriptor_invocation {
             self.plan_descriptor_call_args(sig, args, span, callee_desc)?
         } else {
@@ -1287,8 +767,6 @@ impl Checker {
         };
         self.validate_callable_spread_elements(sig, args, &plan, caller_env, callee_desc)?;
         let source_has_spread = plan.has_spread_args();
-        let supports_literal_search_rewrite = !source_has_spread
-            && !call_args::has_named_args(args);
         let defaults = plan.default_argument_mask();
         let descriptor_projections = plan.descriptor_projection_mask();
         let normalized_args = plan.normalized_args();
@@ -1299,16 +777,20 @@ impl Checker {
             .count();
         let has_spread = source_has_spread;
         let regular_param_count = call_args::regular_param_count(sig);
-        let spread_projects_into_reference = !by_value_reference_params
-            && descriptor_projections
-                .iter()
-                .enumerate()
-                .any(|(index, projected)| {
-                    *projected && sig.ref_params.get(index).copied().unwrap_or(false)
-                });
+        let spread_projects_into_reference = descriptor_projections
+            .iter()
+            .enumerate()
+            .any(|(index, projected)| {
+                *projected && sig.ref_params.get(index).copied().unwrap_or(false)
+            });
         // The variadic collector is represented as the signature's final param
         // with no default expression, but it never contributes to minimum arity.
-        let required = call_args::required_param_count(sig);
+        let required = sig
+            .defaults
+            .iter()
+            .take(regular_param_count)
+            .filter(|default| default.is_none())
+            .count();
 
         if sig.ref_params.iter().any(|is_ref| *is_ref) && has_spread && !allow_by_ref_spread {
             return Err(CompileError::new(
@@ -1354,61 +836,33 @@ impl Checker {
         }
 
         let variadic_elem_ty = self.variadic_argument_element_type(sig, span, callee_desc)?;
-        // Spreads and named arguments decide which parameter a spread element binds, so a
-        // possible callable literal anywhere in the planned arguments is recorded.
-        let call_declares_callable = Self::call_declares_callable(
-            &Self::declared_spread_targets(sig, 0, regular_param_count),
-            variadic_elem_ty.as_ref(),
-        );
 
         let mut param_idx = 0usize;
         for arg in args {
-            if call_declares_callable {
-                self.record_static_callable_literals(arg);
-            }
             let descriptor_projected = descriptor_invocation
                 && descriptor_projections
                     .get(param_idx)
                     .copied()
                     .unwrap_or(false);
-            let supplied_reference_for_inference = !by_value_reference_params
-                && param_idx < regular_param_count
-                && sig.ref_params.get(param_idx).copied().unwrap_or(false)
-                && !defaults.get(param_idx).copied().unwrap_or(false);
-            let inferred = if descriptor_projected {
+            let actual_ty = if descriptor_projected {
                 // Descriptor unpack reads a runtime-keyed Mixed cell. Its binder owns the tag
                 // check against the selected parameter after deciding which slot this key fills.
-                Ok(PhpType::Mixed)
+                PhpType::Mixed
             } else if descriptor_invocation {
-                self.infer_descriptor_call_arg_type(arg, caller_env)
+                self.infer_descriptor_call_arg_type(arg, caller_env)?
             } else {
-                self.infer_type(arg, caller_env)
-            };
-            // PHP creates an undefined variable when it is passed to a by-reference parameter.
-            // The reference writes a fresh value, so there is no undefined read to diagnose.
-            let actual_ty = match inferred {
-                Ok(ty) => ty,
-                Err(error)
-                    if supplied_reference_for_inference
-                        && error.message.starts_with("Undefined variable: $") =>
-                {
-                    PhpType::Mixed
-                }
-                Err(error) => return Err(error),
+                self.infer_type(arg, caller_env)?
             };
             let can_widen_by_ref_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
                 || self.boxed_reference_promotion_pending(arg, span);
             if matches!(arg.kind, ExprKind::Spread(_)) {
-                self.record_spread_scalar_guard_arg_site(sig, param_idx, regular_param_count, arg.span);
                 continue;
             }
             if param_idx < regular_param_count {
-                let supplied_reference = !by_value_reference_params
-                    && sig.ref_params.get(param_idx).copied().unwrap_or(false)
+                let supplied_reference = sig.ref_params.get(param_idx).copied().unwrap_or(false)
                     && !defaults.get(param_idx).copied().unwrap_or(false);
                 if supplied_reference && !self.internal_callback_binding {
-                    if descriptor_invocation && matches!(arg.kind, ExprKind::ArrayAccess { .. })
-                        && !self.is_native_selection_reference_argument(arg, caller_env)? {
+                    if descriptor_invocation && matches!(arg.kind, ExprKind::ArrayAccess { .. }) {
                         let param_name = sig
                             .params
                             .get(param_idx)
@@ -1425,40 +879,7 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
-                    let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
-                    let reference_expected_ty = if sig.params.get(param_idx).is_some()
-                        && sig
-                            .declared_params
-                            .get(param_idx)
-                            .copied()
-                            .unwrap_or(false)
-                    {
-                        sig.params.get(param_idx).map(|(_, ty)| ty)
-                    } else if sig.params.get(param_idx).is_some() {
-                        // An undeclared by-reference parameter is PHP `mixed`; its property
-                        // argument binds the property's live cell even when the inferred
-                        // signature narrowed the slot from another call site.
-                        Some(&crate::types::PhpType::Mixed)
-                    } else {
-                        None
-                    };
-                    let property_place = allow_property_ref_places
-                        && !source_has_spread
-                        && match reference_expected_ty {
-                            Some(expected_ty) => {
-                                (matches!(
-                                    arg.kind,
-                                    ExprKind::PropertyAccess { .. } | ExprKind::ArrayAccess { .. }
-                                ) && self.property_ref_argument_supported(
-                                    arg,
-                                    expected_ty,
-                                    caller_env,
-                                )?)
-                                    || self.by_ref_property_place(arg, expected_ty, caller_env)?
-                            }
-                            None => false,
-                        };
-                    if !property_place && !lvalue {
+                    if !self.is_by_ref_argument_lvalue(arg, caller_env)? {
                         let param_name = sig
                             .params
                             .get(param_idx)
@@ -1482,20 +903,13 @@ impl Checker {
                         && (sig.declared_params.get(param_idx).copied().unwrap_or(false)
                             || matches!(expected_ty, PhpType::Mixed));
                     if tracks_boxed_reference_output {
-                        let layout_contract = crate::types::is_written_reference_array_param(
-                            &sig.ref_params,
-                            &sig.param_type_exprs,
-                            param_idx,
-                        );
                         self.require_boxed_by_ref_storage(
                             expected_ty,
                             &actual_ty,
                             arg,
                             caller_env,
                             can_widen_by_ref_local,
-                            layout_contract,
                             &format!("{} parameter ${}", callee_desc, param_name),
-                            descriptor_invocation,
                         )?;
                         self.record_boxed_reference_output(
                             arg,
@@ -1503,8 +917,7 @@ impl Checker {
                             &actual_ty,
                             span,
                             caller_env,
-                            layout_contract,
-                        )?;
+                        );
                     }
                     // `strict_types` applies to every declared parameter type, including the
                     // closure and first-class-callable surfaces that stay off the coercive
@@ -1514,22 +927,8 @@ impl Checker {
                     if !runtime_descriptor_projection
                         && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                     {
-                        // A widened prelude ABI slot stores `mixed` but keeps the declaration
-                        // in `param_type_exprs`; strict mode must compare the declaration.
-                        let strict_ty = if *expected_ty == PhpType::Mixed {
-                            match sig.param_type_exprs.get(param_idx).and_then(|expr| expr.as_ref()) {
-                                Some(annotation) => self.resolve_declared_param_type_hint(
-                                    annotation,
-                                    arg.span,
-                                    &format!("{} parameter ${}", callee_desc, param_name),
-                                )?,
-                                None => expected_ty.clone(),
-                            }
-                        } else {
-                            expected_ty.clone()
-                        };
                         self.require_strict_types_param_binding(
-                            &strict_ty,
+                            expected_ty,
                             &actual_ty,
                             arg.span,
                             &format!("{} parameter ${}", callee_desc, param_name),
@@ -1544,60 +943,10 @@ impl Checker {
                         && self
                             .callable_array_param_target(arg, caller_env)?
                             .is_some();
-                    // `str_replace([literal, ...], 'x', $s)` is folded into scalar calls by
-                    // the AST optimizer before lowering, so its array search is accepted here
-                    // even though the runtime helper is string-only.
-                    let literal_str_replace_search = supports_literal_search_rewrite
-                        && param_idx == 0
-                        && callee_desc
-                            .trim_start_matches('\\')
-                            .eq_ignore_ascii_case("str_replace")
-                        && args.get(1).is_some_and(|replacement| matches!(
-                            replacement.kind, ExprKind::StringLiteral(_)
-                        ))
-                        && matches!(&arg.kind, crate::parser::ast::ExprKind::ArrayLiteral(items)
-                            if !items.is_empty()
-                                && items.iter().all(|item| matches!(
-                                    item.kind,
-                                    crate::parser::ast::ExprKind::StringLiteral(_)
-                                )));
-                    // A by-value list is rebuilt as the declared hash; refuse what cannot be.
-                    if sig.declared_params.get(param_idx).copied().unwrap_or(false)
-                        && !supplied_reference
-                        && !runtime_descriptor_projection
-                    {
-                        self.require_packed_argument_hash_storage(
-                            expected_ty,
-                            &actual_ty,
-                            arg.span,
-                            &format!("{} parameter ${}", callee_desc, param_name),
-                        )?;
-                    }
-                    if !proven_callable_array && !runtime_descriptor_projection
-                        && !literal_str_replace_search
-                    {
-                        if param_binding == CalleeParamBinding::CoerciveLateBound
-                            && !supplied_reference
-                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
-                            && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
-                                .is_some_and(|boundary| boundary.array)
-                        {
-                            // The array check would read this signature, not the override's.
-                            self.require_compatible_arg_type(
-                                expected_ty,
-                                &actual_ty,
-                                arg.span,
-                                &format!("{} parameter ${}", callee_desc, param_name),
-                            )?;
-                        }
-                        if (matches!(
-                            param_binding,
-                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound
-                        ) && sig.declared_params.get(param_idx).copied().unwrap_or(false))
+                    if !proven_callable_array && !runtime_descriptor_projection {
+                        if (coercive_param_binding
+                            && sig.declared_params.get(param_idx).copied().unwrap_or(false))
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
-                            || (supplied_reference
-                                && expected_ty.codegen_repr() == PhpType::Mixed
-                                && actual_ty.codegen_repr() == PhpType::Mixed)
                         {
                             self.require_bound_param_arg_type(
                                 expected_ty,
@@ -1607,50 +956,22 @@ impl Checker {
                                 &format!("{} parameter ${}", callee_desc, param_name),
                                 None,
                                 supplied_reference,
-                                param_idx + 1,
                             )?;
-                        } else if !supplied_reference
-                            && *expected_ty == PhpType::DeclaredCallable
-                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
-                        {
-                            // A closure, arrow function or first-class callable binds without
-                            // coercion, but a literal name still has to be resolved and recorded
-                            // for the runtime dispatch, as a named function's `callable` does.
-                            self.require_declared_callable_arg(
-                                expected_ty,
-                                &actual_ty,
-                                arg,
-                                caller_env,
-                                &format!("{} parameter ${}", callee_desc, param_name),
-                                None,
-                            )?;
-                        } else if param_binding == CalleeParamBinding::InjectedClass
-                            && !supplied_reference
-                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
-                            && Self::injected_param_checks_mixed_at_run_time(expected_ty, &actual_ty)
-                        {
-                            // A `mixed` argument bound to a boxed class-like parameter of a
-                            // compiler-injected class (`?Throwable $previous`) needs no storage
-                            // rewrite: the slot holds the same box, and EIR lowering checks its
-                            // class at the call site as it does for a user callee. Bound to the
-                            // generic `array` parameter (`ArrayIterator::__construct`), it takes
-                            // the unbox a declared `array` argument already takes, behind a
-                            // runtime array check (`guard_unproven_array_argument`).
-                            //
-                            // An injected class has no declaration the optimizer could read an
-                            // entry check from, so the argument is recorded: the call can throw
-                            // `TypeError` even though the constructor body cannot.
-                            self.record_scalar_guard_arg_site(arg.span);
                         } else {
-                            if !supplied_reference && expected_ty.declares_callable() {
-                                self.record_declared_callable_literal_name(arg, caller_env);
+                            // php accepts a string naming a function wherever a callable is
+                            // expected; on the strict (internal/builtin) path a string-literal
+                            // argument satisfies a `callable` parameter instead of erroring.
+                            let callable_string_literal = matches!(expected_ty, PhpType::Callable)
+                                && matches!(actual_ty, PhpType::Str)
+                                && matches!(&arg.kind, ExprKind::StringLiteral(_));
+                            if !callable_string_literal {
+                                self.require_compatible_arg_type(
+                                    expected_ty,
+                                    &actual_ty,
+                                    arg.span,
+                                    &format!("{} parameter ${}", callee_desc, param_name),
+                                )?;
                             }
-                            self.require_compatible_arg_type(
-                                expected_ty,
-                                &actual_ty,
-                                arg.span,
-                                &format!("{} parameter ${}", callee_desc, param_name),
-                            )?;
                         }
                     }
                 }
@@ -1705,39 +1026,12 @@ impl Checker {
                             &format!("{} variadic parameter ${}", callee_desc, vname),
                         )?;
                     }
-                    let variadic_by_ref = variadic_index
-                        .and_then(|index| sig.ref_params.get(index))
-                        .copied()
-                        .unwrap_or(false);
-                    self.require_declared_callable_variadic_arg(
-                        expected_ty,
-                        &actual_ty,
-                        arg,
-                        caller_env,
-                        &format!("{} variadic parameter ${}", callee_desc, vname),
-                        variadic_by_ref,
-                    )?;
                     self.require_compatible_arg_type(
                         expected_ty,
                         &actual_ty,
                         arg.span,
                         &format!("{} variadic parameter ${}", callee_desc, vname),
                     )?;
-                    // Same list-to-hash rule as a regular declared parameter: a collected list
-                    // is rebuilt as the element hash, or refused when no conversion exists.
-                    if variadic_index
-                        .and_then(|index| sig.declared_params.get(index))
-                        .copied()
-                        .unwrap_or(false)
-                        && !variadic_by_ref
-                    {
-                        self.require_packed_argument_hash_storage(
-                            expected_ty,
-                            &actual_ty,
-                            arg.span,
-                            &format!("{} variadic parameter ${}", callee_desc, vname),
-                        )?;
-                    }
                 }
             }
             param_idx += 1;
@@ -1912,4 +1206,53 @@ impl Checker {
             ),
         ))
     }
+}
+
+
+/// True when a string literal is numeric the way php's coercive int/float cast accepts it.
+fn is_numeric_literal(lit: &str) -> bool {
+    let trimmed = lit.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let body = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .map(|rest| (rest, 16))
+        .or_else(|| {
+            trimmed
+                .strip_prefix('0')
+                .filter(|rest| !rest.is_empty() && rest.chars().all(|c| ('0'..='7').contains(&c)))
+                .map(|rest| (rest, 8))
+        });
+    if let Some((digits, radix)) = body {
+        return !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix));
+    }
+    let bytes: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    if matches!(bytes.first(), Some('+' | '-')) {
+        i += 1;
+    }
+    let mut seen_digit = false;
+    let mut seen_dot = false;
+    let mut seen_exp = false;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            '0'..='9' => seen_digit = true,
+            '.' if !seen_dot && !seen_exp => seen_dot = true,
+            'e' | 'E' if seen_digit && !seen_exp => {
+                seen_exp = true;
+                seen_digit = false;
+                i += 1;
+                if matches!(bytes.get(i), Some('+' | '-')) {
+                    i += 1;
+                }
+                continue;
+            }
+            _ => return false,
+        }
+        i += 1;
+    }
+    seen_digit
 }

@@ -1,6 +1,8 @@
 ---
 title: "xml_set_unparsed_entity_decl_handler()"
 description: "Sets the unparsed (NDATA) entity declaration handler."
+sidebar:
+  order: 1026
 ---
 
 ## xml_set_unparsed_entity_decl_handler()
@@ -19,9 +21,8 @@ Sets the unparsed (NDATA) entity declaration handler.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xml_set_unparsed_entity_decl_handler.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xml_set_unparsed_entity_decl_handler.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -12,7 +12,7 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// __rt_preg_match: check if a PCRE regex matches a subject string.
 /// Input:  x1=pattern ptr, x2=pattern len, x3=subject ptr, x4=subject len
-/// Output: x0=1 if a match is found, 0 if not, -1 when the pattern is invalid or uses `/e`
+/// Output: x0=1 if match found, 0 if not
 pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_preg_match_linux_x86_64(emitter);
@@ -28,9 +28,8 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
     let subject_ptr_off = pattern_len_off + 8;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
-    let pattern_body_ptr_off = flags_off + 8;
-    let pattern_body_len_off = pattern_body_ptr_off + 8;
-    let subject_cstr_off = pattern_body_len_off + 8;
+    let pattern_cstr_off = flags_off + 8;
+    let subject_cstr_off = pattern_cstr_off + 8;
     let regexec_result_off = subject_cstr_off + 8;
     let stack_size = (regexec_result_off + 40 + 15) & !15;
     let save_off = stack_size - 16;
@@ -52,24 +51,22 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
 
     // -- strip delimiters from pattern --
     emitter.instruction("bl __rt_preg_strip");                                  // → x1=stripped, x2=len, x3=flags
-    emitter.instruction("tbnz x3, #30, __rt_preg_match_fail");                  // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("str x3, [sp, #{}]", flags_off));              // save flags
 
-    // -- keep the stripped pattern body and its explicit length --
-    emitter.instruction(&format!("str x1, [sp, #{}]", pattern_body_ptr_off));   // save the stripped pattern pointer
-    emitter.instruction(&format!("str x2, [sp, #{}]", pattern_body_len_off));   // save the stripped pattern length
+    // -- materialize the PCRE pattern as a C string --
+    emitter.instruction("bl __rt_pcre_to_posix");                               // materialize PCRE pattern as a C string
+    emitter.instruction(&format!("str x0, [sp, #{}]", pattern_cstr_off));       // save pattern C string
 
     // -- prepare locale state for regex helpers --
     super::emit_prepare_regex_locale(emitter);
 
-    // -- compile regex through the opaque Elephc shim with an explicit length --
+    // -- compile regex through the opaque Elephc shim --
     emitter.instruction(&format!("add x0, sp, #{}", handle_off));               // pass opaque-handle output storage
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", pattern_body_ptr_off));   // pass the pattern body pointer
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", pattern_body_len_off));   // pass the authoritative pattern length
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", flags_off));              // pass PCRE2 POSIX compile flags from delimiter parsing
-    emitter.instruction(&format!("add x4, sp, #{}", match_slot_count_off));     // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile_len");                                // compile by length so embedded NULs are preserved
-    emitter.instruction("cbnz x0, __rt_preg_match_fail");                       // compile failed → PHP false
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", pattern_cstr_off));       // pass null-terminated pattern
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", flags_off));              // pass PCRE2 POSIX compile flags from delimiter parsing
+    emitter.instruction(&format!("add x3, sp, #{}", match_slot_count_off));     // receive the compiled match-slot count
+    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
+    emitter.instruction("cbnz x0, __rt_preg_match_no");                         // compile failed → no match
 
     // -- null-terminate subject --
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_ptr_off));        // load subject ptr
@@ -82,11 +79,8 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass null-terminated subject
     emitter.instruction("mov x2, #1");                                          // request only the full-match pair
     emitter.instruction(&format!("add x3, sp, #{}", match_pair_off));           // receive one fixed signed-64-bit offset pair
-    emitter.instruction(&format!("str xzr, [sp, #{}]", match_pair_off));        // start the REG_STARTEND range at byte zero
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", subject_len_off));        // load the explicit subject length
-    emitter.instruction(&format!("str x9, [sp, #{}]", match_pair_off + 8));     // bound the match at the final subject byte, NULs included
-    emitter.instruction("mov x4, #128");                                        // REG_STARTEND keeps every subject byte in range
-    super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
+    emitter.instruction("mov x4, #0");                                          // use default execution flags
+    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute without exposing PCRE2-owned layouts
     emitter.instruction(&format!("str x0, [sp, #{}]", regexec_result_off));     // save regexec result
 
     // -- free compiled regex --
@@ -101,11 +95,6 @@ pub(crate) fn emit_preg_match(emitter: &mut Emitter) {
 
     emitter.label("__rt_preg_match_no");
     emitter.instruction("mov x0, #0");                                          // no match → return 0
-    emitter.instruction("b __rt_preg_match_ret");                               // skip the failure sentinel
-
-    emitter.label("__rt_preg_match_fail");
-    emitter.instruction("mov x0, #-1");                                         // failure sentinel: PHP false
-    emitter.instruction("b __rt_preg_match_ret");                               // return the sentinel
 
     emitter.label("__rt_preg_match_ret");
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_off));         // restore frame pointer and return address
@@ -125,9 +114,8 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     let subject_ptr_off = pattern_len_off + 8;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
-    let pattern_body_ptr_off = flags_off + 8;
-    let pattern_body_len_off = pattern_body_ptr_off + 8;
-    let subject_cstr_off = pattern_body_len_off + 8;
+    let pattern_cstr_off = flags_off + 8;
+    let subject_cstr_off = pattern_cstr_off + 8;
     let regexec_result_off = subject_cstr_off + 8;
     let matches_array_off = regexec_result_off + 8;
     let group_idx_off = matches_array_off + 8;
@@ -153,18 +141,16 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
 
     // -- strip delimiters and compile PCRE regex --
     emitter.instruction("bl __rt_preg_strip");                                  // strip delimiters and expose regex flags
-    emitter.instruction("tbnz x3, #30, __rt_preg_match_capture_compile_fail");  // PHP rejects this pattern before compiling it
     emitter.instruction(&format!("str x3, [sp, #{}]", flags_off));              // save stripped regex flags
-    emitter.instruction(&format!("str x1, [sp, #{}]", pattern_body_ptr_off));   // save the stripped pattern pointer
-    emitter.instruction(&format!("str x2, [sp, #{}]", pattern_body_len_off));   // save the stripped pattern length
+    emitter.instruction("bl __rt_pcre_to_posix");                               // materialize PCRE pattern as a C string
+    emitter.instruction(&format!("str x0, [sp, #{}]", pattern_cstr_off));       // save null-terminated PCRE pattern
     super::emit_prepare_regex_locale(emitter);
     emitter.instruction(&format!("add x0, sp, #{}", handle_off));               // pass opaque-handle output storage
-    emitter.instruction(&format!("ldr x1, [sp, #{}]", pattern_body_ptr_off));   // pass the pattern body pointer
-    emitter.instruction(&format!("ldr x2, [sp, #{}]", pattern_body_len_off));   // pass the authoritative pattern length
-    emitter.instruction(&format!("ldr x3, [sp, #{}]", flags_off));              // pass PCRE2 POSIX compile flags from delimiter parsing
-    emitter.instruction(&format!("add x4, sp, #{}", nmatch_off));               // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile_len");                                // compile by length so embedded NULs are preserved
-    emitter.instruction("cbnz x0, __rt_preg_match_capture_compile_fail");       // compile failure returns PHP false plus an empty matches array
+    emitter.instruction(&format!("ldr x1, [sp, #{}]", pattern_cstr_off));       // pass null-terminated PCRE pattern
+    emitter.instruction(&format!("ldr x2, [sp, #{}]", flags_off));              // pass PCRE2 POSIX compile flags from delimiter parsing
+    emitter.instruction(&format!("add x3, sp, #{}", nmatch_off));               // receive the compiled match-slot count
+    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
+    emitter.instruction("cbnz x0, __rt_preg_match_capture_empty");              // compile failure produces no match and an empty matches array
 
     // -- allocate fixed Elephc offset pairs for every compiled capture --
     emitter.instruction(&format!("ldr x9, [sp, #{}]", nmatch_off));             // load match-slot count returned by the shim
@@ -184,12 +170,8 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x1, [sp, #{}]", subject_cstr_off));       // pass subject C string to regexec
     emitter.instruction(&format!("ldr x2, [sp, #{}]", nmatch_off));             // request one regmatch slot for every capture group
     emitter.instruction(&format!("ldr x3, [sp, #{}]", regmatches_ptr_off));     // pass dynamic fixed offset-pair buffer
-    emitter.instruction(&format!("ldr x9, [sp, #{}]", regmatches_ptr_off));     // load the capture pair vector
-    emitter.instruction("str xzr, [x9]");                                       // start the REG_STARTEND range at byte zero
-    emitter.instruction(&format!("ldr x10, [sp, #{}]", subject_len_off));       // load the explicit subject length
-    emitter.instruction("str x10, [x9, #8]");                                   // bound the match at the final subject byte, NULs included
-    emitter.instruction("mov x4, #128");                                        // REG_STARTEND keeps every subject byte in range
-    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
+    emitter.instruction("mov x4, #0");                                          // use default execution flags
+    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute and initialize every requested offset pair
     emitter.instruction(&format!("str x0, [sp, #{}]", regexec_result_off));     // save regexec status across cleanup
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload compiled opaque handle
     emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
@@ -262,15 +244,8 @@ fn emit_preg_match_capture_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [sp, #{}]", handle_off));             // reload opaque handle after capture-buffer allocation failed
     emitter.bl_c("elephc_pcre2_v1_free");                                       // free compiled regex resources before returning no match
 
-    emitter.label("__rt_preg_match_capture_compile_fail");
-    emitter.instruction("mov x0, #0");                                          // empty array capacity for the failed call
-    emitter.instruction("mov x1, #16");                                         // empty matches array still has string slot metadata
-    emitter.instruction("bl __rt_array_new");                                   // allocate empty indexed string matches array
-    emitter.instruction("mov x1, x0");                                          // return empty matches array in x1
-    emitter.instruction("mov x0, #-1");                                         // failure sentinel: PHP false
-    emitter.instruction("b __rt_preg_match_capture_ret");                       // return the false sentinel and empty matches
     emitter.label("__rt_preg_match_capture_empty");
-    emitter.instruction("mov x0, #0");                                          // empty array capacity for the no-match path
+    emitter.instruction("mov x0, #0");                                          // empty array capacity for no-match or compile-failure paths
     emitter.instruction("mov x1, #16");                                         // empty matches array still has string slot metadata
     emitter.instruction("bl __rt_array_new");                                   // allocate empty indexed string matches array
     emitter.instruction("mov x1, x0");                                          // return empty matches array in x1
@@ -294,9 +269,8 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     let subject_ptr_off = match_pair_off + 16;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
-    let pattern_body_ptr_off = flags_off + 8;
-    let pattern_body_len_off = pattern_body_ptr_off + 8;
-    let subject_cstr_off = pattern_body_len_off + 8;
+    let pattern_cstr_off = flags_off + 8;
+    let subject_cstr_off = pattern_cstr_off + 8;
     let regexec_result_off = subject_cstr_off + 8;
     let stack_size = (regexec_result_off + 16 + 15) & !15;
 
@@ -311,21 +285,18 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", subject_len_off)); // preserve the elephc subject length across delimiter stripping and regex compilation helper calls
     emitter.instruction("mov rax, rdi");                                        // move the elephc pattern pointer into the preg-strip helper input register
     emitter.instruction("mov rdx, rsi");                                        // move the elephc pattern length into the preg-strip helper input register
-    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and collect supported regex flags from the elephc pattern payload
-    emitter.instruction("bt rcx, 30");                                          // did delimiter parsing reject the pattern?
-    emitter.instruction("jc __rt_preg_match_fail_linux_x86_64");                // PHP rejects this pattern before compiling it
+    emitter.instruction("call __rt_preg_strip");                                // strip slash delimiters and collect supported regex flags from the elephc pattern payload
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", flags_off));  // preserve the regex flag word returned by the delimiter-strip helper for the later regcomp() call
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_body_ptr_off)); // preserve the stripped pattern pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", pattern_body_len_off)); // preserve the stripped pattern length
+    emitter.instruction("call __rt_pcre_to_posix");                             // materialize PCRE pattern as a null-terminated C string
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_cstr_off)); // preserve the null-terminated PCRE pattern pointer for the upcoming regcomp() call
     super::emit_prepare_regex_locale(emitter);
     emitter.instruction(&format!("lea rdi, [rsp + {}]", handle_off));           // pass opaque-handle output storage
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", pattern_body_ptr_off)); // pass the pattern body pointer as the second compile argument
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", pattern_body_len_off)); // pass the authoritative pattern length as the third compile argument
-    emitter.instruction(&format!("mov ecx, DWORD PTR [rsp + {}]", flags_off));  // pass PCRE2 POSIX compile flags from delimiter parsing
-    emitter.instruction(&format!("lea r8, [rsp + {}]", match_slot_count_off));  // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile_len");                                // compile by length so embedded NULs are preserved
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", pattern_cstr_off)); // pass the null-terminated PCRE pattern C string as the second regcomp() argument
+    emitter.instruction(&format!("mov edx, DWORD PTR [rsp + {}]", flags_off));  // pass PCRE2 POSIX compile flags from delimiter parsing
+    emitter.instruction(&format!("lea rcx, [rsp + {}]", match_slot_count_off)); // receive the compiled match-slot count
+    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
     emitter.instruction("test eax, eax");                                       // did regcomp() succeed and produce a compiled regex object?
-    emitter.instruction("jnz __rt_preg_match_fail_linux_x86_64");               // failed regex compilation maps to PHP false
+    emitter.instruction("jnz __rt_preg_match_no_linux_x86_64");                 // failed regex compilation maps to a PHP false-style no-match result
     emitter.instruction(&format!("mov rax, QWORD PTR [rsp + {}]", subject_ptr_off)); // reload the elephc subject pointer before null-terminating it in the secondary scratch buffer
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", subject_len_off)); // reload the elephc subject length before null-terminating it in the secondary scratch buffer
     emitter.instruction("call __rt_cstr2");                                     // materialize a null-terminated C version of the subject string for PCRE2 regex execution
@@ -334,11 +305,8 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass the null-terminated subject C string as the second regexec() argument
     emitter.instruction("mov edx, 1");                                          // request only the full-match pair
     emitter.instruction(&format!("lea rcx, [rsp + {}]", match_pair_off));       // receive one fixed signed-64-bit offset pair
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", match_pair_off)); // start the REG_STARTEND range at byte zero
-    emitter.instruction(&format!("mov r9, QWORD PTR [rsp + {}]", subject_len_off)); // load the explicit subject length
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], r9", match_pair_off + 8)); // bound the match at the final subject byte, NULs included
-    emitter.instruction("mov r8d, 128");                                        // REG_STARTEND keeps every subject byte in range
-    super::preg_error_state::emit_exec_call(emitter);                           // execute without exposing PCRE2-owned layouts
+    emitter.instruction("xor r8d, r8d");                                        // use default execution flags
+    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute without exposing PCRE2-owned layouts
     emitter.instruction(&format!("mov DWORD PTR [rsp + {}], eax", regexec_result_off)); // preserve the regexec() result code across the mandatory regfree() cleanup call
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload compiled opaque handle
     emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
@@ -349,12 +317,7 @@ fn emit_preg_match_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_preg_match_ret_linux_x86_64");                // share the common epilogue after materializing the successful match result
 
     emitter.label("__rt_preg_match_no_linux_x86_64");
-    emitter.instruction("xor eax, eax");                                        // return zero when the subject does not match
-    emitter.instruction("jmp __rt_preg_match_ret_linux_x86_64");                // skip the failure sentinel
-
-    emitter.label("__rt_preg_match_fail_linux_x86_64");
-    emitter.instruction("mov rax, -1");                                         // failure sentinel: PHP false
-    emitter.instruction("jmp __rt_preg_match_ret_linux_x86_64");                // return the sentinel
+    emitter.instruction("xor eax, eax");                                        // return zero for compile failures and subjects that do not match the regex
 
     emitter.label("__rt_preg_match_ret_linux_x86_64");
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release the opaque-handle, pair, and subject spill storage before returning
@@ -370,9 +333,8 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     let subject_ptr_off = nmatch_off + 8;
     let subject_len_off = subject_ptr_off + 8;
     let flags_off = subject_len_off + 8;
-    let pattern_body_ptr_off = flags_off + 8;
-    let pattern_body_len_off = pattern_body_ptr_off + 8;
-    let subject_cstr_off = pattern_body_len_off + 8;
+    let pattern_cstr_off = flags_off + 8;
+    let subject_cstr_off = pattern_cstr_off + 8;
     let regexec_result_off = subject_cstr_off + 8;
     let matches_array_off = regexec_result_off + 8;
     let group_idx_off = matches_array_off + 8;
@@ -390,21 +352,18 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", subject_len_off)); // preserve the elephc subject length across pattern helper calls
     emitter.instruction("mov rax, rdi");                                        // move pattern pointer into preg-strip helper input register
     emitter.instruction("mov rdx, rsi");                                        // move pattern length into preg-strip helper input register
-    emitter.instruction("call __rt_preg_strip");                                // strip delimiters and collect supported regex flags
-    emitter.instruction("bt rcx, 30");                                          // did delimiter parsing reject the pattern?
-    emitter.instruction("jc __rt_preg_match_capture_compile_fail_linux_x86_64"); // PHP rejects this pattern before compiling it
+    emitter.instruction("call __rt_preg_strip");                                // strip slash delimiters and collect supported regex flags
     emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rcx", flags_off));  // save stripped regex flags for regcomp
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_body_ptr_off)); // save the stripped pattern pointer
-    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rdx", pattern_body_len_off)); // save the stripped pattern length
+    emitter.instruction("call __rt_pcre_to_posix");                             // materialize PCRE pattern as a C string
+    emitter.instruction(&format!("mov QWORD PTR [rsp + {}], rax", pattern_cstr_off)); // save null-terminated PCRE pattern for regcomp
     super::emit_prepare_regex_locale(emitter);
     emitter.instruction(&format!("lea rdi, [rsp + {}]", handle_off));           // pass opaque-handle output storage
-    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", pattern_body_ptr_off)); // pass the pattern body pointer to regcomp
-    emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", pattern_body_len_off)); // pass the authoritative pattern length to regcomp
-    emitter.instruction(&format!("mov ecx, DWORD PTR [rsp + {}]", flags_off));  // pass PCRE2 POSIX compile flags from delimiter parsing
-    emitter.instruction(&format!("lea r8, [rsp + {}]", nmatch_off));            // receive the compiled match-slot count
-    emitter.bl_c("elephc_pcre2_v1_compile_len");                                // compile by length so embedded NULs are preserved
+    emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", pattern_cstr_off)); // pass null-terminated PCRE pattern to regcomp
+    emitter.instruction(&format!("mov edx, DWORD PTR [rsp + {}]", flags_off));  // pass PCRE2 POSIX compile flags from delimiter parsing
+    emitter.instruction(&format!("lea rcx, [rsp + {}]", nmatch_off));           // receive the compiled match-slot count
+    emitter.bl_c("elephc_pcre2_v1_compile");                                    // compile without exposing PCRE2-owned layouts
     emitter.instruction("test eax, eax");                                       // did regex compilation succeed?
-    emitter.instruction("jnz __rt_preg_match_capture_compile_fail_linux_x86_64"); // compile failure returns PHP false plus an empty matches array
+    emitter.instruction("jnz __rt_preg_match_capture_empty_linux_x86_64");      // compile failure returns no match and an empty matches array
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", nmatch_off)); // load match-slot count returned by the shim
     emitter.instruction("mov r10, rdi");                                        // copy slot count for allocation-overflow validation
     emitter.instruction("shr r10, 60");                                         // detect a wrapped 16-byte pair-vector size
@@ -422,12 +381,8 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rsi, QWORD PTR [rsp + {}]", subject_cstr_off)); // pass subject C string to regexec
     emitter.instruction(&format!("mov rdx, QWORD PTR [rsp + {}]", nmatch_off)); // request one regmatch slot for every capture group
     emitter.instruction(&format!("mov rcx, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // pass dynamic fixed offset-pair buffer
-    emitter.instruction(&format!("mov r10, QWORD PTR [rsp + {}]", regmatches_ptr_off)); // load the capture pair vector
-    emitter.instruction("mov QWORD PTR [r10], 0");                              // start the REG_STARTEND range at byte zero
-    emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {}]", subject_len_off)); // load the explicit subject length
-    emitter.instruction("mov QWORD PTR [r10 + 8], r11");                        // bound the match at the final subject byte, NULs included
-    emitter.instruction("mov r8d, 128");                                        // REG_STARTEND keeps every subject byte in range
-    super::preg_error_state::emit_exec_call(emitter);                           // execute and initialize every requested offset pair
+    emitter.instruction("xor r8d, r8d");                                        // use default execution flags
+    emitter.bl_c("elephc_pcre2_v1_exec");                                       // execute and initialize every requested offset pair
     emitter.instruction(&format!("mov DWORD PTR [rsp + {}], eax", regexec_result_off)); // save regexec status across regfree
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload compiled opaque handle
     emitter.bl_c("elephc_pcre2_v1_free");                                       // release compiled regex resources
@@ -503,15 +458,8 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rdi, QWORD PTR [rsp + {}]", handle_off)); // reload opaque handle after capture-buffer allocation failed
     emitter.bl_c("elephc_pcre2_v1_free");                                       // free compiled regex resources before returning no match
 
-    emitter.label("__rt_preg_match_capture_compile_fail_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // empty array capacity for the failed call
-    emitter.instruction("mov esi, 16");                                         // empty matches array still uses string slot metadata
-    emitter.instruction("call __rt_array_new");                                 // allocate empty indexed string matches array
-    emitter.instruction("mov rdx, rax");                                        // return empty matches array pointer in rdx
-    emitter.instruction("mov rax, -1");                                         // failure sentinel: PHP false
-    emitter.instruction("jmp __rt_preg_match_capture_ret_linux_x86_64");        // return the false sentinel and empty matches
     emitter.label("__rt_preg_match_capture_empty_linux_x86_64");
-    emitter.instruction("xor edi, edi");                                        // empty array capacity for the no-match path
+    emitter.instruction("xor edi, edi");                                        // empty array capacity for no-match or compile-failure paths
     emitter.instruction("mov esi, 16");                                         // empty matches array still uses string slot metadata
     emitter.instruction("call __rt_array_new");                                 // allocate empty indexed string matches array
     emitter.instruction("mov rdx, rax");                                        // return empty matches array pointer in rdx
@@ -521,51 +469,4 @@ fn emit_preg_match_capture_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("add rsp, {}", stack_size));                   // release capture helper local storage
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return match flag in rax and matches array in rdx
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::codegen_support::platform::{Arch, Platform, Target};
-    use crate::codegen_support::RuntimeFeatures;
-
-    /// Every supported `preg_match` ABI compiles patterns through the length-aware shim.
-    ///
-    /// The runtime is emitted separately from user assembly, so this pins the ARM64 and x86_64
-    /// helpers that consume the stripped pattern length instead of a NUL-terminated copy.
-    #[test]
-    fn preg_match_compiles_patterns_by_explicit_length_on_every_target() {
-        for target in [
-            Target::new(Platform::MacOS, Arch::AArch64),
-            Target::new(Platform::Linux, Arch::X86_64),
-        ] {
-            let asm = crate::codegen::generate_runtime_with_features(
-                8_388_608,
-                target,
-                RuntimeFeatures {
-                    regex: true,
-                    ..RuntimeFeatures::none()
-                },
-            );
-            let start = asm
-                .find("\n__rt_preg_match:")
-                .unwrap_or_else(|| panic!("{target:?}: preg_match helper is emitted"));
-            let rest = &asm[start + 1..];
-            let end = rest
-                .find("\n__rt_preg_match_capture:")
-                .map_or(asm.len(), |offset| start + 1 + offset);
-            let helper = &asm[start..end];
-            assert!(
-                helper.contains("elephc_pcre2_v1_compile_len"),
-                "{target:?}: the helper must use the length-aware PCRE2 compile entry point"
-            );
-            let legacy_calls = helper
-                .match_indices("elephc_pcre2_v1_compile")
-                .filter(|(index, _)| !helper[*index..].starts_with("elephc_pcre2_v1_compile_len"))
-                .count();
-            assert_eq!(
-                legacy_calls, 0,
-                "{target:?}: the helper must not fall back to the NUL-terminated compile"
-            );
-        }
-    }
 }

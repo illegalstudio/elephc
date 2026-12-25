@@ -1,14 +1,16 @@
 ---
 title: "imagecolortransparent() - internals"
 description: "Compiler internals for imagecolortransparent(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 479
 ---
 
 ## `imagecolortransparent()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/gd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/gd.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`imagecolortransparent`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:2476](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L2476) (`imagecolortransparent`)
 - **Function symbol**: `imagecolortransparent()`
 
 

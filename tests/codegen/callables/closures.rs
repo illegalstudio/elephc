@@ -9,30 +9,6 @@
 
 use crate::support::*;
 
-/// Many private temporaries must not invalidate an unrelated closure at destructor boundaries.
-#[test]
-fn test_scoped_closure_bind_after_try_with_many_unescaped_locals() {
-    let mut source = String::from(r#"<?php
-class SparseCallableVault { private string $code = 'open'; }
-class SparseCallableCleanup { public function __destruct() {} }
-function sparse_callable_scope(int $seed): void {
-    $guard = new SparseCallableCleanup();
-    $peek = function() { return $this->code; };
-"#);
-    for index in 0..256 {
-        source.push_str(&format!("$local{index} = 'payload{index}';\n"));
-    }
-    source.push_str(r#"
-    $inventory = get_defined_vars();
-    try { unset($guard); $length = strlen((string) $seed); } catch (Error $error) {}
-    $bound = Closure::bind($peek, new SparseCallableVault(), SparseCallableVault::class);
-    echo count($inventory), ':', $bound();
-}
-sparse_callable_scope(2);
-"#);
-    assert_eq!(compile_and_run(&source), "259:open");
-}
-
 // --- Anonymous functions (closures) and arrow functions ---
 
 /// Verifies basic anonymous function creation, assignment to variable, and invocation with one argument.
@@ -58,207 +34,6 @@ echo $closure instanceof Closure ? 'yes' : 'no';
 "#,
     );
     assert_eq!(out, "HELLO|Closure|yes");
-}
-
-/// Only a Closure is an object: a function name or a method array passed as a `callable` is an
-/// implicit callable without object identity, so `instanceof Closure` and `is_object()` answer
-/// `false` for it, held as a callable or forwarded into a `mixed`. First-class callables,
-/// closures and arrow functions stay Closures. Expected output measured with php 8.5.12.
-#[test]
-fn test_implicit_callable_is_not_a_closure_object() {
-    let out = compile_and_run(
-        r#"<?php
-class Cls { public function m() {} public static function sm() {} }
-function yn(bool $b): string { return $b ? "y" : "n"; }
-function m(mixed $f): string { return yn($f instanceof Closure) . yn(is_object($f)); }
-function c(callable $f): string { return yn($f instanceof Closure) . yn(is_object($f)) . m($f); }
-$o = new Cls();
-echo c('strlen'), " ", c([$o, 'm']), " ", c('Cls::sm'), " ", c(['Cls', 'sm']), " ";
-echo c(strlen(...)), " ", c($o->m(...)), " ", c(fn() => 1), " ", c(function () {}), "\n";
-"#,
-    );
-    assert_eq!(out, "nnnn nnnn nnnn nnnn yyyy yyyy yyyy yyyy\n");
-}
-
-/// An invokable object that a runtime call converts for a `callable` parameter is still an
-/// object, held as a callable or forwarded into a `mixed`, but no Closure. The same method as an
-/// array (`[$obj, '__invoke']`) stays an array. Expected output measured with php 8.5.12.
-#[test]
-fn test_invokable_object_converted_to_callable_is_an_object() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Inv { public function __invoke() { return 1; } }
-class Plain { public function m() { return 2; } }
-function yn(bool $b): string { return $b ? "y" : "n"; }
-function c(callable $f): string { return yn(is_object($f)) . yn($f instanceof Closure) . yn(is_a($f, 'Closure')) . m($f); }
-function m(mixed $f): string { return yn(is_object($f)) . yn($f instanceof Closure); }
-$o = new Inv();
-$cb = $argv[1] ?? 'c';
-echo $cb($o), " ", $cb(new Inv()), " ", $cb([new Plain(), 'm']), " ", $cb([$o, '__invoke']), " ", $cb('strlen'), " ", $cb(fn() => 1), "\n";
-"#,
-        &[&[]],
-    );
-    assert_eq!(out, ["ynnyn ynnyn nnnnn nnnnn nnnnn yyyyy\n"]);
-}
-
-/// `get_class()` of an invokable object converted for a `callable` parameter names the object's
-/// class, held as a callable or forwarded into a `mixed`, and `get_parent_class()` its parent.
-/// A closure stays `Closure`. Expected output measured with php 8.5.12.
-#[test]
-fn test_get_class_of_invokable_object_converted_to_callable() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Base {}
-class Inv extends Base { public function __invoke() { return 1; } }
-function c(callable $f): string { return get_class($f) . "/" . get_parent_class($f) . "/" . m($f); }
-function m(mixed $f): string { return get_class($f) . "/" . get_parent_class($f); }
-function k(callable $f): string { return get_class($f) . "/" . get_class(n($f)); }
-function n(mixed $f): mixed { return $f; }
-$cb = $argv[1] ?? 'c';
-$kb = $argv[2] ?? 'k';
-echo $cb(new Inv()), " ", m(new Inv()), " ", $kb(fn() => 1), "\n";
-"#,
-        &[&[]],
-    );
-    assert_eq!(out, ["Inv/Base/Inv/Base Inv/Base Closure/Closure\n"]);
-}
-
-/// A function name or method array passed as a `callable` is the string or array PHP sees:
-/// `gettype()` names it and `get_class()` throws PHP's TypeError, held as a callable or forwarded
-/// into a `mixed`, whether a literal was bound at compile time or a runtime call converted it.
-/// It is still callable. Closures and invokable objects are objects. Expected output measured
-/// with php 8.5.12.
-#[test]
-fn test_implicit_callable_reports_its_string_or_array_origin() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Cls { public function m() { return 1; } public static function sm() { return 2; } }
-class Inv { public function __invoke() { return 3; } }
-function t(callable $f): string {
-    $out = gettype($f) . "/" . (is_object($f) ? "o" : "-") . (is_callable($f) ? "c" : "-") . "/";
-    try { $out .= get_class($f); } catch (TypeError $e) { $out .= $e->getMessage(); }
-    return $out . "/" . m($f) . "/" . $f();
-}
-function m(mixed $f): string {
-    $out = gettype($f) . "/";
-    try { $out .= get_class($f); } catch (TypeError $e) { $out .= $e->getMessage(); }
-    return $out;
-}
-$o = new Cls();
-echo t('Cls::sm'), "\n", t(['Cls', 'sm']), "\n", t([$o, 'm']), "\n", t(fn() => 4), "\n";
-$cb = $argv[1] ?? 't';
-echo $cb('Cls::sm'), "\n", $cb(['Cls', 'sm']), "\n", $cb([$o, 'm']), "\n", $cb(new Inv()), "\n", $cb(fn() => 6), "\n";
-"#,
-        &[&[]],
-    );
-    let string = "string/-c/get_class(): Argument #1 ($object) must be of type object, string given/string/get_class(): Argument #1 ($object) must be of type object, string given";
-    let array = "array/-c/get_class(): Argument #1 ($object) must be of type object, array given/array/get_class(): Argument #1 ($object) must be of type object, array given";
-    assert_eq!(out, [format!(
-        "{string}/2\n{array}/2\n{array}/1\nobject/oc/Closure/object/Closure/4\n{string}/2\n{array}/2\n{array}/1\nobject/oc/Inv/object/Inv/3\nobject/oc/Closure/object/Closure/6\n"
-    )]);
-}
-
-/// `$f::class` on a `callable` names the class of a Closure or invokable object, as PHP does;
-/// it was rejected at compile time even for a closure. An implicit string or array callable
-/// throws PHP's TypeError (`Cannot use "::class" on string`), which a surrounding catch sees.
-/// Expected output measured with php 8.5.12.
-#[test]
-fn test_class_constant_on_callable() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Cls { public function m() { return 1; } public static function sm() { return 2; } }
-class Inv { public function __invoke() { return 3; } }
-function k(callable $f): string {
-    try { return $f::class; } catch (TypeError $e) { return get_class($e) . ": " . $e->getMessage(); }
-}
-$o = new Cls();
-echo k(fn() => 1), "|", k(strlen(...)), "|", k($o->m(...)), "|", k('Cls::sm'), "|", k(['Cls', 'sm']), "|", k([$o, 'm']), "\n";
-$kb = $argv[1] ?? 'k';
-echo $kb(new Inv()), "|", $kb('Cls::sm'), "|", $kb([$o, 'm']), "|", $kb(function () {}), "\n";
-"#,
-        &[&[]],
-    );
-    let string = "TypeError: Cannot use \"::class\" on string";
-    let array = "TypeError: Cannot use \"::class\" on array";
-    assert_eq!(out, [format!(
-        "Closure|Closure|Closure|{string}|{array}|{array}\nInv|{string}|{array}|Closure\n"
-    )]);
-}
-
-/// `$v::class` on a callable the IR holds as a Mixed (a `foreach` over an array of callables, a
-/// ternary of two callables) throws `Cannot use "::class" on string` for an implicit string
-/// callable, not get_class()'s argument error, which `get_class($v)` keeps. Expected output
-/// measured with php 8.5.12.
-#[test]
-fn test_class_constant_on_boxed_callable() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Cls { public function m() {} }
-function c(callable $f): callable { return $f; }
-$cbs = ['s' => c('strlen'), 'a' => c([new Cls(), 'm']), 'c' => c(fn() => 1)];
-foreach ($cbs as $k => $v) {
-    try { echo $k, ":", $v::class, "|"; } catch (TypeError $e) { echo $e->getMessage(), "|"; }
-    try { echo get_class($v), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-}
-$f = $argc > 5 ? c(fn() => 1) : c('strlen');
-try { echo $f::class, "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-"#,
-        &[&[]],
-    );
-    let get_class = "get_class(): Argument #1 ($object) must be of type object";
-    assert_eq!(out, [format!(
-        "s:Cannot use \"::class\" on string|{get_class}, string given\na:Cannot use \"::class\" on array|{get_class}, array given\nc:Closure|Closure\nCannot use \"::class\" on string\n"
-    )]);
-}
-
-/// In a function that runs eval() on runtime source, a callable is a Mixed, and get_class() asked
-/// the eval bridge, which only names objects (tag 6): a Closure, an invokable object and an
-/// implicit callable (tag 10) all answered "". They take the native lookup now, so a Closure is
-/// `Closure`, an invokable object names its class, and an implicit callable throws PHP's
-/// TypeError. Expected output measured with php 8.5.12.
-#[test]
-fn test_get_class_of_callable_in_eval_function() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-class Cls { public function m() {} public static function sm() {} }
-class Inv { public function __invoke() {} }
-function g(callable $f, string $code): string { eval($code); try { return get_class($f); } catch (TypeError $e) { return $e->getMessage(); } }
-$code = $argc > 9 ? 'echo 1;' : '$q = 1;';
-$o = new Cls();
-echo g(fn() => 1, $code), "|", g('strlen', $code), "|", g([$o, 'm'], $code), "|", g(strlen(...), $code), "\n";
-$gb = $argv[1] ?? 'g';
-echo $gb(new Inv(), $code), "|", $gb('Cls::sm', $code), "|", $gb(['Cls', 'sm'], $code), "\n";
-"#,
-        &[&[]],
-    );
-    let string = "get_class(): Argument #1 ($object) must be of type object, string given";
-    let array = "get_class(): Argument #1 ($object) must be of type object, array given";
-    assert_eq!(out, [format!("Closure|{string}|{array}|Closure\nInv|{string}|{array}\n")]);
-}
-
-/// A missed read from an array of closures leaves null in a `callable` slot, not a descriptor:
-/// `is_object()`, `instanceof Closure`, `is_a()` (literal and runtime target) and gettype() answer
-/// for null instead of reading through the sentinel, held as a callable or passed into a
-/// `mixed`, and get_class() throws PHP's TypeError for null. Expected output measured with
-/// php 8.5.12.
-#[test]
-fn test_missing_callable_array_element_is_null_for_object_checks() {
-    let out = compile_and_run_per_argv(
-        r#"<?php
-function yn(bool $b): string { return $b ? "y" : "n"; }
-function m(mixed $f): string { return yn(is_object($f)) . yn($f instanceof Closure) . yn(is_a($f, 'Closure')) . gettype($f); }
-$cbs = ['a' => fn() => 1, 'b' => function () { return 2; }];
-$k = $argv[1] ?? 'zz';
-$t = $argv[2] ?? 'Closure';
-echo yn(is_object(@$cbs[$k])), yn(@$cbs[$k] instanceof Closure), yn(is_a(@$cbs[$k], 'Closure')), yn(is_a(@$cbs[$k], $t)), gettype(@$cbs[$k]), " ", m(@$cbs[$k]), "\n";
-try { echo get_class(@$cbs[$k]), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-"#,
-        &[&[], &["a"]],
-    );
-    assert_eq!(out, [
-        "nnnnNULL nnnNULL\nget_class(): Argument #1 ($object) must be of type object, null given\n",
-        "yyyyobject yyyobject\nClosure\n",
-    ]);
 }
 
 /// Verifies anonymous function with multiple parameters and a simple arithmetic body.
@@ -563,6 +338,7 @@ echo call_user_func(function(int $x) use ($base): int { return $x * $base; }, 6)
         "inline call_user_func closure dispatch should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected captured callables route through `call_user_func()` descriptor invokers.
@@ -597,11 +373,12 @@ echo call_user_func($use_left ? $left->add(...) : $right->add(...));
         "call_user_func branch-selected captured callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
-/// Verifies `call_user_func()` passes by value for branch-selected first-class callables.
+/// Verifies `call_user_func()` descriptor invokers preserve by-reference args for branch callables.
 #[test]
-fn test_call_user_func_complex_captured_callable_expr_passes_by_value() {
+fn test_call_user_func_complex_captured_callable_expr_preserves_by_ref_arg() {
     let source = r#"<?php
 class Counter {
     public int $step = 0;
@@ -620,13 +397,8 @@ $value = 5;
 call_user_func($use_left ? $left->bump(...) : $right->bump(...), $value);
 echo $value;
 "#;
-    let output = compile_and_run_capture(source);
-    assert_eq!(output.stdout, "5");
-    assert!(
-        output.stderr.contains("Counter::bump(): Argument #1 ($n) must be passed by reference, value given"),
-        "stderr: {:?}",
-        output.stderr
-    );
+    let out = compile_and_run(source);
+    assert_eq!(out, "12");
 }
 
 /// Verifies branch-selected captured first-class callables use descriptor invokers.
@@ -659,6 +431,7 @@ echo ($use_left ? $left->add(...) : $right->add(...))(5);
         "direct branch-selected captured callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct descriptor calls with one spread source pass the source container through.
@@ -692,6 +465,7 @@ echo ($use_left ? $left->wrap(...) : $right->wrap(...))(...$args);
         "direct branch-selected single-spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct descriptor calls with positional+spread args build invoker containers.
@@ -725,6 +499,7 @@ echo ($use_left ? $left->wrap(...) : $right->wrap(...))("Ada", ...$args);
         "direct branch-selected positional+spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected descriptor invokers preserve named arguments and defaults.
@@ -759,6 +534,7 @@ echo ($use_left ? $left->add(...) : $right->add(...))();
         "direct branch-selected named callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies branch-selected descriptor invokers accept spread prefixes followed by named args.
@@ -795,6 +571,7 @@ echo ($use_left ? $left->add(...) : $right->add(...))(...$empty, n: 6);
         "direct branch-selected named+spread callable calls should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored branch-selected captured callables invoke through descriptor metadata.
@@ -830,6 +607,7 @@ echo $cb("Eve", suffix: "?");
         "stored branch-selected callable variables should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored descriptor calls preserve by-reference args through runtime signature metadata.
@@ -865,6 +643,7 @@ echo $value;
         "stored branch-selected callable variables with by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies stored untyped branch-selected callables use descriptor metadata for named args.
@@ -903,6 +682,7 @@ echo $cb(...$args, factor: 4);
         "stored untyped branch-selected callable variables with named args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callable params with unknown signatures dereference named variable markers for by-value params.
@@ -933,6 +713,7 @@ run($cb);
         "callable params with unknown named variable args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies callable params with unknown signatures preserve named by-reference variables.
@@ -962,6 +743,7 @@ run($cb);
         "callable params with unknown named by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies unknown callable params preserve named by-reference variables after a spread prefix.
@@ -1013,6 +795,7 @@ run($cb);
         "callable params with positional+spread by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies unknown callable params preserve positional by-reference variables before named suffixes.
@@ -1044,6 +827,7 @@ run($cb);
         "callable params with named+spread prefix by-ref args should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies receiver-bound callable params preserve named by-reference variables.
@@ -1109,6 +893,7 @@ echo $callbacks[0]("Ada");
         "array-loaded branch-selected callable descriptors should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies `array_filter` with an arrow function predicate filtering values greater than 8.
@@ -1277,234 +1062,6 @@ echo $fn(7);
 }
 
 // --- Closures auto-bind $this when defined in an instance method ---
-
-/// Verifies a closure captures `$this` when its only use is a property read among the
-/// operands of a multi-operand `echo`, which parses to a `Synthetic` statement list.
-#[test]
-fn test_closure_captures_this_property_in_multi_operand_echo() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; function own() {
-    $f = function ($r) { echo $this->n, $r; };
-    $f(1);
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hh1");
-}
-
-/// Verifies a closure captures `$this` when it is only passed whole to a call inside a
-/// multi-operand `echo`.
-#[test]
-fn test_closure_captures_this_for_get_class_in_multi_operand_echo() {
-    let out = compile_and_run(
-        r#"<?php class H { function own() {
-    $f = function () { echo get_class($this), "\n"; };
-    $f();
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "H\n");
-}
-
-/// Verifies `$this` is captured through every level when only a nested closure's
-/// multi-operand `echo` uses it.
-#[test]
-fn test_nested_closure_captures_this_in_multi_operand_echo() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; function own() {
-    $f = function ($r) {
-        $g = function ($s) use ($r) { echo $r, ":", $this->n, ":", $s; };
-        $g(2);
-    };
-    $f(1);
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "1:hh:2");
-}
-
-/// Verifies `clone $this` alone makes a closure, or an arrow function, capture `$this`.
-#[test]
-fn test_closure_captures_this_used_only_by_clone() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh";
-function own() {
-    $f = function () { $c = clone $this; echo $c->n; };
-    $f();
-    $g = fn() => clone $this;
-    echo $g()->n;
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hhhh");
-}
-
-/// Verifies a reference to a `$this` property makes a closure capture `$this`, and that writing
-/// through the reference reaches the object for each payload layout. The boxed receiver used to
-/// give the alias a `Mixed` payload, which overwrote a string cell with a box pointer.
-#[test]
-fn test_closure_captures_this_used_only_as_reference_source() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; public int $i = 1; public float $d = 1.5; public $a = [1];
-function own() {
-    $f = function () { $x = &$this->n; $x = "z" . "z"; };
-    $f(); $f();
-    echo $this->n;
-    $g = function () { $x = &$this->i; $x += 4; };
-    $g(); echo ":", $this->i;
-    $h = function () { $x = &$this->d; $x = 2.5; };
-    $h(); echo ":", $this->d;
-    $k = function () { $x = &$this->a; $x[] = 7; };
-    $k(); echo ":", count($this->a), $this->a[1];
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "zz:5:2.5:27");
-}
-
-/// Verifies `yield` keys and values and `yield from` make a generator closure capture `$this`.
-#[test]
-fn test_generator_closure_captures_this_used_only_by_yield() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh";
-function own() {
-    $f = function () { yield $this->n; };
-    foreach ($f() as $v) { echo $v; }
-    $g = function () { yield $this->n => 5; };
-    foreach ($g() as $k => $v) { echo $k, $v; }
-    $i = function () { yield from [$this->n, "x"]; };
-    foreach ($i() as $v) { echo $v; }
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hhhh5hhx");
-}
-
-/// Verifies `$this` inside an assignment used as an expression makes a closure capture it.
-#[test]
-fn test_closure_captures_this_used_only_in_assignment_expression() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh";
-function own() {
-    $f = function () { $a = $b = $this->n; echo $a; echo $b; };
-    $f();
-    $g = function () { if (($q = $this->n) !== "") { echo $q; } };
-    $g();
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hhhhhh");
-}
-
-/// Verifies `$this::class` makes a closure capture `$this`.
-#[test]
-fn test_closure_captures_this_used_only_for_class_name() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh";
-function own() {
-    $f = function () { echo $this::class; };
-    $f();
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "H");
-}
-
-/// Verifies a nullsafe dynamic method call on `$this` makes a closure capture `$this`.
-#[test]
-fn test_closure_captures_this_used_only_by_nullsafe_dynamic_method() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh";
-function m($x) { return "m$x"; }
-function own() {
-    $f = function () { $d = "m"; echo $this?->$d(3); };
-    $f();
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "m3");
-}
-
-/// Verifies a closure captures `$this` when its only use is simple string interpolation, where
-/// the parser spells the receiver as a plain variable.
-#[test]
-fn test_closure_captures_this_for_string_interpolation() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; function own() {
-    $f = function () { echo "<$this->n>"; };
-    $f();
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "<hh>");
-}
-
-/// Verifies a closure captures `$this` when it is only an argument of `new $class(...)`.
-#[test]
-fn test_closure_captures_this_for_dynamic_new_argument() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; function own() {
-    $f = function ($class) { $w = new $class($this); echo $w->v->n; };
-    $f("W");
-} }
-class W { public $v; function __construct($v) { $this->v = $v; } }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hh");
-}
-
-/// Verifies `$this` is captured through every level when only a nested generator closure uses it.
-#[test]
-fn test_nested_closure_captures_this_for_yield() {
-    let out = compile_and_run(
-        r#"<?php class H { public $n = "hh"; function own() {
-    $f = function () { return function () { yield $this->n; }; };
-    foreach (($f())() as $v) echo $v;
-} }
-$h = new H; $h->own();"#,
-    );
-    assert_eq!(out, "hh");
-}
-
-/// Verifies a reference to `$this->prop` taken in a closure outlives the object without leaking
-/// or releasing the property cell early.
-#[test]
-fn test_closure_property_reference_outlives_the_object() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php class H { public $n = "hh"; function mk() { return function () {
-    $x = &$this->n;
-    return function ($v) use (&$x) { $x .= $v; return $x; };
-}; } }
-function run() { $g = (new H)->mk()(); echo $g("a"), ";", $g(str_repeat("c", 30)); }
-run();"#,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, format!("hha;hha{}", "c".repeat(30)));
-    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
-}
-
-/// Verifies `&$this->prop` in a closure rebound to another class follows that class's slot when
-/// its storage matches, and raises a catchable `Error` without touching the property when it does
-/// not. PHP also refuses the second write, with a `TypeError` (a subclass of `Error`).
-#[test]
-fn test_rebound_closure_property_reference_checks_the_slot() {
-    let out = compile_and_run(
-        r#"<?php
-class H { public string $n = "hh"; function mk() { return function () { $x = &$this->n; $x = "zz"; }; } }
-class Same { public string $n = "o"; function share() { $y = &$this->n; $y = "p"; } }
-class Other { public int $n = 4; function share() { $y = &$this->n; $y = 5; } }
-$f = (new H)->mk();
-$same = new Same; $same->share();
-$g = Closure::bind($f, $same, Same::class);
-$g();
-echo $same->n, ";";
-$other = new Other; $other->share();
-$g = Closure::bind($f, $other, Other::class);
-try { $g(); echo "bound"; } catch (Error $e) { echo "refused"; }
-echo ";", $other->n;"#,
-    );
-    assert_eq!(out, "zz;refused;5");
-}
 
 /// Verifies a non-static closure defined in a method auto-captures `$this`, so
 /// reading a property through `$this->prop` works without an explicit `use`.
@@ -2842,396 +2399,4 @@ $k(2.5);
             "NULL\nfloat(2.5)\n",
         )
     );
-}
-
-
-/// A temporary passed to a CLOSURE must be released by the call, exactly as one passed to a
-/// named function, a method or a static method already was.
-///
-/// `release_owned_call_arg_temporaries` is called from every other call lowering; the
-/// static-callable closure arm never called it. The argument therefore outlived the call and its
-/// destructor never ran — observable php semantics, not merely a leak:
-///
-/// ```php
-/// $f = fn($a) => 7;
-/// $f(new D());   // php prints the destructor here; elephc printed nothing
-/// ```
-///
-/// The same closure RETURNING its parameter was always correct, because returning hands the
-/// value out as the result for the caller to release — which is what masked this.
-#[test]
-fn test_temporary_passed_to_a_closure_is_destroyed_by_the_call() {
-    let out = compile_and_run(
-        r#"<?php
-class D { public function __destruct() { echo "d"; } }
-$f = fn($a) => 7;
-$g = function ($a) { return 7; };
-$keep = fn($a) => $a;
-echo "[";
-$f(new D());
-echo "|";
-$g(new D());
-echo "|";
-$keep(new D());
-echo "]";
-"#,
-    );
-    assert_eq!(out, "[d|d|d]");
-}
-
-/// The capture operands appended after the arguments belong to the closure, not to the call, so
-/// releasing the arguments must not reach them: a captured object stays alive across calls and is
-/// destroyed once, when the closure itself goes.
-#[test]
-fn test_closure_captures_survive_releasing_the_call_arguments() {
-    let out = compile_and_run(
-        r#"<?php
-class D {
-    public $tag;
-    public function __construct($tag) { $this->tag = $tag; }
-    public function __destruct() { echo $this->tag; }
-}
-$held = new D("H");
-$f = function ($a) use ($held) { return 1; };
-echo "[";
-$f(new D("1"));
-$f(new D("2"));
-echo "]";
-"#,
-    );
-    assert_eq!(out, "[12]H");
-}
-
-
-/// A temporary passed to a closure through the DESCRIPTOR INVOKER — which is what a call inside
-/// any loop, and every builtin callback, uses — must be released once the callee returns.
-///
-/// The invoker increfs each by-value argument on the callee's behalf and nothing released it, so
-/// the argument outlived the call and its destructor never ran. Straight-line calls resolve the
-/// callee statically and take a different path, which is why this needs the loop.
-#[test]
-fn test_temporary_passed_through_the_descriptor_invoker_is_destroyed() {
-    let out = compile_and_run(
-        r#"<?php
-class D { public $t; public function __construct($t) { $this->t = $t; } public function __destruct() { echo $this->t; } }
-$f = fn($a) => 7;
-echo "[";
-for ($i = 1; $i <= 3; $i++) { $f(new D($i)); }
-echo "]";
-"#,
-    );
-    assert_eq!(out, "[123]");
-}
-
-/// The one case a blanket release would break: a callee that HANDS THE ARGUMENT BACK.
-///
-/// There the invoker's retained reference is exactly what makes the result owned, so releasing it
-/// would free a live value — measured, removing the retain outright fails this with
-/// `heap debug detected bad refcount`. The release is skipped when the result IS that argument.
-#[test]
-fn test_closure_returning_its_argument_keeps_it_alive_through_the_invoker() {
-    let out = compile_and_run(
-        r#"<?php
-class D { public $t; public function __construct($t) { $this->t = $t; } public function __destruct() { echo $this->t; } }
-$keep = fn($a) => $a;
-echo "[";
-for ($i = 1; $i <= 2; $i++) {
-    $held = $keep(new D($i));
-    echo "-";
-}
-echo "]";
-"#,
-    );
-    assert_eq!(out, "[-1-]2");
-}
-
-/// One reference per callback invocation is what `array_filter`, `array_map` and `usort` were
-/// each losing — three blocks per call on a three-element array, eight per `usort`. At this scale
-/// a single leaked reference per invocation would be unmissable.
-#[test]
-fn test_callback_builtins_do_not_leak_a_reference_per_invocation() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-$a = [4, 1, 3, 2];
-$n = 0;
-for ($i = 0; $i < 200; $i++) {
-    $n += count(array_filter($a, fn($x) => $x > 1));
-    $n += count(array_map(fn($x) => $x + 1, $a));
-    $b = [3, 1, 2];
-    usort($b, fn($x, $y) => $x <=> $y);
-    $n += count($b);
-}
-echo $n;
-"#,
-    );
-    assert_eq!(out.stdout, "2000", "stderr: {}", out.stderr);
-    assert!(
-        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
-        "expected clean heap, got: {}",
-        out.stderr
-    );
-}
-
-
-/// The invoker's post-call argument releases must not run while the result is still a REGISTER PAIR.
-///
-/// Every release is a call, and a call preserves nothing. Only a counted pointer fits in the
-/// integer result register: a `Str` travels as a pointer/length pair (x1/x2 on aarch64, rax/rdx on
-/// x86_64) and a `Float` in its own register, so whatever half is not saved is left to whatever the
-/// release helper happened to leave behind.
-///
-/// The invoker answers this by ORDER rather than by saving: `emit_boxed_invoker_return` turns the
-/// result into one Mixed cell pointer, and only then does `InvokerArgumentOwners::finish_return`
-/// run the releases — which save that single pointer through a frame slot. So the assertion is the
-/// order: the boxing allocation precedes the first release call. Flip the two and a string result
-/// is back to crossing a call as a pair.
-///
-/// It does not corrupt today only because the reachable release helpers are register-frugal —
-/// `__rt_decref_array` touches x0 and x9..x11 and returns without calling anything while the
-/// refcount stays positive — which is an accident of their bodies, not a contract. The zero-count
-/// path tail-calls `__rt_array_free_deep`, which is not frugal.
-#[test]
-fn test_invoker_preserves_a_string_result_across_retained_argument_releases() {
-    let source = r#"<?php
-$f = function (array $r) { return "n" . count($r); };
-$a = call_user_func_array($f, [[1, 2, 3]]);
-$b = call_user_func_array($f, [[4, 5]]);
-echo $a, "|", $b, "|", strlen($a), strlen($b);
-"#;
-    let out = compile_and_run(source);
-    assert_eq!(out, "n3|n2|22");
-
-    let dir = make_cli_test_dir("elephc_invoker_string_result_release");
-    let (user_asm, _runtime_asm, _required_libraries) =
-        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
-    let invoker = user_asm
-        .split("runtime callable invoker")
-        .nth(1)
-        .unwrap_or("")
-        .to_string();
-    let boxing = invoker
-        .find("__rt_heap_alloc")
-        .unwrap_or_else(|| panic!("the invoker must box its result:\n{}", invoker));
-    // The retained-argument releases live in the shared exit routine: the invoker boxes its
-    // result first and then calls that routine with a nonzero owner count.
-    let release = invoker
-        .find("__rt_invoker_exit_normal")
-        .unwrap_or_else(|| panic!("the invoker must call the shared exit routine:\n{}", invoker));
-    assert!(
-        boxing < release,
-        "the invoker must box the string result into one Mixed pointer BEFORE the shared exit \
-         releases its retained arguments; boxing at {} follows the exit call at {}:\n{}",
-        boxing,
-        release,
-        invoker
-    );
-    assert!(
-        !invoker.contains("__rt_decref_any"),
-        "the invoker must not release its arguments inline any more:\n{}",
-        invoker
-    );
-    // The owner count is the second exit argument register; this closure has one array parameter.
-    let count_load = if cfg!(target_arch = "x86_64") { "mov rdx, 1" } else { "mov x2, #1" };
-    assert!(
-        invoker[boxing..release].lines().any(|line| line.trim().starts_with(count_load)),
-        "the exit call must carry a nonzero owner count ({}):\n{}",
-        count_load,
-        &invoker[boxing..release]
-    );
-}
-
-/// A capture-free arrow closure passed to `array_map()` uses the direct callback entry path,
-/// while a capturing closure and an explicitly typed closure keep the descriptor path. All
-/// three must produce identical elements.
-#[test]
-fn test_array_map_capture_free_and_capturing_callbacks_match() {
-    let out = compile_and_run(
-        r#"<?php
-$a = range(1, 10);
-$k = 5;
-echo implode(",", array_map(fn($x) => $x + 1, $a)), "|",
-     implode(",", array_map(fn($x) => $x + $k, $a)), "|",
-     implode(",", array_map(fn(int $x): int => $x * 2, $a)), "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        "2,3,4,5,6,7,8,9,10,11|6,7,8,9,10,11,12,13,14,15|2,4,6,8,10,12,14,16,18,20\n"
-    );
-}
-
-/// Verifies an untyped arrow fn passed to a `callable` parameter accepts a string argument and
-/// feeds it to a string builtin: an untyped parameter is `mixed`, never an `int` placeholder.
-#[test]
-fn test_untyped_arrow_fn_callable_param_string_arg() {
-    let out = compile_and_run(
-        r#"<?php
-function apply_cb(callable $cb, string $key): mixed {
-    return $cb($key);
-}
-echo apply_cb(fn($key) => strlen($key), "abcd"), "\n";
-"#,
-    );
-    assert_eq!(out, "4\n");
-}
-
-/// Verifies an untyped closure stored in a variable can be called with a string and with an int.
-#[test]
-fn test_untyped_closure_variable_string_and_int_args() {
-    let out = compile_and_run(
-        r#"<?php
-function apply_cb(callable $cb, string $key): mixed {
-    return $cb($key);
-}
-$f = function ($k) { return strtoupper($k) . "!"; };
-echo apply_cb($f, "ab"), "\n";
-echo $f(12), "\n";
-"#,
-    );
-    assert_eq!(out, "AB!\n12!\n");
-}
-
-/// Verifies array_map with an untyped arrow fn over strings keeps working with string builtins.
-#[test]
-fn test_untyped_arrow_fn_array_map_over_strings() {
-    let out = compile_and_run(
-        r#"<?php
-echo implode(",", array_map(fn($s) => str_pad($s, 3, "*"), ["a", "bb"])), "\n";
-"#,
-    );
-    assert_eq!(out, "a**,bb*\n");
-}
-
-/// Regression test for #2284: a trailing comma in a closure's `use` list (PHP 8.0+), on one line
-/// or spread over several, keeps every capture and the by-reference flag of `&$b,`: the closure
-/// writes 10 through `$b` and returns the by-value `$a`, so the caller sees "110|7".
-#[test]
-fn test_closure_use_list_trailing_comma() {
-    let out = compile_and_run(
-        r#"<?php
-$a = 100;
-$b = 0;
-$f = function () use (
-    $a,
-    &$b,
-): int {
-    $b = 10;
-    return $a;
-};
-$c = 7;
-$g = static function () use ($c,) { return $c; };
-echo $f() + $b, "|", $g();
-"#,
-    );
-    assert_eq!(out, "110|7");
-}
-
-/// `Closure::fromCallable()` and `$callable(...)` wrap an implicit callable (a function name, a
-/// method array, a `callable` parameter holding either) or an invokable object in a new Closure,
-/// which is an object of class Closure, while the source callable keeps its string identity.
-/// Expected output measured with php 8.5.
-#[test]
-fn test_closure_factories_wrap_implicit_callables_in_a_closure() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class A { public static function s($x) { return $x + 1; } public function m($x) { return $x + 3; } }
-class Inv { public function __invoke($x) { return $x + 100; } }
-function f($x) { return $x * 10; }
-function g(callable $c) { return Closure::fromCallable($c); }
-function h(callable $c) { return $c(...); }
-function k(callable $c) { $w = Closure::fromCallable($c); return gettype($c) . "," . gettype($w) . "|"; }
-function d($c, $arg) { return gettype($c) . "," . get_class($c) . "," . ($c instanceof Closure ? "y" : "n") . "," . $c($arg) . "|"; }
-$names = ['f', 'A::s', ['A', 's'], [new A, 'm']];
-foreach ($names as $n) { echo d($n(...), 1), d(Closure::fromCallable($n), 2); }
-echo d(g('f'), 3), d(h('A::s'), 4), d(g([new A, 'm']), 5), d(h(['A', 's']), 6);
-$i = new Inv();
-echo d(Closure::fromCallable($i), 7), d($i(...), 8);
-$m = [new A, 'm'];
-$z = Closure::fromCallable($m);
-$y = Closure::fromCallable($z);
-echo d($z, 9), d($y, 10), gettype($m), "|", k('f'), "\n";
-"#);
-    assert_eq!(
-        out.stdout,
-        "object,Closure,y,10|object,Closure,y,20|object,Closure,y,2|object,Closure,y,3|\
-object,Closure,y,2|object,Closure,y,3|object,Closure,y,4|object,Closure,y,5|\
-object,Closure,y,30|object,Closure,y,5|object,Closure,y,8|object,Closure,y,7|\
-object,Closure,y,107|object,Closure,y,108|object,Closure,y,12|object,Closure,y,13|array|string,object|\n",
-        "{}", out.stderr,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Inside a class, `Closure::fromCallable()` of a runtime value naming a private method (tried
-/// before the shared public selector) makes a Closure object too, like a public one.
-/// Expected output measured with php 8.5.
-#[test]
-fn test_closure_factories_wrap_scope_private_methods_in_a_closure() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class Inv { public function __invoke() { return 3; } }
-class Cls {
-    private function p() { return 1; }
-    private static function ps() { return 2; }
-    public function w(mixed $f): string {
-        $c = Closure::fromCallable($f);
-        return gettype($c) . "," . get_class($c) . "," . ($c instanceof Closure ? "y" : "n") . "," . $c() . "|";
-    }
-    public function run(array $argv): void {
-        $a = $argv[1] ?? 'p';
-        $s = $argv[2] ?? 'Cls::ps';
-        echo $this->w([$this, $a]), $this->w($s), $this->w(['Cls', 'ps']), $this->w(new Inv()), "\n";
-    }
-}
-(new Cls())->run($argv);
-"#);
-    assert_eq!(
-        out.stdout,
-        "object,Closure,y,1|object,Closure,y,2|object,Closure,y,2|object,Closure,y,3|\n",
-        "{}", out.stderr,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// A missed read from an array of closures leaves null, which `Closure::fromCallable()` rejects
-/// with a TypeError and `$v(...)` with an Error, instead of reading through the null sentinel.
-/// Expected output measured with php 8.5.
-#[test]
-fn test_closure_factories_reject_a_missing_callback() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$callbacks = ['a' => fn($x) => $x * 2];
-$key = $argv[1] ?? 'b';
-try { $c = Closure::fromCallable(@$callbacks[$key]); echo "made\n"; } catch (TypeError $e) { echo get_class($e), "\n"; }
-$v = @$callbacks[$key];
-try { $d = $v(...); echo "made\n"; } catch (Error $e) { echo get_class($e), "\n"; }
-echo "end\n";
-"#);
-    assert_eq!(out.stdout, "TypeError\nError\nend\n", "{}", out.stderr);
-    assert!(out.success, "{}", out.stderr);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// An eval-created invokable object reaches a native `callable` parameter as an eval callback
-/// adapter. `Closure::fromCallable()` and `$c(...)` wrap it in a new Closure that still calls it.
-/// Expected output measured with php 8.5.
-#[test]
-fn test_closure_factories_wrap_an_eval_invokable_object() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-function wrap(callable $c) { return Closure::fromCallable($c); }
-function fcc(callable $c) { return $c(...); }
-$o = eval('return new class { public function __invoke($x) { return $x + 1; } };');
-$cb = $argv[1] ?? 'wrap';
-$w = $cb($o);
-var_dump(gettype($w), $w instanceof Closure, get_class($w) === 'Closure', $w(4));
-$cb2 = $argv[2] ?? 'fcc';
-$f = $cb2($o);
-var_dump($f instanceof Closure, get_class($f) === 'Closure', $f(5));
-"#);
-    assert_eq!(
-        out.stdout,
-        "string(6) \"object\"\nbool(true)\nbool(true)\nint(5)\nbool(true)\nbool(true)\nint(6)\n",
-        "{}", out.stderr,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

@@ -37,8 +37,17 @@ mod query_invoke;
 #[path = "mbstring_capture_hash/ini_materialize.rs"]
 mod ini_materialize;
 
-#[path = "mbstring_capture_hash/ini_retirement.rs"]
-mod ini_retirement;
+/// Appends a C fixture without changing the atom boundaries of the preceding PHP assembly.
+fn append_c_provider_asm(assembly: &mut String, provider: &str) {
+    for line in provider.lines() {
+        // Clang emits this file-wide Mach-O directive at the end of its assembly. In a
+        // combined file it makes EIR conditional branch targets separate symbols.
+        if line.trim() != ".subsections_via_symbols" {
+            assembly.push_str(line);
+            assembly.push('\n');
+        }
+    }
+}
 
 /// Completes object and callable-capture replacement before destructor throws, with no retained owners.
 #[test]
@@ -77,6 +86,7 @@ echo "done\n";
         let patched = install_store_shim(&assembly);
         let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
             &libraries, &default_link_paths(), &[]);
+        let _ = std::fs::remove_dir_all(directory);
         assert!(output.success, "{}\n{}", output.stdout, output.stderr);
         let expected = "destroy\nstatus:0\ncaptured\ndestroy\ncaught:capture cleanup\ncaptured\n".repeat(count * 2);
         assert_eq!(output.stdout, format!("{expected}done\n"));
@@ -145,6 +155,7 @@ echo "done\n";
         replace_function(&patched, "capture_test_take_snapshot", &take));
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
+    let _ = std::fs::remove_dir_all(directory);
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     let mut expected = String::new();
     for _ in 0..8 {

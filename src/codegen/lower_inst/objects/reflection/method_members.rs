@@ -27,7 +27,7 @@ use super::*;
 /// unchanged when nothing matches, which is how a compiler-injected class-like (SPL,
 /// `Exception`, the reflection classes themselves) is reported: there is no user source to take
 /// a spelling from.
-pub(in crate::codegen) fn reflection_declared_method_name(
+pub(super) fn reflection_declared_method_name(
     ctx: &FunctionContext<'_>,
     owners: &[&str],
     method_key: &str,
@@ -123,32 +123,23 @@ pub(super) fn reflection_class_method_member(
         .get(&method_key)
         .cloned()
         .unwrap_or_default();
-    let Some(mut flags) = reflection_method_member_flags(info, &method_key) else {
+    let Some(flags) = reflection_method_member_flags(info, &method_key) else {
         return Ok(None);
     };
-    flags.is_inherited = declaring_class_name
-        .as_deref()
-        .is_some_and(|declaring| php_symbol_key(declaring) != php_symbol_key(class_name));
     let required_parameter_count = reflection_required_parameter_count(sig);
     let late_static_return = if flags.is_static {
         info.late_static_static_method_returns.get(&method_key)
     } else {
         info.late_static_method_returns.get(&method_key)
     };
-    let type_metadata = reflection_method_return_metadata(
-        declaring_class_name.as_deref().unwrap_or(class_name),
-        &method_key,
-        sig,
-        late_static_return,
-    );
+    let type_metadata = reflection_method_return_type_metadata(sig, late_static_return);
     let is_generator = reflection_method_is_generator(
         ctx,
         declaring_class_name.as_deref().unwrap_or(class_name),
         &method_key,
     );
-    let prototype_member = reflection_class_method_prototype_member(
-        ctx, class_name, info, &method_key, flags,
-    )?;
+    let prototype_member =
+        reflection_class_method_prototype_member(ctx, class_name, info, &method_key, flags)?;
     let declaring_function = ReflectionDeclaringFunctionMember::Method {
         name: declared_name.clone(),
         declaring_class_name: declaring_class_name.clone(),
@@ -244,19 +235,13 @@ pub(super) fn reflection_interface_method_member(
         .cloned()
         .unwrap_or_else(|| interface_name.to_string());
     let required_parameter_count = reflection_required_parameter_count(sig);
-    let mut flags = reflection_member_flags(is_static, &Visibility::Public, false, true, false, false);
-    flags.is_inherited = php_symbol_key(&declaring_class_name) != php_symbol_key(interface_name);
+    let flags = reflection_member_flags(is_static, &Visibility::Public, false, true, false, false);
     let late_static_return = if is_static {
         info.late_static_static_method_returns.get(&method_key)
     } else {
         info.late_static_method_returns.get(&method_key)
     };
-    let type_metadata = reflection_method_return_metadata(
-        &declaring_class_name,
-        &method_key,
-        sig,
-        late_static_return,
-    );
+    let type_metadata = reflection_method_return_type_metadata(sig, late_static_return);
     let declared_name = reflection_declared_method_name(
         ctx,
         &[declaring_class_name.as_str(), interface_name],
@@ -329,17 +314,6 @@ pub(super) fn reflection_trait_method_members(
     Ok(members)
 }
 
-/// Returns the declared method return type, honoring a prelude literal `true` contract.
-fn reflection_method_return_metadata(
-    class_name: &str,
-    method_key: &str,
-    sig: &crate::types::FunctionSig,
-    late_static_return: Option<&crate::parser::ast::TypeExpr>,
-) -> Option<super::ReflectionParameterTypeMetadata> {
-    reflection_owner_return_type_metadata(&format!("{class_name}::{method_key}"))
-        .or_else(|| reflection_method_return_type_metadata(sig, late_static_return))
-}
-
 /// Builds one ReflectionMethod array entry from retained trait metadata.
 pub(super) fn reflection_trait_method_member(
     ctx: &FunctionContext<'_>,
@@ -360,12 +334,7 @@ pub(super) fn reflection_trait_method_member(
         false,
     );
     let required_parameter_count = reflection_required_parameter_count(&info.signature);
-    let type_metadata = reflection_method_return_metadata(
-        trait_name,
-        &method_key,
-        &info.signature,
-        None,
-    );
+    let type_metadata = reflection_return_type_metadata(&info.signature);
     let is_generator = reflection_method_is_generator(ctx, trait_name, &method_key);
     let declaring_function = ReflectionDeclaringFunctionMember::Method {
         name: info.declared_name.clone(),
@@ -387,7 +356,7 @@ pub(super) fn reflection_trait_method_member(
         Some(trait_name),
         Some(declaring_function),
         &[],
-        Some(&info.source_defaults),
+        None,
     )?;
     Ok(Some(ReflectionListedMember {
         name: info.declared_name.clone(),
@@ -427,3 +396,4 @@ pub(super) fn reflection_method_is_generator(
             && function.flags.is_generator
     })
 }
+

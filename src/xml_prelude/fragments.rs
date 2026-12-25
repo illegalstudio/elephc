@@ -139,6 +139,7 @@ final class XMLParser {
     public bool $__elephc_extref_installed = false;
     public bool $__elephc_start_ns_installed = false;
     public int $__elephc_skip_tagstart = 0;
+    public bool $__elephc_skip_white = false;
     public bool $__elephc_parsing = false;
     public int $__elephc_level = 0;
     // xml_parse_into_struct() state (php-src: parser->data / info / ltags / lastwasopen /
@@ -384,7 +385,7 @@ final class XMLParser {
             return true;
         }
         if ($option === 4) {
-            elephc_xml_parser_set_option($raw, 4, $value ? 1 : 0);
+            $this->__elephc_skip_white = (bool) $value;
             return true;
         }
         if ($option === 5) {
@@ -421,7 +422,7 @@ final class XMLParser {
             return $this->__elephc_skip_tagstart;
         }
         if ($option === 4) {
-            return elephc_xml_parser_get_option($raw, 4) === 1;
+            return $this->__elephc_skip_white;
         }
         if ($option === 5) {
             return elephc_xml_parser_get_option($raw, 5) === 1;
@@ -491,8 +492,6 @@ final class XMLParser {
         if ($this->__elephc_parsing) {
             throw new Error("Parser must not be called recursively");
         }
-        // The bridge owns option state across procedural wrapper calls. Character-data
-        // dispatch reads the live option because a handler may change it during parsing.
         $this->__elephc_collecting = true;
         $this->__elephc_collect_index = $with_index;
         $this->__elephc_struct_values = [];
@@ -573,7 +572,7 @@ final class XMLParser {
             } elseif ($kind === 2) {
                 $this->__elephc_on_end($raw);
             } elseif ($kind === 3) {
-                $this->__elephc_on_characters($raw, elephc_xml_parser_event_string($raw, 0));
+                $this->__elephc_on_characters(elephc_xml_parser_event_string($raw, 0));
             } elseif ($kind === 4) {
                 $this->__elephc_on_pi($raw);
             } elseif ($kind === 5) {
@@ -682,7 +681,7 @@ final class XMLParser {
         $this->__elephc_level--;
     }
 
-    private function __elephc_on_characters(int $raw, string $data): void {
+    private function __elephc_on_characters(string $data): void {
         if (!$this->__elephc_cdata_installed) {
             if ($this->__elephc_default_installed) {
                 $this->__elephc_call_default($data);
@@ -696,9 +695,18 @@ final class XMLParser {
         if (!$this->__elephc_collecting) {
             return;
         }
-        $skipWhite = elephc_xml_parser_get_option($raw, 4) === 1;
-        $doprint = $skipWhite && trim($data, " \t\n") !== "";
-        $keep = $doprint || !$skipWhite;
+        $doprint = false;
+        if ($this->__elephc_skip_white) {
+            $length = strlen($data);
+            for ($i = 0; $i < $length; $i++) {
+                $byte = $data[$i];
+                if ($byte !== " " && $byte !== "\t" && $byte !== "\n") {
+                    $doprint = true;
+                    break;
+                }
+            }
+        }
+        $keep = $doprint || !$this->__elephc_skip_white;
         if ($this->__elephc_lastwasopen) {
             $index = $this->__elephc_ctag_index;
             $entry = $this->__elephc_struct_values[$index];
@@ -793,7 +801,7 @@ final class XMLParser {
         if ($this->__elephc_default_installed && !($predefined && $this->__elephc_cdata_installed)) {
             $this->__elephc_call_default("&" . $name . ";");
         } elseif ($this->__elephc_cdata_installed && $expandable) {
-            $this->__elephc_on_characters($raw, elephc_xml_parser_event_string($raw, 1));
+            $this->__elephc_on_characters(elephc_xml_parser_event_string($raw, 1));
         }
         return true;
     }
@@ -1137,9 +1145,6 @@ class XMLWriter {
     }
 
     public function __elephc_open_uri(string $uri, string $function): bool {
-        if (strpos($uri, "\0") !== false) {
-            throw new ValueError($function . "(): Argument #1 (\$uri) must not contain any null bytes");
-        }
         if ($uri === "") {
             throw new ValueError($function . "(): Argument #1 (\$uri) must not be empty");
         }
@@ -1195,11 +1200,7 @@ class XMLWriter {
 
     public static function toStream(mixed $stream): static {
         if (!is_resource($stream)) {
-            $type = gettype($stream);
-            if ($type === "resource (closed)") {
-                throw new TypeError("XMLWriter::toStream(): supplied resource is not a valid stream resource");
-            }
-            throw new TypeError("XMLWriter::toStream(): Argument #1 (\$stream) must be of type resource, " . $type . " given");
+            throw new TypeError("XMLWriter::toStream(): Argument #1 (\$stream) must be of type resource, " . gettype($stream) . " given");
         }
         $writer = new static();
         $writer->__elephc_reset();

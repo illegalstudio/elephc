@@ -97,8 +97,15 @@ pub(super) fn class_method_already_emitted(
     method_key: &str,
     is_static: bool,
 ) -> bool {
-    ctx.shared.module_callable_index(ctx.module)
-        .has_emitted_method(class_name, method_key, is_static)
+    ctx.module.class_methods.iter().any(|function| {
+        function.flags.is_static == is_static
+            && function
+                .name
+                .rsplit_once("::")
+                .is_some_and(|(candidate_class, candidate_method)| {
+                    candidate_class == class_name && php_symbol_key(candidate_method) == method_key
+                })
+    })
 }
 
 /// Collects property high-word offsets that should start with the typed-property sentinel.
@@ -110,7 +117,7 @@ pub(super) fn uninitialized_property_marker_offsets(class_info: &ClassInfo) -> V
         .filter_map(|(index, (property, _))| {
             let starts_uninitialized = class_info.property_slot_is_declared(index, property)
                 && class_info.defaults.get(index).is_some_and(|default| default.is_none())
-                && !(class_info.property_slot_owns_reference(index)
+                && !(class_info.owned_reference_properties.contains(property)
                     && class_info.property_slot_is_reference(index, property));
             if starts_uninitialized {
                 Some(8 + index * 16 + 8)
@@ -131,7 +138,7 @@ pub(super) fn owned_reference_property_offsets(
         .iter()
         .enumerate()
         .filter_map(|(index, (property, php_type))| {
-            if class_info.property_slot_owns_reference(index)
+            if class_info.owned_reference_properties.contains(property)
                 && class_info.property_slot_is_reference(index, property)
             {
                 let starts_uninitialized = class_info.property_slot_is_declared(index, property)

@@ -26,7 +26,7 @@
 //! in one place is what makes the fourth recurrence visible as a pattern.
 //!
 //! Called from:
-//! - `cargo test --test integration fresh_result_ownership_leak_tests::` through Rust's test harness.
+//! - `cargo test --test fresh_result_ownership_leak_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - `--heap-debug` is the authoritative instrument for elephc's own arena; it reports on the
@@ -54,11 +54,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -96,9 +98,7 @@ fn compile_with_heap_debug(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--heap-debug");
     cmd.arg(&php);
@@ -146,6 +146,7 @@ fn assert_output_and_clean_heap(prefix: &str, source: &str, expected_stdout: &st
         stderr.contains("leak summary: clean"),
         "{prefix} heap summary is not clean:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

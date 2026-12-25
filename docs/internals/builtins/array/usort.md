@@ -1,6 +1,8 @@
 ---
 title: "usort() - internals"
 description: "Compiler internals for usort(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 71
 ---
 
 ## `usort()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for usort(): lowering path, type checks, and ru
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/usort.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/usort.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for usort(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function usort(array &$array, callable $callback): bool
+function usort(array $array, callable $callback): bool
 ```
 
 ## What the type checker enforces

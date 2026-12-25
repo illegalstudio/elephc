@@ -1,6 +1,8 @@
 ---
 title: "stream_get_meta_data() - internals"
 description: "Compiler internals for stream_get_meta_data(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 373
 ---
 
 ## `stream_get_meta_data()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for stream_get_meta_data(): lowering path, type
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/stream_get_meta_data.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/stream_get_meta_data.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

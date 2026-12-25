@@ -1,6 +1,8 @@
 ---
 title: "asort() - internals"
 description: "Compiler internals for asort(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 49
 ---
 
 ## `asort()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for asort(): lowering path, type checks, and ru
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/asort.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/asort.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for asort(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function asort(array &$array): bool
+function asort(array $array): bool
 ```
 
 ## What the type checker enforces

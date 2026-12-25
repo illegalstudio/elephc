@@ -15,66 +15,6 @@ use crate::parser::ast::{Program, StmtKind};
 use super::usage::scan_program;
 use super::{prune_unreachable_declarations, PreludeInventory, PruneOptions};
 
-/// A literal expression-call target contributes one exact edge instead of a global hazard.
-#[test]
-fn prune_literal_expression_calls_keep_exact_targets() {
-    let source = r#"<?php
-function retainedTarget(): int { return 1; }
-function unusedTarget(): int { return 2; }
-echo ("RETAINEDTARGET")();
-"#;
-    let usage = scan_program(&parse(source));
-    assert!(usage.functions.contains(&php_symbol_key("retainedTarget")));
-    assert!(!usage.hazards.dynamic_function);
-    assert!(!usage.hazards.dynamic_method);
-    let (program, _) = prune(source);
-    assert!(has_function(&program, "retainedTarget"));
-    assert!(!has_function(&program, "unusedTarget"));
-}
-
-/// A literal callable array names its method without preserving unrelated declarations.
-#[test]
-fn prune_literal_array_expression_calls_keep_exact_methods() {
-    for call in [
-        "echo (['LiteralArrayBox', 'ping'])();",
-        "eval('echo ([\"LiteralArrayBox\", \"ping\"])();');",
-    ] {
-        let source = format!(r#"<?php
-function unusedArrayTarget(): int {{ return 2; }}
-class LiteralArrayBox {{
-    public static function ping(): int {{ return 1; }}
-    public static function other(): int {{ return 3; }}
-}}
-class UnrelatedArrayBox {{ public static function other(): int {{ return 4; }} }}
-{call}
-"#);
-        let usage = scan_program(&parse(&source));
-        assert!(!usage.hazards.dynamic_function, "{call}");
-        assert!(!usage.hazards.dynamic_method, "{call}");
-        assert!(!usage.hazards.dynamic_class, "{call}");
-        let (program, _) = prune(&source);
-        assert!(has_method(&program, "LiteralArrayBox", "ping"), "{call}");
-        // Literal eval keeps a named class's complete interpreter metadata, while
-        // an ordinary native callable needs only the exact method edge.
-        assert_eq!(has_method(&program, "LiteralArrayBox", "other"), call.starts_with("eval("), "{call}");
-        assert!(!has_function(&program, "unusedArrayTarget"), "{call}");
-        assert!(!has_class(&program, "UnrelatedArrayBox"), "{call}");
-    }
-}
-
-/// Runtime expression-call targets retain conservative lookup, including inside literal eval.
-#[test]
-fn scan_runtime_expression_calls_keep_lookup_hazards() {
-    for source in [
-        "<?php ($argv[1])();",
-        "<?php eval('($argv[1])();');",
-    ] {
-        let usage = scan_program(&parse(source));
-        assert!(usage.hazards.dynamic_function, "{source}");
-        assert!(usage.hazards.dynamic_method, "{source}");
-    }
-}
-
 /// Folded class-name strings keep runtime static-callable targets without rooting unrelated classes.
 #[test]
 fn prune_keeps_runtime_static_callable_class_after_class_constant_folding() {
@@ -458,22 +398,6 @@ fn prune_keeps_extern_class_named_by_ptr_sizeof() {
         .any(|name| php_symbol_key(name) == php_symbol_key("Point")));
 }
 
-/// Verifies an extern class named only through `ptr<T>` types keeps its layout metadata, so a
-/// field access through a pointer an extern function returned can still find the struct.
-#[test]
-fn prune_keeps_extern_class_named_only_by_pointer_types() {
-    let (program, check) = prune(
-        "<?php extern class Rect { public i32 $x; } extern function make(): ptr<Rect>; $r = make(); echo $r->x;",
-    );
-    assert!(program.iter().any(|statement| {
-        matches!(&statement.kind, StmtKind::ExternClassDecl { name, .. } if php_symbol_key(name) == php_symbol_key("Rect"))
-    }));
-    assert!(check
-        .extern_classes
-        .keys()
-        .any(|name| php_symbol_key(name) == php_symbol_key("Rect")));
-}
-
 /// Verifies a literal stream protocol registration retains every runtime-dispatched method.
 #[test]
 fn prune_keeps_registered_stream_wrapper_protocol() {
@@ -510,133 +434,13 @@ fn scan_literal_function_exists_is_a_reference_not_a_hazard() {
     assert!(!usage.hazards.dynamic_function);
 }
 
-/// Verifies a runtime-sourced eval widens every hazard because its source can name anything.
+/// Verifies eval widens declaration reachability because runtime source can name declarations.
 #[test]
-fn scan_runtime_eval_is_dynamic_function() {
-    let usage = scan_program(&parse("<?php eval($argv[1]);"));
+fn scan_eval_is_dynamic_function() {
+    let usage = scan_program(&parse("<?php eval('echo 1;');"));
     assert!(usage.hazards.dynamic_function);
     assert!(usage.hazards.dynamic_method);
     assert!(usage.hazards.dynamic_class);
-    assert!(!usage.hazards.literal_eval);
-}
-
-/// Verifies a literal eval is scanned as the inline code it is: its names are recorded and no
-/// dynamic hazard is raised, while the interpreter marker is set.
-#[test]
-fn scan_literal_eval_records_its_names_without_widening() {
-    let usage = scan_program(&parse(
-        "<?php eval('echo strlen(\"x\"); $o = new ArrayObject([]); echo $o->count();');",
-    ));
-    assert!(!usage.hazards.dynamic_function);
-    assert!(!usage.hazards.dynamic_method);
-    assert!(!usage.hazards.dynamic_class);
-    assert!(usage.hazards.literal_eval);
-    assert!(usage.functions.contains(&php_symbol_key("strlen")));
-    assert!(usage.classes.contains(&php_symbol_key("ArrayObject")));
-    assert!(usage.instantiated_classes.contains(&php_symbol_key("ArrayObject")));
-}
-
-/// Verifies the hazards a literal fragment carries itself still widen: a computed call, a
-/// runtime include, a nested runtime eval, and source that does not parse.
-#[test]
-fn scan_literal_eval_keeps_the_fragments_own_hazards() {
-    for source in [
-        "<?php eval('include \"part.php\";');",
-        "<?php eval('eval($argv[1]);');",
-        "<?php eval('this is not php');",
-        "<?php eval(\"echo $argv[1];\");",
-    ] {
-        let usage = scan_program(&parse(source));
-        assert!(usage.hazards.dynamic_function, "{source}");
-        assert!(usage.hazards.dynamic_method, "{source}");
-        assert!(usage.hazards.dynamic_class, "{source}");
-    }
-    // A computed call inside the fragment widens the function and method hazards like inline
-    // code, and the class hazard on top: the interpreter dispatches `"Hidden::ping"()` to a class
-    // the string alone names. Inline, the same call leaves the class hazard untouched.
-    let usage = scan_program(&parse("<?php eval('$f = \"strlen\"; echo $f(\"x\");');"));
-    assert!(usage.hazards.dynamic_function);
-    assert!(usage.hazards.dynamic_method);
-    assert!(usage.hazards.dynamic_class);
-    let usage = scan_program(&parse("<?php $f = \"strlen\"; echo $f(\"x\");"));
-    assert!(usage.hazards.dynamic_function);
-    assert!(!usage.hazards.dynamic_class);
-}
-
-/// Verifies a runtime-shaped callable inside a literal fragment widens the class hazard too:
-/// the interpreter resolves `Hidden::ping` out of the string, so a class nothing else names
-/// must survive pruning. Inline, the same callable keeps the class hazard untouched.
-#[test]
-fn scan_literal_eval_runtime_callable_widens_the_class_hazard() {
-    for source in [
-        "<?php eval('echo call_user_func($argv[1]);');",
-        "<?php eval('$f = $argv[1]; echo $f();');",
-        "<?php eval('echo ($argv[1])();');",
-        "<?php eval('echo call_user_func_array($argv[1], []);');",
-        "<?php eval('echo is_callable($argv[1]) ? \"yes\" : \"no\";');",
-        "<?php eval('$items = [2, 1]; usort($items, $argv[1]);');",
-        "<?php eval('$c = Closure::fromCallable($argv[1]); echo $c();');",
-        "<?php eval('echo array_map($argv[1], [1])[0];');",
-    ] {
-        let usage = scan_program(&parse(source));
-        assert!(usage.hazards.dynamic_function, "{source}");
-        assert!(usage.hazards.dynamic_method, "{source}");
-        assert!(usage.hazards.dynamic_class, "{source}");
-    }
-    let usage = scan_program(&parse("<?php echo call_user_func($argv[1]);"));
-    assert!(usage.hazards.dynamic_function);
-    assert!(usage.hazards.dynamic_method);
-    assert!(!usage.hazards.dynamic_class);
-}
-
-/// Verifies an array callable whose class the fragment does not spell widens the class hazard
-/// too, while a literal pair keeps narrowing to the class it names.
-#[test]
-fn scan_literal_eval_runtime_array_callable_widens_the_class_hazard() {
-    for source in [
-        "<?php eval('echo call_user_func([$argv[1], $argv[2]]);');",
-        "<?php eval('echo call_user_func([$argc > 0 ? $argv[1] : \"Missing\", \"ping\"]);');",
-        "<?php eval('$items = [2, 1]; usort($items, [$argv[1], \"cmp\"]);');",
-        "<?php eval('$c = Closure::fromCallable([$argv[1], $argv[2]]); echo $c();');",
-    ] {
-        let usage = scan_program(&parse(source));
-        assert!(usage.hazards.dynamic_class, "{source}");
-    }
-    let usage = scan_program(&parse(
-        "<?php eval('echo call_user_func([\"Hidden\", \"ping\"]);');",
-    ));
-    assert!(!usage.hazards.dynamic_class);
-    assert!(usage.classes.contains(&php_symbol_key("Hidden")));
-}
-
-/// Verifies a runtime include EXPRESSION inside a fragment widens every hazard like the include
-/// statement does, and that a function the fragment declares keeps a native declaration of the
-/// same name alive so the interpreter can refuse the duplicate.
-#[test]
-fn scan_literal_eval_include_values_and_declared_functions() {
-    let usage = scan_program(&parse("<?php eval('$result = require \"part.php\";');"));
-    assert!(usage.hazards.dynamic_function);
-    assert!(usage.hazards.dynamic_method);
-    assert!(usage.hazards.dynamic_class);
-    let usage = scan_program(&parse(
-        "<?php function hidden(): int { return 1; } eval('function hidden(): int { return 2; }');",
-    ));
-    assert!(!usage.hazards.dynamic_function);
-    assert!(usage.functions.contains(&php_symbol_key("hidden")));
-    // A parameter attribute on a fragment-declared function names its class, as inline.
-    let usage = scan_program(&parse(
-        "<?php #[Attribute] class OnlyOnParam {} eval('function f(#[OnlyOnParam] int $x): int { return $x; }');",
-    ));
-    assert!(!usage.hazards.dynamic_class);
-    assert!(usage.classes.contains(&php_symbol_key("OnlyOnParam")));
-}
-
-/// Verifies a literal eval nested in a literal eval is scanned through as inline code too.
-#[test]
-fn scan_nested_literal_eval_records_names() {
-    let usage = scan_program(&parse("<?php eval('eval(\\'echo hidden();\\');');"));
-    assert!(!usage.hazards.dynamic_function);
-    assert!(usage.functions.contains(&php_symbol_key("hidden")));
 }
 
 /// Verifies a variable callable can dispatch to either a free function or an object method.
@@ -895,55 +699,13 @@ fn prune_drops_unused_class_keeps_used_class() {
     assert!(!has_class(&program, "Drop"));
 }
 
-/// Verifies eval retains the declaration its literal source names although no static edge does.
+/// Verifies eval conservatively retains declarations absent from static edges.
 #[test]
 fn eval_keeps_otherwise_unused_function() {
     let (program, _) = prune(
         "<?php function hidden(): int { return 1; } eval('echo hidden();');",
     );
     assert!(has_function(&program, "hidden"));
-}
-
-/// Verifies a literal eval no longer keeps every declaration: the ones its source does not name
-/// are pruned, the one it names and the one it declares a subclass of survive.
-#[test]
-fn literal_eval_prunes_declarations_its_source_does_not_name() {
-    let (program, check) = prune(
-        "<?php function hidden(): int { return 1; } function unrelated(): int { return 2; } class Base { public function tag(): string { return 'b'; } } class Unused {} eval('class Child extends Base {} echo hidden(), (new Child())->tag();');",
-    );
-    assert!(has_function(&program, "hidden"));
-    assert!(!has_function(&program, "unrelated"));
-    assert!(has_class(&program, "Base"));
-    assert!(has_method(&program, "Base", "tag"));
-    assert!(!has_class(&program, "Unused"));
-    assert!(!check.functions.contains_key("unrelated"));
-}
-
-/// Verifies a class a literal eval fragment names (here: subclasses) stays whole, with every
-/// method of it and of its parent, because the interpreter resolves inherited members, hooks
-/// and abstract/final checks from runtime metadata rather than from member references.
-#[test]
-fn literal_eval_keeps_named_classes_whole() {
-    let (program, check) = prune(
-        "<?php class Root { public function __construct() {} public function __destruct() {} public function __clone(): void {} public function keep(): int { return 1; } public function other(): int { return 2; } public static ?int $slot = null; } class Mid extends Root { protected function tag(): string { return 'm'; } } class Unused { public function gone(): int { return 3; } } eval('class Leaf extends Mid {} $l = new Leaf(); echo $l->keep();');",
-    );
-    for method in ["__construct", "__destruct", "__clone", "keep", "other"] {
-        assert!(has_method(&program, "Root", method), "{method}");
-    }
-    assert!(has_method(&program, "Mid", "tag"));
-    assert!(!has_class(&program, "Unused"));
-    let root = check.classes.get("Root").expect("Root metadata must survive");
-    assert!(root.methods.contains_key("other"));
-}
-
-/// Verifies a runtime-sourced eval still keeps every declaration.
-#[test]
-fn runtime_eval_keeps_every_declaration() {
-    let (program, _) = prune(
-        "<?php function hidden(): int { return 1; } class Unused {} eval($argv[1]);",
-    );
-    assert!(has_function(&program, "hidden"));
-    assert!(has_class(&program, "Unused"));
 }
 
 /// Verifies a live class drops an unreferenced ordinary method while retaining a called one.
@@ -1250,66 +1012,6 @@ fn prune_recomputes_builtin_required_libraries() {
     );
 }
 
-/// Verifies a pruned call that needed the mbstring runtime stops enabling it while a live
-/// native UTF-8 check keeps the library linked for extension identity.
-#[test]
-fn prune_drops_runtime_bridge_owned_only_by_dead_calls() {
-    let (_, check) = prune(
-        "<?php function unused(string $text): void { echo mb_convert_encoding($text, 'UTF-8', 'SJIS'); } function valid(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } var_dump(valid('Caffe'));",
-    );
-    assert!(
-        check.required_libraries.iter().any(|library| library == "elephc_mbstring"),
-        "the live native check keeps mbstring linked for extension identity"
-    );
-    assert!(
-        check.runtime_bridge_libraries.iter().all(|library| library != "elephc_mbstring"),
-        "only the pruned conversion reached the mbstring runtime"
-    );
-}
-
-/// Verifies a live call that needs the mbstring runtime keeps it after dead-call pruning.
-#[test]
-fn prune_keeps_runtime_bridge_of_live_calls() {
-    let (_, check) = prune(
-        "<?php function unused(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } echo mb_convert_encoding('Caffe', 'UTF-8', 'SJIS');",
-    );
-    assert!(
-        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
-        "the live conversion still reaches the mbstring runtime"
-    );
-}
-
-/// Verifies a builtin returned as a declared `callable` literal keeps its bridge runtime next
-/// to a dead direct call; invoking it through a variable is a dynamic call, which keeps every
-/// function and so the direct call too.
-#[test]
-fn prune_keeps_runtime_bridge_of_returned_builtin_callable() {
-    let (_, check) = prune(
-        "<?php function unused(string $text): void { echo mb_convert_encoding($text, 'UTF-8', 'SJIS'); } function valid(string $text): bool { return mb_check_encoding($text, 'UTF-8'); } function pick(): callable { return 'mb_strlen'; } $f = pick(); var_dump(valid('Caffe'), $f('abc'));",
-    );
-    assert!(
-        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
-        "the live callable wrapper still reaches the mbstring runtime"
-    );
-}
-
-/// Verifies a builtin string callback keeps its bridge linked when the only direct call that
-/// required the same library is pruned.
-#[test]
-fn prune_keeps_library_of_builtin_string_callback() {
-    let (_, check) = prune(
-        "<?php function unused(string $text): int { return mb_strlen($text); } print_r(array_map('mb_strtoupper', ['a', 'b']));",
-    );
-    assert!(
-        check.required_libraries.iter().any(|library| library == "elephc_mbstring"),
-        "the live string callback still links mbstring"
-    );
-    assert!(
-        check.runtime_bridge_libraries.iter().any(|library| library == "elephc_mbstring"),
-        "the live string callback still reaches the mbstring runtime"
-    );
-}
-
 /// Verifies named builtin arguments preserve a live conditional bridge after dead-call pruning.
 #[test]
 fn prune_normalizes_builtin_arguments_before_recomputing_libraries() {
@@ -1414,59 +1116,6 @@ fn prune_structural_interface_method_does_not_widen_hazards() {
     assert!(!has_method(&program, "T", "unused"));
 }
 
-/// Verifies a recorded backend-required prelude function survives without an AST reference.
-#[test]
-fn prune_keeps_recorded_backend_required_prelude_function() {
-    let source = r#"<?php
-function __elephc_array_rand(array $array, int $num = 1): mixed { return $num; }
-function unused_prelude_helper(): int { return 1; }
-echo "array_rand";
-"#;
-    let program = parse(source);
-    let mut check = crate::types::check(&program).expect("fixture must type check");
-    let mut inventory = PreludeInventory::new();
-    inventory.record_program("random", &program);
-    inventory.record_required_function("random", "__elephc_array_rand");
-    let roots = HashSet::new();
-    let program = prune_unreachable_declarations(
-        program,
-        &mut check,
-        PruneOptions {
-            inventory: &inventory,
-            forced_groups: &roots,
-            exported_functions: &roots,
-            eval_forced: false,
-        },
-    );
-    assert!(has_function(&program, "__elephc_array_rand"));
-    assert!(!has_function(&program, "unused_prelude_helper"));
-}
-
-/// Verifies the same helper is pruned when no prelude records it as backend-required.
-#[test]
-fn prune_drops_unreferenced_prelude_function_without_a_required_record() {
-    let source = r#"<?php
-function __elephc_array_rand(array $array, int $num = 1): mixed { return $num; }
-echo "array_rand";
-"#;
-    let program = parse(source);
-    let mut check = crate::types::check(&program).expect("fixture must type check");
-    let mut inventory = PreludeInventory::new();
-    inventory.record_program("random", &program);
-    let roots = HashSet::new();
-    let program = prune_unreachable_declarations(
-        program,
-        &mut check,
-        PruneOptions {
-            inventory: &inventory,
-            forced_groups: &roots,
-            exported_functions: &roots,
-            eval_forced: false,
-        },
-    );
-    assert!(!has_function(&program, "__elephc_array_rand"));
-}
-
 /// Verifies explicitly marked compiler-owned closure dispatch does not pin sibling methods.
 #[test]
 fn prune_ignores_internal_prelude_closure_dispatch_hazard() {
@@ -1547,14 +1196,6 @@ fn curl_prelude_dispatches_only_user_callables() {
     let program = crate::autoload::collect_aliases(program).expect("alias collection failed");
     let mut inventory = PreludeInventory::new();
     let program = crate::curl_prelude::inject_if_used(program, true, &mut inventory);
-    // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the
-    // injection the production pipeline adds for a program that references it.
-    let program = crate::opcache_prelude::inject_ini_wrappers(
-        program,
-        crate::php_version::PhpVersion::default(),
-        &[],
-        &mut inventory,
-    );
     let program = crate::name_resolver::resolve(program).expect("fixture must resolve");
     let program = crate::func_args::desugar(program).expect("fixture must desugar");
     let program = crate::optimize::fold_constants(program);
@@ -1585,17 +1226,8 @@ fn curl_prelude_dispatches_only_user_callables() {
     hazardous_functions.sort_unstable();
     assert_eq!(
         hazardous_functions,
-        [
-            "__elephc_curl_push_invoke",
-            "__elephc_curl_sync_read_slot",
-            "curl_multi_setopt",
-            "curl_setopt",
-        ],
-        "the curl prelude's dynamic-dispatch sites changed. `__elephc_curl_push_invoke` \
-         dispatches the CURLMOPT_PUSHFUNCTION callable through `call_user_func()`, exactly \
-         like the read dispatcher; `curl_multi_setopt` is listed because its \
-         CURLMOPT_PUSHFUNCTION validation calls `is_callable()`, which the scanner treats \
-         conservatively as a dynamic-function hazard."
+        ["__elephc_curl_sync_read_slot", "curl_setopt"],
+        "the curl prelude's dynamic-dispatch sites changed"
     );
     assert!(
         hazardous_methods.is_empty(),
@@ -1608,42 +1240,4 @@ fn curl_prelude_dispatches_only_user_callables() {
 /// Returns whether one scanned declaration widened any dynamic lookup class.
 fn has_dynamic_hazard(usage: &super::usage::Usage) -> bool {
     usage.hazards.dynamic_function || usage.hazards.dynamic_method || usage.hazards.dynamic_class
-}
-
-/// Object-only class probes do not retain unrelated classes through a dynamic-name hazard.
-#[test]
-fn scan_object_class_probes_preserve_class_pruning() {
-    for source in [
-        "<?php echo is_a($object, 'A');",
-        "<?php echo is_a($object, 'A', false);",
-        "<?php echo is_subclass_of($object, 'A', false);",
-        "<?php $object = new A(); echo is_subclass_of($object, 'A');",
-        "<?php echo is_a(new A(), 'A', true);",
-        "<?php class A { public function check(): bool { return is_subclass_of($this, 'A'); } }",
-        "<?php echo is_a(allow_string: false, class: 'A', object_or_class: $object);",
-    ] {
-        let usage = scan_program(&parse(source));
-        assert!(!usage.hazards.dynamic_class, "{source}");
-        assert!(usage.classes.contains(&php_symbol_key("A")), "{source}");
-    }
-    for probe in ["is_a($object, 'A')", "is_subclass_of($object, 'A')"] {
-        let source = format!("<?php class A {{}} class Unused {{}} $object = new A(); var_dump({probe});");
-        let (program, _) = prune(&source);
-        assert!(!has_class(&program, "Unused"), "{probe}");
-    }
-}
-
-/// String-enabled probes still conservatively retain dynamically selected class declarations.
-#[test]
-fn scan_string_class_probes_keep_dynamic_lookup_hazards() {
-    for source in [
-        "<?php echo is_a($argv[1], 'A', true);",
-        "<?php echo is_subclass_of($argv[1], 'A');",
-    ] {
-        assert!(scan_program(&parse(source)).hazards.dynamic_class, "{source}");
-    }
-    let usage = scan_program(&parse("<?php echo is_a('Child', 'Base', true);"));
-    assert!(!usage.hazards.dynamic_class);
-    assert!(usage.classes.contains(&php_symbol_key("Child")));
-    assert!(usage.classes.contains(&php_symbol_key("Base")));
 }

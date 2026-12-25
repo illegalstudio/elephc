@@ -218,7 +218,6 @@ pub(super) fn ensure_dynamic_property_plan_results_supported(
 pub(super) fn declared_mixed_property_get_candidates(
     ctx: &FunctionContext<'_>,
     mode: PropertyFetchMode,
-    known_name: Option<&str>,
     inst: &Instruction,
 ) -> Result<Vec<MixedPropertyReadCandidate>> {
     let mut candidates = Vec::new();
@@ -229,9 +228,6 @@ pub(super) fn declared_mixed_property_get_candidates(
             continue;
         }
         for (property, _) in &class_info.properties {
-            if known_name.is_some_and(|name| name != property) {
-                continue;
-            }
             let (slot, kind) =
                 match resolve_property_read_arm(ctx, class_name, property, mode, inst) {
                     Ok(Some(PropertyNameArm::Slot(slot))) => (slot, MixedPropertyReadKind::Slot),
@@ -315,16 +311,9 @@ pub(super) fn ensure_dynamic_property_slot_results_supported(
 }
 
 /// Verifies that a runtime miss can be materialized in the EIR result register shape.
-///
-/// A `?ptr<T>` result has a null of its own (address 0); a plain `ptr` result does not.
-/// Buffer probes keep their element layout and use the raw missing-handle sentinel.
 pub(super) fn ensure_dynamic_property_miss_supported(inst: &Instruction) -> Result<()> {
-    if crate::types::is_nullable_pointer_type(&inst.result_php_type) {
-        return Ok(());
-    }
     match inst.result_php_type.codegen_repr() {
-        PhpType::Mixed | PhpType::TaggedScalar | PhpType::Bool | PhpType::Int
-        | PhpType::Buffer(_) => Ok(()),
+        PhpType::Mixed | PhpType::TaggedScalar | PhpType::Bool | PhpType::Int => Ok(()),
         ty => Err(CodegenIrError::unsupported(format!(
             "{} runtime miss for result PHP type {:?}",
             inst.op.name(),
@@ -339,8 +328,6 @@ pub(super) fn materialize_loaded_property_result(
     inst: &Instruction,
     source_ty: &PhpType,
 ) -> Result<()> {
-    // A `?ptr<T>` slot keeps its union, so address 0 is PHP null.
-    let box_ty = crate::types::mixed_box_php_type(source_ty);
     let source_ty = source_ty.codegen_repr();
     match inst.result_php_type.codegen_repr() {
         PhpType::Mixed if source_ty == PhpType::Mixed => {
@@ -348,7 +335,7 @@ pub(super) fn materialize_loaded_property_result(
             Ok(())
         }
         PhpType::Mixed => {
-            emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+            emit_box_current_value_as_mixed(ctx.emitter, &source_ty);
             Ok(())
         }
         PhpType::TaggedScalar if source_ty != PhpType::TaggedScalar => {
@@ -361,12 +348,6 @@ pub(super) fn materialize_loaded_property_result(
 
 /// Emits a PHP null value for a dynamic property lookup that matched no declared slot.
 pub(super) fn emit_dynamic_property_miss_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
-    if crate::types::is_nullable_pointer_type(&inst.result_php_type)
-        || matches!(inst.result_php_type, PhpType::Buffer(_))
-    {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        return;
-    }
     match inst.result_php_type.codegen_repr() {
         PhpType::Mixed => emit_boxed_null(ctx),
         PhpType::TaggedScalar => {
@@ -465,44 +446,14 @@ fn emit_runtime_name_plan_read(
             emit_boxed_null(ctx);
             Ok(())
         }
-        // The runtime class can still hold the name in its dynamic-property hash: a sibling
-        // subclass may have put it in the candidate-name ladder even though this class does not
-        // declare it. Probe before answering, so a stored entry is never lost to the accessor
-        // fallback (which a RUNTIME name cannot reach in this phase).
-        PropertyRuntimeAction::MagicDeferred
-        | PropertyRuntimeAction::MagicRead { .. } => {
-            let _ = static_class;
-            let hash_offset = match &arm.action {
-                PropertyRuntimeAction::MagicRead { hash_offset } => *hash_offset,
-                _ => dynamic_property_hash_offset_for_class(ctx, &arm.class_name, property)?,
-            };
-            match hash_offset {
-                Some(hash_offset) => emit_scope_dynamic_property_hash_probe(
-                    ctx,
-                    &arm.class_name,
-                    property,
-                    base_reg,
-                    hash_offset,
-                    false,
-                ),
-                None => {
-                    // The accessor has no runtime-name call site here; php null is the safe
-                    // answer and never exposes the slot.
-                    emit_boxed_null(ctx);
-                    Ok(())
-                }
-            }
-        }
-        PropertyRuntimeAction::MagicIsset { .. }
-        | PropertyRuntimeAction::MagicEmpty { .. }
-        | PropertyRuntimeAction::MagicProbe { .. } => {
+        // php would answer the accessor, which a RUNTIME name cannot reach in this phase. It
+        // answers php null and, above all, never reads the slot. `MagicGet` is a DIRECT-name
+        // answer and is never built for a runtime name, but it takes the same safe arm.
+        PropertyRuntimeAction::MagicDeferred | PropertyRuntimeAction::MagicGet => {
             let _ = static_class;
             emit_boxed_null(ctx);
             Ok(())
         }
-        PropertyRuntimeAction::RefuseRuntimeName { .. } => Err(CodegenIrError::invalid_module(
-            "dynamic property read resolved to a runtime-name refusal",
-        )),
         PropertyRuntimeAction::Refuse { .. } => Err(CodegenIrError::invalid_module(
             "property dispatch handed a refusal arm to its action emitter",
         )),

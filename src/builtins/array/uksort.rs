@@ -11,8 +11,6 @@
 //! - `check` derives the comparator parameter type from the array's KEY type — `uksort`
 //!   compares array keys, not values — so an unannotated comparator over a string-keyed
 //!   array types its parameters as `Str`. Returns `Void`.
-//! - `PreservePackedKeys` promotes a packed list so the comparator sees the integer keys
-//!   `0..n-1` and the sort can reorder them without renumbering the values.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -22,9 +20,8 @@ builtin! {
     contract: "uksort",
     check: check,
     lazy_check: true,
-    semantics: crate::builtins::semantics::with_argument_lowering(
-        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::Uksort),
-        crate::builtins::semantics::BuiltinArgumentLowering::PreservePackedKeys,
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
+        crate::ir::RuntimeFnId::Uksort,
     ),
 }
 
@@ -34,7 +31,7 @@ builtin! {
 /// key type: `Int` for an indexed array, the declared key type for an associative one. An
 /// unannotated closure parameter inherits that type; explicit declarations stay
 /// authoritative. Arity (exactly 2) is pre-validated by the registry.
-/// Returns `Ok(PhpType::Bool)`.
+/// Returns `Ok(PhpType::Void)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let key_ty = crate::types::checker::builtins::array_key_type(&arr_ty);
@@ -48,5 +45,5 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         cx.env,
         &label,
     )?;
-    Ok(PhpType::Bool)
+    Ok(PhpType::Void)
 }

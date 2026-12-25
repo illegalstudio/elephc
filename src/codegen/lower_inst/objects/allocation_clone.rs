@@ -10,7 +10,7 @@
 use super::*;
 
 /// Emits allocation, class-id stamping, and declared-property slot initialization.
-pub(in crate::codegen::lower_inst) fn emit_object_allocation(
+pub(super) fn emit_object_allocation(
     ctx: &mut FunctionContext<'_>,
     class_id: u64,
     property_count: usize,
@@ -18,12 +18,25 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
     uninitialized_marker_offsets: &[usize],
     owned_reference_property_offsets: &[(usize, PhpType, bool)],
 ) -> Result<()> {
+    emit_object_allocation_impl(ctx, class_id, property_count, allow_dynamic_properties,
+        uninitialized_marker_offsets, owned_reference_property_offsets, None)
+}
+
+/// The allocation body. `reserved_handle` binds a handle the construction reserved BEFORE
+/// its arguments were evaluated (php numbers a `new` receiver first); `None` keeps the
+/// fused path's pool acquisition immediately after the allocation.
+pub(super) fn emit_object_allocation_impl(
+    ctx: &mut FunctionContext<'_>,
+    class_id: u64,
+    property_count: usize,
+    allow_dynamic_properties: bool,
+    uninitialized_marker_offsets: &[usize],
+    owned_reference_property_offsets: &[(usize, PhpType, bool)],
+    reserved_handle: Option<crate::ir::ValueId>,
+) -> Result<()> {
     let dynamic_properties_offset = dynamic_property_hash_offset(property_count);
     let dynamic_properties_bytes = if allow_dynamic_properties { 8 } else { 0 };
-    let creation_line_offset = crate::codegen_support::throwable_layout::ordinary_creation_line_offset_by_id(
-        class_id, &ctx.module.class_infos,
-    );
-    let payload_size = dynamic_properties_offset + dynamic_properties_bytes + usize::from(creation_line_offset.is_some()) * 8;
+    let payload_size = dynamic_properties_offset + dynamic_properties_bytes;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
@@ -31,7 +44,16 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
             abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
             ctx.emitter.instruction("mov x9, #4");                              // heap kind 4 marks object instances for ownership helpers
             ctx.emitter.instruction("str x9, [x0, #-8]");                       // stamp the heap header before the object payload
-            ctx.emitter.instruction("bl __rt_object_handle_acquire");           // bind the new object to its PHP object handle
+            match reserved_handle {
+                None => {
+                    ctx.emitter.instruction("bl __rt_object_handle_acquire");   // acquire the pool's next handle
+                }
+                Some(handle) => {
+                    ctx.emitter.instruction("mov x1, x0");                      // the bind takes the payload in x0 and the handle in x1
+                    ctx.load_value_to_reg(handle, "x1")?;
+                    ctx.emitter.instruction("bl __rt_object_handle_bind");      // bind the pre-reserved handle to the payload
+                }
+            }
             ctx.emitter.instruction(&format!("mov x10, #{}", class_id));        // materialize the compile-time class id
             ctx.emitter.instruction("str x10, [x0]");                           // store the class id at object payload offset zero
         }
@@ -44,15 +66,21 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
                 crate::codegen_support::sentinels::x86_64_heap_kind_word(4)
             ));
             ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");            // stamp the heap header before the object payload
-            ctx.emitter.instruction("call __rt_object_handle_acquire");         // bind the new object to its PHP object handle
+            match reserved_handle {
+                None => {
+                    ctx.emitter.instruction("call __rt_object_handle_acquire"); // acquire the pool's next handle
+                }
+                Some(handle) => {
+                    ctx.emitter.instruction("mov rsi, rax");                    // the bind takes the payload in rax and the handle in rsi
+                    ctx.load_value_to_reg(handle, "rsi")?;
+                    ctx.emitter.instruction("call __rt_object_handle_bind");    // bind the pre-reserved handle to the payload
+                }
+            }
             ctx.emitter.instruction(&format!("mov r10, {}", class_id));         // materialize the compile-time class id
             ctx.emitter.instruction("mov QWORD PTR [rax], r10");                // store the class id at object payload offset zero
         }
     }
     let object_reg = abi::int_result_reg(ctx.emitter);
-    if let Some(offset) = creation_line_offset {
-        abi::emit_store_zero_to_address(ctx.emitter, object_reg, offset);
-    }
     for index in 0..property_count {
         let offset = 8 + index * 16;
         abi::emit_store_zero_to_address(ctx.emitter, object_reg, offset);
@@ -81,18 +109,7 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
     if allow_dynamic_properties {
         emit_dynamic_property_hash_init(ctx, object_reg, dynamic_properties_offset);
     }
-    if !owned_reference_property_offsets.is_empty() {
-        emit_native_reference_bindings(ctx, object_reg);
-    }
     Ok(())
-}
-
-/// Registers distinct physical sources once all cells of a new or cloned object are initialized.
-pub(super) fn emit_native_reference_bindings(ctx: &mut FunctionContext<'_>, object: &str) {
-    if !ctx.module.required_runtime_features.native_reference_validation { return; }
-    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), object);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_sources_bind_object");
-    abi::emit_reg_move(ctx.emitter, object, abi::int_result_reg(ctx.emitter));
 }
 
 /// Allocates a zero-initialized 16-byte reference cell for an object-owned reference

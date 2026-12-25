@@ -1,6 +1,8 @@
 ---
 title: "mysqli_stat()"
 description: "Returns the server's current status line."
+sidebar:
+  order: 159
 ---
 
 ## mysqli_stat()
@@ -18,9 +20,8 @@ Returns the server's current status line.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

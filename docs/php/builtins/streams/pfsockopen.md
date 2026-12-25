@@ -1,12 +1,14 @@
 ---
 title: "pfsockopen()"
 description: "Open persistent Internet or Unix domain socket connection."
+sidebar:
+  order: 779
 ---
 
 ## pfsockopen()
 
 ```php
-function pfsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): mixed
+function pfsockopen(string $hostname, int $port, int $error_code = null, string $error_message = null, float $timeout = null): mixed
 ```
 
 Open persistent Internet or Unix domain socket connection.
@@ -22,9 +24,8 @@ Open persistent Internet or Unix domain socket connection.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/pfsockopen.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/pfsockopen.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

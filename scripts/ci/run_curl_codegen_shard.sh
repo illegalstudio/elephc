@@ -24,11 +24,6 @@
 
 set -euo pipefail
 
-# The proxy-CA fixtures set CURLOPT_PROXY to a loopback HTTPS server. An inherited
-# NO_PROXY would make libcurl bypass it and fail with CURLE_COULDNT_CONNECT, so keep
-# the shard's network environment deterministic.
-unset NO_PROXY no_proxy
-
 export RUST_MIN_STACK=${RUST_MIN_STACK:-33554432}
 
 if [[ $# -ne 3 ]]; then
@@ -71,9 +66,7 @@ echo "Running ${#selected[@]} curl tests in shard $shard/$shard_count"
 output_log=$(mktemp)
 trap 'rm -f "$output_log"' EXIT
 
-# `${skipped[@]+...}`: a single-shard run skips nothing, and bash 3.2 (macOS) treats an
-# empty "${skipped[@]}" as an unbound variable under `set -u`.
-"$test_binary" codegen::curl ${skipped[@]+"${skipped[@]}"} --test-threads 2 --nocapture 2>&1 | tee "$output_log"
+"$test_binary" codegen::curl "${skipped[@]}" --test-threads 2 --nocapture 2>&1 | tee "$output_log"
 
 # Keep in sync with `curl_native::SKIP_GATE_MARKER` (the only place that spelling is
 # allowed to live besides this line).

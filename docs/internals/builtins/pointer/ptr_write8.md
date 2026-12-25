@@ -1,6 +1,8 @@
 ---
 title: "ptr_write8() - internals"
 description: "Compiler internals for ptr_write8(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 743
 ---
 
 ## `ptr_write8()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for ptr_write8(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`src/builtins/pointers/ptr_write8.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/pointers/ptr_write8.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

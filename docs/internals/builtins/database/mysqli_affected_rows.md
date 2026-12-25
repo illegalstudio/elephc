@@ -1,14 +1,16 @@
 ---
 title: "mysqli_affected_rows() - internals"
 description: "Compiler internals for mysqli_affected_rows(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 99
 ---
 
 ## `mysqli_affected_rows()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_affected_rows`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:691](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L691) (`mysqli_affected_rows`)
 - **Function symbol**: `mysqli_affected_rows()`
 
 
@@ -27,7 +29,7 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function mysqli_affected_rows(mixed $mysql): mixed
+function mysqli_affected_rows(mixed $mysql): int
 ```
 
 ## What the type checker enforces

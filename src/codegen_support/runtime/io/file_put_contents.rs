@@ -7,11 +7,6 @@
 //!
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
-//! - The ARM64 body checks the raw `open` and `write` syscalls with `branch_on_syscall_success`:
-//!   macOS reports failure through the carry flag with a POSITIVE errno in x0, so an unchecked
-//!   failed open (ENOENT = 2) used to write the data to stderr and report success.
-//! - Raw ARM64 open/write failures publish their error code to libc errno, matching x86_64.
-//! - Failed x86_64 opens return before write/close can replace their original errno.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
@@ -94,18 +89,6 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload null-terminated path
     emitter.instruction("mov x2, #0x1A4");                                      // file mode 0644 (octal)
     emitter.syscall(5);
-    // -- a failed open is a failed write, never a write to the errno-numbered descriptor --
-    // macOS reports a failed syscall with the carry flag and a POSITIVE errno in x0, so a
-    // missing directory (ENOENT = 2) used to look like fd 2 and send the data to stderr.
-    if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result is -errno
-    }
-    let open_ok = emitter.platform.branch_on_syscall_success("__rt_fpc_opened");
-    emitter.instruction(&open_ok);                                              // continue only when open succeeded
-    emit_raw_file_error_errno(emitter);
-    emitter.instruction("mov x0, #-1");                                         // file_put_contents()'s failure result
-    emitter.instruction("b __rt_fpc_return");                                   // nothing was opened, so nothing to close
-    emitter.label("__rt_fpc_opened");
     emitter.instruction("str x0, [sp, #8]");                                    // save fd on stack
 
     // -- take an exclusive lock when LOCK_EX is set, as PHP does --
@@ -132,15 +115,6 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #16]");                                   // reload data pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // reload data length
     emitter.syscall(4);
-    // -- a failed write is reported as -1, not as an errno-sized byte count --
-    if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result is -errno
-    }
-    let write_ok = emitter.platform.branch_on_syscall_success("__rt_fpc_wrote");
-    emitter.instruction(&write_ok);                                             // keep the byte count of a successful write
-    emit_raw_file_error_errno(emitter);
-    emitter.instruction("mov x0, #-1");                                         // file_put_contents()'s failure result
-    emitter.label("__rt_fpc_wrote");
     emitter.instruction("str x0, [sp, #32]");                                   // save bytes written
 
     // -- close the file --
@@ -162,24 +136,6 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
-}
-
-/// Publishes a raw ARM64 syscall error through the target's thread-local libc errno.
-fn emit_raw_file_error_errno(emitter: &mut Emitter) {
-    use crate::codegen_support::platform::Platform;
-    // -- preserve the syscall error while resolving thread-local errno --
-    if emitter.platform.needs_cmp_before_error_branch() {
-        emitter.instruction("neg x0, x0");                                      // Linux returns -errno, while Darwin already returns positive errno
-    }
-    emitter.instruction("str w0, [sp, #32]");                                   // preserve the error code in the unused byte-count slot across the libc call
-    let accessor = match emitter.platform {
-        Platform::MacOS => "__error",
-        Platform::Linux => "__errno_location",
-        Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
-    };
-    emitter.bl_c(accessor);                                                     // obtain this thread's errno pointer without relying on a syscall side effect
-    emitter.instruction("ldr w9, [sp, #32]");                                   // restore the captured positive error after the accessor clobbered caller registers
-    emitter.instruction("str w9, [x0]");                                        // make the original open/write failure visible to native error-message adapters
 }
 
 /// Emits the x86_64 Linux implementation of `__rt_file_put_contents`.
@@ -237,9 +193,6 @@ fn emit_file_put_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fpc_open_linux_x86_64");
     emitter.instruction("mov rdx, 0x1A4");                                      // pass mode 0644 for newly created files
     emitter.instruction("call open");                                           // open the destination file through libc open()
-    emitter.instruction("movsxd rax, eax");                                     // libc returns a signed 32-bit descriptor, including -1 in eax
-    emitter.instruction("test rax, rax");                                       // libc reports an unsuccessful open with a negative descriptor
-    emitter.instruction("js __rt_fpc_return_linux_x86_64");                     // preserve open's failure and errno without writing or closing fd -1
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the opened file descriptor for the later write() and close() calls
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the PHP flags
@@ -288,74 +241,6 @@ fn emit_file_put_contents_linux_x86_64(emitter: &mut Emitter) {
 mod tests {
     use super::*;
     use crate::codegen_support::platform::{Arch, Platform, Target};
-
-    /// Both aarch64 targets check the raw `open` before using its result as a descriptor, and the
-    /// `write` before returning its result as a byte count. macOS signals a failed syscall with
-    /// the carry flag and a POSITIVE errno, so without the check `file_put_contents()` into a
-    /// missing directory wrote its data to fd 2 (stderr) and reported success.
-    #[test]
-    fn test_aarch64_checks_the_open_and_write_syscalls() {
-        for (platform, open_check, write_check) in [
-            (Platform::MacOS, "b.cc __rt_fpc_opened", "b.cc __rt_fpc_wrote"),
-            (Platform::Linux, "b.ge __rt_fpc_opened", "b.ge __rt_fpc_wrote"),
-        ] {
-            let mut emitter = Emitter::new(Target::new(platform, Arch::AArch64));
-            emit_file_put_contents(&mut emitter);
-            let asm = emitter.output();
-            let after_open = asm
-                .split("mov x2, #0x1A4")
-                .nth(1)
-                .expect("the open sets the 0644 mode");
-            assert!(
-                after_open.contains(open_check),
-                "{platform:?}: a failed open must not fall through to the write"
-            );
-            let open_check_at = after_open.find(open_check).unwrap();
-            let save_fd_at = after_open.find("str x0, [sp, #8]").unwrap();
-            assert!(
-                open_check_at < save_fd_at,
-                "{platform:?}: the open result is checked before it is used as a descriptor"
-            );
-            assert!(
-                asm.contains(write_check),
-                "{platform:?}: a failed write is reported as -1, not as a byte count"
-            );
-        }
-    }
-
-    /// Every supported ARM64 target stores the original syscall error before reporting failure.
-    #[test]
-    fn test_file_put_contents_syscall_errors_publish_target_errno() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
-            let target = Target::parse(name).unwrap();
-            let errno = target.extern_symbol(if target.platform == Platform::MacOS { "__error" } else { "__errno_location" });
-            let mut emitter = Emitter::new(target);
-            emit_file_put_contents(&mut emitter);
-            let asm = emitter.output();
-            for label in ["__rt_fpc_opened", "__rt_fpc_wrote"] {
-                let branch = target.platform.branch_on_syscall_success(label);
-                let failure = asm.split_once(&branch).unwrap().1.split_once(label).unwrap().0;
-                let save = failure.find("str w0, [sp, #32]").unwrap();
-                let call = failure.find(&format!("bl {errno}")).unwrap();
-                let restore = failure.find("ldr w9, [sp, #32]").unwrap();
-                let publish = failure.find("str w9, [x0]").unwrap();
-                let result = failure.find("mov x0, #-1").unwrap();
-                assert!(save < call && call < restore && restore < publish && publish < result, "{name}: {failure}");
-                assert_eq!(failure.contains("neg x0, x0"), target.platform == Platform::Linux, "{name}: {failure}");
-            }
-        }
-        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
-        emit_file_put_contents(&mut emitter);
-        let asm = emitter.output();
-        assert!(asm.contains("call open") && asm.contains("call write"));
-        let after_open = asm.split_once("call open").unwrap().1;
-        let extend = after_open.find("movsxd rax, eax").unwrap();
-        let check = after_open.find("test rax, rax").unwrap();
-        let failure = after_open.find("js __rt_fpc_return_linux_x86_64").unwrap();
-        let write = after_open.find("call write").unwrap();
-        assert!(extend < check && check < failure && failure < write,
-            "sign-extend libc's int result before testing failed open and preserving errno");
-    }
 
     /// `__rt_flock` and `__rt_ftruncate` do NOT take the platform's first argument registers on
     /// x86_64: both read their fd from `rax`, `__rt_flock` reads its lock op from `rdx`, and

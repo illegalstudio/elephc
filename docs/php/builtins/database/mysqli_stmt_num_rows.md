@@ -1,12 +1,14 @@
 ---
 title: "mysqli_stmt_num_rows()"
 description: "Returns how many rows a prepared statement's buffered result has."
+sidebar:
+  order: 172
 ---
 
 ## mysqli_stmt_num_rows()
 
 ```php
-function mysqli_stmt_num_rows(mixed $statement): mixed
+function mysqli_stmt_num_rows(mixed $statement): int
 ```
 
 Returns how many rows a prepared statement's buffered result has.
@@ -14,13 +16,12 @@ Returns how many rows a prepared statement's buffered result has.
 **Parameters**:
 - `$statement` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

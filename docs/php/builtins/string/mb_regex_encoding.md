@@ -1,6 +1,8 @@
 ---
 title: "mb_regex_encoding()"
 description: "Reads or changes the multibyte regex encoding independently of the internal text encoding."
+sidebar:
+  order: 866
 ---
 
 ## mb_regex_encoding()
@@ -18,9 +20,8 @@ Reads or changes the multibyte regex encoding independently of the internal text
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_regex_encoding.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_regex_encoding.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

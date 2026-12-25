@@ -27,7 +27,7 @@ mod header;
 mod safety;
 
 pub use header::{render_c_header, ELEPHC_ABI_VERSION};
-pub use safety::{validate_cdylib_call_graph, validate_phpext_call_graph};
+pub use safety::validate_cdylib_call_graph;
 
 /// A user PHP function flagged with `#[Export]` that the library emitter must
 /// expose through a C-ABI trampoline. Captured after type checking so the
@@ -41,8 +41,6 @@ pub struct ExportedFunction {
     /// Physical compiler signature used when the trampoline invokes the PHP body.
     pub internal_sig: FunctionSig,
     pub span: Span,
-    /// Source void declaration, distinct from the runtime null representation.
-    pub php_void_return: bool,
 }
 
 /// Walks the post-typecheck program AST and returns every user function
@@ -57,47 +55,17 @@ pub fn collect(
     program: &Program,
     functions: &HashMap<String, FunctionSig>,
 ) -> Result<HashMap<String, ExportedFunction>, CompileError> {
-    collect_mode(program, functions, false)
-}
-
-/// Collects real PHP exports without imposing the unrelated public C scalar ABI.
-pub fn collect_for_php(
-    program: &Program,
-    functions: &HashMap<String, FunctionSig>,
-) -> Result<HashMap<String, ExportedFunction>, CompileError> {
-    collect_mode(program, functions, true)
-}
-
-/// Shares export discovery while keeping the two host signatures independent.
-fn collect_mode(
-    program: &Program,
-    functions: &HashMap<String, FunctionSig>,
-    php: bool,
-) -> Result<HashMap<String, ExportedFunction>, CompileError> {
     let mut exports = HashMap::new();
-    let include_variants = program.iter().filter_map(|stmt| {
-        let StmtKind::FunctionVariantGroup { name, variants } = &stmt.kind else {
-            return None;
-        };
-        Some(variants.iter().map(move |variant| (crate::names::php_symbol_key(variant), name)))
-    }).flatten().collect::<HashMap<_, _>>();
     let mut public_symbols = lifecycle_symbols()
         .into_iter()
         .map(|symbol| (symbol.to_string(), "cdylib lifecycle ABI".to_string()))
         .collect::<HashMap<_, _>>();
     for stmt in program {
-        let StmtKind::FunctionDecl { name, return_type, .. } = &stmt.kind else {
+        let StmtKind::FunctionDecl { name, .. } = &stmt.kind else {
             continue;
         };
         if !has_export_attribute(stmt) {
             continue;
-        }
-        if php {
-            if let Some(public_name) = include_variants.get(&crate::names::php_symbol_key(name)) {
-                return Err(CompileError::new(stmt.span, &format!(
-                    "PHP export '{public_name}' is an include-selected function variant; --emit phpext does not execute top-level include activation"
-                )));
-            }
         }
         let sig = functions.get(name).ok_or_else(|| {
             CompileError::new(
@@ -109,29 +77,14 @@ fn collect_mode(
             )
         })?;
         let source_sig = source_signature(name, sig, stmt.span)?;
-        if php {
-            crate::phpext::signature::validate(name, &source_sig, stmt.span)?;
-        } else {
-            validate_signature(name, &source_sig, stmt.span)?;
-        }
-        let c_name = if php { format!("elephc_php_invoke_{}", exports.len()) } else { public_c_name(name) };
+        validate_signature(name, &source_sig, stmt.span)?;
+        let c_name = public_c_name(name);
         if let Some(existing) = public_symbols.insert(c_name.clone(), name.clone()) {
             return Err(CompileError::new(
                 stmt.span,
                 &format!(
                     "exported function '{}' maps to C symbol '{}', which is already used by {}; rename one export to keep the cdylib ABI unambiguous",
                     name, c_name, existing
-                ),
-            ));
-        }
-        // phpext names its thunks itself (`elephc_php_invoke_N`); only user-chosen C names are checked.
-        let reserved = (!php).then(|| reserved_c_prefix(&c_name)).flatten();
-        if let Some(prefix) = reserved {
-            return Err(CompileError::new(
-                stmt.span,
-                &format!(
-                    "exported function '{}' maps to C symbol '{}', but the '{}' prefix is reserved for elephc's own runtime and bridge symbols; rename the export",
-                    name, c_name, prefix
                 ),
             ));
         }
@@ -143,26 +96,10 @@ fn collect_mode(
                 source_sig,
                 internal_sig: sig.clone(),
                 span: stmt.span,
-                php_void_return: matches!(return_type, Some(crate::parser::ast::TypeExpr::Void)),
             },
         );
     }
     Ok(exports)
-}
-
-/// C-symbol prefixes of elephc's own runtime and bridge entries.
-///
-/// An export there could collide with a runtime symbol (`__rt_*`), a Rust-called bridge entry
-/// (`__elephc_eval_*`, which the x86_64 emitter shims itself) or a host-facing helper
-/// (`elephc_php_*`, `elephc_mbstring_*`, `elephc_probe_*`), and the assembler or linker would
-/// report it only as "already defined". The fixed lifecycle names are checked first, so
-/// `elephc_init` and friends keep their own diagnostic.
-const RESERVED_C_PREFIXES: [&str; 5] =
-    ["__elephc_", "__rt_", "elephc_php_", "elephc_mbstring_", "elephc_probe_"];
-
-/// Returns the reserved runtime or bridge prefix a user export's C name starts with, if any.
-fn reserved_c_prefix(c_name: &str) -> Option<&'static str> {
-    RESERVED_C_PREFIXES.into_iter().find(|prefix| c_name.starts_with(prefix))
 }
 
 /// Returns the fixed lifecycle symbols reserved by every generated cdylib.
@@ -206,23 +143,21 @@ pub fn public_c_name(php_name: &str) -> String {
 /// Returns `true` if `stmt` carries an `#[Export]` (or `#[\Elephc\Export]`)
 /// attribute. The match is on the last segment of the attribute name so both
 /// the bare and fully-qualified spellings are accepted.
-pub(crate) fn has_export_attribute(stmt: &Stmt) -> bool {
-    attributes_mark_export(&stmt.attributes)
-}
-
-/// Returns `true` if a declaration's attribute groups include `#[Export]` (or
-/// `#[\Elephc\Export]`). Meant for names already resolved: before name resolution an alias
-/// (`use Foo\Marker as Export;`) still reads as `Export`.
-pub(crate) fn attributes_mark_export(attributes: &[crate::parser::ast::AttributeGroup]) -> bool {
-    attributes
-        .iter()
-        .flat_map(|group| &group.attributes)
-        .any(|attr| attr.name.parts.last().is_some_and(|seg| is_export_attribute_segment(seg)))
-}
-
-/// Returns `true` if the last segment of a resolved attribute name marks an export.
-pub(crate) fn is_export_attribute_segment(segment: &str) -> bool {
-    segment == "Export"
+fn has_export_attribute(stmt: &Stmt) -> bool {
+    for group in &stmt.attributes {
+        for attr in &group.attributes {
+            if attr
+                .name
+                .parts
+                .last()
+                .map(|seg| seg == "Export")
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Validates that every parameter and return type has a defined cdylib ABI.
@@ -301,7 +236,7 @@ pub fn is_string_return_signature(sig: &FunctionSig) -> bool {
 /// when an unrelated `eval()` or backtrace call exists in the program. That slot remains in the
 /// internal signature, but it must never become a host-visible parameter. A source variadic,
 /// including one paired with the generated argc slot, remains unsupported for fixed exports.
-pub(crate) fn source_signature(
+fn source_signature(
     name: &str,
     internal: &FunctionSig,
     span: Span,
@@ -409,23 +344,6 @@ mod tests {
         ] {
             assert!(validate_signature("owned_string", &sig, Span::dummy()).is_ok());
             assert!(is_string_return_signature(&sig));
-        }
-    }
-
-    /// Reserves the runtime and bridge namespaces, but not names that merely contain them.
-    #[test]
-    fn reserves_the_runtime_and_bridge_c_prefixes() {
-        for (name, prefix) in [
-            ("__elephc_eval_x", "__elephc_"),
-            ("__rt_concat", "__rt_"),
-            ("elephc_php_native_object_retain", "elephc_php_"),
-            ("elephc_mbstring_variable_box_v1", "elephc_mbstring_"),
-            ("elephc_probe_init", "elephc_probe_"),
-        ] {
-            assert_eq!(reserved_c_prefix(name), Some(prefix), "{name}");
-        }
-        for name in ["elephc", "my__rt_helper", "elephc_phpinfo", "_rt_x", "foo_sysv_body"] {
-            assert_eq!(reserved_c_prefix(name), None, "{name}");
         }
     }
 

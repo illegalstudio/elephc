@@ -10,11 +10,8 @@
 
 use crate::parser::ast::{CallableTarget, Expr, ExprKind, InstanceOfTarget};
 
-use crate::span::Span;
-
 use super::stmts::{walk_program, walk_stmt};
-use super::call_types::{walk_function_name, walk_method_name};
-use super::{walk_static_receiver, Pass};
+use super::Pass;
 
 /// Recursively walks an expression AST, applying `pass` transformations to magic constants and
 /// string literals, and recursing into all expression subtrees.
@@ -24,8 +21,6 @@ use super::{walk_static_receiver, Pass};
 pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
     let span = expr.span;
     let kind = match expr.kind {
-        kind @ ExprKind::Runtime(_) => kind,
-        ExprKind::Reference(inner) => ExprKind::Reference(Box::new(walk_expr(*inner, pass))),
         ExprKind::MagicConstant(mc) => pass.transform_magic(span, mc),
 
         ExprKind::StringLiteral(value) => pass.transform_string(value),
@@ -41,13 +36,8 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         | ExprKind::PreDecrement(_)
         | ExprKind::PostDecrement(_)
         | ExprKind::ConstRef(_)
-        | ExprKind::This) => kind,
-
-        // Not a leaf after all: its receiver can name a generic class, which is a type position.
-        ExprKind::StaticPropertyAccess { receiver, property } => ExprKind::StaticPropertyAccess {
-            receiver: walk_static_receiver(receiver, pass, span),
-            property,
-        },
+        | ExprKind::This
+        | ExprKind::StaticPropertyAccess { .. }) => kind,
 
         ExprKind::BinaryOp { left, op, right } => ExprKind::BinaryOp {
             left: Box::new(walk_expr(*left, pass)),
@@ -56,7 +46,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::InstanceOf { value, target } => ExprKind::InstanceOf {
             value: Box::new(walk_expr(*value, pass)),
-            target: walk_instanceof_target(target, pass, span),
+            target: walk_instanceof_target(target, pass),
         },
         ExprKind::Negate(inner) => ExprKind::Negate(Box::new(walk_expr(*inner, pass))),
         ExprKind::Not(inner) => ExprKind::Not(Box::new(walk_expr(*inner, pass))),
@@ -87,7 +77,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             conditional_value_temp,
         },
         ExprKind::FunctionCall { name, args } => ExprKind::FunctionCall {
-            name: walk_function_name(name, pass, span),
+            name,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::ArrayLiteral(items) => {
@@ -145,7 +135,6 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::Closure {
             params,
-            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -160,22 +149,18 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             pass.enter_closure(span);
             let new_params = params
                 .into_iter()
-                .map(|param| super::walk_param(param, pass, span, false))
+                .map(|(n, t, default, by_ref)| {
+                    (n, t, default.map(|d| walk_expr(d, pass)), by_ref)
+                })
                 .collect();
-            let walked_body = walk_program(body, pass);
-            let new_body = pass.transform_scope_body(walked_body);
-            // Before `leave_closure`, for the reason the function arm documents: a struct
-            // literal's fields are evaluated after the statements above it.
-            let new_variadic_type = variadic_type.map(|ty| pass.transform_value_type(ty, span));
-            let new_return_type = return_type.map(|ty| pass.transform_value_type(ty, span));
+            let new_body = walk_program(body, pass);
             pass.leave_closure();
             ExprKind::Closure {
                 params: new_params,
-                param_attributes,
                 variadic,
                 variadic_by_ref,
-                variadic_type: new_variadic_type,
-                return_type: new_return_type,
+                variadic_type,
+                return_type,
                 body: new_body,
                 is_arrow,
                 is_static,
@@ -207,23 +192,9 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: pass.transform_constructed_class(class_name, span),
+            class_name,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
-        ExprKind::NewGeneric { class_type, args } => {
-            let class_type = pass.transform_type(class_type, span);
-            let args: Vec<Expr> = args.into_iter().map(|a| walk_expr(a, pass)).collect();
-            // A construction whose type is no longer generic is an ordinary construction, and
-            // collapsing it HERE is what keeps `NewGeneric` out of every later pass: the
-            // instantiating pass only has to answer "what does this type become", never "and
-            // which expression node should replace it".
-            match class_type {
-                crate::parser::ast::TypeExpr::Named(class_name) => {
-                    ExprKind::NewObject { class_name, args }
-                }
-                class_type => ExprKind::NewGeneric { class_type, args },
-            }
-        }
         ExprKind::NewDynamic { name_expr, args } => ExprKind::NewDynamic {
             name_expr: Box::new(walk_expr(*name_expr, pass)),
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
@@ -267,7 +238,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             args,
         } => ExprKind::MethodCall {
             object: Box::new(walk_expr(*object, pass)),
-            method: pass.transform_method_call_name(walk_method_name(method, pass, span), span),
+            method,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NullsafeMethodCall {
@@ -276,9 +247,7 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             args,
         } => ExprKind::NullsafeMethodCall {
             object: Box::new(walk_expr(*object, pass)),
-            // Renamed like `->`: the checker records an inferred generic method call on the
-            // nullsafe path too, and the template it names is stripped before lowering.
-            method: pass.transform_method_call_name(walk_method_name(method, pass, span), span),
+            method,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::NullsafeDynamicMethodCall {
@@ -295,37 +264,30 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
             method,
             args,
         } => ExprKind::StaticMethodCall {
-            receiver: walk_static_receiver(receiver, pass, span),
-            // Renamed like the instance form: a generic method resolved by the checker is called
-            // under its INSTANTIATED name, and leaving the static spelling alone left the backend
-            // looking for a template that was stripped from the program. A call the checker
-            // recorded nothing for is keyed by nothing and passes through unchanged.
-            method: pass.transform_method_call_name(walk_method_name(method, pass, span), span),
+            receiver,
+            method,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::FirstClassCallable(target) => {
-            ExprKind::FirstClassCallable(walk_callable_target(target, pass, span))
+            ExprKind::FirstClassCallable(walk_callable_target(target, pass))
         }
         ExprKind::PtrCast { target_type, expr: inner } => ExprKind::PtrCast {
             target_type,
             expr: Box::new(walk_expr(*inner, pass)),
         },
         ExprKind::BufferNew { element_type, len } => ExprKind::BufferNew {
-            element_type: pass.transform_type(element_type, span),
+            element_type,
             len: Box::new(walk_expr(*len, pass)),
         },
-        ExprKind::ClassConstant { receiver } => ExprKind::ClassConstant {
-            receiver: walk_static_receiver(receiver, pass, span),
-        },
+        ExprKind::ClassConstant { receiver } => ExprKind::ClassConstant { receiver },
         ExprKind::ObjectClassName { object } => ExprKind::ObjectClassName {
             object: Box::new(walk_expr(*object, pass)),
         },
-        ExprKind::ScopedConstantAccess { receiver, name } => ExprKind::ScopedConstantAccess {
-            receiver: walk_static_receiver(receiver, pass, span),
-            name,
-        },
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            ExprKind::ScopedConstantAccess { receiver, name }
+        }
         ExprKind::NewScopedObject { receiver, args } => ExprKind::NewScopedObject {
-            receiver: walk_static_receiver(receiver, pass, span),
+            receiver,
             args: args.into_iter().map(|a| walk_expr(a, pass)).collect(),
         },
         ExprKind::Yield { key, value } => ExprKind::Yield {
@@ -334,29 +296,24 @@ pub(super) fn walk_expr<P: Pass>(expr: Expr, pass: &mut P) -> Expr {
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(walk_expr(*inner, pass))),
     };
-    pass.transform_expr(Expr { kind, span: pass.transform_expr_span(span) })
+    Expr { kind, span }
 }
 
 /// Transforms a `CallableTarget` by recursively walking any boxed expression inside it.
 ///
 /// `CallableTarget::Method` carries a boxed object expression that must be walked;
-/// `CallableTarget::Function` carries nothing; `CallableTarget::StaticMethod` carries a receiver
-/// that may name a generic class and so is a type position.
-fn walk_callable_target<P: Pass>(
-    target: CallableTarget,
-    pass: &mut P,
-    span: Span,
-) -> CallableTarget {
+/// `CallableTarget::Function` and `CallableTarget::StaticMethod` carry no expressions and are
+/// returned unchanged.
+fn walk_callable_target<P: Pass>(target: CallableTarget, pass: &mut P) -> CallableTarget {
     match target {
         CallableTarget::Method { object, method } => CallableTarget::Method {
             object: Box::new(walk_expr(*object, pass)),
-            method: walk_method_name(method, pass, span),
+            method,
         },
-        CallableTarget::Function(name) => CallableTarget::Function(walk_function_name(name, pass, span)),
-        CallableTarget::StaticMethod { receiver, method } => CallableTarget::StaticMethod {
-            receiver: walk_static_receiver(receiver, pass, span),
-            method: walk_method_name(method, pass, span),
-        },
+        CallableTarget::Function(name) => CallableTarget::Function(name),
+        CallableTarget::StaticMethod { receiver, method } => {
+            CallableTarget::StaticMethod { receiver, method }
+        }
     }
 }
 
@@ -367,18 +324,9 @@ fn walk_callable_target<P: Pass>(
 fn walk_instanceof_target<P: Pass>(
     target: InstanceOfTarget,
     pass: &mut P,
-    span: Span,
 ) -> InstanceOfTarget {
     match target {
-        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(pass.transform_instanceof_reference(name)),
-        // A target that is no longer generic is an ordinary named target, and collapsing it
-        // here keeps `InstanceOfTarget::Generic` out of every pass after instantiation.
-        InstanceOfTarget::Generic(class_type) => {
-            match pass.transform_type(class_type, span) {
-                crate::parser::ast::TypeExpr::Named(name) => InstanceOfTarget::Name(name),
-                class_type => InstanceOfTarget::Generic(class_type),
-            }
-        }
+        InstanceOfTarget::Name(name) => InstanceOfTarget::Name(name),
         InstanceOfTarget::Expr(expr) => {
             InstanceOfTarget::Expr(Box::new(walk_expr(*expr, pass)))
         }

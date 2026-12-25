@@ -1,6 +1,8 @@
 ---
 title: "class_implements()"
 description: "Returns the interfaces which are implemented by the given class or its parents."
+sidebar:
+  order: 79
 ---
 
 ## class_implements()
@@ -19,9 +21,8 @@ Returns the interfaces which are implemented by the given class or its parents.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/symbols/class_implements.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/symbols/class_implements.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

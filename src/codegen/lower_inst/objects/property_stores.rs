@@ -61,9 +61,6 @@ pub(super) fn emit_property_store(
             abi::emit_push_reg(ctx.emitter, base_reg);
             load_property_store_value_to_result(ctx, value, slot)?;
             abi::emit_pop_reg(ctx.emitter, base_reg);
-            if slot.php_type == PhpType::False {
-                emit_false_slot_payload_guard(ctx, slot);
-            }
             abi::emit_store_to_address(ctx.emitter, int_reg, base_reg, slot.offset);
             abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
         }
@@ -156,48 +153,25 @@ pub(super) fn emit_reference_property_bind(
     slot: &PropertySlot,
     base_reg: &str,
 ) -> Result<()> {
-    abi::emit_push_reg(ctx.emitter, base_reg);
     super::super::materialize_local_ref_arg_address(ctx, value)?;
-    abi::emit_pop_reg(ctx.emitter, base_reg);
-    emit_reference_property_bind_pointer(ctx, slot, base_reg)
-}
-
-/// Binds one reference-property slot to the managed cell pointer in the integer result register.
-///
-/// `base_reg` holds the receiver. The new cell is retained for the property and the displaced
-/// cell is released, so an existing alias keeps its own storage instead of being written through.
-pub(super) fn emit_reference_property_bind_pointer(
-    ctx: &mut FunctionContext<'_>,
-    slot: &PropertySlot,
-    base_reg: &str,
-) -> Result<()> {
     let pointer_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, pointer_reg);
     abi::emit_push_reg(ctx.emitter, base_reg);
+    abi::emit_push_reg(ctx.emitter, pointer_reg);
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     let safe = ctx.next_label("reference_property_bind_safe");
     abi::emit_branch_if_int_result_zero(ctx.emitter, &safe);
-    abi::emit_pop_reg(ctx.emitter, base_reg);
     abi::emit_pop_reg(ctx.emitter, pointer_reg);
+    abi::emit_pop_reg(ctx.emitter, base_reg);
     abi::emit_call_label(ctx.emitter, "__rt_unmanaged_reference_escape_error");
     ctx.emitter.label(&safe);
-    abi::emit_pop_reg(ctx.emitter, base_reg);
     abi::emit_pop_reg(ctx.emitter, pointer_reg);
-    let owns_cell = ctx.module.class_infos.get(&slot.class_name)
-        .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
-    if owns_cell {
-        abi::emit_push_reg(ctx.emitter, base_reg);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
-        abi::emit_pop_reg(ctx.emitter, base_reg);
-        let previous = reference_pointer_reg(ctx, base_reg);
-        abi::emit_load_from_address(ctx.emitter, previous, base_reg, slot.offset);
-        abi::emit_store_to_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
-        abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
-        abi::emit_reg_move(ctx.emitter, pointer_reg, previous);
-        abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-        return Ok(());
-    }
-    abi::emit_store_to_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
+    abi::emit_pop_reg(ctx.emitter, base_reg);
+    abi::emit_store_to_address(
+        ctx.emitter,
+        pointer_reg,
+        base_reg,
+        slot.offset,
+    );
     abi::emit_store_zero_to_address(ctx.emitter, base_reg, slot.offset + 8);
     Ok(())
 }
@@ -209,12 +183,7 @@ pub(super) fn is_promoted_reference_property_bind(
     value: ValueId,
     slot: &PropertySlot,
 ) -> Result<bool> {
-    if !slot.is_reference
-        || !ctx.function.name.rsplit_once("::")
-            .is_some_and(|(_, method)| method.eq_ignore_ascii_case("__construct"))
-        || !ctx.module.class_infos.get(&slot.class_name)
-            .is_some_and(|class| class.promoted_properties.contains(&slot.property))
-    {
+    if !slot.is_reference {
         return Ok(false);
     }
     let Some(object_source) = loaded_local_source(ctx, object)? else {
@@ -230,44 +199,6 @@ pub(super) fn is_promoted_reference_property_bind(
         return Ok(false);
     }
     Ok(value_source.is_ref_cell && local_slot_is_by_ref_param(ctx, value_source.slot))
-}
-
-/// Returns whether `object` is a load of the method receiver `$this`, which is never null.
-pub(super) fn object_is_this_receiver(ctx: &FunctionContext<'_>, object: ValueId) -> Result<bool> {
-    Ok(loaded_local_source(ctx, object)?
-        .is_some_and(|source| !source.is_ref_cell && local_slot_name_is(ctx, source.slot, "this")))
-}
-
-/// Raises PHP's catchable `Error` when the object receiver of a property write is null.
-///
-/// A receiver can be null at run time even where its static type is a class: an element read
-/// that misses its container answers the null sentinel with the element's declared type, so
-/// `$objects[5]->count = 2` reaches the store with that sentinel in `base_reg`. Writing through
-/// it dereferenced the sentinel and crashed; PHP throws `Error` with `message` instead.
-/// `$this` is never null and is not checked.
-pub(super) fn emit_null_write_receiver_error(
-    ctx: &mut FunctionContext<'_>,
-    object: ValueId,
-    base_reg: &str,
-    message: &str,
-) -> Result<()> {
-    if object_is_this_receiver(ctx, object)? {
-        return Ok(());
-    }
-    let null_label = ctx.next_label("prop_write_null_receiver");
-    let ok_label = ctx.next_label("prop_write_receiver_ok");
-    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
-    crate::codegen::sentinels::emit_branch_if_null_container(
-        ctx.emitter,
-        base_reg,
-        scratch_reg,
-        &null_label,
-    );
-    abi::emit_jump(ctx.emitter, &ok_label);
-    ctx.emitter.label(&null_label);
-    super::super::exceptions::emit_error(ctx, message);
-    ctx.emitter.label(&ok_label);
-    Ok(())
 }
 
 /// Describes an SSA value that was produced by loading an addressable local slot.
@@ -293,7 +224,7 @@ fn loaded_local_source(
         .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
     let is_ref_cell = match inst_ref.op {
         Op::LoadLocal => false,
-        Op::LoadRefCell | Op::LoadRefCellValue => true,
+        Op::LoadRefCell => true,
         _ => return Ok(None),
     };
     let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate else {
@@ -331,13 +262,6 @@ pub(super) fn emit_reference_property_write(
     abi::emit_push_reg(ctx.emitter, base_reg);
     load_property_store_value_to_result(ctx, value, slot)?;
     abi::emit_pop_reg(ctx.emitter, base_reg);
-    if slot.php_type == PhpType::False {
-        // The reference path skips the declared-path scalar arm where the payload guard lives,
-        // so a `false`-declared reference slot enforces it here: the loaded value is already in
-        // the integer-result register (bool payload 0/1), and a mixed source was already
-        // refused by the false-slot guard above.
-        emit_false_slot_payload_guard(ctx, slot);
-    }
     let pointer_reg = reference_pointer_reg(ctx, base_reg);
     abi::emit_load_from_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
     publish_reference_cell_result_then_release_previous(
@@ -360,14 +284,6 @@ pub(super) fn publish_reference_cell_result_then_release_previous(
     incoming_result_ty: &PhpType,
 ) -> Result<()> {
     let prop_ty = prop_ty.codegen_repr();
-    if prop_ty == PhpType::Mixed {
-        let done = ctx.next_label("mixed_property_reference_store_slot");
-        let scratch = if ctx.emitter.target.arch == Arch::AArch64 { "x12" } else { "r8" };
-        let marker = if ctx.emitter.target.arch == Arch::AArch64 { "x13" } else { "rcx" };
-        crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-            ctx.emitter, pointer_reg, scratch, marker, &done,
-        );
-    }
     let releases_value =
         matches!(prop_ty, PhpType::Str | PhpType::Callable) || prop_ty.is_refcounted();
     if !releases_value {
@@ -533,23 +449,4 @@ pub(super) fn restore_property_store_result(ctx: &mut FunctionContext<'_>, resul
             abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         }
     }
-}
-
-/// Rejects a non-false payload at a `false`-declared slot with php's catchable `TypeError`.
-///
-/// `value_php_type()` erases the `False` marker to `Bool` on the way to the store, so the value's
-/// own type cannot carry the false-only constraint — the payload check at the store is what keeps
-/// `true` out of a `false` slot, exactly as php does (`Cannot assign true to property … of type
-/// false`). The value is already materialized in the integer-result register at the call.
-pub(super) fn emit_false_slot_payload_guard(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) {
-    let ok_label = ctx.next_label("false_slot_ok");
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &ok_label);
-    super::super::exceptions::emit_type_error(
-        ctx,
-        &format!(
-            "Cannot assign true to property {}::${} of type false",
-            slot.class_name, slot.property
-        ),
-    );
-    ctx.emitter.label(&ok_label);
 }

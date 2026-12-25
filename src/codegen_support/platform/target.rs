@@ -69,18 +69,6 @@ pub struct Target {
 }
 
 impl Platform {
-    /// Returns whether this platform follows the System V x86_64 calling convention.
-    ///
-    /// Darwin and Linux do; Win64 does not — it passes the first four integer
-    /// arguments in rcx/rdx/r8/r9, reserves 32 bytes of shadow space, and makes
-    /// rdi/rsi caller-saved, which no shim built for SysV may assume.
-    pub fn uses_sysv_abi(self) -> bool {
-        match self {
-            Platform::MacOS | Platform::Linux => true,
-            Platform::Windows => false,
-        }
-    }
-
     /// Detects the host operating system from the Rust compile-time target OS.
     ///
     /// Returns `Platform::MacOS` when compiling on macOS, otherwise `Platform::Linux`.
@@ -136,6 +124,18 @@ impl Platform {
         match self {
             Platform::MacOS => 0x601,
             Platform::Linux => 0x241,
+            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+        }
+    }
+
+    /// Returns the `O_WRONLY | O_CREAT | O_EXCL | O_TRUNC` flag combination for `open()`.
+    ///
+    /// Used by the exclusive-create fopen() mode (`x`): the file is created only
+    /// when it does not already exist, otherwise the open fails.
+    pub fn o_wronly_creat_excl(&self) -> u32 {
+        match self {
+            Platform::MacOS => 0xE01,
+            Platform::Linux => 0x2C1,
             Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
         }
     }
@@ -274,15 +274,6 @@ impl Platform {
         match self {
             Platform::MacOS => 0x201,
             Platform::Linux => 0x41,
-            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
-        }
-    }
-
-    /// Returns `O_WRONLY | O_CREAT | O_EXCL` for atomic exclusive creation with fopen("x").
-    pub fn o_wronly_creat_excl(&self) -> u32 {
-        match self {
-            Platform::MacOS => 0xA01,
-            Platform::Linux => 0xC1,
             Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
         }
     }
@@ -594,23 +585,6 @@ impl Platform {
         }
     }
 
-    /// Returns the value of `LC_ALL` for `setlocale()`.
-    pub fn lc_all(&self) -> u32 {
-        match self {
-            Platform::MacOS => 0,
-            Platform::Linux => 6,
-            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
-        }
-    }
-
-    /// Returns the value of `_SC_ARG_MAX` for `sysconf()`.
-    pub fn sc_arg_max(&self) -> u32 {
-        match self {
-            Platform::MacOS => 1,
-            Platform::Linux => 0,
-            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
-        }
-    }
 }
 
 impl Arch {

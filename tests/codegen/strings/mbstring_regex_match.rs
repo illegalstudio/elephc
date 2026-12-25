@@ -75,7 +75,7 @@ var_dump(mb_ereg_match("a", "abc"));
         let output = compile_and_run_capture(&program(body, eval));
         assert!(output.success, "eval={eval}: {}", output.stderr);
         assert_eq!(output.stdout, expected, "eval={eval}");
-        assert_eq!(normalize_diagnostic_text(&output.stderr), "Warning: mb_ereg_match(): mbregex compile err: premature end of char-class\n", "eval={eval}");
+        assert_eq!(output.stderr, "Warning: mb_ereg_match(): mbregex compile err: premature end of char-class\n", "eval={eval}");
     }
 }
 
@@ -123,5 +123,6 @@ if (function_exists('mb_ereg_search_init')) {
             b"none:none:off:off:off:off:off:off:off:off:off:off".as_slice()
         });
         assert!(executed.stderr.is_empty(), "{}", String::from_utf8_lossy(&executed.stderr));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

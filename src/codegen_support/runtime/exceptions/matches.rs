@@ -38,7 +38,7 @@ pub(crate) const ABSENT_MESSAGE_SYMBOL: &str = "_exc_absent_metadata_msg";
 /// For class catches: walks the parent-id chain from the thrown object's class up to the root,
 /// checking each ancestor against the catch class_id. Sentinel `-1` marks root classes.
 ///
-/// For interface catches: indexes into the PHP-visible per-class interface metadata table
+/// For interface catches: indexes into the per-class interface metadata table (`_class_interface_ptrs`)
 /// and scans the `[interface_id, impl_ptr]` pairs until a match or end-of-list.
 /// The caller is responsible for pre-allocating the required stack frame and saving callee-saved registers
 /// according to the target ABI before calling this helper.
@@ -82,7 +82,7 @@ pub fn emit_exception_matches(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x10]");                                      // x10 = total number of emitted classes
     emitter.instruction("cmp x9, x10");                                         // is the thrown object's class_id within the emitted class table?
     emitter.instruction("b.hs __rt_exception_matches_no");                      // out-of-range class ids cannot satisfy an interface catch safely
-    abi::emit_symbol_address(emitter, "x11", "_class_php_interface_ptrs");      // load page of the PHP-visible class-to-interface table
+    abi::emit_symbol_address(emitter, "x11", "_class_interface_ptrs");          // load page of the class-to-interface metadata table
     emitter.instruction("lsl x12, x9, #3");                                     // scale class_id by 8 bytes per metadata pointer
     emitter.instruction("ldr x11, [x11, x12]");                                 // x11 = pointer to this class's interface metadata block
     emitter.instruction("ldr x12, [x11]");                                      // x12 = number of emitted interfaces for this class
@@ -106,7 +106,12 @@ pub fn emit_exception_matches(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // finish the instanceof-style catch test
 
     emitter.label("__rt_exception_matches_absent");
-    emit_absent_metadata_fatal(emitter);
+    abi::emit_symbol_address(emitter, "x1", ABSENT_MESSAGE_SYMBOL);             // the diagnostic, not a PHP-visible error
+    emitter.instruction(&format!("mov x2, #{}", ABSENT_MESSAGE.len()));         // its byte length
+    emitter.instruction("mov x0, #2");                                          // fd = stderr, as every other fatal runtime path uses
+    emitter.syscall(4);                                                         // write
+    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // exit with PHP's uncaught-throwable status
+    emitter.syscall(1);                                                         // exit
 }
 
 /// x86_64/Linux implementation of `__rt_exception_matches`.
@@ -147,7 +152,7 @@ fn emit_exception_matches_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "r9", "_class_gc_desc_count", 0);     // r9 = total number of emitted class metadata slots
     emitter.instruction("cmp r8, r9");                                          // is the thrown object's class_id within the emitted class table?
     emitter.instruction("jae __rt_exception_matches_no");                       // out-of-range class ids cannot satisfy an interface catch safely
-    abi::emit_symbol_address(emitter, "r10", "_class_php_interface_ptrs");      // materialize the PHP-visible class-to-interface table base
+    abi::emit_symbol_address(emitter, "r10", "_class_interface_ptrs");          // materialize the class-to-interface metadata table base pointer
     emitter.instruction("mov r10, QWORD PTR [r10 + r8 * 8]");                   // r10 = pointer to this class's interface metadata block
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // r11 = number of emitted interfaces for this class
     emitter.instruction("add r10, 8");                                          // advance to the first [interface_id, impl_ptr] pair
@@ -171,32 +176,14 @@ fn emit_exception_matches_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // finish the instanceof-style catch test
 
     emitter.label("__rt_exception_matches_absent");
-    emit_absent_metadata_fatal(emitter);
-}
-
-/// Emits the shared non-returning diagnostic for a broken emitted parent chain.
-/// Callers keep their own local branch label, including on Mach-O targets.
-pub(super) fn emit_absent_metadata_fatal(emitter: &mut Emitter) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x1", ABSENT_MESSAGE_SYMBOL);             // the diagnostic, not a PHP-visible error
-            emitter.instruction(&format!("mov x2, #{}", ABSENT_MESSAGE.len())); // its byte length
-            emitter.instruction("mov x0, #2");                                  // fd = stderr, as every other fatal runtime path uses
-            emitter.syscall(4);                                                         // write
-            emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS)); // exit with PHP's uncaught-throwable status
-            emitter.syscall(1);                                                         // exit
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "rsi", ABSENT_MESSAGE_SYMBOL);            // the diagnostic, not a PHP-visible error
-            emitter.instruction(&format!("mov edx, {}", ABSENT_MESSAGE.len())); // its byte length
-            emitter.instruction("mov edi, 2");                                  // fd = stderr, as every other fatal runtime path uses
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall 1 = write
-            emitter.instruction("syscall");                                     // write the internal metadata diagnostic to stderr
-            emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS)); // exit with PHP's uncaught-throwable status
-            emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall 60 = exit
-            emitter.instruction("syscall");                                     // exit rather than misreport the broken chain as a non-match
-        }
-    }
+    abi::emit_symbol_address(emitter, "rsi", ABSENT_MESSAGE_SYMBOL);            // the diagnostic, not a PHP-visible error
+    emitter.instruction(&format!("mov edx, {}", ABSENT_MESSAGE.len()));         // its byte length
+    emitter.instruction("mov edi, 2");                                          // fd = stderr, as every other fatal runtime path uses
+    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
+    emitter.instruction("syscall");                                             // write the internal metadata diagnostic to stderr
+    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // exit with PHP's uncaught-throwable status
+    emitter.instruction("mov eax, 60");                                         // Linux x86_64 syscall 60 = exit
+    emitter.instruction("syscall");                                             // exit rather than misreport the broken chain as a non-match
 }
 
 #[cfg(test)]

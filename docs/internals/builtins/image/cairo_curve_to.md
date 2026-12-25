@@ -1,14 +1,16 @@
 ---
 title: "cairo_curve_to() - internals"
 description: "Compiler internals for cairo_curve_to(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 403
 ---
 
 ## `cairo_curve_to()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_curve_to`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13502](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13502) (`cairo_curve_to`)
 - **Function symbol**: `cairo_curve_to()`
 
 

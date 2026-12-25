@@ -1,15 +1,13 @@
 [package]
 name = "elephc-pcntl"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-homepage.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
 description = "Target-aware PHP PCNTL bridge and stable C ABI for elephc"
+publish = false
 
 [lib]
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-elephc-process-context = { workspace = true }
 libc = "0.2"

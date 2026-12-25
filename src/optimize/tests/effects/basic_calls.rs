@@ -10,23 +10,6 @@
 
 use super::*;
 
-/// Discarded NaN or dynamic string casts retain warning callbacks and catchable throws.
-#[test]
-fn test_nan_string_cast_effects_preserve_callbacks() {
-    for operand in [Expr::new(ExprKind::FloatLiteral(f64::NAN), Span::dummy()), Expr::var("value")] {
-        let cast = Expr::new(ExprKind::Cast {
-            target: CastType::String, expr: Box::new(operand),
-        }, Span::dummy());
-        let effect = expr_effect(&cast);
-        assert!(effect.has_side_effects && effect.may_throw && effect.writes_globals);
-    }
-    let finite = Expr::new(ExprKind::Cast {
-        target: CastType::String,
-        expr: Box::new(Expr::new(ExprKind::FloatLiteral(1.5), Span::dummy())),
-    }, Span::dummy());
-    assert!(!expr_is_observable(&finite));
-}
-
 /// Dynamic spreads retain validation and callback effects; known array literals keep their child effects.
 #[test]
 fn test_effect_analysis_keeps_dynamic_array_spread_observable() {
@@ -278,35 +261,6 @@ fn test_effect_analysis_preserves_throwing_builtin_metadata() {
     assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement]);
 }
 
-/// Verifies `sleep()`/`usleep()` keep their catchable negative-duration `ValueError` visible to
-/// try/catch pruning: C `sleep()`/`usleep()` take unsigned parameters, so the lowering raises
-/// PHP's `ValueError` for a negative duration, and the call must stay throwing and observable —
-/// otherwise dead-code elimination would drop the diagnostic and try/catch pruning would remove
-/// the `try` that must catch it.
-#[test]
-fn test_effect_analysis_preserves_sleep_usleep_throwing_metadata() {
-    for (name, arg) in [("sleep", -1), ("usleep", -5)] {
-        let expr = Expr::new(
-            ExprKind::FunctionCall {
-                name: Name::from(name),
-                args: vec![Expr::int_lit(arg)],
-            },
-            Span::dummy(),
-        );
-
-        assert!(expr_effect(&expr).may_throw, "{name}");
-        assert!(expr_is_observable(&expr), "{name}");
-
-        let statement = Stmt::new(StmtKind::ExprStmt(expr), Span::dummy());
-        assert_eq!(
-            prune_constant_control_flow(vec![statement.clone()]),
-            vec![statement.clone()],
-            "{name}"
-        );
-        assert_eq!(eliminate_dead_code(vec![statement.clone()]), vec![statement], "{name}");
-    }
-}
-
 /// Verifies callback builtins combine a known callback summary with intrinsic array work.
 #[test]
 fn test_effect_analysis_refines_builtin_with_known_pure_callback() {
@@ -340,7 +294,6 @@ fn test_program_function_effects_recognize_pure_user_functions() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "len3".to_string(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -376,7 +329,6 @@ fn test_program_function_effects_propagate_throwing_calls() {
         Stmt::new(
             StmtKind::FunctionDecl {
                 name: "boom".to_string(),
-                type_params: Vec::new(),
                 params: Vec::new(),
                 param_attributes: Vec::new(),
                 variadic: None,
@@ -400,7 +352,6 @@ fn test_program_function_effects_propagate_throwing_calls() {
         Stmt::new(
             StmtKind::FunctionDecl {
                 name: "wrapper".to_string(),
-                type_params: Vec::new(),
                 params: Vec::new(),
                 param_attributes: Vec::new(),
                 variadic: None,
@@ -429,18 +380,4 @@ fn test_program_function_effects_propagate_throwing_calls() {
         function_effects.get("wrapper"),
         Some(&Effect::PURE.with_side_effects().with_may_throw())
     );
-}
-
-/// Declared dynamic int returns can throw, while inferred and native int returns stay pure.
-#[test]
-fn test_function_effects_keep_declared_int_return_verification() {
-    let tokens = crate::lexer::tokenize("<?php function checked(mixed $input): int { return $input; } function inferred(mixed $input) { return $input; } function nativeInt(int $input): int { return $input; } function changed(int $input, mixed $replacement): int { $input = $replacement; return $input; } function relay(int $input): int { return NATIVEINT($input); } function strlen(mixed $input): mixed { return $input; } function shadowed(mixed $input): int { return STRLEN($input); }").unwrap();
-    let program = crate::parser::parse(&tokens).unwrap();
-    let (effects, _, _) = compute_program_callable_effects(&program);
-    assert!(effects["checked"].may_throw);
-    assert!(effects["changed"].may_throw);
-    assert_eq!(effects["inferred"], Effect::PURE);
-    assert_eq!(effects["nativeInt"], Effect::PURE);
-    assert_eq!(effects["relay"], Effect::PURE);
-    assert!(effects["shadowed"].may_throw);
 }

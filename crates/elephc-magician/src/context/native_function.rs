@@ -10,9 +10,6 @@
 //!   descriptor invoker that synthesizes the compiler-internal `func_args` slots itself. The
 //!   registered `NativeCallableShape` is still what states the required arity, because a default
 //!   that the eval default ABI cannot represent registers no default at all.
-//! - A call passes the calling frame's `strict_types` mode in the invoker's encoded global
-//!   profile (`native_invocation_profile`), which the builtin wrappers that bind by the
-//!   caller's mode read.
 
 use super::*;
 
@@ -26,14 +23,10 @@ pub struct NativeFunction {
     pub(super) param_names: Vec<String>,
     pub(super) param_types: Vec<Option<EvalParameterType>>,
     pub(super) param_defaults: Vec<Option<NativeCallableDefault>>,
-    pub(super) param_default_constant_names: Vec<Option<String>>,
     pub(super) param_by_ref: Vec<bool>,
-    pub(super) param_tagged_scalar_ref: Vec<bool>,
-    pub(super) param_boxed_ref: Vec<bool>,
     pub(super) variadic_index: Option<usize>,
     pub(super) return_type: Option<EvalParameterType>,
     pub(super) returns_reference: bool,
-    pub(super) attributes: Vec<EvalAttribute>,
     pub(super) bridge_supported: bool,
     pub(super) shape: Option<NativeCallableShape>,
 }
@@ -53,14 +46,10 @@ impl NativeFunction {
             param_names: Vec::new(),
             param_types: Vec::new(),
             param_defaults: Vec::new(),
-            param_default_constant_names: Vec::new(),
             param_by_ref: Vec::new(),
-            param_tagged_scalar_ref: Vec::new(),
-            param_boxed_ref: Vec::new(),
             variadic_index: None,
             return_type: None,
             returns_reference: false,
-            attributes: Vec::new(),
             bridge_supported: true,
             shape: None,
         }
@@ -69,16 +58,6 @@ impl NativeFunction {
     /// Returns the lowercase name this callback was registered under, empty until registered.
     pub fn name(&self) -> &str {
         &self.name
-    }
-
-    /// Returns declaration attributes retained for native function reflection.
-    pub fn attributes(&self) -> &[EvalAttribute] {
-        &self.attributes
-    }
-
-    /// Appends one declaration attribute in source order, including repeated attributes.
-    pub fn add_attribute(&mut self, attribute: EvalAttribute) {
-        self.attributes.push(attribute);
     }
 
     /// Returns whether the generated registration identifies a compiler-internal declaration.
@@ -148,21 +127,6 @@ impl NativeFunction {
         self.param_defaults.get(index).and_then(Option::as_ref)
     }
 
-    /// Records the source constant name without replacing its lazy executable default.
-    pub fn set_param_default_constant_name(&mut self, index: usize, name: String) -> bool {
-        if index >= self.param_count || self.param_default(index).is_none() || name.is_empty() {
-            return false;
-        }
-        self.param_default_constant_names.resize(self.param_count, None);
-        self.param_default_constant_names[index] = Some(name);
-        true
-    }
-
-    /// Returns the declared constant spelling even when evaluating its default raises Error.
-    pub fn param_default_constant_name(&self, index: usize) -> Option<&str> {
-        self.param_default_constant_names.get(index).and_then(Option::as_deref)
-    }
-
     /// Records whether one positional callback parameter is by-reference.
     pub fn set_param_by_ref(&mut self, index: usize, by_ref: bool) -> bool {
         if index >= self.param_count {
@@ -197,32 +161,6 @@ impl NativeFunction {
     /// Returns whether one registered parameter is by-reference.
     pub fn param_by_ref(&self, index: usize) -> bool {
         self.param_by_ref.get(index).copied().unwrap_or(false)
-    }
-
-    /// Records the compiled two-word nullable-integer layout independently of PHP type metadata.
-    pub fn set_param_tagged_scalar_ref(&mut self, index: usize, tagged: bool) -> bool {
-        if index >= self.param_count { return false; }
-        self.param_tagged_scalar_ref.resize(self.param_count, false);
-        self.param_tagged_scalar_ref[index] = tagged;
-        true
-    }
-
-    /// Returns whether a reference slot uses the compiled inline payload/tag scalar layout.
-    pub fn param_tagged_scalar_ref(&self, index: usize) -> bool {
-        self.param_tagged_scalar_ref.get(index).copied().unwrap_or(false)
-    }
-
-    /// Records the physical boxed layout independently of a parameter's declared PHP class or array type.
-    pub fn set_param_boxed_ref(&mut self, index: usize, boxed: bool) -> bool {
-        if index >= self.param_count { return false; }
-        self.param_boxed_ref.resize(self.param_count, false);
-        self.param_boxed_ref[index] = boxed;
-        true
-    }
-
-    /// Reports whether the compiled invoker exposes a writable Mixed pointer slot.
-    pub fn param_boxed_ref(&self, index: usize) -> bool {
-        self.param_boxed_ref.get(index).copied().unwrap_or(false)
     }
 
     /// Returns whether one registered parameter is the variadic parameter.
@@ -287,32 +225,15 @@ impl NativeFunction {
             .map_or(0, |index| index + 1)
     }
 
-    /// Invokes the descriptor-compatible callback with a boxed Mixed arg array, from a frame
-    /// whose `declare(strict_types=...)` mode is `strict_types`.
+    /// Invokes the descriptor-compatible callback with a boxed Mixed arg array.
     ///
     /// # Safety
     /// `arg_array` must be a boxed Mixed indexed array whose elements are boxed
     /// Mixed cells following the descriptor-invoker ABI.
-    pub unsafe fn call(&self, arg_array: RuntimeCellHandle, strict_types: bool) -> RuntimeCellHandle {
+    pub unsafe fn call(&self, arg_array: RuntimeCellHandle) -> RuntimeCellHandle {
         // Registered AOT user functions ignore the descriptor ABI's trailing lexical-scope
         // argument. Eval-owned callbacks have their own scope stack, so global is the only
-        // honest native invocation-site value at this bridge boundary; its strictness is the
-        // calling frame's, which a builtin wrapper that binds by the caller's mode reads.
-        RuntimeCellHandle::from_raw((self.invoker)(
-            self.descriptor,
-            arg_array.as_ptr(),
-            native_invocation_profile(strict_types),
-        ))
+        // honest native invocation-site value at this bridge boundary.
+        RuntimeCellHandle::from_raw((self.invoker)(self.descriptor, arg_array.as_ptr(), -1))
     }
-}
-
-/// Returns the encoded global invocation profile a descriptor invoker expects from a frame in
-/// the given `strict_types` mode: `-4` for weak and `-8` for strict.
-///
-/// The invoker keeps private bits below the scope (bit 1 is the `call_user_func*` by-reference
-/// warning marker) and shifts them away arithmetically, so the scope travels shifted left by
-/// two: weak global `-1` becomes `-4` and strict global `-2` becomes `-8`. A raw `-1` would set
-/// bit 1 and make every direct native invocation take the by-value path.
-pub const fn native_invocation_profile(strict_types: bool) -> i64 {
-    if strict_types { -8 } else { -4 }
 }

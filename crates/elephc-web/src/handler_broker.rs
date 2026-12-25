@@ -370,7 +370,7 @@ impl HandlerBroker {
                 lease,
                 _permit: permit,
             }),
-            ResponseFrame::Chunk(_) | ResponseFrame::Flush | ResponseFrame::End => Err(io::Error::new(
+            ResponseFrame::Chunk(_) | ResponseFrame::End => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "handler response did not begin with status and headers",
             )),
@@ -485,8 +485,6 @@ mod tests {
             server_addr: "127.0.0.1".to_string(),
             server_port: 2,
             protocol: "HTTP/1.1".to_string(),
-            request_scheme: "http".to_string(),
-            https: false,
         }
     }
 

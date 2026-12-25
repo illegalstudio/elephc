@@ -13,7 +13,7 @@ use super::*;
 /// Obtains stable reference storage for a local or captured variable while its scope is live.
 pub(in crate::interpreter) fn eval_persistent_variable_reference(
     local: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
@@ -26,11 +26,6 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
             promote_array_reference_variable(target_scope, &name, context, values)?
         },
         EvalReferenceTarget::Cell { cell } if values.is_reference(cell)? => cell,
-        target if reference_target_has_object_root(&target) => {
-            let Some(cell) = scope.visible_cell(local) else { return Ok(None); };
-            if !values.is_reference(cell)? { return Ok(None); }
-            cell
-        },
         _ => return Ok(None),
     };
     if scope.visible_cell(local) != Some(reference) {
@@ -44,14 +39,14 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
 fn promote_array_reference_variable(
     scope: *mut ElephcEvalScope,
     name: &str,
-    context: &mut ElephcEvalContext,
+    context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let source = unsafe { scope.as_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
-    if let Some(global_name) = source.global_alias_target(name).map(str::to_string) {
+    if let Some(global_name) = source.global_alias_target(name) {
         let global_scope = context.global_scope_ptr().ok_or(EvalStatus::RuntimeFatal)?;
         if global_scope != scope || global_name != name {
-            return promote_array_reference_variable(global_scope, &global_name, context, values);
+            return promote_array_reference_variable(global_scope, global_name, context, values);
         }
     } else if let Some(global_scope) =
         eval_superglobal_global_scope(context, name).filter(|global| *global != scope)
@@ -62,11 +57,8 @@ fn promote_array_reference_variable(
     let (value, ownership) = source.entry(name).filter(|entry| entry.flags().is_visible())
         .map(|entry| (entry.cell(), entry.flags().ownership))
         .map_or_else(|| values.null().map(|value| (value, ScopeCellOwnership::Owned)), Ok)?;
-    let types = generic_local_contracts(source, name, context);
-    if values.is_reference(value)? { context.bind_local_reference_types(value, &types); return Ok(value); }
+    if values.is_reference(value)? { return Ok(value); }
     let reference = values.reference_new(value)?;
-    context.copy_array_metadata(value, reference);
-    context.bind_local_reference_types(reference, &types);
     for old in source.set_reference(name.to_string(), name.to_string(), value, ownership) {
         values.release(old)?;
     }
@@ -97,63 +89,5 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
             },
             _ => return Ok(target),
         }
-    }
-}
-
-/// Replaces native index cells of an escaping element target with Rust-owned normalized keys.
-///
-/// The key is read while its cell is live (a borrowed index may be a variable that is rebound
-/// later), then an owned index cell is retired so the alias map never holds a native lease.
-pub(in crate::interpreter) fn snapshot_persistent_array_keys(
-    target: EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<EvalReferenceTarget, EvalStatus> {
-    match target {
-        EvalReferenceTarget::NestedArrayElement { array_target, index } => {
-            let key = eval_array_reference_key(index, values)?.ok_or(EvalStatus::RuntimeFatal)?;
-            if !index.is_borrowed() { eval_release_value(context, values, index)?; }
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
-            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
-        },
-        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
-            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
-        },
-        target => Ok(target),
-    }
-}
-
-/// Detaches an element-alias target a stored parameter inherited from its call site.
-///
-/// The caller's index cells are retired once the call returns, but a promoted or static
-/// by-reference alias outlives it, so the key is copied into Rust-owned data while the cell is live.
-pub(in crate::interpreter) fn detach_inherited_element_target(
-    target: &EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
-    let resolved = persistent_reference_target(target.clone())?;
-    match resolved {
-        EvalReferenceTarget::NestedArrayElement { .. } | EvalReferenceTarget::PersistentArrayElement { .. } => {
-            snapshot_persistent_array_keys(resolved, context, values).map(Some)
-        },
-        _ => Ok(None),
-    }
-}
-
-/// Materializes one short-lived key cell for an operation on persistent reference metadata.
-pub(in crate::interpreter) fn materialize_array_reference_key(
-    key: &EvalArrayReferenceKey, values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    match key {
-        EvalArrayReferenceKey::Int(value) => values.int(*value),
-        EvalArrayReferenceKey::String(bytes) => values.string_bytes_value(bytes),
-    }
-}
-
-/// Identifies property-backed parameters whose call-local reference cell can safely escape.
-pub(in crate::interpreter) fn reference_target_has_object_root(target: &EvalReferenceTarget) -> bool {
-    match target {
-        EvalReferenceTarget::ObjectProperty { .. } => true,
-        EvalReferenceTarget::NestedArrayElement { array_target, .. }
-        | EvalReferenceTarget::PersistentArrayElement { array_target, .. } => reference_target_has_object_root(array_target),
-        _ => false,
     }
 }

@@ -122,17 +122,9 @@ fn relation_names(
 
 /// Computes implemented interface names for a class or parent interfaces for an interface.
 fn class_implements(ctx: &FunctionContext<'_>, target: &ClassLikeTarget) -> Vec<String> {
-    let mut names = match target {
+    match target {
         ClassLikeTarget::Class(class_name) => lookup_class(ctx, class_name)
-            .map(|info| {
-                info.interfaces
-                    .iter()
-                    .filter(|interface| {
-                        elephc_builtin_contract::interface_is_php_visible(class_name, interface)
-                    })
-                    .cloned()
-                    .collect()
-            })
+            .map(|info| info.interfaces.clone())
             .unwrap_or_default(),
         ClassLikeTarget::Interface(interface_name) => {
             let mut names = Vec::new();
@@ -140,18 +132,7 @@ fn class_implements(ctx: &FunctionContext<'_>, target: &ClassLikeTarget) -> Vec<
             names
         }
         ClassLikeTarget::Trait(_) | ClassLikeTarget::Unknown => Vec::new(),
-    };
-    names.retain(|name| !reflection_hidden_interface(ctx, name));
-    names
-}
-
-/// Whether `name` is a generic class template's marker interface, which answers `instanceof`
-/// but is invisible to reflection (see `InterfaceInfo::reflection_hidden`).
-pub(in crate::codegen::lower_inst) fn reflection_hidden_interface(
-    ctx: &FunctionContext<'_>,
-    name: &str,
-) -> bool {
-    lookup_interface(ctx, name).is_some_and(|info| info.reflection_hidden)
+    }
 }
 
 /// Computes parent class names from the immediate parent through ancestors.
@@ -167,9 +148,7 @@ fn class_parents(ctx: &FunctionContext<'_>, target: &ClassLikeTarget) -> Vec<Str
             break;
         };
         let parent_name = lookup_class_name(ctx, parent).unwrap_or_else(|| parent.clone());
-        names.push(
-            crate::types::visible_class_name(&ctx.module.class_infos, &parent_name).to_string(),
-        );
+        names.push(parent_name.clone());
         current = parent_name;
     }
     names
@@ -307,21 +286,8 @@ pub(super) fn lookup_interface<'a>(
 }
 
 /// Looks up a class name by PHP-style case-insensitive name.
-///
-/// The written name of a PHPDoc template resolves to the instantiation that owns it
-/// (`ClassInfo::owns_php_name`) when no class is compiled under that name.
 fn lookup_class_name(ctx: &FunctionContext<'_>, raw: &str) -> Option<String> {
-    lookup_folded(ctx.module.class_infos.keys(), raw).or_else(|| {
-        let key = php_symbol_key(raw.trim_start_matches('\\'));
-        ctx.module
-            .class_infos
-            .iter()
-            .find(|(_, info)| {
-                info.owns_php_name
-                    && info.php_name.as_deref().is_some_and(|name| php_symbol_key(name) == key)
-            })
-            .map(|(name, _)| name.clone())
-    })
+    lookup_folded(ctx.module.class_infos.keys(), raw)
 }
 
 /// Looks up an interface name by PHP-style case-insensitive name.
@@ -374,6 +340,5 @@ fn optional_const_string_operand(
         .strings
         .get(data.as_raw() as usize)
         .cloned()
-        .map(|value| crate::names::literal_symbol_name(&value).unwrap_or(value))
         .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?))
 }

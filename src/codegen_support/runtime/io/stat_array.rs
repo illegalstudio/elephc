@@ -85,8 +85,9 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
         emitter.instruction("bl __rt_hash_new");                                // returns hash pointer in x0
         emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));          // save hash pointer
 
-        for (idx, key_sym, key_len, load_instr) in &entries {
-            // numeric key insertion
+        // php's stat arrays list every numeric key (0..12) before the string aliases, so the
+        // numeric keys are inserted first and the string keys in a second pass.
+        for (idx, _key_sym, _key_len, load_instr) in &entries {
             emitter.instruction(&format!("ldr x0, [sp, #{}]", hash_slot));      // reload hash pointer
             emitter.instruction(&format!("mov x1, #{}", idx));                  // key_lo = numeric key value
             emitter.instruction("mov x2, #-1");                                 // key_hi = -1 (integer-key marker)
@@ -96,8 +97,8 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
             emitter.instruction("mov x5, #0");                                  // value tag = Int
             emitter.instruction("bl __rt_hash_set");                            // insert entry; x0 = updated hash
             emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));      // persist updated hash pointer
-
-            // string key insertion
+        }
+        for (_idx, key_sym, key_len, load_instr) in &entries {
             emitter.instruction(&format!("ldr x0, [sp, #{}]", hash_slot));      // reload hash pointer
             abi::emit_symbol_address(emitter, "x1", key_sym);                   // load page of the key literal
             emitter.instruction(&format!("mov x2, #{}", key_len));              // key length
@@ -238,8 +239,9 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
         emitter.instruction("mov rsi, 0");                                      // second hash_new argument: value type = Int
         emitter.instruction("call __rt_hash_new");                              // returns hash pointer in rax
         emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", hash_slot_neg)); // save hash pointer
-        for (idx, key_sym, key_len, load_instr) in entries {
-            // numeric key
+        // php's stat arrays list every numeric key (0..12) before the string aliases, so the
+        // numeric keys are inserted first and the string keys in a second pass.
+        for (idx, _key_sym, _key_len, load_instr) in entries {
             emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", hash_slot_neg)); // hash pointer
             emitter.instruction(&format!("mov rsi, {}", idx));                  // key_lo = numeric key
             emitter.instruction("mov rdx, -1");                                 // key_hi = -1 (integer marker)
@@ -249,8 +251,8 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
             emitter.instruction("mov r9, 0");                                   // value tag = Int
             emitter.instruction("call __rt_hash_set");                          // insert
             emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", hash_slot_neg)); // persist hash
-
-            // string key
+        }
+        for (_idx, key_sym, key_len, load_instr) in entries {
             emitter.instruction(&format!("mov rdi, QWORD PTR [rbp - {}]", hash_slot_neg)); // hash pointer
             abi::emit_symbol_address(emitter, "rsi", key_sym);                  // key pointer
             emitter.instruction(&format!("mov rdx, {}", key_len));              // key length

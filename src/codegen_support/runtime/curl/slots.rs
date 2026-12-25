@@ -34,10 +34,6 @@ pub(crate) const CURL_ABI_SLOTS: &[(&str, &str)] = &[
         "_elephc_curl_easy_setopt_str_fn",
     ),
     (
-        "elephc_curl_easy_setopt_null",
-        "_elephc_curl_easy_setopt_null_fn",
-    ),
-    (
         "elephc_curl_easy_setopt_slist",
         "_elephc_curl_easy_setopt_slist_fn",
     ),
@@ -173,11 +169,17 @@ pub(crate) fn emit_call_entry(emitter: &mut Emitter) {
 /// is a clean PHP `0`/`1` rather than whatever the callee left in the upper half (which
 /// both ABIs leave unspecified).
 pub(crate) fn emit_zero_extend_int_result(emitter: &mut Emitter) {
-    abi::emit_extend_int_result(emitter, 32, false);
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction("mov w0, w0"),                     // zero-extend the C int32_t answer into x0
+        Arch::X86_64 => emitter.instruction("mov eax, eax"),                    // zero-extend the C int32_t answer into rax
+    }
 }
 
 /// Sign-extends a C `int32_t` return into the full result register. Used only by
 /// `curl_errno()`, whose value is a `CURLcode` rather than a boolean.
 pub(crate) fn emit_sign_extend_int_result(emitter: &mut Emitter) {
-    abi::emit_extend_int_result(emitter, 32, true);
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction("sxtw x0, w0"),                    // sign-extend the CURLcode into x0
+        Arch::X86_64 => emitter.instruction("movsxd rax, eax"),                 // sign-extend the CURLcode into rax
+    }
 }

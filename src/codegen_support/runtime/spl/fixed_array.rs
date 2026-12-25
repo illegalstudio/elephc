@@ -13,7 +13,6 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
-use super::offset_convert::SPL_OFFSET_MODE_FIXED;
 use super::SPL_FIXED_STORAGE_OFFSET;
 
 const SPL_FIXED_OBJECT_SIZE: i64 = 16;
@@ -23,9 +22,90 @@ const SPL_FIXED_CONSTRUCT_SIZE_MSG_LEN: usize =
     "SplFixedArray::__construct(): Argument #1 ($size) must be greater than or equal to 0".len();
 const SPL_FIXED_SET_SIZE_MSG_LEN: usize =
     "SplFixedArray::setSize(): Argument #1 ($size) must be greater than or equal to 0".len();
-const SPL_FIXED_OFFSET_TYPE_PREFIX_LEN: usize = "Cannot access offset of type ".len();
-const SPL_FIXED_OFFSET_TYPE_SUFFIX_LEN: usize = " on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_MSG_LEN: usize =
+    "Cannot access offset of type non-int on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_STRING_MSG_LEN: usize =
+    "Cannot access offset of type string on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_FLOAT_MSG_LEN: usize =
+    "Cannot access offset of type float on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_BOOL_MSG_LEN: usize =
+    "Cannot access offset of type bool on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_ARRAY_MSG_LEN: usize =
+    "Cannot access offset of type array on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_STDCLASS_MSG_LEN: usize =
+    "Cannot access offset of type stdClass on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_NULL_MSG_LEN: usize =
+    "Cannot access offset of type null on SplFixedArray".len();
+const SPL_FIXED_OFFSET_TYPE_RESOURCE_MSG_LEN: usize =
+    "Cannot access offset of type resource on SplFixedArray".len();
+
+/// php 8.5 names the offending offset's runtime type in the TypeError message.
+/// `(tag, message symbol, message length)` cases; anything unlisted keeps `non-int`.
+const FIXED_OFFSET_TYPE_CASES: &[(i64, &str, usize)] = &[
+    (1, "_spl_fixed_offset_type_string_msg", SPL_FIXED_OFFSET_TYPE_STRING_MSG_LEN),
+    (2, "_spl_fixed_offset_type_float_msg", SPL_FIXED_OFFSET_TYPE_FLOAT_MSG_LEN),
+    (3, "_spl_fixed_offset_type_bool_msg", SPL_FIXED_OFFSET_TYPE_BOOL_MSG_LEN),
+    (4, "_spl_fixed_offset_type_array_msg", SPL_FIXED_OFFSET_TYPE_ARRAY_MSG_LEN),
+    (5, "_spl_fixed_offset_type_array_msg", SPL_FIXED_OFFSET_TYPE_ARRAY_MSG_LEN),
+    (6, "_spl_fixed_offset_type_stdclass_msg", SPL_FIXED_OFFSET_TYPE_STDCLASS_MSG_LEN),
+    (8, "_spl_fixed_offset_type_null_msg", SPL_FIXED_OFFSET_TYPE_NULL_MSG_LEN),
+    (9, "_spl_fixed_offset_type_resource_msg", SPL_FIXED_OFFSET_TYPE_RESOURCE_MSG_LEN),
+];
+
+/// Emits one `label:`-named TypeError throw site that picks the message from the unboxed
+/// offset tag saved at `[sp, #24]`, after tearing down the 64-byte offset frame.
+fn emit_fixed_offset_type_throw_aarch64(emitter: &mut Emitter, label: &str) {
+    emitter.label(label);
+    for (tag, _, _) in FIXED_OFFSET_TYPE_CASES {
+        emitter.instruction("ldr x12, [sp, #24]");                              // reload the unboxed offset tag
+        emitter.instruction(&format!("cmp x12, {tag}"));
+        emitter.instruction(&format!("b.eq {label}_t{tag}"));
+    }
+    emitter.instruction(&format!("b {label}_tdefault"));
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.label(&format!("{label}_t{tag}"));
+        emitter.instruction("ldp x29, x30, [sp, #48]");                         // restore frame pointer before throwing
+        emitter.instruction("add sp, sp, #64");                                 // release offset frame before throwing
+        emit_throw_exception_aarch64(emitter, "_spl_type_error_class_id", sym, *len);
+    }
+    emitter.label(&format!("{label}_tdefault"));
+    emitter.instruction("ldp x29, x30, [sp, #48]");
+    emitter.instruction("add sp, sp, #64");
+    emit_throw_exception_aarch64(
+        emitter,
+        "_spl_type_error_class_id",
+        "_spl_fixed_offset_type_msg",
+        SPL_FIXED_OFFSET_TYPE_MSG_LEN,
+    );
+}
+
+/// Emits one `label:`-named TypeError throw site that picks the message from the unboxed
+/// offset tag saved at `[rbp - 32]`, after tearing down the offset frame (`pop`/`frame`).
+fn emit_fixed_offset_type_throw_x86_64(emitter: &mut Emitter, label: &str, pop: &str, frame: &str) {
+    emitter.label(label);
+    for (tag, _, _) in FIXED_OFFSET_TYPE_CASES {
+        emitter.instruction(&format!("cmp QWORD PTR [rbp - 32], {tag}"));
+        emitter.instruction(&format!("je {label}_t{tag}"));
+    }
+    emitter.instruction(&format!("jmp {label}_tdefault"));
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.label(&format!("{label}_t{tag}"));
+        emitter.instruction(frame);                                             // release offset frame before throwing
+        emitter.instruction(pop);                                               // restore caller frame pointer before throwing
+        emit_throw_exception_x86_64(emitter, "_spl_type_error_class_id", sym, *len);
+    }
+    emitter.label(&format!("{label}_tdefault"));
+    emitter.instruction(frame);
+    emitter.instruction(pop);
+    emit_throw_exception_x86_64(
+        emitter,
+        "_spl_type_error_class_id",
+        "_spl_fixed_offset_type_msg",
+        SPL_FIXED_OFFSET_TYPE_MSG_LEN,
+    );
+}
 const SPL_FIXED_OFFSET_RANGE_MSG_LEN: usize = "Index invalid or out of range".len();
+const SPL_FIXED_FROM_ARRAY_OVERFLOW_MSG_LEN: usize = "integer overflow detected".len();
 const SPL_FIXED_FROM_ARRAY_KEYS_MSG_LEN: usize =
     "array must contain only positive integer keys".len();
 
@@ -55,6 +135,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emit_from_array_aarch64(emitter);
     emit_unserialize_aarch64(emitter);
     emit_copy_from_array_aarch64(emitter);
+    emit_clone_adapter_aarch64(emitter);
+    emit_warn_resource_offset(emitter);
 }
 
 /// Emits `__rt_spl_fixed_new` on aarch64: constructs an initialized SplFixedArray object.
@@ -222,11 +304,7 @@ fn emit_offset_exists_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset frame
     emitter.instruction("ret");                                                 // return false
-    emitter.label("__rt_spl_fixed_offset_exists_type_throw");
-    emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #64");                                     // release offset frame before throwing
-    emit_fixed_offset_type_throw_aarch64(emitter);
+    emit_fixed_offset_type_throw_aarch64(emitter, "__rt_spl_fixed_offset_exists_type_throw");
 }
 
 /// Emits `__rt_spl_fixed_offset_get` on aarch64: ArrayAccess `offsetGet`.
@@ -252,11 +330,7 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before null return
     emitter.instruction("add sp, sp, #64");                                     // release offset frame before null return
     emit_tail_boxed_null_aarch64(emitter);
-    emitter.label("__rt_spl_fixed_offset_get_type_throw");
-    emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #64");                                     // release offset frame before throwing
-    emit_fixed_offset_type_throw_aarch64(emitter);
+    emit_fixed_offset_type_throw_aarch64(emitter, "__rt_spl_fixed_offset_get_type_throw");
     emitter.label("__rt_spl_fixed_offset_get_range_throw");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #64");                                     // release offset frame before throwing
@@ -274,19 +348,14 @@ fn emit_offset_get_aarch64(emitter: &mut Emitter) {
 /// Throws TypeError if offset is not an integer; throws OutOfBoundsException if out of range.
 fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_fixed_offset_set");
-    emitter.instruction("sub sp, sp, #112");                                    // reserve offset-set frame
-    emitter.instruction("stp x29, x30, [sp, #96]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #96");                                    // establish offset-set frame
+    emitter.instruction("sub sp, sp, #80");                                     // reserve offset-set frame
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish offset-set frame
     emitter.instruction("str x0, [sp, #0]");                                    // save receiver
     emitter.instruction("str x1, [sp, #8]");                                    // save boxed offset
     emitter.instruction("str x2, [sp, #16]");                                   // save owned Mixed value
-    emitter.instruction("ldr x0, [sp, #16]");                                   // the owned value, guarded while the offset converts
-    super::super::exceptions::guards::guard(emitter, 64, 96);
     emit_unbox_saved_offset_aarch64(emitter);
-    super::super::exceptions::guards::unguard(emitter, 64, 96);
-    emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // fixed-array offsets must be integers
-    emitter.instruction("b.ne __rt_spl_fixed_offset_set_type_throw");           // reject non-integer offsets
+    emit_fixed_offset_coerce_aarch64(emitter, "__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload integer offset
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
     emitter.instruction("b.lt __rt_spl_fixed_offset_set_range_throw");          // negative offsets are out of range
@@ -309,15 +378,32 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected owned Mixed value
     emitter.instruction("bl __rt_decref_mixed");                                // release rejected value before throwing
-    emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
-    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
-    emit_fixed_offset_type_throw_aarch64(emitter);
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.instruction("ldr x12, [sp, #24]");                              // reload the unboxed offset tag
+        emitter.instruction(&format!("cmp x12, {tag}"));
+        emitter.instruction(&format!("b.eq __rt_spl_fixed_offset_set_t{tag}"));
+    }
+    emitter.instruction("b __rt_spl_fixed_offset_set_tdefault");
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.label(&format!("__rt_spl_fixed_offset_set_t{tag}"));
+        emitter.instruction("ldp x29, x30, [sp, #64]");
+        emitter.instruction("add sp, sp, #80");
+        emit_throw_exception_aarch64(emitter, "_spl_type_error_class_id", sym, *len);
+    }
+    emitter.label("__rt_spl_fixed_offset_set_tdefault");
+    emitter.instruction("ldp x29, x30, [sp, #64]");
+    emitter.instruction("add sp, sp, #80");
+    emit_throw_exception_aarch64(
+        emitter,
+        "_spl_type_error_class_id",
+        "_spl_fixed_offset_type_msg",
+        SPL_FIXED_OFFSET_TYPE_MSG_LEN,
+    );
     emitter.label("__rt_spl_fixed_offset_set_range_throw");
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload rejected owned Mixed value
     emitter.instruction("bl __rt_decref_mixed");                                // release rejected value
-    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #112");                                    // release offset-set frame before throwing
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer before throwing
+    emitter.instruction("add sp, sp, #80");                                     // release offset-set frame before throwing
     emit_throw_exception_aarch64(
         emitter,
         "_spl_out_of_bounds_exception_class_id",
@@ -325,8 +411,8 @@ fn emit_offset_set_aarch64(emitter: &mut Emitter) {
         SPL_FIXED_OFFSET_RANGE_MSG_LEN,
     );
     emitter.label("__rt_spl_fixed_offset_set_done");
-    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #112");                                    // release offset-set frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release offset-set frame
     emitter.instruction("ret");                                                 // return void
 }
 
@@ -353,11 +439,7 @@ fn emit_offset_unset_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release offset frame
     emitter.instruction("ret");                                                 // return void
-    emitter.label("__rt_spl_fixed_offset_unset_type_throw");
-    emitter.instruction("ldr x2, [sp, #32]");                                   // the rejected offset's type-name row
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #64");                                     // release offset frame before throwing
-    emit_fixed_offset_type_throw_aarch64(emitter);
+    emit_fixed_offset_type_throw_aarch64(emitter, "__rt_spl_fixed_offset_unset_type_throw");
     emitter.label("__rt_spl_fixed_offset_unset_range_throw");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer before throwing
     emitter.instruction("add sp, sp, #64");                                     // release offset frame before throwing
@@ -370,12 +452,182 @@ fn emit_offset_unset_aarch64(emitter: &mut Emitter) {
 }
 
 /// Emits the common offset validation prefix for aarch64 offset operations.
-/// Saves frame state, then converts the offset argument through `__rt_spl_offset_convert` with
-/// SplFixedArray's rules — the converter accepts only a canonical integer string and CONSUMES the
-/// owned boxed offset. On rejection it branches to `type_label` (the rejected type's name row is
-/// in [sp, #32]) or `range_label`. On success, x9 = storage pointer, x10 = integer offset.
-/// Clobbers: x0-x2, the x9-x15 scratch block, and d0/d1 — everything the converter and the
-/// diagnostics it runs before the throw may touch. Saves and restores x29, x30.
+/// Saves frame state, unboxes the offset argument, accepts a non-negative integer within the
+/// fixed array range, and coerces a numeric-string offset php would convert, branching to
+/// `type_label` on TypeError or `range_label` on out-of-range. On success, x9 = storage pointer,
+/// x10 = integer offset.
+/// Clobbers: x0, x1, x2, x3, x9, x10, x11, x12. Saves and restores x29, x30.
+/// Emits the aarch64 offset-type dispatch shared by every SplFixedArray offset helper:
+/// ints pass through, bools already carry their integer payload, floats are truncated by
+/// `__rt_float_key_to_int` (which emits php's precision deprecation), resources warn and cast
+/// to their id, and numeric strings parse in place. Everything else jumps to `type_label`.
+/// Tag spill: [sp, #24]; payload spill: [sp, #32]; boxed offset: [sp, #8]. Ends at the
+/// `<type_label>_int` label with the integer offset in [sp, #32].
+fn emit_fixed_offset_coerce_aarch64(emitter: &mut Emitter, type_label: &str) {
+    let int_label = coerce_label(type_label, "_int");
+    let string_label = coerce_label(type_label, "_str");
+    let float_label = coerce_label(type_label, "_float");
+    let resource_label = coerce_label(type_label, "_res");
+    emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
+    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // integers are used directly
+    emitter.instruction(&format!("b.eq {int_label}"));
+    emitter.instruction("cmp x12, #1");                                         // numeric strings coerce to their integer value
+    emitter.instruction(&format!("b.eq {string_label}"));
+    emitter.instruction("cmp x12, #3");                                         // bools already carry 0/1 as the payload
+    emitter.instruction(&format!("b.eq {int_label}"));
+    emitter.instruction("cmp x12, #2");                                         // floats truncate toward zero
+    emitter.instruction(&format!("b.eq {float_label}"));
+    emitter.instruction("cmp x12, #9");                                         // resources cast to their id with a warning
+    emitter.instruction(&format!("b.eq {resource_label}"));
+    emitter.instruction(&format!("b {type_label}"));                             // arrays, objects, null and the rest are rejected
+    emitter.label(&float_label);
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the float payload bits
+    emitter.instruction("fmov d0, x0");                                         // pass the double to the shared converter
+    emitter.instruction("bl __rt_float_key_to_int");                            // truncates and emits the precision deprecation
+    emitter.instruction("str x0, [sp, #32]");                                   // store the converted integer offset
+    emitter.instruction(&format!("b {int_label}"));
+    emitter.label(&resource_label);
+    emitter.instruction("ldr x0, [sp, #32]");                                   // resource id becomes the integer offset
+    emitter.instruction("bl __rt_warn_resource_offset");                        // php warns before casting the resource id
+    emitter.instruction(&format!("b {int_label}"));
+    emitter.label(&string_label);
+    emitter.instruction("ldr x1, [sp, #32]");                                   // string pointer saved before the boxed offset was released
+    emitter.instruction("ldr x2, [sp, #40]");                                   // string length saved before the boxed offset was released
+    emit_numeric_string_offset_aarch64(emitter, type_label);
+    emitter.label(&int_label);
+    emitter.instruction("ldr x12, [sp, #24]");                                  // release the retained string payload once parsed
+    emitter.instruction("cmp x12, #1");
+    emitter.instruction("b.ne 3f");
+    emitter.instruction("ldr x0, [sp, #32]");
+    emitter.instruction("bl __rt_decref_mixed");
+    emitter.instruction("3:");
+}
+
+/// Emits the x86_64 offset-type dispatch shared by every SplFixedArray offset helper.
+/// Tag spill: [rbp - 32]; payload spill: [rbp - 40]; boxed offset: [rbp - 16]. Ends at the
+/// `<type_label>_int_x86` label with the integer offset in [rbp - 40].
+fn emit_fixed_offset_coerce_x86_64(emitter: &mut Emitter, type_label: &str) {
+    let int_label = coerce_label(type_label, "_int_x86");
+    let string_label = coerce_label(type_label, "_str_x86");
+    let float_label = coerce_label(type_label, "_float_x86");
+    let resource_label = coerce_label(type_label, "_res_x86");
+    emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
+    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // integers are used directly
+    emitter.instruction(&format!("je {int_label}"));
+    emitter.instruction("cmp r12, 1");                                          // numeric strings coerce to their integer value
+    emitter.instruction(&format!("je {string_label}"));
+    emitter.instruction("cmp r12, 3");                                          // bools already carry 0/1 as the payload
+    emitter.instruction(&format!("je {int_label}"));
+    emitter.instruction("cmp r12, 2");                                          // floats truncate toward zero
+    emitter.instruction(&format!("je {float_label}"));
+    emitter.instruction("cmp r12, 9");                                          // resources cast to their id with a warning
+    emitter.instruction(&format!("je {resource_label}"));
+    emitter.instruction(&format!("jmp {type_label}"));                           // arrays, objects, null and the rest are rejected
+    emitter.label(&float_label);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the float payload bits
+    emitter.instruction("movq xmm0, rax");                                      // pass the double to the shared converter
+    emitter.instruction("call __rt_float_key_to_int");                          // truncates and emits the precision deprecation
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // store the converted integer offset
+    emitter.instruction(&format!("jmp {int_label}"));
+    emitter.label(&resource_label);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // resource id becomes the integer offset
+    emitter.instruction("call __rt_warn_resource_offset");                      // php warns before casting the resource id
+    emitter.instruction(&format!("jmp {int_label}"));
+    emitter.label(&string_label);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // string pointer saved before the boxed offset was released
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // string length saved before the boxed offset was released
+    emit_numeric_string_offset_x86_64(emitter, type_label);
+    emitter.label(&int_label);
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 1");                         // release the retained string payload once parsed
+    emitter.instruction("jne 3f");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");
+    emitter.instruction("call __rt_decref_mixed");
+    emitter.instruction("3:");
+}
+
+/// Emits `__rt_warn_resource_offset`: php's `Resource ID#%d used as offset` warning with the
+/// same id as the cast result. x0/rdi = resource id on entry.
+fn emit_warn_resource_offset(emitter: &mut Emitter) {
+    const PREFIX: &str = "_diag_resource_offset_prefix";
+    const PREFIX_LEN: usize = "Warning: Resource ID#".len();
+    const MID: &str = "_diag_resource_offset_mid";
+    const MID_LEN: usize = " used as offset, casting to integer (".len();
+    const SUFFIX: &str = "_diag_resource_offset_suffix";
+    const SUFFIX_LEN: usize = ")\n".len();
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.blank();
+        emitter.comment("--- runtime: warn_resource_offset ---");
+        emitter.label_global("__rt_warn_resource_offset");
+        emitter.instruction("push rbp");
+        emitter.instruction("mov rbp, rsp");
+        emitter.instruction("sub rsp, 32");
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // save the resource id across fragments
+        abi::emit_load_symbol_to_reg(emitter, "r10", "_concat_off", 0);
+        emitter.instruction("mov QWORD PTR [rbp - 16], r10");                   // preserve the concat cursor across itoa
+        abi::emit_symbol_address(emitter, "rdi", PREFIX);
+        emitter.instruction(&format!("mov esi, {PREFIX_LEN}"));
+        abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");
+        abi::emit_call_label(emitter, "__rt_itoa");
+        emitter.instruction("mov rdi, rax");
+        emitter.instruction("mov rsi, rdx");
+        abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+        emitter.instruction("mov r10, QWORD PTR [rbp - 16]");
+        abi::emit_store_reg_to_symbol(emitter, "r10", "_concat_off", 0);
+        abi::emit_symbol_address(emitter, "rdi", MID);
+        emitter.instruction(&format!("mov esi, {MID_LEN}"));
+        abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");
+        abi::emit_call_label(emitter, "__rt_itoa");
+        emitter.instruction("mov rdi, rax");
+        emitter.instruction("mov rsi, rdx");
+        abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+        emitter.instruction("mov r10, QWORD PTR [rbp - 16]");
+        abi::emit_store_reg_to_symbol(emitter, "r10", "_concat_off", 0);
+        abi::emit_symbol_address(emitter, "rdi", SUFFIX);
+        emitter.instruction(&format!("mov esi, {SUFFIX_LEN}"));
+        abi::emit_call_label(emitter, "__rt_diag_warning");
+        emitter.instruction("mov rsp, rbp");
+        emitter.instruction("pop rbp");
+        emitter.instruction("ret");
+        return;
+    }
+    emitter.blank();
+    emitter.comment("--- runtime: warn_resource_offset ---");
+    emitter.label_global("__rt_warn_resource_offset");
+    emitter.instruction("sub sp, sp, #48");
+    emitter.instruction("stp x29, x30, [sp, #32]");
+    emitter.instruction("add x29, sp, #32");
+    emitter.instruction("str x0, [sp, #0]");                                    // save the resource id across fragments
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");
+    emitter.instruction("str x10, [sp, #8]");                                   // preserve the concat cursor across itoa
+    abi::emit_symbol_address(emitter, "x1", PREFIX);
+    emitter.instruction(&format!("mov x2, #{PREFIX_LEN}"));
+    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    emitter.instruction("ldr x0, [sp, #0]");
+    abi::emit_call_label(emitter, "__rt_itoa");
+    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    emitter.instruction("ldr x10, [sp, #8]");
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("str x10, [x9]");
+    abi::emit_symbol_address(emitter, "x1", MID);
+    emitter.instruction(&format!("mov x2, #{MID_LEN}"));
+    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    emitter.instruction("ldr x0, [sp, #0]");
+    abi::emit_call_label(emitter, "__rt_itoa");
+    abi::emit_call_label(emitter, "__rt_diag_warning_fragment");
+    emitter.instruction("ldr x10, [sp, #8]");
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("str x10, [x9]");
+    abi::emit_symbol_address(emitter, "x1", SUFFIX);
+    emitter.instruction(&format!("mov x2, #{SUFFIX_LEN}"));
+    abi::emit_call_label(emitter, "__rt_diag_warning");
+    emitter.instruction("ldp x29, x30, [sp, #32]");
+    emitter.instruction("add sp, sp, #48");
+    emitter.instruction("ret");
+}
+
 fn emit_offset_prefix_aarch64(emitter: &mut Emitter, type_label: &str, range_label: &str) {
     emitter.instruction("sub sp, sp, #64");                                     // reserve common offset frame
     emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
@@ -383,9 +635,7 @@ fn emit_offset_prefix_aarch64(emitter: &mut Emitter, type_label: &str, range_lab
     emitter.instruction("str x0, [sp, #0]");                                    // save receiver
     emitter.instruction("str x1, [sp, #8]");                                    // save boxed offset
     emit_unbox_saved_offset_aarch64(emitter);
-    emitter.instruction("ldr x12, [sp, #24]");                                  // reload offset tag
-    emitter.instruction(&format!("cmp x12, #{}", INT_TAG));                     // fixed-array offsets must be integers
-    emitter.instruction(&format!("b.ne {}", type_label));                       // reject non-integer offsets
+    emit_fixed_offset_coerce_aarch64(emitter, type_label);
     emitter.instruction("ldr x10, [sp, #32]");                                  // reload integer offset
     emitter.instruction("cmp x10, #0");                                         // reject negative offsets
     emitter.instruction(&format!("b.lt {}", range_label));                      // negative offsets are invalid
@@ -396,16 +646,81 @@ fn emit_offset_prefix_aarch64(emitter: &mut Emitter, type_label: &str, range_lab
     emitter.instruction(&format!("b.hs {}", range_label));                      // reject offsets outside fixed range
 }
 
-/// Emits the aarch64 helper that converts the saved boxed offset argument.
-/// Hands the owned box at [sp+#8] to `__rt_spl_offset_convert` under SplFixedArray's rules and
-/// saves the status to [sp+#24] (0, the int tag, when the offset is an index) and the integer
-/// index or the rejected type's name row to [sp+#32].
+/// Builds a coercion label unique to one offset helper from its type-throw label.
+fn coerce_label(type_label: &str, suffix: &str) -> String {
+    format!("{type_label}{suffix}")
+}
+
+/// Emits the aarch64 numeric-string offset coercion.
+///
+/// x1 = string pointer, x2 = string length. An optional leading sign followed by one or more
+/// ASCII digits is parsed into x10 and stored at [sp+#32]; a non-digit, a missing sign prefix, or
+/// a string with no digits at all jumps to `type_label`, php's rejection for an unusable offset.
+/// Clobbers: x1-x3, x9-x12.
+fn emit_numeric_string_offset_aarch64(emitter: &mut Emitter, type_label: &str) {
+    emitter.instruction("mov x3, #0");                                          // sign flag: 0 = positive
+    emitter.instruction("ldrb w9, [x1]");                                       // peek the first byte for a sign
+    emitter.instruction("cmp w9, #0x2D");                                       // '-'
+    emitter.instruction(&format!("b.eq {}", coerce_label(type_label, "_coerce_neg")));
+    emitter.instruction("cmp w9, #0x2B");                                       // '+'
+    emitter.instruction(&format!("b.eq {}", coerce_label(type_label, "_coerce_plus")));
+    emitter.instruction("mov x10, #0");                                         // accumulated value
+    emitter.instruction("mov x11, #0");                                         // byte index
+    emitter.instruction(&format!("b {}", coerce_label(type_label, "_coerce_digits")));
+    emitter.label(&coerce_label(type_label, "_coerce_neg"));
+    emitter.instruction("mov x3, #1");                                          // remember the minus sign
+    emitter.instruction("mov x10, #0");
+    emitter.instruction("mov x11, #1");                                         // skip the sign byte
+    emitter.instruction(&format!("b {}", coerce_label(type_label, "_coerce_digits")));
+    emitter.label(&coerce_label(type_label, "_coerce_plus"));
+    emitter.instruction("mov x3, #0");
+    emitter.instruction("mov x10, #0");
+    emitter.instruction("mov x11, #1");                                         // skip the sign byte
+    emitter.label(&coerce_label(type_label, "_coerce_digits"));
+    emitter.instruction("cmp x11, x2");                                         // consumed every byte?
+    emitter.instruction(&format!("b.hs {}", coerce_label(type_label, "_coerce_done")));
+    emitter.instruction("ldrb w9, [x1, x11]");                                  // load the next digit candidate
+    emitter.instruction("sub w9, w9, #0x30");                                   // ASCII digit -> 0..9
+    emitter.instruction("cmp w9, #9");
+    emitter.instruction(&format!("b.hi {}", type_label));                       // a non-digit cannot be coerced
+    emitter.instruction("mov x12, #10");
+    emitter.instruction("mul x10, x10, x12");                                   // shift the accumulator one decimal place
+    emitter.instruction("add x10, x10, x9");                                    // add the new digit
+    emitter.instruction("add x11, x11, #1");                                    // advance to the next byte
+    emitter.instruction(&format!("b {}", coerce_label(type_label, "_coerce_digits")));
+    emitter.label(&coerce_label(type_label, "_coerce_done"));
+    emitter.instruction("cmp x3, #0");                                          // was a minus sign skipped?
+    emitter.instruction(&format!("b.eq {}", coerce_label(type_label, "_coerce_plain")));
+    emitter.instruction("cmp x2, #2");                                          // "-" alone carried no digits
+    emitter.instruction(&format!("b.lt {}", type_label));
+    emitter.instruction(&format!("b {}", coerce_label(type_label, "_coerce_store")));
+    emitter.label(&coerce_label(type_label, "_coerce_plain"));
+    emitter.instruction("cmp x2, #1");                                          // an empty string carried no digits
+    emitter.instruction(&format!("b.lt {}", type_label));
+    emitter.label(&coerce_label(type_label, "_coerce_store"));
+    emitter.instruction(&format!("cbz x3, {}", coerce_label(type_label, "_coerce_put")));
+    emitter.instruction("neg x10, x10");                                        // a minus sign negates the accumulated value
+    emitter.label(&coerce_label(type_label, "_coerce_put"));
+    emitter.instruction("str x10, [sp, #32]");                                  // store the coerced offset for the caller
+}
+
+/// Emits the aarch64 helper that unboxes the saved boxed offset argument.
+/// Loads the boxed offset from [sp+#8], calls `__rt_mixed_unbox` to produce tag (x0) and
+/// integer payload candidate (x1), saves them to [sp+#24] and [sp+#32], then releases
+/// the boxed offset via `__rt_decref_mixed`. Result: offset tag at [sp+#24], integer at [sp+#32].
 fn emit_unbox_saved_offset_aarch64(emitter: &mut Emitter) {
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the owned boxed offset argument
-    emitter.instruction(&format!("mov x1, #{}", SPL_OFFSET_MODE_FIXED));        // SplFixedArray offset rules
-    emitter.instruction("bl __rt_spl_offset_convert");                          // convert the offset and release its box
-    emitter.instruction("str x0, [sp, #24]");                                   // save the status (0, like the int tag, when converted)
-    emitter.instruction("str x1, [sp, #32]");                                   // save the integer index or the rejected type's name row
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload boxed offset argument
+    emitter.instruction("bl __rt_mixed_unbox");                                 // unbox offset into tag and payload words
+    emitter.instruction("str x0, [sp, #24]");                                   // save unboxed offset tag
+    emitter.instruction("str x1, [sp, #32]");                                   // save unboxed payload low word (int value or string pointer)
+    emitter.instruction("str x2, [sp, #40]");                                   // save unboxed payload high word (string length) before the release
+    emitter.instruction("cmp x0, #1");                                          // string payloads must outlive the boxed offset's release
+    emitter.instruction("b.ne 2f");
+    emitter.instruction("mov x0, x1");                                          // retain the string bytes across the box release
+    emitter.instruction("bl __rt_incref");
+    emitter.instruction("2:");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload boxed offset argument
+    emitter.instruction("bl __rt_decref_mixed");                                // release owned boxed offset argument
 }
 
 /// Emits `__rt_spl_fixed_to_array` on aarch64: converts the SplFixedArray to a PHP array.
@@ -498,6 +813,10 @@ fn emit_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_spl_fixed_from_array_keys_throw");           // preserveKeys rejects string keys
     emitter.instruction("cmp x1, #0");                                          // negative keys are not fixed-array offsets
     emitter.instruction("b.lt __rt_spl_fixed_from_array_keys_throw");           // preserveKeys rejects negative keys
+    emitter.instruction("mov x9, #-1");
+    emitter.instruction("lsr x9, x9, #1");                                      // x9 = i64::MAX
+    emitter.instruction("cmp x1, x9");                                          // key + 1 would overflow the size
+    emitter.instruction("b.eq __rt_spl_fixed_from_array_overflow_throw");       // reject integer-key overflow
     emitter.instruction("add x1, x1, #1");                                      // candidate size is numeric key + 1
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload current maximum size
     emitter.instruction("cmp x1, x9");                                          // is this key beyond the current size?
@@ -524,6 +843,15 @@ fn emit_from_array_aarch64(emitter: &mut Emitter) {
         "_spl_invalid_argument_exception_class_id",
         "_spl_fixed_from_array_keys_msg",
         SPL_FIXED_FROM_ARRAY_KEYS_MSG_LEN,
+    );
+    emitter.label("__rt_spl_fixed_from_array_overflow_throw");
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer before throwing
+    emitter.instruction("add sp, sp, #96");                                     // release fromArray frame before throwing
+    emit_throw_exception_aarch64(
+        emitter,
+        "_spl_exception_class_id",
+        "_spl_fixed_from_array_overflow_msg",
+        SPL_FIXED_FROM_ARRAY_OVERFLOW_MSG_LEN,
     );
 }
 
@@ -728,6 +1056,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emit_from_array_x86_64(emitter);
     emit_unserialize_x86_64(emitter);
     emit_copy_from_array_x86_64(emitter);
+    emit_clone_adapter_x86_64(emitter);
+    emit_warn_resource_offset(emitter);
 }
 
 /// Emits `__rt_spl_fixed_new` on x86_64: constructs an initialized SplFixedArray object.
@@ -893,11 +1223,7 @@ fn emit_offset_exists_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 48");                                         // release offset frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return false
-    emitter.label("__rt_spl_fixed_offset_exists_type_throw");
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
-    emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
-    emit_fixed_offset_type_throw_x86_64(emitter);
+    emit_fixed_offset_type_throw_x86_64(emitter, "__rt_spl_fixed_offset_exists_type_throw", "pop rbp", "add rsp, 48");
 }
 
 /// Emits `__rt_spl_fixed_offset_get` on x86_64: ArrayAccess `offsetGet`.
@@ -913,6 +1239,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction("lea r11, [r9 + 24]");                                  // point at first storage slot
     emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");                  // load selected Mixed cell
+    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8]");
     emitter.instruction("test rax, rax");                                       // is the slot unset?
     emitter.instruction("jz __rt_spl_fixed_offset_get_null_loaded");            // unset slots read as null
     emitter.instruction("call __rt_incref");                                    // retain selected Mixed cell for caller
@@ -924,11 +1251,7 @@ fn emit_offset_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 48");                                         // release offset frame before null return
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before null return
     emit_tail_boxed_null_x86_64(emitter);
-    emitter.label("__rt_spl_fixed_offset_get_type_throw");
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
-    emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
-    emit_fixed_offset_type_throw_x86_64(emitter);
+    emit_fixed_offset_type_throw_x86_64(emitter, "__rt_spl_fixed_offset_get_type_throw", "pop rbp", "add rsp, 48");
     emitter.label("__rt_spl_fixed_offset_get_range_throw");
     emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
@@ -948,17 +1271,12 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_fixed_offset_set");
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for offsetSet
     emitter.instruction("mov rbp, rsp");                                        // establish offsetSet frame
-    emitter.instruction("sub rsp, 96");                                         // reserve receiver, offset, value, tag, payload, and cursor spills
+    emitter.instruction("sub rsp, 64");                                         // reserve receiver, offset, value, tag, payload, and cursor spills
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save receiver
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save boxed offset
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save owned Mixed value
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // the owned value, guarded while the offset converts
-    super::super::exceptions::guards::guard(emitter, 64, 96);
     emit_unbox_saved_offset_x86_64(emitter);
-    super::super::exceptions::guards::unguard(emitter, 64, 96);
-    emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // fixed-array offsets must be integers
-    emitter.instruction("jne __rt_spl_fixed_offset_set_type_throw");            // reject non-integer offsets
+    emit_fixed_offset_coerce_x86_64(emitter, "__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload integer offset
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
     emitter.instruction("jl __rt_spl_fixed_offset_set_range_throw");            // negative offsets are out of range
@@ -981,14 +1299,30 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_spl_fixed_offset_set_type_throw");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected owned Mixed value
     emitter.instruction("call __rt_decref_mixed");                              // release rejected value before throwing
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
-    emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
-    emit_fixed_offset_type_throw_x86_64(emitter);
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.instruction(&format!("cmp QWORD PTR [rbp - 32], {tag}"));
+        emitter.instruction(&format!("je __rt_spl_fixed_offset_set_t{tag}"));
+    }
+    emitter.instruction("jmp __rt_spl_fixed_offset_set_tdefault");
+    for (tag, sym, len) in FIXED_OFFSET_TYPE_CASES {
+        emitter.label(&format!("__rt_spl_fixed_offset_set_t{tag}"));
+        emitter.instruction("add rsp, 64");
+        emitter.instruction("pop rbp");
+        emit_throw_exception_x86_64(emitter, "_spl_type_error_class_id", sym, *len);
+    }
+    emitter.label("__rt_spl_fixed_offset_set_tdefault");
+    emitter.instruction("add rsp, 64");
+    emitter.instruction("pop rbp");
+    emit_throw_exception_x86_64(
+        emitter,
+        "_spl_type_error_class_id",
+        "_spl_fixed_offset_type_msg",
+        SPL_FIXED_OFFSET_TYPE_MSG_LEN,
+    );
     emitter.label("__rt_spl_fixed_offset_set_range_throw");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload rejected owned Mixed value
     emitter.instruction("call __rt_decref_mixed");                              // release rejected value
-    emitter.instruction("add rsp, 96");                                         // release offsetSet frame before throwing
+    emitter.instruction("add rsp, 64");                                         // release offsetSet frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emit_throw_exception_x86_64(
         emitter,
@@ -997,7 +1331,7 @@ fn emit_offset_set_x86_64(emitter: &mut Emitter) {
         SPL_FIXED_OFFSET_RANGE_MSG_LEN,
     );
     emitter.label("__rt_spl_fixed_offset_set_done");
-    emitter.instruction("add rsp, 96");                                         // release offsetSet frame
+    emitter.instruction("add rsp, 64");                                         // release offsetSet frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return void
 }
@@ -1025,11 +1359,7 @@ fn emit_offset_unset_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 48");                                         // release offset frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return void
-    emitter.label("__rt_spl_fixed_offset_unset_type_throw");
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // the rejected offset's type-name row
-    emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
-    emit_fixed_offset_type_throw_x86_64(emitter);
+    emit_fixed_offset_type_throw_x86_64(emitter, "__rt_spl_fixed_offset_unset_type_throw", "pop rbp", "add rsp, 48");
     emitter.label("__rt_spl_fixed_offset_unset_range_throw");
     emitter.instruction("add rsp, 48");                                         // release offset frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
@@ -1042,14 +1372,10 @@ fn emit_offset_unset_x86_64(emitter: &mut Emitter) {
 }
 
 /// Emits the common offset validation prefix for x86_64 offset operations.
-/// Saves frame state, then converts the offset argument through `__rt_spl_offset_convert` with
-/// SplFixedArray's rules — the converter accepts only a canonical integer string and CONSUMES the
-/// owned boxed offset. On rejection it branches to `type_label` (the rejected type's name row is
-/// in [rbp, -40]) or `range_label`. On success, r9 = storage pointer, r10 = integer offset.
-/// Clobbers: rax, rdi, rsi, rdx, rcx, r10, r11, xmm0/xmm1 — the converter and the diagnostics it
-/// runs before the throw. Preserves rbp; on every path this prefix leaves `r12` holding the
-/// offset tag it reloaded and never restores it, so it is NOT callee-saved here (the SPL helper
-/// family's existing convention, see #1832).
+/// Saves frame state, unboxes the offset argument, validates it is a non-negative integer
+/// within the fixed array range, and branches to `type_label` on TypeError or `range_label`
+/// on out-of-range. On success, r9 = storage pointer, r10 = integer offset.
+/// Clobbers: rax, rdi, r9, r10, r11, r12. Preserves rbp.
 fn emit_offset_prefix_x86_64(emitter: &mut Emitter, type_label: &str, range_label: &str) {
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for offset helper
     emitter.instruction("mov rbp, rsp");                                        // establish common offset frame
@@ -1057,9 +1383,7 @@ fn emit_offset_prefix_x86_64(emitter: &mut Emitter, type_label: &str, range_labe
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save receiver
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save boxed offset
     emit_unbox_saved_offset_x86_64(emitter);
-    emitter.instruction("mov r12, QWORD PTR [rbp - 32]");                       // reload offset tag
-    emitter.instruction(&format!("cmp r12, {}", INT_TAG));                      // fixed-array offsets must be integers
-    emitter.instruction(&format!("jne {}", type_label));                        // reject non-integer offsets
+    emit_fixed_offset_coerce_x86_64(emitter, type_label);
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload integer offset
     emitter.instruction("cmp r10, 0");                                          // reject negative offsets
     emitter.instruction(&format!("jl {}", range_label));                        // negative offsets are invalid
@@ -1070,16 +1394,77 @@ fn emit_offset_prefix_x86_64(emitter: &mut Emitter, type_label: &str, range_labe
     emitter.instruction(&format!("jae {}", range_label));                       // reject offsets outside fixed range
 }
 
-/// Emits the x86_64 helper that converts the saved boxed offset argument.
-/// Hands the owned box at [rbp-16] to `__rt_spl_offset_convert` under SplFixedArray's rules and
-/// saves the status to [rbp-32] (0, the int tag, when the offset is an index) and the integer
-/// index or the rejected type's name row to [rbp-40].
+/// Emits the x86_64 numeric-string offset coercion.
+///
+/// rdi = string pointer, rdx = string length. An optional leading sign followed by one or more
+/// ASCII digits is parsed and stored at [rbp-40]; a non-digit, a missing sign prefix, or a string
+/// with no digits at all jumps to `type_label`, php's rejection for an unusable offset.
+/// Clobbers: rdi, rsi, rdx, rcx, r8-r11.
+fn emit_numeric_string_offset_x86_64(emitter: &mut Emitter, type_label: &str) {
+    emitter.instruction("mov rsi, rdi");                                        // park the string pointer in rsi for the scan
+    emitter.instruction("mov r9, 0");                                           // sign flag: 0 = positive
+    emitter.instruction("movzx r10d, BYTE PTR [rsi]");                          // peek the first byte for a sign
+    emitter.instruction("cmp r10b, 0x2D");                                      // '-'
+    emitter.instruction(&format!("je {}", coerce_label(type_label, "_coerce_neg_x86")));
+    emitter.instruction("cmp r10b, 0x2B");                                      // '+'
+    emitter.instruction(&format!("je {}", coerce_label(type_label, "_coerce_plus_x86")));
+    emitter.instruction("mov r8, 0");                                           // accumulated value
+    emitter.instruction("mov rcx, 0");                                          // byte index
+    emitter.instruction(&format!("jmp {}", coerce_label(type_label, "_coerce_digits_x86")));
+    emitter.label(&coerce_label(type_label, "_coerce_neg_x86"));
+    emitter.instruction("mov r9, 1");                                           // remember the minus sign
+    emitter.instruction("mov r8, 0");
+    emitter.instruction("mov rcx, 1");                                          // skip the sign byte
+    emitter.instruction(&format!("jmp {}", coerce_label(type_label, "_coerce_digits_x86")));
+    emitter.label(&coerce_label(type_label, "_coerce_plus_x86"));
+    emitter.instruction("mov r9, 0");
+    emitter.instruction("mov r8, 0");
+    emitter.instruction("mov rcx, 1");                                          // skip the sign byte
+    emitter.label(&coerce_label(type_label, "_coerce_digits_x86"));
+    emitter.instruction("cmp rcx, rdx");                                        // consumed every byte?
+    emitter.instruction(&format!("jae {}", coerce_label(type_label, "_coerce_done_x86")));
+    emitter.instruction("movzx r10d, BYTE PTR [rsi + rcx]");                    // load the next digit candidate
+    emitter.instruction("sub r10b, 0x30");                                      // ASCII digit -> 0..9
+    emitter.instruction("cmp r10b, 9");
+    emitter.instruction(&format!("ja {}", type_label));                         // a non-digit cannot be coerced
+    emitter.instruction("mov r11, 10");
+    emitter.instruction("imul r8, r11");                                        // shift the accumulator one decimal place
+    emitter.instruction("add r8, r10");                                         // add the new digit
+    emitter.instruction("add rcx, 1");                                          // advance to the next byte
+    emitter.instruction(&format!("jmp {}", coerce_label(type_label, "_coerce_digits_x86")));
+    emitter.label(&coerce_label(type_label, "_coerce_done_x86"));
+    emitter.instruction("test r9, r9");                                         // was a minus sign skipped?
+    emitter.instruction(&format!("je {}", coerce_label(type_label, "_coerce_plain_x86")));
+    emitter.instruction("cmp rdx, 2");                                          // "-" alone carried no digits
+    emitter.instruction(&format!("jl {}", type_label));
+    emitter.instruction(&format!("jmp {}", coerce_label(type_label, "_coerce_store_x86")));
+    emitter.label(&coerce_label(type_label, "_coerce_plain_x86"));
+    emitter.instruction("cmp rdx, 1");                                          // an empty string carried no digits
+    emitter.instruction(&format!("jl {}", type_label));
+    emitter.label(&coerce_label(type_label, "_coerce_store_x86"));
+    emitter.instruction(&format!("jz {}", coerce_label(type_label, "_coerce_put_x86")));
+    emitter.instruction("neg r8");                                              // a minus sign negates the accumulated value
+    emitter.label(&coerce_label(type_label, "_coerce_put_x86"));
+    emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // store the coerced offset for the caller
+}
+
+/// Emits the x86_64 helper that unboxes the saved boxed offset argument.
+/// Loads the boxed offset from [rbp-16], calls `__rt_mixed_unbox` to produce tag (rax) and
+/// integer payload candidate (rdi), saves them to [rbp-32] and [rbp-40], then releases
+/// the boxed offset via `__rt_decref_mixed`. Result: offset tag at [rbp-32], integer at [rbp-40].
 fn emit_unbox_saved_offset_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the owned boxed offset argument
-    emitter.instruction(&format!("mov rsi, {}", SPL_OFFSET_MODE_FIXED));        // SplFixedArray offset rules
-    emitter.instruction("call __rt_spl_offset_convert");                        // convert the offset and release its box
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the status (0, like the int tag, when converted)
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the integer index or the rejected type's name row
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload boxed offset argument
+    emitter.instruction("call __rt_mixed_unbox");                               // unbox offset into tag and payload words
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save unboxed offset tag
+    emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save unboxed payload low word (int value or string pointer)
+    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save unboxed payload high word (string length) before the release
+    emitter.instruction("cmp rax, 1");                                          // string payloads must outlive the boxed offset's release
+    emitter.instruction("jne 2f");
+    emitter.instruction("mov rax, rdi");                                        // retain the string bytes across the box release
+    emitter.instruction("call __rt_incref");
+    emitter.instruction("2:");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload boxed offset argument
+    emitter.instruction("call __rt_decref_mixed");                              // release owned boxed offset argument
 }
 
 /// Emits `__rt_spl_fixed_to_array` on x86_64: converts the SplFixedArray to a PHP array.
@@ -1173,6 +1558,9 @@ fn emit_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_spl_fixed_from_array_keys_throw_x86");        // preserveKeys rejects string keys
     emitter.instruction("cmp rdi, 0");                                          // negative keys are not fixed-array offsets
     emitter.instruction("jl __rt_spl_fixed_from_array_keys_throw_x86");         // preserveKeys rejects negative keys
+    emitter.instruction("mov rax, 0x7fffffffffffffff");
+    emitter.instruction("cmp rdi, rax");                                        // key + 1 would overflow the size
+    emitter.instruction("je __rt_spl_fixed_from_array_overflow_throw_x86");      // reject integer-key overflow
     emitter.instruction("add rdi, 1");                                          // candidate size is numeric key + 1
     emitter.instruction("cmp rdi, QWORD PTR [rbp - 32]");                       // is this key beyond the current size?
     emitter.instruction("jle __rt_spl_fixed_from_array_hash_size_loop_x86");    // keep current size when it is already large enough
@@ -1199,6 +1587,15 @@ fn emit_from_array_x86_64(emitter: &mut Emitter) {
         "_spl_invalid_argument_exception_class_id",
         "_spl_fixed_from_array_keys_msg",
         SPL_FIXED_FROM_ARRAY_KEYS_MSG_LEN,
+    );
+    emitter.label("__rt_spl_fixed_from_array_overflow_throw_x86");
+    emitter.instruction("add rsp, 48");                                         // release fromArray frame before throwing
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
+    emit_throw_exception_x86_64(
+        emitter,
+        "_spl_exception_class_id",
+        "_spl_fixed_from_array_overflow_msg",
+        SPL_FIXED_FROM_ARRAY_OVERFLOW_MSG_LEN,
     );
 }
 
@@ -1407,8 +1804,11 @@ fn emit_throw_exception_aarch64(
     emitter.instruction(&format!("mov x9, #{}", message_len));                  // load static exception message length
     emitter.instruction("str x9, [x0, #16]");                                   // store exception message length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
+    // The creation line is php's call site: the diagnostic line published at the call site that
+    // entered this runtime helper is where php reports the throw.
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
+    emitter.instruction("str x9, [x0, #32]");                                   // store the call-site creation line
     emitter.instruction("str xzr, [x0, #40]");                                  // previous defaults to null
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "_exc_value");
     emitter.instruction("str x0, [x9]");                                        // publish the active exception object
     emitter.instruction("b __rt_throw_current");                                // enter the standard exception unwinder
@@ -1439,30 +1839,70 @@ fn emit_throw_exception_x86_64(
     emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // store static exception message pointer
     emitter.instruction(&format!("mov QWORD PTR [rax + 16], {}", message_len)); // store static exception message length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
+    // The creation line is php's call site (see the AArch64 arm).
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_php_diagnostic_line", 0);
+    emitter.instruction("mov QWORD PTR [rax + 32], r9");                        // store the call-site creation line
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous defaults to null
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the active exception object
     emitter.instruction("mov rsp, rbp");                                        // release helper frame before throwing
     emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
     emitter.instruction("jmp __rt_throw_current");                              // enter the standard exception unwinder
 }
 
-/// Branches to `__rt_spl_throw_offset_type` with SplFixedArray's message around the name row the
-/// caller left in `x2`: `TypeError("Cannot access offset of type <type> on SplFixedArray")`.
-fn emit_fixed_offset_type_throw_aarch64(emitter: &mut Emitter) {
-    abi::emit_symbol_address(emitter, "x0", "_spl_fixed_offset_type_prefix");
-    emitter.instruction(&format!("mov x1, #{}", SPL_FIXED_OFFSET_TYPE_PREFIX_LEN)); // message prefix length
-    abi::emit_symbol_address(emitter, "x3", "_spl_fixed_offset_type_suffix");
-    emitter.instruction(&format!("mov x4, #{}", SPL_FIXED_OFFSET_TYPE_SUFFIX_LEN)); // message suffix length
-    emitter.instruction("b __rt_spl_throw_offset_type");                        // raise the TypeError naming the offset's type
+/// Emits `__rt_clone_spl_fixed` on aarch64: x0 = source SplFixedArray payload.
+///
+/// Allocates a same-class payload and duplicates the fixed storage with
+/// `__rt_array_clone_shallow`, so shrinking or writing one array never reaches the other.
+/// Returns the clone payload in x0.
+fn emit_clone_adapter_aarch64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_clone_spl_fixed");
+    emitter.instruction("sub sp, sp, #32");                                     // reserve source and clone spill slots
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the clone-adapter frame
+    emitter.instruction("str x0, [sp, #0]");                                    // save the source payload
+    emitter.instruction(&format!("mov x0, #{}", SPL_FIXED_OBJECT_SIZE));        // request a same-size fixed-array object payload
+    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the clone payload
+    emitter.instruction("mov x9, #4");                                          // heap kind 4 = object instance
+    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the clone as an object instance
+    emitter.instruction("bl __rt_object_handle_acquire");                       // bind the clone to its PHP object handle
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the source payload
+    emitter.instruction("ldr x10, [x9]");                                       // load the source runtime class id
+    emitter.instruction("str x10, [x0]");                                       // copy the class id onto the clone
+    emitter.instruction("str x0, [sp, #8]");                                    // save the clone payload
+    emitter.instruction(&format!("ldr x0, [x9, #{}]", SPL_FIXED_STORAGE_OFFSET)); // load the source fixed storage
+    emitter.instruction("bl __rt_array_clone_shallow");                         // duplicate the storage so the clone mutates independently
+    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the clone payload
+    emitter.instruction(&format!("str x0, [x10, #{}]", SPL_FIXED_STORAGE_OFFSET)); // install the cloned storage
+    emitter.instruction("mov x0, x10");                                         // return the clone payload
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the clone-adapter frame
+    emitter.instruction("ret");                                                 // return to the clone wrapper
 }
 
-/// Jumps to `__rt_spl_throw_offset_type` with SplFixedArray's message around the name row the
-/// caller left in `rdx`: `TypeError("Cannot access offset of type <type> on SplFixedArray")`.
-fn emit_fixed_offset_type_throw_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("lea rdi, [rip + _spl_fixed_offset_type_prefix]");      // message prefix pointer
-    emitter.instruction(&format!("mov rsi, {}", SPL_FIXED_OFFSET_TYPE_PREFIX_LEN)); // message prefix length
-    emitter.instruction("lea rcx, [rip + _spl_fixed_offset_type_suffix]");      // message suffix pointer
-    emitter.instruction(&format!("mov r8, {}", SPL_FIXED_OFFSET_TYPE_SUFFIX_LEN)); // message suffix length
-    emitter.instruction("jmp __rt_spl_throw_offset_type");                      // raise the TypeError naming the offset's type
+/// Emits `__rt_clone_spl_fixed` on x86_64: rdi = source SplFixedArray payload.
+///
+/// Mirrors the aarch64 adapter: allocate a same-class payload and duplicate the fixed storage.
+fn emit_clone_adapter_x86_64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_clone_spl_fixed");
+    emitter.instruction("push rbp");                                            // save the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the clone-adapter frame
+    emitter.instruction("sub rsp, 16");                                         // reserve source and clone spill slots
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the source payload
+    emitter.instruction(&format!("mov rax, {}", SPL_FIXED_OBJECT_SIZE));        // request a same-size fixed-array object payload
+    emitter.instruction("call __rt_heap_alloc");                                // allocate the clone payload
+    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(4))); // materialize the object heap kind word
+    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the clone as an object instance
+    emitter.instruction("call __rt_object_handle_acquire");                     // bind the clone to its PHP object handle
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the source payload
+    emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the source runtime class id
+    emitter.instruction("mov QWORD PTR [rax], r10");                            // copy the class id onto the clone
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the clone payload
+    emitter.instruction(&format!("mov rdi, QWORD PTR [r9 + {}]", SPL_FIXED_STORAGE_OFFSET)); // load the source fixed storage
+    emitter.instruction("call __rt_array_clone_shallow");                       // duplicate the storage so the clone mutates independently
+    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the clone payload
+    emitter.instruction(&format!("mov QWORD PTR [r10 + {}], rax", SPL_FIXED_STORAGE_OFFSET)); // install the cloned storage
+    emitter.instruction("mov rax, r10");                                        // return the clone payload
+    emitter.instruction("mov rsp, rbp");                                        // release the clone-adapter frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return to the clone wrapper
 }

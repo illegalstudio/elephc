@@ -5,8 +5,6 @@
 //! - The AST-to-EIR unit suite.
 //!
 //! Key details:
-//! - Callable fixtures declare `Closure`, which keeps the descriptor ABI these tests pin; a
-//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - Heap cell owners are distinct from dereferenced PHP values and borrowed element addresses.
 //! - Every supported target must emit balanced retain and retirement helpers.
 
@@ -45,24 +43,15 @@ echo $items["key"];
             .split_once("main:\n")
             .expect("main assembly")
             .1
-            .split_once("@endfn name={main}")
+            .split_once("@endfn name=main")
             .expect("main end marker")
             .0;
-        let (construction, arguments) = main.split_once("op=load_array_elem_ref_cell")
-            .expect("managed element lookup follows source-array construction");
-        for operation in ["publish", "detach"] {
-            let marker = format!("{operation} temporary call operand owner");
-            assert_eq!(construction.matches(&marker).count(), 1,
-                "{name}: source-array construction has one balanced owner");
-        }
         assert_eq!(
-            arguments.matches("detach temporary call operand owner").count(),
+            main.matches("detach temporary call operand owner").count(),
             2,
             "{name}: evaluation handoff and EIR retirement only"
         );
-        assert_eq!(arguments.matches("publish temporary call operand owner").count(), 2,
-            "{name}: evaluation and final EIR roots have matching retirements");
-        assert!(arguments.contains("__rt_reference_cell_release"), "{name}");
+        assert!(main.contains("__rt_reference_cell_release"), "{name}");
     }
 }
 
@@ -93,7 +82,7 @@ write_ref($outer[0]["k"]);
         let main = module
             .functions
             .iter()
-            .find(|function| function.flags.is_main)
+            .find(|function| function.name == "main")
             .expect("main function");
         let references = main
             .instructions
@@ -258,14 +247,14 @@ consumeNormalizedArray();
 #[test]
 fn omitted_reference_defaults_have_managed_unwind_leases_on_every_target() {
     let source = r#"<?php
-function keepDefaultReferences(array &$left = [], array &$right = [7], int $value = 0): Closure {
+function keepDefaultReferences(array &$left = [], array &$right = [7], int $value = 0): callable {
     $left[] = $value;
     return function() use (&$left, &$right): int {
         $left[] = 1; $right[] = 2;
         return count($left) * 10 + count($right);
     };
 }
-function callDefaultReferences(int $value): Closure {
+function callDefaultReferences(int $value): callable {
     return keepDefaultReferences(value: $value);
 }
 $callback = callDefaultReferences(3);
@@ -361,7 +350,7 @@ echo $direct[0], $method[0], $static[0], $spread[0];
 #[test]
 fn closure_local_reference_cells_have_frame_owners_on_every_target() {
     let source = r#"<?php
-function localReferenceClosure(string $text): Closure {
+function localReferenceClosure(string $text): callable {
     $counter = 0;
     return function() use (&$text, &$counter): string { $counter++; return $text; };
 }
@@ -393,7 +382,7 @@ unset($callback);
 #[test]
 fn closures_retain_managed_reference_arguments_on_every_target() {
     let source = r#"<?php
-function captureManagedArgument(array &$items): Closure {
+function captureManagedArgument(array &$items): callable {
     return function() use (&$items): int { return count($items); };
 }
 $items = [1];

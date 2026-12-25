@@ -104,10 +104,6 @@ pub(crate) fn inject_builtin_throwables(
         "JsonException",
         "Fiber",
         "FiberError",
-        "ClosedGeneratorException",
-        "CompileError",
-        "ParseError",
-        "RequestParseBodyException",
     ] {
         let builtin_key = php_symbol_key(builtin_name);
         if interface_map
@@ -361,9 +357,9 @@ pub(crate) fn inject_builtin_throwables(
         },
     );
     // AssertionError is a PHP builtin Error subclass raised by a failing `assert()`
-    // under `zend.assertions=1` and `assert.exception=1`. `__rt_assert` constructs it natively
-    // through `_assertion_error_class_id`; declaring it also lets explicit new, throw, catch,
-    // and instanceof resolve the class.
+    // under `zend.assertions=1`. Declaring it lets explicit new, throw, catch, and
+    // instanceof resolve the class; elephc's `assert()` lowering does not construct
+    // it (see the ERROR-class docs for that divergence).
     class_map.insert(
         "AssertionError".to_string(),
         FlattenedClass {
@@ -448,27 +444,15 @@ pub(crate) fn inject_builtin_throwables(
         },
     );
 
-    for (name, parent) in [
-        ("ClosedGeneratorException", "Exception"),
-        ("CompileError", "Error"),
-        ("ParseError", "CompileError"),
-        ("RequestParseBodyException", "Exception"),
-    ] {
-        let mut declaration = class_map["JsonException"].clone();
-        declaration.name = name.to_string();
-        declaration.extends = Some(parent.to_string());
-        class_map.insert(name.to_string(), declaration);
-    }
-
     // Drop optional classes the program cannot reach after the redeclaration check has run over
     // the whole list — so `class ArgumentCountError {}` in user code is still rejected exactly as
     // before, whether or not the gate wanted ours. Removing here rather than gating each literal
     // block keeps the fourteen declarations reading as one table; building four `FlattenedClass`
     // values and dropping them costs nothing measurable next to flattening them.
     //
-    // `builtin_throwable_gate` retains ArgumentCountError for dynamic calls, and AssertionError
-    // for a program that calls `assert`. UnhandledMatchError has no implicit producer, and
-    // ReflectionException is raised inside the Reflection surface that its own gate decides.
+    // `builtin_throwable_gate` retains ArgumentCountError for dynamic calls. AssertionError and
+    // UnhandledMatchError have no implicit producer, and ReflectionException is raised inside the Reflection
+    // surface that its own gate decides.
     // `RuntimeException` is in this list because nothing raises it outside the SPL surface:
     // `_spl_runtime_exception_class_id` is read only by `runtime/spl/doubly_linked_list.rs`. It
     // was unconditional only while `JsonException` was wrongly declared to extend it. When a
@@ -485,10 +469,6 @@ pub(crate) fn inject_builtin_throwables(
         "RuntimeException",
         "Fiber",
         "FiberError",
-        "ClosedGeneratorException",
-        "CompileError",
-        "ParseError",
-        "RequestParseBodyException",
     ] {
         if !wanted.contains(builtin_name) {
             class_map.remove(builtin_name);

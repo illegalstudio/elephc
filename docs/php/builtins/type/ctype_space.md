@@ -1,26 +1,27 @@
 ---
 title: "ctype_space()"
 description: "Checks if all characters in the string are whitespace characters."
+sidebar:
+  order: 950
 ---
 
 ## ctype_space()
 
 ```php
-function ctype_space(mixed $text): bool
+function ctype_space(string $text): bool
 ```
 
 Checks if all characters in the string are whitespace characters.
 
 **Parameters**:
-- `$text` (`mixed`)
+- `$text` (`string`)
 
 **Returns**: `bool`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/ctype_space.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/ctype_space.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

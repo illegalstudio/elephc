@@ -1,6 +1,8 @@
 ---
 title: "openssl_get_cipher_methods()"
-description: "Returns PHP's OpenSSL 3.6.4 default-provider cipher method names."
+description: "Returns the supported OpenSSL cipher method names."
+sidebar:
+  order: 899
 ---
 
 ## openssl_get_cipher_methods()
@@ -9,7 +11,7 @@ description: "Returns PHP's OpenSSL 3.6.4 default-provider cipher method names."
 function openssl_get_cipher_methods(bool $aliases = false): array
 ```
 
-Returns PHP's OpenSSL 3.6.4 default-provider cipher method names.
+Returns the supported OpenSSL cipher method names.
 
 **Parameters**:
 - `$aliases` (`bool`), default `false`, optional
@@ -18,9 +20,8 @@ Returns PHP's OpenSSL 3.6.4 default-provider cipher method names.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/openssl_get_cipher_methods.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/openssl_get_cipher_methods.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

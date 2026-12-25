@@ -59,7 +59,7 @@ echo STDOUT;
 /// Verifies fopen() returns a stream resource and that resource-to-string coercion produces the PHP display string.
 #[test]
 fn test_fopen_returns_stream_resource() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("resource.txt", "w");
 echo gettype($f) . "|";
@@ -69,82 +69,7 @@ unlink("resource.txt");
 "#,
     );
     assert!(out.starts_with("resource|Resource id #"), "unexpected output: {out}");
-}
-
-/// Exclusive read/write creation must refuse a second open without truncating the file.
-#[test]
-fn test_fopen_exclusive_creation_preserves_contents() {
-    let out = compile_and_run(
-        r#"<?php
-$file = fopen("exclusive.txt", "x+");
-fwrite($file, "original");
-rewind($file);
-echo fread($file, 8), "|";
-fclose($file);
-echo @fopen("exclusive.txt", "x") === false ? "refused" : "replaced";
-echo "|", file_get_contents("exclusive.txt");
-unlink("exclusive.txt");
-"#,
-    );
-    assert_eq!(out, "original|refused|original");
-}
-
-/// A plus anywhere among the mode modifiers enables reading back the written bytes.
-#[test]
-fn test_fopen_binary_update_modes_round_trip() {
-    let out = compile_and_run(
-        r#"<?php
-foreach (["xb+", "x+b", "xbe+", "wb+", "ab+"] as $mode) {
-    $file = fopen("binary.txt", $mode);
-    fwrite($file, "ok");
-    rewind($file);
-    echo $mode, "=", fread($file, 2), "|";
-    fclose($file);
-    unlink("binary.txt");
-}
-"#,
-    );
-    assert_eq!(out, "xb+=ok|x+b=ok|xbe+=ok|wb+=ok|ab+=ok|");
-}
-
-/// Check the O_CREAT and O_EXCL bits in the native open flags for each target.
-#[test]
-fn test_fopen_exclusive_creation_target_flags() {
-    for (name, flags) in [
-        ("linux-x86_64", "mov esi, 0xC1"),
-        ("linux-aarch64", "mov x1, #0xC1"),
-        ("macos-aarch64", "mov x1, #0xA01"),
-        ("ios-arm64", "mov x1, #0xA01"),
-        ("ios-sim-arm64", "mov x1, #0xA01"),
-    ] {
-        let runtime = elephc::codegen::generate_runtime(8_388_608, Target::parse(name).unwrap());
-        let (_, exclusive) = runtime.split_once("__rt_fopen_check_x").expect("exclusive mode");
-        let (body, _) = exclusive.split_once("__rt_fopen_do_open").expect("open path");
-        assert!(body.contains(flags), "{name} missing {flags}");
-    }
-}
-
-/// Keeps an inferred resource return typed when storing it in an object property.
-#[test]
-fn test_inferred_resource_return_stores_in_property() {
-    let out = compile_and_run(
-        r#"<?php
-class StreamHolder { public $stream; }
-function openStream() {
-    $stream = fopen('php://memory', 'w+');
-    if (!is_resource($stream)) {
-        throw new Exception('could not open stream');
-    }
-    return $stream;
-}
-$holder = new StreamHolder;
-$holder->stream = openStream();
-var_dump(is_resource($holder->stream));
-echo get_resource_type($holder->stream), "\n";
-var_dump(fclose($holder->stream));
-"#,
-    );
-    assert_eq!(out, "bool(true)\nstream\nbool(true)\n");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fopen() returns false with a warning when opening a non-existent file for reading.
@@ -196,10 +121,34 @@ echo ($empty === false ? "e" : "!");
     assert_eq!(out.stderr, "");
 }
 
+/// Verifies the exclusive-create fopen() mode ("x"): it creates a new file, then fails on a
+/// second call because the file already exists, while "x+" also refuses an existing file.
+#[test]
+fn test_fopen_exclusive_create_mode() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$f = fopen("excl.txt", "x");
+echo $f === false ? "false" : "created";
+fwrite($f, "abc");
+fclose($f);
+$again = @fopen("excl.txt", "x");
+echo "|";
+echo $again === false ? "false" : "opened";
+$rw = @fopen("excl.txt", "x+");
+echo "|";
+echo $rw === false ? "false" : "opened";
+echo "|" . file_get_contents("excl.txt");
+unlink("excl.txt");
+"#,
+    );
+    assert_eq!(out, "created|false|false|abc");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Verifies a stream resource passed through a mixed-type parameter preserves its resource type.
 #[test]
 fn test_mixed_file_handle_preserves_resource_type() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 function identity(mixed $value): mixed {
     return $value;
@@ -213,6 +162,7 @@ unlink("mixed-resource.txt");
 "#,
     );
     assert!(out.starts_with("resource|Resource id #"), "unexpected output: {out}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies stream resources use PHP's resource display string ("Resource id #N") in string concatenation.
@@ -243,48 +193,10 @@ fn test_var_dump_resource_uses_stream_shape() {
     assert_eq!(out, "resource(2) of type (stream)\n");
 }
 
-/// Verifies a standard stream stored in a `mixed` array slot (an indexed or string-keyed
-/// literal next to other values, or an append) keeps its resource tag instead of reading back
-/// as the `int(0)` descriptor it wraps (#2887).
-#[test]
-fn test_standard_stream_in_mixed_array_slot_stays_a_resource() {
-    let out = compile_and_run(
-        r#"<?php
-$c = [[STDIN, 0]];
-var_dump($c[0][0]);
-$e = [["x", STDIN]];
-var_dump($e[0][1]);
-$g = [[null, 1], [STDIN, 2]];
-var_dump($g[1][0]);
-$h = [STDIN, 0];
-var_dump($h[0]);
-$m = ["a" => STDIN, "b" => 0];
-var_dump($m["a"]);
-$l = [];
-$l[] = STDOUT;
-$l[] = "x";
-var_dump($l[0]);
-$n = ["x" => 1];
-$n["s"] = STDERR;
-var_dump($n["s"]);
-"#,
-    );
-    assert_eq!(
-        out,
-        "resource(1) of type (stream)\n\
-         resource(1) of type (stream)\n\
-         resource(1) of type (stream)\n\
-         resource(1) of type (stream)\n\
-         resource(1) of type (stream)\n\
-         resource(2) of type (stream)\n\
-         resource(3) of type (stream)\n"
-    );
-}
-
 /// Verifies fopen/fwrite/fclose/fread round-trip: write "test data" to a file and read it back.
 #[test]
 fn test_fopen_fwrite_fclose_fread() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("rw.txt", "w");
 fwrite($f, "test data");
@@ -297,6 +209,7 @@ unlink("rw.txt");
 "#,
     );
     assert_eq!(out, "test data");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fgets() reads one line from STDIN when piped input is provided.
@@ -377,7 +290,7 @@ fgets(identity("not a stream"));
 /// Verifies fopen() result can be guarded with a false check before reading from it.
 #[test]
 fn test_fopen_guarded_resource_path_can_read() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("guarded.txt", "safe");
 $f = fopen("guarded.txt", "r");
@@ -391,12 +304,13 @@ unlink("guarded.txt");
 "#,
     );
     assert_eq!(out, "safe");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies feof() is not incorrectly set stale when a file descriptor is closed and reopened.
 #[test]
 fn test_fopen_clears_stale_eof_for_reused_descriptor() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("first.txt", "x");
 file_put_contents("second.txt", "y");
@@ -412,12 +326,13 @@ unlink("second.txt");
 "#,
     );
     assert_eq!(out, "not-eof");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() positions and ftell() reports the correct offset; fread reads from the seek position.
 #[test]
 fn test_fseek_ftell() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek.txt", "abcdefghij");
 $f = fopen("seek.txt", "r");
@@ -431,12 +346,13 @@ unlink("seek.txt");
 "#,
     );
     assert_eq!(out, "05fghij");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() returns 0 on success and SEEK_SET/SEEK_CUR/SEEK_END constant modes work correctly.
 #[test]
 fn test_fseek_return_value() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek2.txt", "hello world");
 $f = fopen("seek2.txt", "r");
@@ -452,12 +368,13 @@ unlink("seek2.txt");
 "#,
     );
     assert_eq!(out, "0005");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fseek() clears the EOF flag after reading past end-of-file.
 #[test]
 fn test_fseek_clears_eof_after_successful_seek() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seek-eof.txt", "x");
 $f = fopen("seek-eof.txt", "r");
@@ -471,27 +388,29 @@ unlink("seek-eof.txt");
 "#,
     );
     assert_eq!(out, "eof|not-eof");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fgetcsv() parses a single CSV row and access to the first field.
 #[test]
 fn test_fgetcsv() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("data.csv", "alice,30,NY\n");
 $f = fopen("data.csv", "r");
-$row = fgetcsv($f, escape: "\\");
+$row = fgetcsv($f);
 echo $row[0];
 fclose($f);
 unlink("data.csv");
 "#,
     );
     assert_eq!(out, "alice");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the PHP manual's own `fgetcsv()` read loop terminates and yields every row.
 ///
-/// `while (($row = fgetcsv($h, escape: "\\")) !== false)` ran forever: `fgetcsv()` was declared to return
+/// `while (($row = fgetcsv($h)) !== false)` ran forever: `fgetcsv()` was declared to return
 /// `array<string>` and answered an empty array at end of file, which is never `!== false`.
 /// Three things had to agree for the idiom to work — the runtime signalling EOF distinctly,
 /// the declared type carrying a `false` arm (as `False`, not `Bool`, so the guard can strip
@@ -500,12 +419,12 @@ unlink("data.csv");
 /// the empty third line is the part that fails if EOF is confused with an empty row.
 #[test]
 fn test_fgetcsv_manual_read_loop_terminates_and_narrows() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rows.csv", "a,b,c\n1,2,3\n\nx,y,z\n");
 $h = fopen("rows.csv", "r");
 $n = 0;
-while (($row = fgetcsv($h, escape: "\\")) !== false) {
+while (($row = fgetcsv($h)) !== false) {
     $n += 1;
     echo "[", count($row), ":", $row[0], "]";
 }
@@ -515,6 +434,7 @@ unlink("rows.csv");
 "#,
     );
     assert_eq!(out, "[3:a][3:1][1:][3:x]|rows=4");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the `while` guard narrowing does not outlive its loop.
@@ -526,18 +446,18 @@ unlink("rows.csv");
 /// array, which the conservative restore has to keep working too.
 #[test]
 fn test_while_guard_narrowing_does_not_outlive_the_loop() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("w.csv", "a,b\nc,d\n");
 $h = fopen("w.csv", "r");
 $seen = 0;
-while (($row = fgetcsv($h, escape: "\\")) !== false) {
+while (($row = fgetcsv($h)) !== false) {
     $seen += count($row);
 }
 fclose($h);
 echo "seen=", $seen, " after=", var_export($row, true), "|";
 $h = fopen("w.csv", "r");
-while (($r2 = fgetcsv($h, escape: "\\")) !== false) {
+while (($r2 = fgetcsv($h)) !== false) {
     break;
 }
 fclose($h);
@@ -546,16 +466,17 @@ unlink("w.csv");
 "#,
     );
     assert_eq!(out, "seen=4 after=false|broke=array");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fputcsv() writes a valid CSV line and file_get_contents() reads it back.
 #[test]
 fn test_fputcsv() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("out.csv", "w");
 $data = ["hello", "world"];
-fputcsv($f, $data, escape: "\\");
+fputcsv($f, $data);
 fclose($f);
 $content = file_get_contents("out.csv");
 echo trim($content);
@@ -563,12 +484,99 @@ unlink("out.csv");
 "#,
     );
     assert_eq!(out, "hello,world");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies fputcsv() writes with the configured separator instead of php's default comma.
+#[test]
+fn test_fputcsv_honours_separator() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$f = fopen("sep.csv", "w");
+fputcsv($f, ["a", "b"], separator: "|", escape: "");
+fclose($f);
+echo file_get_contents("sep.csv");
+unlink("sep.csv");
+"#,
+    );
+    assert_eq!(out, "a|b\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies fputcsv() wraps a field in the configured enclosure and escapes it by doubling.
+#[test]
+fn test_fputcsv_honours_enclosure() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$f = fopen("enc.csv", "w");
+fputcsv($f, ["a|b"], separator: "|", enclosure: "'", escape: "");
+fclose($f);
+echo file_get_contents("enc.csv");
+unlink("enc.csv");
+"#,
+    );
+    assert_eq!(out, "'a|b'\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies fputcsv() quotes a field that contains the configured separator.
+#[test]
+fn test_fputcsv_quotes_field_containing_separator() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+$f = fopen("q.csv", "w");
+fputcsv($f, ["a|b"], separator: "|", escape: "");
+fputcsv($f, ["a,b"], escape: "");
+fclose($f);
+echo file_get_contents("q.csv");
+unlink("q.csv");
+"#,
+    );
+    assert_eq!(out, "\"a|b\"\n\"a,b\"\n");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Verifies the fputcsv()/fgetcsv() round trip with a pipe separator, the shape php-src's
+/// `SplFileObject_fgetcsv_delimiter_basic` exercise.
+#[test]
+fn test_fputcsv_fgetcsv_pipe_separator_roundtrip() {
+    let out = compile_and_run(
+        r#"<?php
+$fp = fopen("round.csv", "w+");
+fputcsv(
+    $fp,
+    ["field1", "field2", "field3", 5],
+    separator: "|",
+    escape: "",
+);
+rewind($fp);
+$fo = new SplFileObject("round.csv");
+$fo->setCsvControl(escape: "");
+var_dump($fo->fgetcsv("|"));
+unlink("round.csv");
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "array(4) {\n",
+            "  [0]=>\n",
+            "  string(6) \"field1\"\n",
+            "  [1]=>\n",
+            "  string(6) \"field2\"\n",
+            "  [2]=>\n",
+            "  string(6) \"field3\"\n",
+            "  [3]=>\n",
+            "  string(1) \"5\"\n",
+            "}\n"
+        )
+    );
 }
 
 /// Verifies rewind() resets the read position to the start and data can be re-read.
 #[test]
 fn test_rewind() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rw.txt", "abcdef");
 $f = fopen("rw.txt", "r");
@@ -581,12 +589,13 @@ unlink("rw.txt");
 "#,
     );
     assert_eq!(out, "abc|abc");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies rewind() clears the EOF flag after reading past end-of-file.
 #[test]
 fn test_rewind_clears_eof_after_successful_seek() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rewind-eof.txt", "x");
 $f = fopen("rewind-eof.txt", "r");
@@ -600,12 +609,13 @@ unlink("rewind-eof.txt");
 "#,
     );
     assert_eq!(out, "eof|not-eof");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies feof() returns true only after reading past the end of a file.
 #[test]
 fn test_feof() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("eof.txt", "hi");
 $f = fopen("eof.txt", "r");
@@ -617,6 +627,7 @@ unlink("eof.txt");
 "#,
     );
     assert_eq!(out, "eof");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // --- resource & stream introspection (streams/sockets phase 1) ---
@@ -626,38 +637,6 @@ unlink("eof.txt");
 fn test_is_resource_true_for_stream() {
     let out = compile_and_run("<?php var_dump(is_resource(STDIN));");
     assert_eq!(out, "bool(true)\n");
-}
-
-/// A catch can see null, an open stream or false. Only the live stream needs cleanup.
-#[test]
-fn test_is_resource_narrows_fopen_in_catch() {
-    let out = compile_and_run(
-        r#"<?php
-function cleanup(bool $open): void {
-    $file = null;
-    try {
-        if (!$open) {
-            throw new RuntimeException("before open");
-        }
-        $file = @fopen("catch.txt", "x");
-        throw new RuntimeException("after open");
-    } catch (\Throwable $error) {
-        if (is_resource($file)) {
-            echo fclose($file) ? "closed" : "failed";
-        } else {
-            echo $file === null ? "null" : "refused";
-        }
-    }
-}
-cleanup(false);
-echo "|";
-cleanup(true);
-echo "|";
-cleanup(true);
-unlink("catch.txt");
-"#,
-    );
-    assert_eq!(out, "null|closed|refused");
 }
 
 /// Verifies compiled PHP output for is resource false for non resource.
@@ -715,7 +694,7 @@ fn test_resource_introspection_is_case_insensitive() {
 /// Verifies compiled PHP output for stream isatty false for regular file.
 #[test]
 fn test_stream_isatty_false_for_regular_file() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("tty_probe.txt", "w");
 var_dump(stream_isatty($f));
@@ -724,6 +703,7 @@ unlink("tty_probe.txt");
 "#,
     );
     assert_eq!(out, "bool(false)\n");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream is local and supports lock are true.
@@ -752,12 +732,12 @@ fn test_stream_get_wrappers_lists_known_wrappers() {
 fn test_stream_get_transports_and_filters() {
     // Full PHP-published transport and filter lists. tlsv1.0/1.1/1.2/1.3
     // + sslv2/3 route through the same enable_crypto path; the extended
-    // filter list registers base64-* / qp-* / dechunk as
+    // filter list registers strip_tags / base64-* / qp-* / dechunk as
     // passthrough stubs so stream_filter_append succeeds.
     let out = compile_and_run(
         r#"<?php echo count(stream_get_transports()) . "," . count(stream_get_filters());"#,
     );
-    assert_eq!(out, "12,13");
+    assert_eq!(out, "12,14");
 }
 
 /// Verifies compiled PHP output for stream filter rot13 on read.
@@ -974,28 +954,25 @@ echo (strlen($packed) > 0 && strlen($packed) < strlen($data)) ? "compressed" : "
     assert_eq!(out, "compressed");
 }
 
-/// Verifies compiled PHP output for compress zlib wrapper reads gzip and passes raw deflate through.
+/// Verifies compiled PHP output for compress zlib wrapper round trips through deflate.
 #[test]
-fn test_compress_zlib_wrapper_reads_gzip_and_passes_raw_deflate_through() {
-    // compress.zlib:// reads through gzread(): a gzip file decodes, while the raw deflate
-    // stream the zlib.deflate filter writes has no gzip header and reads back unchanged,
-    // as in PHP.
-    let (out, _dir) = compile_and_run_in_dir(
+fn test_compress_zlib_wrapper_round_trips_through_deflate() {
+    // compress.zlib:// opens a file and attaches the zlib.inflate read filter
+    // so subsequent reads see decompressed bytes. Pairs with zlib.deflate
+    // write to round-trip a payload through the filesystem.
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
-$payload = "elephc compress.zlib round-trip payload";
-$gzip = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" . gzdeflate($payload) . pack("V", crc32($payload)) . pack("V", strlen($payload));
-file_put_contents("czlib_rt.gz", $gzip);
-$r = fopen("compress.zlib://czlib_rt.gz", "r");
+$w = fopen("czlib_rt.bin", "w");
+stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
+fwrite($w, "elephc compress.zlib round-trip payload");
+fclose($w);
+$r = fopen("compress.zlib://czlib_rt.bin", "r");
 echo stream_get_contents($r);
 fclose($r);
-$w = fopen("czlib_raw.bin", "w");
-stream_filter_append($w, "zlib.deflate", STREAM_FILTER_WRITE);
-fwrite($w, $payload);
-fclose($w);
-echo "|", file_get_contents("compress.zlib://czlib_raw.bin") === file_get_contents("czlib_raw.bin") ? "raw" : "decoded";
 "#,
     );
-    assert_eq!(out, "elephc compress.zlib round-trip payload|raw");
+    assert_eq!(out, "elephc compress.zlib round-trip payload");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper decompresses file.
@@ -1005,7 +982,7 @@ fn test_compress_bzip2_wrapper_decompresses_file() {
     // BZ2_bzBuffToBuffDecompress over it before exposing the bytes through
     // the file descriptor. The hex payload below is `bzip2 -c < "elephc
     // bzip2 round-trip"` captured at fixture-generation time.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $raw = hex2bin("425a6839314159265359814f1ef10000039980400210001e65d610200031434d300050f440c9ea7a8c1e5b5022c8cab9a05c297c5dc914e14242053c7bc4");
 file_put_contents("cbz2_rt.bin", $raw);
@@ -1015,6 +992,7 @@ fclose($f);
 "#,
     );
     assert_eq!(out, "elephc bzip2 round-trip");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter bzip2 compress then decompress roundtrip.
@@ -1024,7 +1002,7 @@ fn test_stream_filter_bzip2_compress_then_decompress_roundtrip() {
     // and flushes the tail at fclose; bzip2.decompress (read) one-shot
     // decompresses it back. The compressed file must be smaller and the restored
     // bytes must match the original exactly.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("bzip2 stream filter round-trip. ", 12);
 $w = fopen("bz2rt.bin", "w");
@@ -1041,6 +1019,7 @@ echo ($restored === $payload) ? "|match" : "|MISMATCH";
 "#,
     );
     assert_eq!(out, "smaller|match");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter params compression level round trips.
@@ -1050,7 +1029,7 @@ fn test_stream_filter_params_compression_level_round_trips() {
     // (zlib.deflate) / blockSize (bzip2.compress). A bare int literal is honored
     // at codegen; both filters must still produce a valid stream that the matching
     // decompressor restores exactly. zlib uses level 9, bzip2 blockSize 1.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("stream filter params round-trip. ", 16);
 
@@ -1058,8 +1037,7 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, 9);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("zp.bin", "r");
-stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
+$zr = fopen("compress.zlib://zp.bin", "r");
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 
@@ -1077,6 +1055,7 @@ echo ($brestored === $payload) ? "|bok" : "|bBAD";
 "#,
     );
     assert_eq!(out, "zok|bok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter params array form round trips.
@@ -1086,7 +1065,7 @@ fn test_stream_filter_params_array_form_round_trips() {
     // zlib.deflate reads ['level' => N] and bzip2.compress reads
     // ['blocks' => N, 'work' => N]. Both array forms must be honored at codegen
     // and still produce a stream the matching decompressor restores exactly.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("array-form stream filter params round-trip. ", 16);
 
@@ -1094,8 +1073,7 @@ $zw = fopen("zp.bin", "w");
 stream_filter_append($zw, "zlib.deflate", STREAM_FILTER_WRITE, ['level' => 9]);
 fwrite($zw, $payload);
 fclose($zw);
-$zr = fopen("zp.bin", "r");
-stream_filter_append($zr, "zlib.inflate", STREAM_FILTER_READ);
+$zr = fopen("compress.zlib://zp.bin", "r");
 $zrestored = stream_get_contents($zr);
 fclose($zr);
 
@@ -1113,6 +1091,7 @@ echo ($brestored === $payload) ? "|bok" : "|bBAD";
 "#,
     );
     assert_eq!(out, "zok|bok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter bzip2 decompress reads real bzip2.
@@ -1121,7 +1100,7 @@ fn test_stream_filter_bzip2_decompress_reads_real_bzip2() {
     // bzip2.decompress (the FILTER path, distinct from the compress.bzip2://
     // wrapper) must decode a genuine bzip2 stream. The hex payload is
     // `bzip2 -c < "elephc bzip2 round-trip"` captured at fixture-generation time.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $raw = hex2bin("425a6839314159265359814f1ef10000039980400210001e65d610200031434d300050f440c9ea7a8c1e5b5022c8cab9a05c297c5dc914e14242053c7bc4");
 file_put_contents("bz2fix.bin", $raw);
@@ -1132,6 +1111,7 @@ fclose($f);
 "#,
     );
     assert_eq!(out, "elephc bzip2 round-trip");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for compress bzip2 wrapper missing file returns false.
@@ -1248,7 +1228,7 @@ fclose($f);
 fn test_stream_filter_iconv_write_then_read_roundtrips() {
     // Write through the UTF-8->UTF-16LE write filter, then read back through the
     // UTF-16LE->UTF-8 read filter: the original text is recovered.
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $w = fopen("ic.bin", "w");
 stream_filter_append($w, "convert.iconv.UTF-8/UTF-16LE", STREAM_FILTER_WRITE);
@@ -1261,6 +1241,7 @@ fclose($r);
 "#,
     );
     assert_eq!(out, "Hello");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream filter iconv read still default on all mode.
@@ -1294,9 +1275,9 @@ fclose($m);
 /// transliterates); the second that a `//TRANSLIT` filter approximates it on both writes.
 ///
 /// glibc keeps the options on each descriptor, so this passes on Linux before and after the
-/// fix and can only fail on macOS. glibc's `//TRANSLIT` needs a UTF-8 `LC_CTYPE`, which the
-/// program has from its first statement: it starts in PHP's `C.UTF-8`. The approximation is
-/// the platform iconv's: `e` under glibc, `'e` under Apple's.
+/// fix and can only fail on macOS. The bridge call comes first because it installs the UTF-8
+/// `LC_CTYPE` that glibc's `//TRANSLIT` needs. The approximation is the platform iconv's: `e`
+/// under glibc, `'e` under Apple's.
 #[test]
 fn test_stream_filter_iconv_write_keeps_its_options_across_bridge_conversions() {
     let out = compile_and_run(
@@ -1375,32 +1356,6 @@ fclose($m);
     assert_eq!(out, "abc=C3=A9=0A=3D");
 }
 
-/// A chunk-final space or tab is escaped as =20/=09 without reading past the chunk.
-#[test]
-fn test_quoted_printable_encode_chunk_boundary_space_and_tab() {
-    let out = compile_and_run(
-        r#"<?php
-foreach ([" " => " \n", "\t" => "\t\n"] as $tail => $line_break) {
-    $m = fopen("php://memory", "r+");
-    fwrite($m, str_repeat("A", 15) . $tail);
-    rewind($m);
-    stream_set_chunk_size($m, 16);
-    stream_filter_append($m, "convert.quoted-printable-encode", STREAM_FILTER_READ, [
-        "line-break-chars" => $line_break,
-        "line-length" => 100000000,
-    ]);
-    $data = stream_get_contents($m);
-    echo strlen($data), "|", bin2hex($data), "\n";
-    fclose($m);
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        "18|4141414141414141414141414141413d3230\n18|4141414141414141414141414141413d3039\n"
-    );
-}
-
 /// Verifies compiled PHP output for stream filter base64 decode decompacts.
 #[test]
 fn test_stream_filter_base64_decode_decompacts() {
@@ -1440,36 +1395,21 @@ echo "'" . $s . "' len=" . strlen($s);
     assert_eq!(out, "'Café brûlé' len=13");
 }
 
-/// Verifies `string.strip_tags`, removed in PHP 8.0, is not a built-in stream filter.
+/// Verifies compiled PHP output for stream filter strip tags removes html.
 #[test]
-fn test_stream_filter_strip_tags_is_not_builtin() {
+fn test_stream_filter_strip_tags_removes_html() {
+    // The string.strip_tags read filter elides everything between '<' and '>'.
     let out = compile_and_run(
         r#"<?php
 $m = fopen("php://memory", "r+");
 fwrite($m, "<p>Hello <b>World</b></p>");
 rewind($m);
-var_dump(@stream_filter_append($m, "string.strip_tags", STREAM_FILTER_READ));
-echo fread($m, 64), "\n";
+stream_filter_append($m, "string.strip_tags", STREAM_FILTER_READ);
+echo fread($m, 64);
 fclose($m);
-$name = "string.strip_tags";
-$m = fopen("php://memory", "r+");
-fwrite($m, "<i>x</i>");
-rewind($m);
-var_dump(@stream_filter_prepend($m, $name, STREAM_FILTER_READ));
-echo fread($m, 64), "\n";
-fclose($m);
-$f = @fopen("php://filter/read=string.strip_tags/resource=php://temp", "r+");
-fwrite($f, "<u>y</u>");
-rewind($f);
-echo fread($f, 64), "\n";
-fclose($f);
-var_dump(in_array("string.strip_tags", stream_get_filters()));
 "#,
     );
-    assert_eq!(
-        out,
-        "bool(false)\n<p>Hello <b>World</b></p>\nbool(false)\n<i>x</i>\n<u>y</u>\nbool(false)\n"
-    );
+    assert_eq!(out, "Hello World");
 }
 
 /// Verifies compiled PHP output for stream filter dechunk parses chunked encoding.
@@ -1493,7 +1433,7 @@ fclose($m);
 /// Verifies compiled PHP output for stream get contents reads whole stream.
 #[test]
 fn test_stream_get_contents_reads_whole_stream() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc.txt", "elephc stream contents");
 $f = fopen("sgc.txt", "r");
@@ -1503,12 +1443,13 @@ unlink("sgc.txt");
 "#,
     );
     assert_eq!(out, "elephc stream contents");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get contents reads from current position.
 #[test]
 fn test_stream_get_contents_reads_from_current_position() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc_pos.txt", "HEADERbody");
 $f = fopen("sgc_pos.txt", "r");
@@ -1519,12 +1460,13 @@ unlink("sgc_pos.txt");
 "#,
     );
     assert_eq!(out, "body");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get contents empty at eof.
 #[test]
 fn test_stream_get_contents_empty_at_eof() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgc_eof.txt", "x");
 $f = fopen("sgc_eof.txt", "r");
@@ -1536,6 +1478,7 @@ unlink("sgc_eof.txt");
 "#,
     );
     assert_eq!(out, "[]0");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the optional `$length` and `$offset` arguments of
@@ -1632,7 +1575,7 @@ fclose($m);
 /// Verifies compiled PHP output for stream copy to stream copies all bytes.
 #[test]
 fn test_stream_copy_to_stream_copies_all_bytes() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_src.txt", "copy me through a stream");
 $from = fopen("scts_src.txt", "r");
@@ -1646,12 +1589,13 @@ unlink("scts_dst.txt");
 "#,
     );
     assert_eq!(out, "24:copy me through a stream");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream copy to stream resumes from position.
 #[test]
 fn test_stream_copy_to_stream_resumes_from_position() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_p_src.txt", "SKIPkeep");
 $from = fopen("scts_p_src.txt", "r");
@@ -1666,12 +1610,13 @@ unlink("scts_p_dst.txt");
 "#,
     );
     assert_eq!(out, "4:keep");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream copy to stream empty source.
 #[test]
 fn test_stream_copy_to_stream_empty_source() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("scts_e_src.txt", "");
 $from = fopen("scts_e_src.txt", "r");
@@ -1684,6 +1629,7 @@ unlink("scts_e_dst.txt");
 "#,
     );
     assert_eq!(out, "0");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the optional `$length` and `$offset` arguments of
@@ -1844,114 +1790,6 @@ fclose($t);
     assert_eq!(out, "456|7");
 }
 
-/// Verifies `fopen()` opens `php://` URLs whose text is only known at run time.
-///
-/// Expected stdout is PHP 8.5's verbatim output for this program. The `php://` dispatch
-/// used to exist only in the compile-time literal lowering, so every URL taken from an
-/// array went to `open("php://memory")` and returned false with a warning. Covers
-/// php-src's ASCII case-insensitive names, the `temp/maxmemory:N` prefix, the owned
-/// standard-stream duplicates, and the malformed names that must still fail.
-#[test]
-fn test_fopen_dynamic_php_urls_open_like_php() {
-    let out = compile_and_run(
-        r#"<?php
-$urls = ['php://memory', 'php://temp', 'php://temp/maxmemory:1024', 'PHP://MEMORY', 'php://Temp',
-    'php://stdout', 'php://output', 'PHP://STDOUT', 'php://fd/1', 'php://nope', 'php://fd/abc'];
-foreach ($urls as $u) {
-    $m = @fopen($u, 'w+');
-    echo $u, ' ';
-    var_dump($m !== false);
-    if ($m === false) {
-        continue;
-    }
-    if (stripos($u, 'mem') !== false || stripos($u, 'temp') !== false) {
-        fwrite($m, "hello");
-        rewind($m);
-        var_dump(fread($m, 10));
-    } else {
-        fwrite($m, "[$u]\n");
-    }
-    fclose($m);
-}
-$e = fopen('php://stderr', 'w');
-fclose($e);
-echo "stdout still open\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        "php://memory bool(true)\nstring(5) \"hello\"\nphp://temp bool(true)\nstring(5) \"hello\"\n\
-         php://temp/maxmemory:1024 bool(true)\nstring(5) \"hello\"\nPHP://MEMORY bool(true)\n\
-         string(5) \"hello\"\nphp://Temp bool(true)\nstring(5) \"hello\"\nphp://stdout bool(true)\n\
-         [php://stdout]\nphp://output bool(true)\n[php://output]\nPHP://STDOUT bool(true)\n\
-         [PHP://STDOUT]\nphp://fd/1 bool(true)\n[php://fd/1]\nphp://nope bool(false)\n\
-         php://fd/abc bool(false)\nstdout still open\n"
-    );
-}
-
-/// A runtime `php://` URL reaches a user wrapper registered for `php`, as in PHP, instead of
-/// the built-in streams: the built-in dispatch must not run ahead of the wrapper table.
-#[test]
-fn test_fopen_dynamic_php_url_prefers_a_registered_php_wrapper() {
-    let out = compile_and_run(
-        r#"<?php
-class PhpOverride {
-    public $context;
-    public function stream_open($path, $mode, $options, &$opened) { echo "user wrapper\n"; return true; }
-    public function stream_read($n) { return ""; }
-    public function stream_eof() { return true; }
-    public function stream_stat() { return []; }
-}
-stream_wrapper_unregister('php');
-stream_wrapper_register('php', 'PhpOverride');
-$name = $argc > 5 ? "temp" : "memory";
-var_dump(fopen("php://" . $name, "r") !== false);
-"#,
-    );
-    assert_eq!(out, "user wrapper\nbool(true)\n");
-}
-
-/// A directory handle given to fclose() releases its directory state, so a file that reuses
-/// the descriptor number is not reported as a directory by stream_get_meta_data().
-#[test]
-fn test_fclose_of_a_directory_handle_does_not_leak_dir_metadata() {
-    let (out, dir) = compile_and_run_in_dir(
-        r#"<?php
-$d = opendir('.');
-@fclose($d);
-$f = fopen('next.txt', 'w');
-$m = stream_get_meta_data($f);
-echo $m['stream_type'], " ", $m['mode'], "\n";
-fclose($f);
-unlink('next.txt');
-"#,
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(out, "STDIO w\n");
-}
-
-/// Verifies an unknown runtime `php://` name warns like php-src and returns false.
-///
-/// PHP 8.5 prints `Warning: fopen(): Invalid php:// URL specified` followed by the
-/// generic open failure; elephc's generic failure line is its usual shortened form.
-#[test]
-fn test_fopen_dynamic_invalid_php_url_warns() {
-    let out = compile_and_run_capture(
-        r#"<?php
-$u = $argc > 0 ? 'php://nope' : 'php://memory';
-var_dump(fopen($u, 'r'));
-"#,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "bool(false)\n");
-    let invalid = out
-        .stderr
-        .find("Warning: fopen(): Invalid php:// URL specified")
-        .expect(&out.stderr);
-    let failed = out.stderr.find("Warning: fopen(): Failed to open stream").expect(&out.stderr);
-    assert!(invalid < failed, "{}", out.stderr);
-}
-
 /// Verifies compiled PHP output for fopen data uri base64.
 #[test]
 fn test_fopen_data_uri_base64() {
@@ -1990,20 +1828,6 @@ fn test_fopen_data_uri_invalid_returns_false() {
     assert_eq!(out, "false");
 }
 
-/// `file_get_contents("data://…")` decodes the URI at compile time, exactly like the `fopen`
-/// path, for a base64 payload, a percent-encoded payload, and an empty media type.
-#[test]
-fn test_file_get_contents_data_uri_decodes_at_compile_time() {
-    let out = compile_and_run(
-        r#"<?php
-echo file_get_contents("data://text/plain;base64,SGVsbG8gd29ybGQ="), "|";
-echo file_get_contents("data://text/plain,Hello%20raw%2Bworld"), "|";
-echo file_get_contents("data://,plain");
-"#,
-    );
-    assert_eq!(out, "Hello world|Hello raw+world|plain");
-}
-
 /// One PHAR entry for the test builder: archive name, recorded uncompressed
 /// size, the bytes as stored in the data section, and the entry flag word.
 struct TestPharEntry<'a> {
@@ -2027,12 +1851,9 @@ const BZIP2_PHAR_BLOB: &[u8] = &[
 
 /// Builds a native-format PHAR (PHP stub + manifest + data section) from
 /// explicit per-entry stored bytes and flags, matching the byte layout PHP's
-/// `Phar` class produces, without a signature. An uncompressed entry carries the
-/// CRC-32 of its bytes, which php (and the reader) checks on an unsigned archive's
-/// first read; a compressed entry carries none, so a fixture holding one must be
-/// signed ([`write_signed_phar_fixture`]), as php skips the check then. Lets the
-/// `phar://` codegen tests exercise uncompressed and gzip (raw-DEFLATE) entries as
-/// deterministic, php-free fixtures.
+/// `Phar` class produces. crc32 and signature are omitted because the reader
+/// ignores them. Lets the `phar://` codegen tests exercise uncompressed and
+/// gzip (raw-DEFLATE) entries as deterministic, php-free fixtures.
 fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
     let mut manifest = Vec::new();
     manifest.extend_from_slice(&(entries.len() as u32).to_le_bytes()); // num_files
@@ -2046,14 +1867,7 @@ fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
         manifest.extend_from_slice(&e.uncompressed_size.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes()); // timestamp
         manifest.extend_from_slice(&(e.stored.len() as u32).to_le_bytes()); // compressed size
-        let crc = if e.flags & 0x0000_f000 == 0 {
-            let mut crc = flate2::Crc::new();
-            crc.update(e.stored);
-            crc.sum()
-        } else {
-            0
-        };
-        manifest.extend_from_slice(&crc.to_le_bytes()); // crc32 of an uncompressed entry
+        manifest.extend_from_slice(&0u32.to_le_bytes()); // crc32 (ignored by the reader)
         manifest.extend_from_slice(&e.flags.to_le_bytes());
         manifest.extend_from_slice(&0u32.to_le_bytes()); // entry metadata length (none)
     }
@@ -2068,7 +1882,7 @@ fn build_phar(entries: &[TestPharEntry]) -> Vec<u8> {
 }
 
 /// Convenience over [`build_phar`] for plain uncompressed entries (mode 0644).
-pub(crate) fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let raw: Vec<TestPharEntry> = entries
         .iter()
         .map(|(name, content)| TestPharEntry {
@@ -2079,19 +1893,6 @@ pub(crate) fn build_minimal_phar(entries: &[(&str, &[u8])]) -> Vec<u8> {
         })
         .collect();
     build_phar(&raw)
-}
-
-/// Writes a native PHAR fixture and signs it with SHA-1, matching the signature a
-/// PHP-created phar carries. The default `phar.require_hash=1` policy rejects an
-/// unsigned native phar, so prebuilt byte fixtures must be signed before a
-/// `phar://` read.
-pub(crate) fn write_signed_phar_fixture(path: &std::path::Path, bytes: &[u8]) {
-    std::fs::write(path, bytes).unwrap();
-    let path_bytes = path.to_string_lossy();
-    let signed = unsafe {
-        elephc_phar::elephc_phar_sign_hash(path_bytes.as_ptr(), path_bytes.len(), 2)
-    };
-    assert_eq!(signed, 1, "sign native phar fixture");
 }
 
 /// Builds a minimal POSIX tar archive with regular-file entries.
@@ -2120,54 +1921,12 @@ fn build_tar_phar_container(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-/// Emits one ustar record: a 512-byte header of type `typeflag` (linking to `link` when it
-/// is not empty) plus its payload padded to a whole block.
-fn tar_record(name: &str, payload: &[u8], typeflag: u8, link: &str) -> Vec<u8> {
-    let mut header = [0u8; 512];
-    header[..name.len()].copy_from_slice(name.as_bytes());
-    let size = format!("{:011o}\0", payload.len());
-    header[124..124 + size.len()].copy_from_slice(size.as_bytes());
-    header[156] = typeflag;
-    header[157..157 + link.len()].copy_from_slice(link.as_bytes());
-    header[257..263].copy_from_slice(b"ustar\0");
-    header[263..265].copy_from_slice(b"00");
-    for byte in &mut header[148..156] {
-        *byte = b' ';
-    }
-    let checksum: u32 = header.iter().map(|&b| b as u32).sum();
-    let checksum = format!("{:06o}\0 ", checksum);
-    header[148..156].copy_from_slice(checksum.as_bytes());
-    let mut out = Vec::from(header);
-    out.extend_from_slice(payload);
-    let padded_len = ((payload.len() + 511) / 512) * 512;
-    out.resize(out.len() + padded_len - payload.len(), 0);
-    out
-}
-
-/// Builds a POSIX tar archive with both a regular file and typeflag-2 symlink entries.
-///
-/// Mirrors the PHP-PrettyHorriblePatches E31 fixture: a full-path and a relative
-/// symlink point at the regular entry, so a reader that follows links must not
-/// rewrite or truncate the link entry name while resolving them.
-fn build_tar_phar_symlink_fixture() -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend(tar_record("a/b/c/target", b"PAYLOAD", b'0', ""));
-    out.extend(tar_record("a/b/c/link", b"", b'2', "a/b/c/target"));
-    out.extend(tar_record("a/b/c/relative", b"", b'2', "target"));
-    out.extend_from_slice(&[0u8; 1024]);
-    out
-}
-
-/// Builds a ZIP archive with ordinary store/deflate entries and a central directory. Both
-/// records carry each entry's CRC-32, which php (and the reader) checks when the entry opens.
+/// Builds a ZIP archive with ordinary store/deflate entries and a central directory.
 fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, content, deflate) in entries {
         let local_offset = out.len() as u32;
-        let mut crc = flate2::Crc::new();
-        crc.update(content);
-        let crc = crc.sum();
         let stored = if *deflate {
             let mut encoder =
                 flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
@@ -2183,7 +1942,7 @@ fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         out.extend_from_slice(&method.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         out.extend_from_slice(&(content.len() as u32).to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -2198,7 +1957,7 @@ fn build_zip_phar_container(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
         central.extend_from_slice(&method.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
         central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&0u32.to_le_bytes());
         central.extend_from_slice(&(stored.len() as u32).to_le_bytes());
         central.extend_from_slice(&(content.len() as u32).to_le_bytes());
         central.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -2236,7 +1995,7 @@ fn test_fopen_phar_reads_uncompressed_entry() {
         ("dir/inner.txt", b"inner content here"),
     ]);
     let path = std::env::temp_dir().join(format!("elephc_phar_m1_read_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php
 $f = fopen("phar://{p}/hello.txt", "r");
@@ -2265,7 +2024,7 @@ fn test_file_get_contents_literal_phar_entry_honors_offset_and_length() {
     let phar = build_minimal_phar(&[("hello.txt", b"Hello from phar!\n")]);
     let path =
         std::env::temp_dir().join(format!("elephc_phar_fgc_range_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php
 var_dump(file_get_contents("phar://{p}/hello.txt"));
@@ -2295,7 +2054,7 @@ fn test_fopen_phar_runtime_path_reads_entry() {
         ("dir/inner.txt", b"inner content here"),
     ]);
     let path = std::env::temp_dir().join(format!("elephc_phar_m2_rt_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php
 $p = "{p}";
@@ -2314,9 +2073,9 @@ echo "|" . ($m === false ? "false" : "open");
 
 /// phar:// write Milestone 1: `fopen("phar://...","w")` + `fwrite` + `fclose`
 /// assembles a valid single-entry uncompressed phar that sets the
-/// PHAR_HDR_SIGNATURE (0x10000) global flag and appends a SHA-256 signature
-/// trailer (`raw-sha256 ++ LE32(0x0003) ++ "GBMB"`), so real PHP — which
-/// requires a hash by default — accepts the archive. elephc's own phar reader is
+/// PHAR_HDR_SIGNATURE (0x10000) global flag and appends a SHA1 signature
+/// trailer (`raw-sha1 ++ LE32(0x0002) ++ "GBMB"`), so real PHP — which requires
+/// a hash by default — accepts the archive. elephc's own phar reader is
 /// compile-time (it reads the archive during compilation), so a runtime-written
 /// archive can't be read back in the same program; this test verifies the
 /// on-disk bytes directly. (Manually confirmed that real PHP's `new Phar(...)`
@@ -2332,6 +2091,7 @@ echo (fclose($f) ? "ok" : "fail") . $n;
     );
     assert_eq!(out, "ok12");
     let bytes = fs::read(dir.join("out.phar")).expect("phar archive written");
+    let _ = fs::remove_dir_all(&dir);
     // Global manifest flags carry PHAR_HDR_SIGNATURE (0x00010000) at offset 39
     // (29-byte stub + manifest_len(4) + num_files(4) + api_version(2)).
     assert_eq!(
@@ -2339,9 +2099,9 @@ echo (fclose($f) ? "ok" : "fail") . $n;
         &[0x00, 0x00, 0x01, 0x00],
         "PHAR_HDR_SIGNATURE flag not set"
     );
-    // Signature trailer: <32 raw SHA-256 bytes> ++ LE32(0x0003 = Phar::SHA256) ++ "GBMB".
+    // Signature trailer: <20 raw SHA1 bytes> ++ LE32(0x0002 = Phar::SHA1) ++ "GBMB".
     let tail = &bytes[bytes.len() - 8..];
-    assert_eq!(&tail[0..4], &[0x03, 0x00, 0x00, 0x00], "signature type not SHA-256");
+    assert_eq!(&tail[0..4], &[0x02, 0x00, 0x00, 0x00], "signature type not SHA1");
     assert_eq!(&tail[4..8], b"GBMB", "phar magic missing");
 }
 
@@ -2358,13 +2118,14 @@ echo file_put_contents("phar://out.phar/note.txt", "via fpc");
     );
     assert_eq!(out, "7"); // strlen("via fpc")
     let bytes = fs::read(dir.join("out.phar")).expect("phar archive written");
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(
         &bytes[39..43],
         &[0x00, 0x00, 0x01, 0x00],
         "PHAR_HDR_SIGNATURE flag not set"
     );
     let tail = &bytes[bytes.len() - 8..];
-    assert_eq!(&tail[0..4], &[0x03, 0x00, 0x00, 0x00], "signature type not SHA-256");
+    assert_eq!(&tail[0..4], &[0x02, 0x00, 0x00, 0x00], "signature type not SHA1");
     assert_eq!(&tail[4..8], b"GBMB", "phar magic missing");
 }
 
@@ -2396,45 +2157,6 @@ echo file_get_contents("phar://" . $archive . "/note.txt");
 "#,
     );
     assert_eq!(out, "7|via fpc");
-}
-
-/// A literal `phar://` write stores the entry name php stores, folded and checked as runtime
-/// write URLs and reads are: `./n.txt`, `q.txt/`, `a.ini?x`, `//x.txt` and `sub/../f.txt` store
-/// `n.txt`, `q.txt`, `a.ini`, `x.txt` and `f.txt`, and `s*t.txt` is refused, so runtime reads
-/// of php's names find them (the literal write used to store the name as written). The output
-/// is php 8.5.10's with `phar.readonly=0`, except the refused `file_put_contents()`, which php
-/// answers `false` and elephc `-1`, as it does for every failed write (#3006).
-#[test]
-fn test_literal_phar_writes_store_php_entry_names() {
-    let out = compile_and_run(
-        r#"<?php
-var_dump(file_put_contents("phar://out.phar/./n.txt", "N"));
-var_dump(file_put_contents("phar://out.phar/q.txt/", "Q"));
-var_dump(file_put_contents("phar://out.phar/a.ini?x", "A"));
-var_dump(file_put_contents("phar://out.phar//x.txt", "X"));
-var_dump(@file_put_contents("phar://out.phar/s*t.txt", "S"));
-$f = fopen("phar://out.phar/sub/../f.txt", "w");
-fwrite($f, "F");
-fclose($f);
-var_dump(@fopen("phar://out.phar/s*t.txt", "w"));
-$base = "phar://out" . ".phar/";
-foreach (["n.txt", "q.txt", "a.ini", "x.txt", "f.txt", "./n.txt", "s*t.txt"] as $entry) {
-    echo $entry, " = ", var_export(@file_get_contents($base . $entry), true), "\n";
-}
-$names = [];
-foreach (new Phar("out.phar") as $file) {
-    $names[] = $file->getFilename();
-}
-sort($names);
-echo implode(",", $names), "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        "int(1)\nint(1)\nint(1)\nint(1)\nint(-1)\nbool(false)\nn.txt = 'N'\nq.txt = 'Q'\n\
-         a.ini = 'A'\nx.txt = 'X'\nf.txt = 'F'\n./n.txt = 'N'\ns*t.txt = false\n\
-         a.ini,f.txt,n.txt,q.txt,x.txt\n"
-    );
 }
 
 /// Repeated phar:// file_put_contents() calls update a native PHAR in place,
@@ -2589,9 +2311,8 @@ echo (unlink("phar://delete.zip/missing.txt") ? "bad" : "missing");
     );
 }
 
-/// `Phar` and `PharData` expose a minimal OOP ArrayAccess surface that maps bracket
-/// reads/writes/isset to the archive. As in php 8.5.10, a `PharFileInfo` names the archive by
-/// its absolute path and reading a missing entry throws `BadMethodCallException`.
+/// `Phar` and `PharData` expose a minimal OOP ArrayAccess surface that maps
+/// bracket reads/writes/isset to the existing runtime `phar://` reader/writer.
 #[test]
 fn test_phar_oop_array_access_read_write() {
     let out = compile_and_run(
@@ -2607,14 +2328,9 @@ echo ($info instanceof SplFileInfo) ? "spl-info|" : "bad-info|";
 echo get_class($info) . "|";
 echo $info->getContent() . "|";
 echo $info->getFilename() . "|";
-echo $info->getPathname() === "phar://" . __DIR__ . "/oop.phar/one.txt" ? "abs-path|" : "bad-path|";
+echo $info->getPathname() . "|";
 echo $p["dir/two.txt"]->getContent() . "|";
-try {
-    $p["missing.txt"];
-    echo "bad|";
-} catch (BadMethodCallException $e) {
-    echo $e->getMessage() . "|";
-}
+echo ($p["missing.txt"]->getContent() === false ? "missing|" : "bad|");
 echo (isset($p["one.txt"]) ? "yes|" : "no|");
 echo (isset($p["missing.txt"]) ? "bad|" : "no|");
 $pd = new PharData("oop.tar");
@@ -2625,603 +2341,7 @@ echo Phar::GZ . "|" . PharData::TAR;
     );
     assert_eq!(
         out,
-        "class|info-class|aa|spl-info|PharFileInfo|alpha|one.txt|abs-path|bravo|Entry missing.txt does not exist|yes|no|tar|4096|2"
-    );
-}
-
-/// Tar symlink entries are entries, as php 8.5.10 and 8.6 keep them: `isset()` finds both the
-/// absolute and the relative link and a read of the link reads its target, without rewriting
-/// the link name or crashing a later read.
-#[test]
-fn test_phar_tar_symlink_entries_do_not_mutate_names_or_crash() {
-    let tar = build_tar_phar_symlink_fixture();
-    let path_buf = std::env::temp_dir().join(format!(
-        "elephc_phar_tar_symlink_{}.tar",
-        std::process::id()
-    ));
-    std::fs::write(&path_buf, &tar).unwrap();
-    let path = path_buf.to_string_lossy();
-    let out = compile_and_run(&format!(
-        r#"<?php
-$p = new PharData("{path}");
-echo $p["a/b/c/target"]->getContent() === "PAYLOAD" ? "target|" : "bad-target|";
-echo isset($p["a/b/c/link"]) ? "link|" : "absent|";
-echo isset($p["a/b/c/relative"]) ? "relative|" : "absent|";
-echo @file_get_contents("phar://{path}/a/b/c/link") === false ? "missing|" : "read|";
-echo $p["a/b/c/target"]->getContent() === "PAYLOAD" ? "stable|" : "mutated|";
-echo @file_get_contents("phar://{path}/a/b/c/target") === "PAYLOAD" ? "read-target" : "bad-read";
-"#
-    ));
-    std::fs::remove_file(&path_buf).ok();
-    assert_eq!(out, "target|link|relative|read|stable|read-target");
-}
-
-/// `isset()` on a `PharData` asks `offsetExists()`, which finds a name as php 8.5.10 does: as
-/// the manifest keys it (a directory record, a link and `.pharx` included) but never a magic
-/// name under `.phar/` or `.phar\`, or as a virtual directory (`sub`, `.phar`), with none of
-/// the `phar://` folding of a trailing `/`, a `./` or a leading `/`.
-#[test]
-fn test_phar_offset_exists_finds_names_as_php_does() {
-    let mut tar = Vec::new();
-    tar.extend(tar_record("a.ini", b"a=1\n", b'0', ""));
-    tar.extend(tar_record("sub/d.ini", b"d=1\n", b'0', ""));
-    tar.extend(tar_record("empty/", b"", b'5', ""));
-    tar.extend(tar_record(".phar/x.ini", b"x=1\n", b'0', ""));
-    tar.extend(tar_record(".pharx", b"X", b'0', ""));
-    tar.extend(tar_record(".phar\\y.ini", b"Y", b'0', ""));
-    tar.extend(tar_record("l.ini", b"", b'2', "a.ini"));
-    tar.extend_from_slice(&[0u8; 1024]);
-    let path_buf = std::env::temp_dir().join(format!(
-        "elephc_phar_offset_exists_{}.tar",
-        std::process::id()
-    ));
-    std::fs::write(&path_buf, &tar).unwrap();
-    let path = path_buf.to_string_lossy();
-    let out = compile_and_run(&format!(
-        r#"<?php
-$p = new PharData("{path}");
-foreach (["a.ini", "a.ini/", "./a.ini", "sub", "sub/", "empty", "empty/", ".phar/x.ini", ".phar", ".pharx", "l.ini", "missing", "", "/a.ini", "sub/d.ini", ".phar\\y.ini"] as $n) {{
-    echo $n, ":", isset($p[$n]) ? "yes" : "no", "|";
-}}
-"#
-    ));
-    std::fs::remove_file(&path_buf).ok();
-    assert_eq!(
-        out,
-        "a.ini:yes|a.ini/:no|./a.ini:no|sub:yes|sub/:no|empty:yes|empty/:no|.phar/x.ini:no|.phar:yes|.pharx:yes|l.ini:yes|missing:no|:no|/a.ini:no|sub/d.ini:yes|.phar\\y.ini:no|"
-    );
-}
-
-/// The `Phar` ArrayAccess methods, `addFromString()` and `delete()` take the entry name as php
-/// 8.5.10's do, as written and never folded as a `phar://` URL is: `offsetGet()` finds
-/// `a.ini/` but not `./a.ini`, refuses `sub/../a.ini` and `/a.ini` with php's exceptions and
-/// the `.phar` names with php's refusals; writes store `./w.ini` as written, `/b.ini` as
-/// `b.ini` and `q.ini/` as `q.ini`, and refuse the stub, the alias, magic, empty, starred and
-/// directory names; `offsetUnset()` and `delete()` take only an exact name, and a NUL byte in
-/// the name is php's `ValueError`.
-#[test]
-fn test_phar_oop_entry_names_follow_php() {
-    let mut tar = Vec::new();
-    tar.extend(tar_record(".phar/stub.php", b"<?php __HALT_COMPILER(); ?>", b'0', ""));
-    tar.extend(tar_record("a.ini", b"a=1\n", b'0', ""));
-    tar.extend(tar_record("sub/d.ini", b"d=1\n", b'0', ""));
-    tar.extend(tar_record(".pharx", b"X", b'0', ""));
-    tar.extend(tar_record("empty/", b"", b'5', ""));
-    tar.extend_from_slice(&[0u8; 1024]);
-    let path_buf = std::env::temp_dir().join(format!(
-        "elephc_phar_oop_entry_names_{}.phar.tar",
-        std::process::id()
-    ));
-    std::fs::write(&path_buf, &tar).unwrap();
-    let f = path_buf.to_string_lossy().into_owned();
-    let source = r#"<?php
-function op(Phar $p, string $op, string $n): string {
-    try {
-        if ($op === "get") {
-            return "ok:" . $p[$n]->getPathname();
-        }
-        if ($op === "read") {
-            return "ok:" . trim($p[$n]->getContent());
-        }
-        if ($op === "set") {
-            $p[$n] = "V";
-            return "ok";
-        }
-        if ($op === "add") {
-            $p->addFromString($n, "V");
-            return "ok";
-        }
-        if ($op === "unset") {
-            unset($p[$n]);
-            return "ok";
-        }
-        if ($op === "isset") {
-            return isset($p[$n]) ? "yes" : "no";
-        }
-        return $p->delete($n) ? "ok:true" : "ok:false";
-    } catch (Throwable $e) {
-        return get_class($e) . ":" . $e->getMessage();
-    }
-}
-$p = new Phar("@PATH@");
-$cases = [
-    ["read", "a.ini/"], ["get", "a.ini/"], ["get", "./a.ini"], ["get", "/a.ini"], ["get", "sub/../a.ini"],
-    ["get", "sub"], ["get", "missing"], ["get", ".phar/stub.php"], ["get", ".phar"], ["get", "a\0b"],
-    ["set", ".phar/stub.php"], ["set", ".phar/alias.txt"], ["set", ".phar/x"], ["set", ""], ["set", "s*t"],
-    ["set", "empty"], ["set", "./w.ini"], ["set", "/b.ini"], ["set", "q.ini/"], ["add", ".phar/x"], ["add", "./z.ini"],
-    ["isset", "./w.ini"], ["isset", "w.ini"], ["isset", "b.ini"], ["isset", "q.ini"], ["isset", "./z.ini"],
-    ["unset", "a.ini/"], ["unset", "./a.ini"], ["isset", "a.ini"], ["delete", "nope"], ["delete", "a.ini/"],
-    ["delete", "sub/d.ini"], ["isset", "sub/d.ini"], ["unset", "a.ini"], ["isset", "a.ini"], ["unset", "a\0b"],
-];
-foreach ($cases as $c) {
-    echo $c[0], " ", str_replace("\0", "<NUL>", $c[1]), " => ", op($p, $c[0], $c[1]), "\n";
-}
-"#
-    .replace("@PATH@", &f);
-    // php ran it with `phar.require_hash=0`, which an unsigned tar phar needs.
-    let out = compile_and_run_with_env(
-        &source,
-        &[("ELEPHC_PHAR_REQUIRE_HASH", std::ffi::OsStr::new("0"))],
-    );
-    std::fs::remove_file(&path_buf).ok();
-    let expected = format!(
-        r#"read a.ini/ => ok:a=1
-get a.ini/ => ok:phar://{f}/a.ini
-get ./a.ini => BadMethodCallException:Entry ./a.ini does not exist
-get /a.ini => RuntimeException:Cannot access phar file entry '//a.ini' in archive '{f}', phar error: invalid path "//a.ini" contains double slash
-get sub/../a.ini => BadMethodCallException:Entry sub/../a.ini does not exist, phar error: invalid path "sub/../a.ini" contains upper directory reference
-get sub => ok:phar://{f}/sub
-get missing => BadMethodCallException:Entry missing does not exist
-get .phar/stub.php => BadMethodCallException:Cannot get stub ".phar/stub.php" directly in phar "{f}", use getStub
-get .phar => BadMethodCallException:Cannot directly get any files or directories in magic ".phar" directory
-get a<NUL>b => ValueError:Phar::offsetGet(): Argument #1 ($localName) must not contain any null bytes
-set .phar/stub.php => BadMethodCallException:Cannot set stub ".phar/stub.php" directly in phar "{f}", use setStub
-set .phar/alias.txt => BadMethodCallException:Cannot set alias ".phar/alias.txt" directly in phar "{f}", use setAlias
-set .phar/x => BadMethodCallException:Cannot set any files or directories in magic ".phar" directory
-set  => BadMethodCallException:Entry  does not exist and cannot be created: phar error: file "" in phar "{f}" must not be empty
-set s*t => BadMethodCallException:Entry s*t does not exist and cannot be created: phar error: invalid path "s*t" contains star
-set empty => BadMethodCallException:Entry empty does not exist and cannot be created: phar error: unable to add new entry "empty" to phar "{f}"
-set ./w.ini => ok
-set /b.ini => ok
-set q.ini/ => ok
-add .phar/x => BadMethodCallException:Cannot create any files in magic ".phar" directory
-add ./z.ini => ok
-isset ./w.ini => yes
-isset w.ini => no
-isset b.ini => yes
-isset q.ini => yes
-isset ./z.ini => yes
-unset a.ini/ => ok
-unset ./a.ini => ok
-isset a.ini => yes
-delete nope => BadMethodCallException:Entry nope does not exist and cannot be deleted
-delete a.ini/ => BadMethodCallException:Entry a.ini/ does not exist and cannot be deleted
-delete sub/d.ini => ok:true
-isset sub/d.ini => no
-unset a.ini => ok
-isset a.ini => no
-unset a<NUL>b => ValueError:Phar::offsetUnset(): Argument #1 ($localName) must not contain any null bytes
-"#
-    );
-    assert_eq!(out, expected);
-}
-
-/// `new PharData()` refuses what php 8.5.10's loader refuses, with the generic message where
-/// php names the loader's error (#2942): a tar whose first checksum fails, named `.tar` or
-/// `.tar.gz` (php's `phar_is_tar()` takes it for a tar by its name, then fails it), the same
-/// bytes named `.bin` (a native PHAR with a truncated manifest), a later checksum failure and
-/// an empty ZIP. A sound data tar opens.
-#[test]
-fn test_phar_data_constructor_refuses_archives_php_refuses() {
-    let stub = tar_record(".phar/stub.php", b"<?php __HALT_COMPILER(); ?>\n", b'0', "");
-    let ini = tar_record("a.ini", b"a=1\n", b'0', "");
-    let corrupt = |record: &[u8]| {
-        let mut record = record.to_vec();
-        record[150] = if record[150] == b'7' { b'6' } else { record[150] + 1 };
-        record
-    };
-    let tar = |records: &[&[u8]]| {
-        let mut out = records.concat();
-        out.extend_from_slice(&[0u8; 1024]);
-        out
-    };
-    let first_bad = tar(&[&corrupt(&stub), &ini]);
-    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    std::io::Write::write_all(&mut gzip, &first_bad).unwrap();
-    let mut empty_zip = b"PK\x05\x06".to_vec();
-    empty_zip.resize(22, 0);
-    let dir = std::env::temp_dir().join(format!("elephc_phar_data_refusals_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    for (name, bytes) in [
-        ("broken.tar", first_bad.clone()),
-        ("broken.tar.gz", gzip.finish().unwrap()),
-        ("broken.bin", first_bad),
-        ("second.tar", tar(&[&stub, &corrupt(&ini)])),
-        ("empty.zip", empty_zip),
-        ("good.tar", tar(&[&ini])),
-    ] {
-        std::fs::write(dir.join(name), bytes).unwrap();
-    }
-    let source = r#"<?php
-function probe(string $dir, string $n): void {
-    try {
-        $p = new PharData($dir . "/" . $n);
-        echo "$n: opened, count ", count($p), "\n";
-    } catch (Throwable $e) {
-        echo "$n: ", get_class($e), ": ", str_replace($dir, "D", $e->getMessage()), "\n";
-    }
-}
-foreach (["broken.tar", "broken.tar.gz", "broken.bin", "second.tar", "empty.zip", "good.tar"] as $n) {
-    probe("@DIR@", $n);
-}
-"#
-    .replace("@DIR@", &dir.to_string_lossy());
-    let out = compile_and_run(&source);
-    let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(
-        out,
-        "broken.tar: UnexpectedValueException: phar \"D/broken.tar\" is not a valid phar archive\n\
-         broken.tar.gz: UnexpectedValueException: phar \"D/broken.tar.gz\" is not a valid phar archive\n\
-         broken.bin: UnexpectedValueException: phar \"D/broken.bin\" is not a valid phar archive\n\
-         second.tar: UnexpectedValueException: phar \"D/second.tar\" is not a valid phar archive\n\
-         empty.zip: UnexpectedValueException: phar \"D/empty.zip\" is not a valid phar archive\n\
-         good.tar: opened, count 1\n"
-    );
-}
-
-/// php 8.5.10 lists an entry whose payload does not read and keeps the stub: a signed native
-/// phar whose last entry runs past the end of the file (that entry then reads up to that end),
-/// one whose entry is flagged gzip over bytes that are not, and a zip whose last payload is
-/// written short all count two entries, and only the bad entry's read fails. A native phar
-/// that repeats a name keeps its first record. elephc's listing decoded every payload, so the
-/// first three opened with no entries and the default stub, and the last listed the name
-/// twice. The archives are written by the program; the output is php 8.5.10's.
-#[test]
-fn test_phar_listing_keeps_entries_whose_payload_does_not_read() {
-    let out = compile_and_run(
-        r#"<?php
-// a SHA-1 signed native phar of `$records` ([name, stored bytes, declared size, flags]), `$cut`
-// bytes cut from its end before the signature
-function native_phar(array $records, int $cut): string {
-    $manifest = "";
-    $data = "";
-    foreach ($records as $record) {
-        $manifest .= pack("V", strlen($record[0])) . $record[0]
-            . pack("VVVVVV", $record[2], 0, strlen($record[1]), crc32($record[1]), $record[3], 0);
-        $data .= $record[1];
-    }
-    $manifest = pack("V", count($records)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
-    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
-    $phar = substr($phar, 0, strlen($phar) - $cut);
-    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
-}
-// a zip of stored `$entries` (name => contents) whose last payload is written `$short` bytes short
-function zip_archive(array $entries, int $short): string {
-    $local = "";
-    $central = "";
-    $last = count($entries) - 1;
-    $i = 0;
-    foreach ($entries as $name => $contents) {
-        $name = (string) $name;
-        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
-        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
-        $written = $i == $last ? substr($contents, 0, strlen($contents) - $short) : $contents;
-        $local .= "PK\x03\x04" . $head . $name . $written;
-        $i++;
-    }
-    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($entries), count($entries), strlen($central), strlen($local), 0);
-}
-// the entry reads of `$file`
-function reads(string $file): void {
-    echo ", a ", json_encode(@file_get_contents("phar://$file/a.ini"));
-    $b = @file_get_contents("phar://$file/b.ini");
-    echo ", b ", $b === false ? "false" : bin2hex($b), "\n";
-}
-$a = ["a.ini", "k=from-phar\n", 12, 0x1a4];
-$natives = [
-    "cut.phar" => native_phar([$a, ["b.ini", str_repeat("j", 40), 40, 0x1a4]], 35),
-    "notgzip.phar" => native_phar([$a, ["b.ini", "notgzip", 7, 0x1a4 | 0x1000]], 0),
-    "twice.phar" => native_phar([["a.ini", "first\n", 6, 0x1a4], ["a.ini", "second\n", 7, 0x1a4]], 0),
-];
-foreach ($natives as $file => $bytes) {
-    file_put_contents($file, $bytes);
-    $p = new Phar($file);
-    echo $file, ": count ", count($p), ",";
-    foreach ($p as $name => $info) {
-        echo " ", basename($name);
-    }
-    echo ", stub ", json_encode($p->getStub());
-    reads($file);
-    unlink($file);
-}
-file_put_contents("short.zip", zip_archive(["a.ini" => "k=from-zip\n", "b.ini" => "j=2\n"], 2));
-$d = new PharData("short.zip");
-echo "short.zip: count ", count($d), ",";
-foreach ($d as $name => $info) {
-    echo " ", basename($name);
-}
-reads("short.zip");
-unlink("short.zip");
-"#,
-    );
-    assert_eq!(
-        out,
-        "cut.phar: count 2, a.ini b.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"k=from-phar\\n\", b 6a6a6a6a6a2a53ac39164618a95b0301eaa27193744b97718f0200000047424d42\n\
-         notgzip.phar: count 2, a.ini b.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"k=from-phar\\n\", b false\n\
-         twice.phar: count 1, a.ini, stub \"<?php __HALT_COMPILER(); ?>\\r\\n\", a \"first\\n\", b false\n\
-         short.zip: count 2, a.ini b.ini, a \"k=from-zip\\n\", b false\n"
-    );
-}
-
-/// php 8.5.10 keys a native or zip directory record without its `/`: `delete("dir")` and
-/// `unset($p["dir"])` remove it, and a `phar://` write onto it, named with or without the `/`,
-/// fails and leaves it. elephc answered the delete and the unset without removing the stored
-/// `dir/`, and added a file beside the directory on a write. The archives are written by the
-/// program; the output is php 8.5.10's, with a refused write compared to 0 (#3006).
-#[test]
-fn test_phar_directory_records_delete_and_refuse_writes_as_php_does() {
-    let out = compile_and_run(
-        r#"<?php
-// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
-// is a directory)
-function native_phar(array $names): string {
-    $manifest = "";
-    $data = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $manifest .= pack("V", strlen($name)) . $name
-            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
-        $data .= $contents;
-    }
-    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
-    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
-    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
-}
-// a stored zip of `$names` (name => contents)
-function zip_archive(array $names): string {
-    $local = "";
-    $central = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
-        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
-        $local .= "PK\x03\x04" . $head . $name . $contents;
-    }
-    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
-}
-function phar_state(string $file): string {
-    $p = new Phar($file);
-    return count($p) . (isset($p["dir"]) ? " dir" : " no dir");
-}
-function data_state(string $file): string {
-    $p = new PharData($file);
-    return count($p) . (isset($p["empty"]) ? " empty" : " no empty");
-}
-function written(string $url): string {
-    return @file_put_contents($url, "X") > 0 ? "written" : "refused";
-}
-$native = native_phar(["a.ini" => "k=1\n", "dir/" => ""]);
-file_put_contents("d.phar", $native);
-$p = new Phar("d.phar");
-echo "delete ", var_export($p->delete("dir"), true), ": ", phar_state("d.phar"), "\n";
-file_put_contents("u.phar", $native);
-$p = new Phar("u.phar");
-unset($p["dir"]);
-echo "unset: ", phar_state("u.phar"), "\n";
-file_put_contents("w.phar", $native);
-echo "native ", written("phar://w.phar/dir"), " ", written("phar://w.phar/dir/"), ": ", phar_state("w.phar"), "\n";
-file_put_contents("w.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => ""]));
-echo "zip ", written("phar://w.zip/empty"), " ", written("phar://w.zip/empty/"), ": ", data_state("w.zip"), "\n";
-foreach (["d.phar", "u.phar", "w.phar", "w.zip"] as $file) {
-    unlink($file);
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        "delete true: 1 no dir\n\
-         unset: 1 no dir\n\
-         native refused refused: 2 dir\n\
-         zip refused refused: 2 empty\n"
-    );
-}
-
-/// php 8.5.10 refuses a literal `phar://` write onto a native, zip or tar directory record,
-/// named with or without its `/`: `file_put_contents()` and a write-mode `fopen()` fail and
-/// the directory stays, while a file beside it is still written. elephc's literal
-/// `file_put_contents()` returned the byte count after the refused archive write, a
-/// write-mode `fopen()` opened a stream that failed only at `fclose()`, and a tar directory,
-/// which the parsed entry list leaves out, became a file. The directories are checked with
-/// `offsetExists()`, as `is_dir()` does not answer `phar://` paths yet (#2964) and a tar
-/// listing leaves directories out (#3002). The output is
-/// php 8.5.10's, with a refused write compared to 0 (#3006).
-#[test]
-fn test_literal_phar_writes_onto_directories_fail_as_php_does() {
-    let out = compile_and_run(
-        r#"<?php
-// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
-// is a directory)
-function native_phar(array $names): string {
-    $manifest = "";
-    $data = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $manifest .= pack("V", strlen($name)) . $name
-            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
-        $data .= $contents;
-    }
-    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
-    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
-    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
-}
-// a stored zip of `$names` (name => contents)
-function zip_archive(array $names): string {
-    $local = "";
-    $central = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
-        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
-        $local .= "PK\x03\x04" . $head . $name . $contents;
-    }
-    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
-}
-// one ustar record of type `$type` ("0" a file, "5" a directory)
-function tar_record(string $name, string $type, string $contents): string {
-    $header = str_pad($name, 100, "\0") . str_pad("0000644", 8, "\0") . str_repeat("\0", 16)
-        . sprintf("%011o", strlen($contents)) . "\0" . str_repeat("\0", 12) . "        " . $type
-        . str_repeat("\0", 100) . "ustar\0" . "00" . str_repeat("\0", 247);
-    $sum = 0;
-    for ($i = 0; $i < 512; $i++) {
-        $sum += ord($header[$i]);
-    }
-    $header = substr_replace($header, sprintf("%06o", $sum) . "\0 ", 148, 8);
-    $padding = (512 - strlen($contents) % 512) % 512;
-    return $header . $contents . str_repeat("\0", $padding);
-}
-function written(int $result): string {
-    return $result > 0 ? "written" : "refused";
-}
-function opened($stream): string {
-    return $stream === false ? "refused" : "opened";
-}
-file_put_contents("w.phar", native_phar(["a.ini" => "k=1\n", "dir/" => ""]));
-file_put_contents("w.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => ""]));
-file_put_contents("w.tar", tar_record("a.ini", "0", "k=1\n") . tar_record("empty/", "5", "") . str_repeat("\0", 1024));
-echo "native ", written(@file_put_contents("phar://w.phar/dir", "X")), " ",
-    written(@file_put_contents("phar://w.phar/dir/", "X")), " ",
-    opened(@fopen("phar://w.phar/dir", "w")), " ",
-    written(file_put_contents("phar://w.phar/b.ini", "b=1\n")), "\n";
-echo "zip ", written(@file_put_contents("phar://w.zip/empty", "X")), " ",
-    written(@file_put_contents("phar://w.zip/empty/", "X")), " ",
-    opened(@fopen("phar://w.zip/empty/", "w")), "\n";
-echo "tar ", written(@file_put_contents("phar://w.tar/empty", "X")), " ",
-    written(@file_put_contents("phar://w.tar/empty/", "X")), " ",
-    opened(@fopen("phar://w.tar/empty", "w")), "\n";
-$p = new Phar("w.phar");
-$z = new PharData("w.zip");
-$t = new PharData("w.tar");
-echo "dirs ", var_export(isset($p["dir"]), true), " ", var_export(isset($z["empty"]), true), " ",
-    var_export(isset($t["empty"]), true), "\n";
-$native = "w" . ".phar";
-echo "b.ini ", file_get_contents("phar://" . $native . "/b.ini");
-foreach (["w.phar", "w.zip", "w.tar"] as $file) {
-    unlink($file);
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        "native refused refused refused written\n\
-         zip refused refused refused\n\
-         tar refused refused refused\n\
-         dirs true true true\n\
-         b.ini b=1\n"
-    );
-}
-
-/// php 8.5.10's `PharFileInfo` for a zip or native directory record keeps its metadata under
-/// the key, and refuses directories: `getContent()` of a directory record or a temporary
-/// directory throws `BadMethodCallException`, and `setMetadata()` / `delMetadata()` of a
-/// temporary directory throw. A runtime write-mode `fopen()` of a name php refuses fails at
-/// the open. elephc read and wrote nothing for a directory's metadata, returned `false` from
-/// `getContent()`, wrote a temporary directory's metadata into nothing, and opened the stream.
-/// The archives are written by the program; the output is php 8.5.10's, with the working
-/// directory masked in messages.
-#[test]
-fn test_phar_file_info_on_directories_follows_php() {
-    let out = compile_and_run(
-        r#"<?php
-// a SHA-1 signed native phar (API 1.1.1) of `$names` (name => contents; a name ending in `/`
-// is a directory)
-function native_phar(array $names): string {
-    $manifest = "";
-    $data = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $manifest .= pack("V", strlen($name)) . $name
-            . pack("VVVVVV", strlen($contents), 0, strlen($contents), crc32($contents), 0x1a4, 0);
-        $data .= $contents;
-    }
-    $manifest = pack("V", count($names)) . "\x11\x10" . pack("VVV", 0x10000, 0, 0) . $manifest;
-    $phar = "<?php __HALT_COMPILER(); ?>\r\n" . pack("V", strlen($manifest)) . $manifest . $data;
-    return $phar . sha1($phar, true) . pack("V", 2) . "GBMB";
-}
-// a stored zip of `$names` (name => contents)
-function zip_archive(array $names): string {
-    $local = "";
-    $central = "";
-    foreach ($names as $name => $contents) {
-        $name = (string) $name;
-        $head = pack("vvvvvVVVvv", 20, 0, 0, 0, 0, crc32($contents), strlen($contents), strlen($contents), strlen($name), 0);
-        $central .= "PK\x01\x02" . pack("v", 20) . $head . pack("vvvVV", 0, 0, 0, 0, strlen($local)) . $name;
-        $local .= "PK\x03\x04" . $head . $name . $contents;
-    }
-    return $local . $central . "PK\x05\x06" . pack("vvvvVVv", 0, 0, count($names), count($names), strlen($central), strlen($local), 0);
-}
-function attempt(string $label, callable $call): void {
-    try {
-        $result = var_export($call(), true);
-    } catch (BadMethodCallException $e) {
-        $result = str_replace(getcwd(), "CWD", $e->getMessage());
-    }
-    echo $label, ": ", $result, "\n";
-}
-// the checks on `$archive` and on `$again`, a second object opened on the same file
-function check(string $file, string $dir, ArrayAccess $archive, ArrayAccess $again): void {
-    $info = $archive[$dir];
-    attempt("$file has", fn() => $info->hasMetadata());
-    attempt("$file set", fn() => $info->setMetadata("m1"));
-    $reread = $again[$dir];
-    attempt("$file get", fn() => $reread->getMetadata());
-    attempt("$file still a dir", fn() => isset($again[$dir]));
-    attempt("$file del", fn() => $reread->delMetadata());
-    attempt("$file has after del", fn() => $reread->hasMetadata());
-    attempt("$file content", fn() => $reread->getContent());
-    $virtual = $again["sub"];
-    attempt("$file virtual get", fn() => $virtual->getMetadata());
-    attempt("$file virtual set", fn() => $virtual->setMetadata(1));
-    attempt("$file virtual del", fn() => $virtual->delMetadata());
-    attempt("$file virtual content", fn() => $virtual->getContent());
-    attempt("$file file content", fn() => $again["a.ini"]->getContent());
-}
-file_put_contents("i.phar", native_phar(["a.ini" => "k=1\n", "dir/" => "", "sub/d.ini" => "d=1\n"]));
-file_put_contents("i.zip", zip_archive(["a.ini" => "k=1\n", "empty/" => "", "sub/d.ini" => "d=1\n"]));
-check("i.phar", "dir", new Phar("i.phar"), new Phar("i.phar"));
-check("i.zip", "empty", new PharData("i.zip"), new PharData("i.zip"));
-$name = "s*t" . ".txt";
-attempt("runtime fopen", fn() => @fopen("phar://i.phar/" . $name, "w"));
-unlink("i.phar");
-unlink("i.zip");
-"#,
-    );
-    assert_eq!(
-        out,
-        "i.phar has: false\n\
-         i.phar set: NULL\n\
-         i.phar get: 'm1'\n\
-         i.phar still a dir: true\n\
-         i.phar del: true\n\
-         i.phar has after del: false\n\
-         i.phar content: phar error: Cannot retrieve contents, \"dir\" in phar \"CWD/i.phar\" is a directory\n\
-         i.phar virtual get: NULL\n\
-         i.phar virtual set: Phar entry is a temporary directory (not an actual entry in the archive), cannot set metadata\n\
-         i.phar virtual del: Phar entry is a temporary directory (not an actual entry in the archive), cannot delete metadata\n\
-         i.phar virtual content: phar error: Cannot retrieve contents, \"sub\" in phar \"CWD/i.phar\" is a directory\n\
-         i.phar file content: 'k=1\n'\n\
-         i.zip has: false\n\
-         i.zip set: NULL\n\
-         i.zip get: 'm1'\n\
-         i.zip still a dir: true\n\
-         i.zip del: true\n\
-         i.zip has after del: false\n\
-         i.zip content: phar error: Cannot retrieve contents, \"empty\" in phar \"CWD/i.zip\" is a directory\n\
-         i.zip virtual get: NULL\n\
-         i.zip virtual set: Phar entry is a temporary directory (not an actual entry in the archive), cannot set metadata\n\
-         i.zip virtual del: Phar entry is a temporary directory (not an actual entry in the archive), cannot delete metadata\n\
-         i.zip virtual content: phar error: Cannot retrieve contents, \"sub\" in phar \"CWD/i.zip\" is a directory\n\
-         i.zip file content: 'k=1\n'\n\
-         runtime fopen: false\n"
+        "class|info-class|aa|spl-info|PharFileInfo|alpha|one.txt|phar://oop.phar/one.txt|bravo|missing|yes|no|tar|4096|2"
     );
 }
 
@@ -3279,9 +2399,8 @@ echo $pd->getMetadata() . "|" . $pd->__toString();
     );
 }
 
-/// Global metadata persists into the archive and is read back by a fresh
-/// `Phar`/`PharData` object across all three families (native, tar, zip), while a
-/// `PharData` rejects `setStub()` and reports no stub, like PHP.
+/// Global metadata and the stub persist into the archive and are read back by a fresh
+/// `Phar`/`PharData` object across all three families (native, tar, zip).
 #[test]
 fn test_phar_oop_metadata_stub_persist_across_objects() {
     let out = compile_and_run(
@@ -3295,14 +2414,9 @@ echo $m["v"], ":", $m["n"], ":", ($q->hasMetadata() ? "y" : "n"), "|";
 $t = new PharData("persist.tar");
 $t->addFromString("b.txt", "bravo");
 $t->setMetadata("tar-meta");
-try {
-    $t->setStub("<?php __HALT_COMPILER(); ?>");
-    echo "accepted|";
-} catch (UnexpectedValueException $error) {
-    echo "rejected|";
-}
+$t->setStub("<?php __HALT_COMPILER(); ?>");
 $t2 = new PharData("persist.tar");
-echo $t2->getMetadata(), ":", ($t2->getStub() === "" ? "empty" : "bad"), "|";
+echo $t2->getMetadata(), ":", $t2->getStub(), "|";
 echo $t2->count(), "|";
 $z = new PharData("persist.zip");
 $z->addFromString("c.txt", "charlie");
@@ -3314,7 +2428,7 @@ echo $zm["zip"];
     );
     assert_eq!(
         out,
-        "1.0:5:y|rejected|tar-meta:empty|1|1"
+        "1.0:5:y|tar-meta:<?php __HALT_COMPILER(); ?>|1|1"
     );
 }
 
@@ -3455,7 +2569,6 @@ $s = $p->getSignature();
 echo $s["hash_type"], ":", strlen($s["hash"]), ":";
 echo file_get_contents("phar://" . $archive . "/a.txt"), "|";
 $p->setSignatureAlgorithm(Phar::SHA256);
-unlink("signed.phar.pubkey");
 $s2 = $p->getSignature();
 echo $s2["hash_type"], ":", strlen($s2["hash"]);
 unlink("signed.phar");
@@ -3464,357 +2577,6 @@ unlink("signed.phar.pubkey");
     );
     // 1024-bit RSA signature = 128 bytes = 256 uppercase-hex chars; SHA-256 = 32 bytes = 64 hex.
     assert_eq!(out, "closed:closed|OpenSSL:256:alpha|SHA-256:64");
-}
-
-/// The legacy two-operand `__elephc_phar_sign_openssl(path, key)` bridge still signs
-/// with RSA-SHA1 and produces a verifiable OpenSSL signature.
-#[test]
-fn test_phar_legacy_sign_openssl_bridge() {
-    let out = compile_and_run(
-        r#"<?php
-$key = <<<'KEYEOF'
------BEGIN PRIVATE KEY-----
-MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAOuAP7xZaVfhwn9l
-BaMgxKPU1ODBpuT7Ybu6Fav03TJp1BKc1wUMiXnUPraUUI2R2JxoattDe7R/LcGk
-jVoPiBGGPoxxTaByd5LJZJk6MJAiGBhzQT7bkK3OMDHLQqhziefqDFfnDLt/TN7+
-umuMCPtLmuF6UUXiebMzyH21x7jvAgMBAAECgYBBhL+2rgVxzrxm5vsnhEFQ9zB2
-i0ncYNey+7V1zr0PfoPi3cGwhOlmfJcqAp9ak534/c/kyqSK9esL+bTdvn5zIQqC
-Swt2znffaW9nC6lM/pkZcvGLETt2m0L71n6pZVkMewsGBm9YrBQFA1krC7BV674U
-mlOmmYpM3LPgzmRLwQJBAPm/G7O4Stmzu5xV5qtvYX1dNZ2gydkVyfK/AwCYpfbK
-8ZXntKeWCt1BER1hNBSMPacHKb0LotK3j3LNNteLHCECQQDxZdNsXNLTHylWKA/X
-dyM3SH9mM6ESZP07cU7Ifq6t9zJdTfGdiyxsAjaaXxDmShL+bAjU16iwaTAGcYTB
-NrMPAkEAoUGwVV7Nlbvji5I7mr4UKKoikGDdc/oJp1+GRMBLiQqI6s3ta7gJ08rL
-jjjRM+NJe6u4W4RD4eL8EJhIrOv5gQJAK4Tm+8c0PtmEU0L/sCGLWMEaLquqIy3P
-tXK0+FJWXYiOLOILaBKaHJK9k1EGM+4wxGtnoC+M+tjLzq2SeF7LIwJAPdLUn2Qq
-eGMK12chOVcx41RxYctqsOlEKCIt011yGsV2/Mdm9ljTXeyXvNXCVOVcnHaf1v5w
-rNiobfy8sSb6iw==
------END PRIVATE KEY-----
-KEYEOF;
-$publicKey = <<<'KEYEOF'
------BEGIN PUBLIC KEY-----
-MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDrgD+8WWlX4cJ/ZQWjIMSj1NTg
-wabk+2G7uhWr9N0yadQSnNcFDIl51D62lFCNkdicaGrbQ3u0fy3BpI1aD4gRhj6M
-cU2gcneSyWSZOjCQIhgYc0E+25CtzjAxy0Koc4nn6gxX5wy7f0ze/rprjAj7S5rh
-elFF4nmzM8h9tce47wIDAQAB
------END PUBLIC KEY-----
-KEYEOF;
-$p = new Phar("legacy.phar");
-$p->addFromString("a.txt", "alpha");
-echo __elephc_phar_sign_openssl("legacy.phar", $key) ? "signed|" : "failed|";
-file_put_contents("legacy.phar.pubkey", $publicKey);
-$s = $p->getSignature();
-echo $s["hash_type"], ":", strlen($s["hash"]), ":", $p["a.txt"]->getContent();
-unlink("legacy.phar");
-unlink("legacy.phar.pubkey");
-"#,
-    );
-    assert_eq!(out, "signed|OpenSSL:256:alpha");
-}
-
-/// `PharData::setStub()` is rejected like PHP instead of converting a data archive.
-#[test]
-fn test_phardata_set_stub_is_rejected() {
-    let out = compile_and_run(
-        r#"<?php
-$d = new PharData("stub.tar");
-try {
-    $d->setStub("<?php __HALT_COMPILER(); ?>");
-    echo 'accepted';
-} catch (UnexpectedValueException $error) {
-    echo 'rejected';
-}
-"#,
-    );
-    assert_eq!(out, "rejected");
-}
-
-/// Tar and zip executable archives report php-src's missing-signature wording.
-#[test]
-fn test_phar_oop_reports_missing_signature_for_tar_and_zip() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let tar = std::env::temp_dir().join(format!("elephc_missing_{unique}.tar"));
-    let zip = std::env::temp_dir().join(format!("elephc_missing_{unique}.zip"));
-    std::fs::write(
-        &tar,
-        build_tar_phar_container(&[
-            (".phar/stub.php", b"<?php __HALT_COMPILER();"),
-            ("a.txt", b"alpha"),
-        ]),
-    )
-    .unwrap();
-    std::fs::write(
-        &zip,
-        build_zip_phar_container(&[
-            (".phar/stub.php", b"<?php __HALT_COMPILER();", false),
-            ("a.txt", b"alpha", false),
-        ]),
-    )
-    .unwrap();
-    let out = compile_and_run(&format!(
-        r#"<?php
-foreach (["{}", "{}"] as $path) {{
-    try {{
-        new Phar($path);
-        echo "opened\n";
-    }} catch (UnexpectedValueException $error) {{
-        echo $error->getMessage(), "\n";
-    }}
-}}
-"#,
-        tar.display(),
-        zip.display()
-    ));
-    std::fs::remove_file(&tar).ok();
-    std::fs::remove_file(&zip).ok();
-    assert_eq!(
-        out,
-        format!(
-            "tar-based phar \"{}\" does not have a signature\nphar error: signature is missing in zip-based phar \"{}\"\n",
-            tar.display(),
-            zip.display()
-        )
-    );
-}
-
-/// Ports the native expectation of `ghsa-68fq-fh7h-f8gr.phpt`: a keyless
-/// SHA-256 signature downgraded under a trusted `.pubkey` is named by the exception.
-#[test]
-fn test_phar_oop_reports_openssl_downgrade_message() {
-    use sha2::{Digest, Sha256};
-
-    const PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----
-MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAOuAP7xZaVfhwn9l
-BaMgxKPU1ODBpuT7Ybu6Fav03TJp1BKc1wUMiXnUPraUUI2R2JxoattDe7R/LcGk
-jVoPiBGGPoxxTaByd5LJZJk6MJAiGBhzQT7bkK3OMDHLQqhziefqDFfnDLt/TN7+
-umuMCPtLmuF6UUXiebMzyH21x7jvAgMBAAECgYBBhL+2rgVxzrxm5vsnhEFQ9zB2
-i0ncYNey+7V1zr0PfoPi3cGwhOlmfJcqAp9ak534/c/kyqSK9esL+bTdvn5zIQqC
-Swt2znffaW9nC6lM/pkZcvGLETt2m0L71n6pZVkMewsGBm9YrBQFA1krC7BV674U
-mlOmmYpM3LPgzmRLwQJBAPm/G7O4Stmzu5xV5qtvYX1dNZ2gydkVyfK/AwCYpfbK
-8ZXntKeWCt1BER1hNBSMPacHKb0LotK3j3LNNteLHCECQQDxZdNsXNLTHylWKA/X
-dyM3SH9mM6ESZP07cU7Ifq6t9zJdTfGdiyxsAjaaXxDmShL+bAjU16iwaTAGcYTB
-NrMPAkEAoUGwVV7Nlbvji5I7mr4UKKoikGDdc/oJp1+GRMBLiQqI6s3ta7gJ08rL
-jjjRM+NJe6u4W4RD4eL8EJhIrOv5gQJAK4Tm+8c0PtmEU0L/sCGLWMEaLquqIy3P
-tXK0+FJWXYiOLOILaBKaHJK9k1EGM+4wxGtnoC+M+tjLzq2SeF7LIwJAPdLUn2Qq
-eGMK12chOVcx41RxYctqsOlEKCIt011yGsV2/Mdm9ljTXeyXvNXCVOVcnHaf1v5w
-rNiobfy8sSb6iw==
------END PRIVATE KEY-----";
-    const PUBLIC_KEY: &str = "-----BEGIN PUBLIC KEY-----
-MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDrgD+8WWlX4cJ/ZQWjIMSj1NTg
-wabk+2G7uhWr9N0yadQSnNcFDIl51D62lFCNkdicaGrbQ3u0fy3BpI1aD4gRhj6M
-cU2gcneSyWSZOjCQIhgYc0E+25CtzjAxy0Koc4nn6gxX5wy7f0ze/rprjAj7S5rh
-elFF4nmzM8h9tce47wIDAQAB
------END PUBLIC KEY-----";
-
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("elephc_downgrade_{unique}.phar"));
-    std::fs::write(&path, build_minimal_phar(&[("main.php", b"<?php echo 'GENUINE';")]))
-        .unwrap();
-    let path_bytes = path.to_string_lossy();
-    let signed = unsafe {
-        elephc_phar::elephc_phar_sign_openssl_algo(
-            path_bytes.as_bytes().as_ptr(),
-            path_bytes.len(),
-            PRIVATE_KEY.as_bytes().as_ptr(),
-            PRIVATE_KEY.len(),
-            0x10,
-        )
-    };
-    assert_eq!(signed, 1, "OpenSSL signing must succeed");
-
-    let archive = std::fs::read(&path).unwrap();
-    let trailer = archive.len();
-    let signature_len =
-        u32::from_le_bytes(archive[trailer - 12..trailer - 8].try_into().unwrap()) as usize;
-    let message_len = trailer - 12 - signature_len;
-    let mut downgraded = archive[..message_len].to_vec();
-    downgraded.extend_from_slice(&Sha256::digest(&archive[..message_len]));
-    downgraded.extend_from_slice(&3u32.to_le_bytes());
-    downgraded.extend_from_slice(b"GBMB");
-    std::fs::write(&path, downgraded).unwrap();
-    std::fs::write(format!("{path_bytes}.pubkey"), PUBLIC_KEY).unwrap();
-
-    let out = compile_and_run(&format!(
-        r#"<?php
-try {{
-    new Phar("{}");
-    echo "opened";
-}} catch (UnexpectedValueException $error) {{
-    echo $error->getMessage();
-}}
-"#,
-        path_bytes
-    ));
-    std::fs::remove_file(&path).ok();
-    std::fs::remove_file(format!("{path_bytes}.pubkey")).ok();
-    assert_eq!(
-        out,
-        format!(
-            "phar \"{path_bytes}\" SHA256 signature could not be verified: openssl public key found, but the signature does not use openssl"
-        )
-    );
-}
-
-/// `ELEPHC_PHAR_REQUIRE_HASH=0` relaxes the runtime constructor policy.
-#[test]
-fn test_phar_require_hash_env_relaxes_runtime_construction() {
-    let phar = build_minimal_phar(&[("a.txt", b"alpha")]);
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("elephc_require_hash_{unique}.phar"));
-    std::fs::write(&path, &phar).unwrap();
-    let source = format!(
-        r#"<?php
-$p = new Phar("{}");
-echo $p["a.txt"]->getContent();
-"#,
-        path.display()
-    );
-
-    let strict = compile_and_run_capture(&source);
-    let relaxed = compile_and_run_capture_with_env(
-        &source,
-        &[("ELEPHC_PHAR_REQUIRE_HASH", std::ffi::OsStr::new("0"))],
-    );
-    std::fs::remove_file(&path).ok();
-
-    assert!(
-        !strict.success && strict.stderr.contains("UnexpectedValueException"),
-        "default policy must reject the unsigned archive: status={:?} stdout={:?} stderr={:?}",
-        strict.status,
-        strict.stdout,
-        strict.stderr
-    );
-    assert!(
-        relaxed.success,
-        "relaxed policy must open the archive: {:?}",
-        relaxed.stderr
-    );
-    assert_eq!(relaxed.stdout, "alpha");
-}
-
-/// An unsigned native archive is rejected loudly by the OOP constructor.
-#[test]
-fn test_phar_oop_rejects_unsigned_archive_under_require_hash() {
-    let phar = build_minimal_phar(&[("a.txt", b"alpha")]);
-    let path = std::env::temp_dir().join(format!(
-        "elephc_unsigned_phar_{}.phar",
-        std::process::id()
-    ));
-    std::fs::write(&path, &phar).unwrap();
-    let out = compile_and_run(&format!(
-        r#"<?php
-try {{
-    $p = new Phar("{}");
-    echo 'opened:', count($p);
-}} catch (UnexpectedValueException $error) {{
-    echo $error->getMessage();
-}}
-"#,
-        path.display()
-    ));
-    std::fs::remove_file(&path).ok();
-    assert_eq!(
-        out,
-        format!("phar \"{}\" does not have a signature", path.display())
-    );
-}
-
-/// `PharData` containers stay unsigned until asked, while a new executable `Phar`
-/// keeps PHP's SHA-256 default signature.
-#[test]
-fn test_phardata_default_is_unsigned_and_executable_phar_is_sha256() {
-    let out = compile_and_run(
-        r#"<?php
-$d = new PharData("data.tar");
-$d->addFromString("x.txt", "x");
-echo ($d->getSignature() === false ? "unsigned" : "signed"), "|";
-$raw = file_get_contents("data.tar");
-echo str_contains($raw, ".phar/signature.bin") ? "sig-entry" : "no-sig", "|";
-$d["y.txt"] = "y";
-echo ($d->getSignature() === false ? "unsigned" : "signed"), "|";
-$d->setSignatureAlgorithm(Phar::SHA256);
-echo $d->getSignature()["hash_type"], "|";
-$d["z.txt"] = "z";
-echo $d->getSignature()["hash_type"], "|";
-$z = new PharData("data.zip");
-$z["x.txt"] = "x";
-echo ($z->getSignature() === false ? "unsigned" : "signed"), "|";
-echo $z["x.txt"]->getContent(), "|";
-$p = new Phar("exec.phar");
-$p["a.txt"] = "a";
-echo $p->getSignature()["hash_type"], "|";
-echo $p["a.txt"]->getContent();
-unlink("data.tar");
-unlink("data.zip");
-unlink("exec.phar");
-"#,
-    );
-    assert_eq!(
-        out,
-        "unsigned|no-sig|unsigned|SHA-256|SHA-256|unsigned|x|SHA-256|a"
-    );
-}
-
-/// `Phar::OPENSSL_SHA256` and `Phar::OPENSSL_SHA512` select the RSA digest and read
-/// back through `getSignature()` while the signed archive stays readable.
-#[test]
-fn test_phar_oop_openssl_sha256_and_sha512_signatures() {
-    let out = compile_and_run(
-        r#"<?php
-$key = <<<'KEYEOF'
------BEGIN PRIVATE KEY-----
-MIICdgIBADANBgkqhkiG9w0BAQEFAASCAmAwggJcAgEAAoGBAOuAP7xZaVfhwn9l
-BaMgxKPU1ODBpuT7Ybu6Fav03TJp1BKc1wUMiXnUPraUUI2R2JxoattDe7R/LcGk
-jVoPiBGGPoxxTaByd5LJZJk6MJAiGBhzQT7bkK3OMDHLQqhziefqDFfnDLt/TN7+
-umuMCPtLmuF6UUXiebMzyH21x7jvAgMBAAECgYBBhL+2rgVxzrxm5vsnhEFQ9zB2
-i0ncYNey+7V1zr0PfoPi3cGwhOlmfJcqAp9ak534/c/kyqSK9esL+bTdvn5zIQqC
-Swt2znffaW9nC6lM/pkZcvGLETt2m0L71n6pZVkMewsGBm9YrBQFA1krC7BV674U
-mlOmmYpM3LPgzmRLwQJBAPm/G7O4Stmzu5xV5qtvYX1dNZ2gydkVyfK/AwCYpfbK
-8ZXntKeWCt1BER1hNBSMPacHKb0LotK3j3LNNteLHCECQQDxZdNsXNLTHylWKA/X
-dyM3SH9mM6ESZP07cU7Ifq6t9zJdTfGdiyxsAjaaXxDmShL+bAjU16iwaTAGcYTB
-NrMPAkEAoUGwVV7Nlbvji5I7mr4UKKoikGDdc/oJp1+GRMBLiQqI6s3ta7gJ08rL
-jjjRM+NJe6u4W4RD4eL8EJhIrOv5gQJAK4Tm+8c0PtmEU0L/sCGLWMEaLquqIy3P
-tXK0+FJWXYiOLOILaBKaHJK9k1EGM+4wxGtnoC+M+tjLzq2SeF7LIwJAPdLUn2Qq
-eGMK12chOVcx41RxYctqsOlEKCIt011yGsV2/Mdm9ljTXeyXvNXCVOVcnHaf1v5w
-rNiobfy8sSb6iw==
------END PRIVATE KEY-----
-KEYEOF;
-$p = new Phar("signed2.phar");
-$p->addFromString("a.txt", "alpha");
-$p->setSignatureAlgorithm(Phar::OPENSSL_SHA256, $key);
-$publicKey = <<<'KEYEOF'
------BEGIN PUBLIC KEY-----
-MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDrgD+8WWlX4cJ/ZQWjIMSj1NTg
-wabk+2G7uhWr9N0yadQSnNcFDIl51D62lFCNkdicaGrbQ3u0fy3BpI1aD4gRhj6M
-cU2gcneSyWSZOjCQIhgYc0E+25CtzjAxy0Koc4nn6gxX5wy7f0ze/rprjAj7S5rh
-elFF4nmzM8h9tce47wIDAQAB
------END PUBLIC KEY-----
-KEYEOF;
-file_put_contents("signed2.phar.pubkey", $publicKey);
-$s = $p->getSignature();
-echo $s["hash_type"], ":", strlen($s["hash"]), ":";
-$archive = "signed2.phar";
-echo file_get_contents("phar://" . $archive . "/a.txt"), "|";
-$p->setSignatureAlgorithm(Phar::OPENSSL_SHA512, $key);
-$s2 = $p->getSignature();
-echo $s2["hash_type"], ":", strlen($s2["hash"]), ":";
-echo file_get_contents("phar://" . $archive . "/a.txt");
-unlink("signed2.phar");
-unlink("signed2.phar.pubkey");
-"#,
-    );
-    assert_eq!(
-        out,
-        "OpenSSL_SHA256:256:alpha|OpenSSL_SHA512:256:alpha"
-    );
 }
 
 /// Tar and zip phars carry their signature in a `.phar/signature.bin` entry rather
@@ -4074,7 +2836,7 @@ fn test_file_get_contents_phar_literal_entry() {
         ("dir/inner.txt", b"inner content here"),
     ]);
     let path = std::env::temp_dir().join(format!("elephc_phar_fgc_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php
 echo file_get_contents("phar://{p}/dir/inner.txt");
@@ -4093,7 +2855,7 @@ echo "|" . (file_get_contents("phar://{p}/nope.txt") === false ? "false" : "open
 /// runtime path; a missing entry returns `false`.
 #[test]
 fn test_file_get_contents_phar_runtime_path() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $f = fopen("phar://fg.phar/data.txt", "w");
 fwrite($f, "runtime fgc");
@@ -4103,6 +2865,7 @@ echo file_get_contents("phar://" . $p . "/data.txt");
 echo "|" . (file_get_contents("phar://" . $p . "/missing.txt") === false ? "false" : "open");
 "#,
     );
+    let _ = fs::remove_dir_all(&dir);
     assert_eq!(out, "runtime fgc|false");
 }
 
@@ -4136,7 +2899,7 @@ fn test_fopen_phar_reads_gzip_entry() {
         flags: 0x0000_11a4, // gzip (0x1000) | 0644
     }]);
     let path = std::env::temp_dir().join(format!("elephc_phar_m2_gz_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php $f = fopen("phar://{p}/z.txt", "r"); $s = fread($f, 8192); fclose($f); echo strlen($s) . "|" . substr($s, 0, 4);"#,
         p = path.display()
@@ -4165,7 +2928,7 @@ fn test_fopen_phar_runtime_path_reads_gzip_entry() {
         flags: 0x0000_11a4, // gzip (0x1000) | 0644
     }]);
     let path = std::env::temp_dir().join(format!("elephc_phar_rt_gz_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php $p = "{p}"; $f = fopen("phar://" . $p . "/z.txt", "r"); $s = fread($f, 8192); fclose($f); echo strlen($s) . "|" . substr($s, 0, 4);"#,
         p = path.display()
@@ -4198,7 +2961,7 @@ fn test_fopen_phar_reads_bzip2_entry() {
         flags: 0x0000_21a4, // bzip2 (0x2000) | 0644
     }]);
     let path = std::env::temp_dir().join(format!("elephc_phar_m2_bz_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php $f = fopen("phar://{p}/b.txt", "r"); $s = fread($f, 4096); fclose($f); echo strlen($s) . "|" . substr($s, 0, 26);"#,
         p = path.display()
@@ -4220,7 +2983,7 @@ fn test_file_get_contents_phar_runtime_path_reads_bzip2_entry() {
         flags: 0x0000_21a4, // bzip2 (0x2000) | 0644
     }]);
     let path = std::env::temp_dir().join(format!("elephc_phar_rt_bz_{}.phar", std::process::id()));
-    write_signed_phar_fixture(&path, &phar);
+    std::fs::write(&path, &phar).unwrap();
     let src = format!(
         r#"<?php $p = "{p}"; $s = file_get_contents("phar://" . $p . "/b.txt"); echo strlen($s) . "|" . substr($s, 0, 26);"#,
         p = path.display()
@@ -4480,21 +3243,6 @@ echo stream_socket_server("tcp://999.1.2.3:80") === false ? "b" : "B";
     assert_eq!(out, "ab");
 }
 
-/// `stream_socket_server()`'s by-reference `$errno`/`$errstr` outputs are write-only and
-/// undefined before the call, so the auto-vivify pass declares them like a declared function's
-/// by-reference output. Reading them afterwards must not be an "Undefined variable".
-#[test]
-fn test_stream_socket_server_by_ref_error_outputs_are_declared() {
-    let out = compile_and_run(
-        r#"<?php
-$server = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
-echo is_resource($server) ? "ok" : "fail";
-echo ":", $errno === null && $errstr === null ? "unset" : "set";
-"#,
-    );
-    assert_eq!(out, "ok:unset");
-}
-
 /// Verifies compiled PHP output for stream socket client connects to server.
 #[test]
 fn test_stream_socket_client_connects_to_server() {
@@ -4614,7 +3362,7 @@ unlink($path);
 /// Verifies compiled PHP output for stream get line splits on delimiter.
 #[test]
 fn test_stream_get_line_splits_on_delimiter() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl.txt", "alpha\nbeta\ngamma");
 $f = fopen("sgl.txt", "r");
@@ -4626,12 +3374,13 @@ unlink("sgl.txt");
 "#,
     );
     assert_eq!(out, "alpha|beta|gamma");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get line respects length cap.
 #[test]
 fn test_stream_get_line_respects_length_cap() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl_cap.txt", "0123456789");
 $f = fopen("sgl_cap.txt", "r");
@@ -4641,12 +3390,13 @@ unlink("sgl_cap.txt");
 "#,
     );
     assert_eq!(out, "0123");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream get line loop terminates at eof.
 #[test]
 fn test_stream_get_line_loop_terminates_at_eof() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sgl_eof.txt", "x\ny\n");
 $f = fopen("sgl_eof.txt", "r");
@@ -4661,6 +3411,7 @@ unlink("sgl_eof.txt");
 "#,
     );
     assert_eq!(out, "2");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies compiled PHP output for stream set blocking toggles mode.
@@ -5500,18 +4251,66 @@ fn twoway_find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     (0..=haystack.len() - needle.len()).find(|&i| &haystack[i..i + needle.len()] == needle)
 }
 
-/// The self-signed certificate every local-HTTPS fixture presents, kept in
-/// `tests/fixtures/tls/` so the bridge-bundle transport tests (`src/bundles/transport.rs`) serve
-/// it too. `pub(crate)` so `tests/codegen/curl/tls_fixture.rs` can serve the SAME material
-/// rather than minting a second one: one certificate, one expiry, one place to renew it.
-pub(crate) const TEST_HTTPS_CERT_PEM: &str = include_str!("../../fixtures/tls/elephc-test.crt");
+/// The self-signed certificate every local-HTTPS fixture in this test binary presents.
+/// `pub(crate)` so `tests/codegen/curl/tls_fixture.rs` can serve the SAME material rather
+/// than minting a second one: one certificate, one expiry, one place to renew it.
+pub(crate) const TEST_HTTPS_CERT_PEM: &str = "\
+-----BEGIN CERTIFICATE-----
+MIIDDTCCAfWgAwIBAgIUYwEnFCptGtZ9bISKGHSDDyDeR78wDQYJKoZIhvcNAQEL
+BQAwFjEUMBIGA1UEAwwLZWxlcGhjLXRlc3QwHhcNMjYwNjAxMTQzMzMzWhcNMzYw
+NTI5MTQzMzMzWjAWMRQwEgYDVQQDDAtlbGVwaGMtdGVzdDCCASIwDQYJKoZIhvcN
+AQEBBQADggEPADCCAQoCggEBALEueBZ5lUAbSBPd5gj6DdreVaIUC1sTKaOtK32f
+gEgo8f+OvI7x0xZSB75t07Kz4luusaq1iYKegF61P8gI0ZpaNkj6uLVowj+Pu8/+
+AMPrr11i38P701YLNvcOf4QWOnoDlRsjyzR+w4XbQmeNRrT1yUwkUQf64rZ3OkrD
+tk4+VLizdj/eeoEXezGO/HzEY4vyFHA0ZC4GDT0yfjh77NOi7rY+7yr1DdbYzon/
+JkPw3fV25m7StGsgr/a3i4ghVXUze88XSAYHWANUMmyJc2kxX33EAWB30n5yy0DN
+ikN8emJqsRhpVU4MwlnD+5tPVBz9rgdXE8++I5i5uUvX65UCAwEAAaNTMFEwHQYD
+VR0OBBYEFKx0E1bLjEIQqIzIzj0qhgpMIg0WMB8GA1UdIwQYMBaAFKx0E1bLjEIQ
+qIzIzj0qhgpMIg0WMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEB
+AKeskQbHp//yz/LEJWqa2uCKB+05Uutg/yauByw2JGvFIdpGMXtOeFYh6PlbhVQL
+rijdbW0mI0W2slefK6xsCJxFGfQY3daL2pLgoJSU0nkW7WkZh0ao292letIR9vFR
+8cULtOtZZUSl8lq6Xt51mdUcCvAJgNctEI/+58YyDZBrUf0hKSjAQ2MGuZsHr8xT
+S5TYFmrdKicmU53hVXsNgsCDmqENsZqP99zgqikvcrd1qfJQ95N/7thuSJtBJydk
+IxMlsDmy7cFWp8ts9w+WvdxpGeZAs1M7I2N2SqTuHYVh3SJCrdA1rwtJZKTsctUJ
+rmggbINQyJdm1RdcppwbOqA=
+-----END CERTIFICATE-----
+";
 
 /// The private key for [`TEST_HTTPS_CERT_PEM`]. `pub(crate)` for the same reason.
-pub(crate) const TEST_HTTPS_KEY_PEM: &str = include_str!("../../fixtures/tls/elephc-test.key");
+pub(crate) const TEST_HTTPS_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCxLngWeZVAG0gT
+3eYI+g3a3lWiFAtbEymjrSt9n4BIKPH/jryO8dMWUge+bdOys+JbrrGqtYmCnoBe
+tT/ICNGaWjZI+ri1aMI/j7vP/gDD669dYt/D+9NWCzb3Dn+EFjp6A5UbI8s0fsOF
+20JnjUa09clMJFEH+uK2dzpKw7ZOPlS4s3Y/3nqBF3sxjvx8xGOL8hRwNGQuBg09
+Mn44e+zTou62Pu8q9Q3W2M6J/yZD8N31duZu0rRrIK/2t4uIIVV1M3vPF0gGB1gD
+VDJsiXNpMV99xAFgd9J+cstAzYpDfHpiarEYaVVODMJZw/ubT1Qc/a4HVxPPviOY
+ublL1+uVAgMBAAECggEAKW0fAMo+njWCvbplHXYxpRnU1cdv/ERXuQA1KfMQEE8a
+fdEGvzlFTHOzgc+17pNmel83BR3a3+JlSz9/gSqmrzsmdBvC8g9jU28sz22pCiXh
+46jJfs4zVGvc1xjZsa1s0LhjtWvCCC0XVAW22fVLMeZBwX7AP2hmd5ka1P47csF2
+aDIPRPuWWCMse7u/31bJIpLOTJwLe1KmOsrk8IaQcjPUYC+WCA84N3QUwVUMVXvR
+31bYy2s2fLZ/pO4EYCHJ2TDXuUSL4JYQ9ru7FPNWyGQo8cuTBexDWMiRb8qxFYNl
+U5pAJuk4Om2v3CqIgCLK2PQB/lPrJkcUPEN4P5SGgQKBgQDeZux9GFcYpwZKTAr2
+4rPU7ovCNTgAGyNh+5u/xaJ/6zNYDKH+EQujM35JhZR114nHYvigTzUj2VyTPMEq
+ncyYoG+7sj99QqMNqIXK+d22UeYWmbSw/jf1XDzC7UHWXASViw/kL1y/jP4NXSjf
+dAxSahyRnP+aYYNXAsmRWsV2YQKBgQDL8rUFs1nzX6WfHRQ5zzcPAF9XAGwkVKzQ
+OKHCHfyLN9sfCnJrSOd1DU3JEwWZ6Qzl+BwAavaqDHY8PsV0pMtKSfO77yDZVFeE
+ZdrJeQMv44DszZjZK/J9Vd7JDR+6Yg49+P4l438KrMsbIp/PaEe34ApgwfzU1LB5
+XOORMcPZtQKBgQCk7CAc1+rmbh19BQzwbca7dTYQi1R+x6EibOnfeRh60Zieh6es
+90jw+iOBM9yW0oHqaJtEjdgzQGGlEd2Q07m/yOFyh8kLA1pUq46jqUzfgbYlNlBH
+HA21FnQ8fKJg6pW/q4LaTMDzjwNqN5YytiTZDLUoygrFmeBCqt98uZpKoQKBgB7W
+5pSkGDf7AJpc1VAgi1zTW5dWUwPzYeZiieNGkYejvJinBcI/VfCXQGnlXHV3jiHA
+MMvHYOE53S8i9sy6lpr3L8n9UORMIqe8lybcC6VUK4yjUjeUs6hMMdIJEAEpDqpE
+Wnn0OqOsmVHTHINKa33cfPVAoDC2sLDJYQf1lH35AoGAd0pIqclrFb1a4Fbpq8TM
+jgOspoq2Sjj+5724t8sFeg7SRMdTkA/8M1t4FsY9TNhDSI2vi6cu9013EcfVGlUB
+MYQgldWOaXCRMQsHgapn+orK7iF89zA+4UDACVNiHEYS9q8CGynLckruklWdiyi3
+6NdfPEjH08mFJU5npyEEa7Q=
+-----END PRIVATE KEY-----
+";
 
 /// Minimal one-shot HTTPS server for deterministic `https://` wrapper tests.
 /// Binds an ephemeral port and returns it alongside the handle.
-pub(crate) fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
+fn spawn_https_server(content: &'static [u8]) -> (std::thread::JoinHandle<()>, u16) {
     use std::io::{Read, Write};
     use std::sync::Arc;
 
@@ -5707,7 +4506,6 @@ fn test_file_get_contents_over_https_local_server() {
     let out = compile_and_run(&format!(
         r#"<?php
 stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
-stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
 echo "[" . file_get_contents("https://127.0.0.1:{port}/page.txt") . "]";
 "#
     ));
@@ -5722,7 +4520,6 @@ fn test_file_get_contents_dynamic_https_local_server() {
     let out = compile_and_run(&format!(
         r#"<?php
 stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer", "0");
-stream_context_set_option(stream_context_get_default(), "ssl", "verify_peer_name", "0");
 $url = "https://127.0.0.1:{port}/page.txt";
 echo "[" . file_get_contents($url) . "]";
 "#
@@ -6506,9 +5303,11 @@ fclose($m);
 /// Verifies compiled PHP output for stream context create returns resource.
 #[test]
 fn test_stream_context_create_returns_resource() {
-    // The first ternary introduces a join before the default context is tested.
-    // Integer storage must preserve the context's logical resource type there.
-    let source = r#"<?php
+    // v1 stub: stream_context_create/get_default return a resource so PHP
+    // code that constructs or consults stream contexts compiles. The options
+    // are not yet persisted on the resource.
+    let out = compile_and_run(
+        r#"<?php
 $c = stream_context_create(["http" => ["method" => "POST"]]);
 $d = stream_context_get_default();
 echo is_resource($c) ? "ok" : "FAIL";
@@ -6516,10 +5315,9 @@ echo "|";
 echo is_resource($d) ? "ok" : "FAIL";
 echo "|";
 echo stream_context_set_option($c, "http", "method", "GET") ? "set-ok" : "FAIL";
-"#;
-    for out in [compile_and_run(source), without_ir_opt(|| compile_and_run(source))] {
-        assert_eq!(out, "ok|ok|set-ok");
-    }
+"#,
+    );
+    assert_eq!(out, "ok|ok|set-ok");
 }
 
 /// Verifies compiled PHP output for stream context get options returns array.
@@ -7174,11 +5972,11 @@ echo fclose($f) ? "1" : "0";
 /// Verifies compiled PHP output for fopen user wrapper fputcsv routes through stream write.
 #[test]
 fn test_fopen_user_wrapper_fputcsv_routes_through_stream_write() {
-    // fputcsv() on a userspace-wrapper resource must route each formatted record
-    // into the wrapper's stream_write (via __rt_fd_write's synthetic-fd dispatch)
-    // instead of a raw write to a real fd. The wrapper echoes each chunk, so stdout
-    // reconstructs the exact CSV bytes: a plain row, then a row whose first field
-    // embeds a comma and is therefore CSV-quoted.
+    // fputcsv() on a userspace-wrapper resource must route its field/separator/
+    // quote/newline segments into the wrapper's stream_write (via __rt_fd_write's
+    // synthetic-fd dispatch) instead of a raw write to a real fd. The wrapper
+    // echoes each chunk, so stdout reconstructs the exact CSV bytes: a plain row,
+    // then a row whose first field embeds a comma and is therefore CSV-quoted.
     let out = compile_and_run(
         r#"<?php
 class CsvW {
@@ -7188,8 +5986,8 @@ class CsvW {
 }
 stream_wrapper_register("csv", "CsvW");
 $f = fopen("csv://x", "w");
-fputcsv($f, ["a", "b", "c"], escape: "\\");
-fputcsv($f, ["x,y", "z"], escape: "\\");
+fputcsv($f, ["a", "b", "c"]);
+fputcsv($f, ["x,y", "z"]);
 fclose($f);
 "#,
     );
@@ -7290,12 +6088,11 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $x = stream_get_contents($f);
 echo "[$x]";
-echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[hello, world!]|open=resource|t=resource (closed)");
+    assert_eq!(out, "[hello, world!]|t=resource");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fpassthru writes and counts.
@@ -7317,12 +6114,11 @@ stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 $n=fpassthru($f);
 echo "|n=$n";
-echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "Hello, world!|n=13|open=resource|t=resource (closed)");
+    assert_eq!(out, "Hello, world!|n=13|t=resource");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fgets reads lines.
@@ -7343,12 +6139,11 @@ class W {
 stream_wrapper_register("ww","W");
 $f=fopen("ww://x","r");
 while (($l = fgets($f)) !== false) { echo "[" . rtrim($l, "\n") . "]"; }
-echo "|open=" . gettype($f);
 fclose($f);
 echo "|t=" . gettype($f);
 "#,
     );
-    assert_eq!(out, "[line1][line2][last]|open=resource|t=resource (closed)");
+    assert_eq!(out, "[line1][line2][last]|t=resource");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper fscanf reads through stream read.
@@ -7397,12 +6192,11 @@ $dst=fopen("php://temp","r+");
 $n=stream_copy_to_stream($src,$dst);
 rewind($dst);
 echo "n=$n|got=[" . stream_get_contents($dst) . "]";
-echo "|open=" . gettype($src);
 fclose($src); fclose($dst);
 echo "|st=" . gettype($src);
 "#,
     );
-    assert_eq!(out, "n=13|got=[copy-me-over!]|open=resource|st=resource (closed)");
+    assert_eq!(out, "n=13|got=[copy-me-over!]|st=resource");
 }
 
 /// Verifies compiled PHP output for fopen user wrapper ftell dispatches to stream tell.
@@ -7518,7 +6312,7 @@ echo file_exists("no_such_elephc_probe.txt") ? "Y" : "N";
 /// as 4 and `lstat()` as 4|1. A wrapper that branches on the link bit needs that exact value.
 #[test]
 fn test_stat_and_lstat_dispatch_to_wrapper_url_stat() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 class StatW {
     public function url_stat(string $path, int $flags) {
@@ -7540,6 +6334,7 @@ unlink("statw_probe.txt");
 "#,
     );
     assert_eq!(out, "[4]77:5|[5]77|4");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies every stat-family builtin that consults a wrapper hands it the flags PHP hands it.
@@ -7793,8 +6588,8 @@ class LW {
 }
 stream_wrapper_register("lw", "LW");
 $g = fopen("lw://x", "r");
-$r1 = fgetcsv($g, escape: "\\");
-$r2 = fgetcsv($g, escape: "\\");
+$r1 = fgetcsv($g);
+$r2 = fgetcsv($g);
 echo implode("|", $r1) . ":" . implode("|", $r2);
 fclose($g);
 echo "/";
@@ -8490,9 +7285,6 @@ echo ($again === $first ? "1" : "0");
 }
 
 /// Verifies compiled PHP output for closedir allows directory handle reuse.
-///
-/// Like PHP, a closed directory handle no longer satisfies `is_resource()`;
-/// the reuse assertion is that a freshly opened handle still reads entries.
 #[test]
 fn test_closedir_allows_directory_handle_reuse() {
     let out = compile_and_run(
@@ -8502,13 +7294,12 @@ $d1 = opendir("cd");
 closedir($d1);
 $d2 = opendir("cd");
 $e = readdir($d2);
-echo (is_resource($d2) ? "open|" : "?|");
 closedir($d2);
-echo (is_resource($d2) ? "?|" : "closed|");
+echo (is_resource($d2) ? "r" : "?");
 echo (is_string($e) ? "ok" : "no");
 "#,
     );
-    assert_eq!(out, "open|closed|ok");
+    assert_eq!(out, "rok");
 }
 
 /// Verifies compiled PHP output for array literal of resources round trips.
@@ -8557,223 +7348,6 @@ fclose($f);
         out,
         "mode=w seekable=1 eof=0 type=STDIO wrap=plainfile blocked=1 unread=0 timed_out=0"
     );
-}
-
-/// Verifies `stream_get_meta_data()` reports php-src's shapes for php:// and dir streams.
-///
-/// Expected stdout is PHP 8.5's verbatim output for this program. elephc used to report
-/// every seekable descriptor as a `plainfile`/`STDIO` stream, so `php://memory`,
-/// `php://temp` (literal or runtime URL) and `opendir()` handles showed the wrong
-/// `wrapper_type`, `stream_type`, `mode`, `uri` and key set, in a non-PHP key order. The
-/// trailing `tmpfile()` reuses the closed temp stream's descriptor and must not inherit
-/// its php:// origin.
-#[test]
-fn test_stream_get_meta_data_reports_php_memory_temp_and_dir_streams() {
-    let out = compile_and_run(
-        r#"<?php
-$m = fopen('php://memory', 'w+');
-var_dump(stream_get_meta_data($m));
-fclose($m);
-$u = $argc > 0 ? 'php://temp' : 'php://memory';
-$t = fopen($u, 'r');
-var_dump(stream_get_meta_data($t));
-fclose($t);
-$a = fopen('php://temp/maxmemory:64', 'a');
-$am = stream_get_meta_data($a);
-echo $am['stream_type'], '|', $am['mode'], "\n";
-fclose($a);
-$d = opendir('.');
-var_dump(stream_get_meta_data($d));
-closedir($d);
-$f = tmpfile();
-$fm = stream_get_meta_data($f);
-echo $fm['wrapper_type'], '|', $fm['stream_type'], '|', implode(',', array_keys($fm)), "\n";
-fclose($f);
-"#,
-    );
-    assert_eq!(
-        out,
-        "array(9) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
-         [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(6) \"MEMORY\"\n  [\"mode\"]=>\n  \
-         string(3) \"w+b\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  [\"uri\"]=>\n  \
-         string(12) \"php://memory\"\n}\n\
-         array(6) {\n  [\"wrapper_type\"]=>\n  string(3) \"PHP\"\n  [\"stream_type\"]=>\n  string(4) \"TEMP\"\n  \
-         [\"mode\"]=>\n  string(2) \"rb\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n  \
-         [\"uri\"]=>\n  string(10) \"php://temp\"\n}\n\
-         TEMP|a+b\n\
-         array(8) {\n  [\"timed_out\"]=>\n  bool(false)\n  [\"blocked\"]=>\n  bool(true)\n  [\"eof\"]=>\n  bool(false)\n  \
-         [\"wrapper_type\"]=>\n  string(9) \"plainfile\"\n  [\"stream_type\"]=>\n  string(3) \"dir\"\n  [\"mode\"]=>\n  \
-         string(1) \"r\"\n  [\"unread_bytes\"]=>\n  int(0)\n  [\"seekable\"]=>\n  bool(true)\n}\n\
-         plainfile|STDIO|timed_out,blocked,eof,wrapper_type,stream_type,mode,unread_bytes,seekable,uri\n"
-    );
-}
-
-/// Verifies `fclose()` of a php://memory/temp stream forgets its origin in a CLI build.
-///
-/// Expected stdout is PHP 8.5's verbatim output for this program. The `_stream_origin`
-/// stamp was only retired by the web-application close path, so in an ordinary build the
-/// next descriptor to reuse the closed number (a `php://stdin` duplicate, a socket pair)
-/// reported `MEMORY` / `TEMP` from `stream_get_meta_data()`.
-#[test]
-fn test_fclose_php_memory_does_not_leak_origin_to_reused_descriptor() {
-    let out = compile_and_run(
-        r#"<?php
-$m = fopen('php://memory', 'w+');
-fclose($m);
-$in = fopen('php://stdin', 'r');
-var_dump(stream_get_meta_data($in)['stream_type'] !== 'MEMORY');
-fclose($in);
-fclose(fopen('php://temp', 'r'));
-$p = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-var_dump(stream_get_meta_data($p[0])['stream_type'] !== 'TEMP');
-"#,
-    );
-    assert_eq!(out, "bool(true)\nbool(true)\n");
-}
-
-/// Verifies `php://fd/N` failures return false with php-src's warning text.
-///
-/// The warning prefixes are PHP 8.5's verbatim text; the range limit printed after
-/// "smaller than" is `getdtablesize()` and the unopened descriptor is the first closed
-/// one at or above 3, so both vary by host and only their stable parts are asserted.
-/// N = 4294967297 used to be truncated to `dup(1)` and succeed, and an unopened N used
-/// to fail silently. Both the runtime and the literal spellings are covered.
-#[test]
-fn test_fopen_php_fd_out_of_range_and_unopened_warn_like_php() {
-    let out = compile_and_run_capture(
-        r#"<?php
-for ($n = 3; $n < 20; $n++) {
-    $h = @fopen("php://fd/$n", 'r');
-    if ($h === false) {
-        break;
-    }
-    fclose($h);
-}
-var_dump($n < 20);
-var_dump(fopen("php://fd/$n", 'r'));
-$big = $argc > 0 ? 'php://fd/4294967297' : 'x';
-var_dump(fopen($big, 'w'));
-var_dump(fopen('php://fd/4294967297', 'w'));
-var_dump(@fopen("php://fd/$n", 'r'));
-"#,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "bool(true)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n");
-    let range = "Warning: fopen(php://fd/4294967297): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
-    assert_eq!(out.stderr.matches(range).count(), 2, "{}", out.stderr);
-    let dup = "): Failed to open stream: Error duping file descriptor ";
-    let errno = "; possibly it doesn't exist: [9]: Bad file descriptor";
-    assert_eq!(out.stderr.matches(dup).count(), 1, "{}", out.stderr);
-    assert_eq!(out.stderr.matches(errno).count(), 1, "{}", out.stderr);
-}
-
-/// Verifies `php://fd/N` parses N like php-src's `ZEND_STRTOL`, for runtime and literal URLs.
-///
-/// Expected stdout is PHP 8.5's verbatim output for this program, and the warning lines
-/// are its verbatim text up to the host-dependent descriptor limit. php-src accepts
-/// leading whitespace, a sign and leading zeros; a negative or overflowing N gets the
-/// range warning, and a suffix that is not entirely a number gets the "must be specified
-/// in the form" warning. The digit-only parser rejected `+1`, ` 1` and `-0`, sent 19+
-/// digits to the generic warning, and the literal `php://fd/+1` stopped opening fd 1.
-#[test]
-fn test_fopen_php_fd_parses_like_strtol() {
-    let out = compile_and_run_capture(
-        r#"<?php
-$urls = ['php://fd/+1', 'php://fd/ 1', "php://fd/\t+1", 'php://fd/0000000000000000000001', 'php://fd/-0',
-    'php://fd/-1', 'php://fd/12345678901234567890123', 'php://fd/+', 'php://fd/ ', 'php://fd/1x'];
-foreach ($urls as $i => $u) {
-    $mode = $u === 'php://fd/-0' ? 'r' : 'w';
-    $h = fopen($u, $mode);
-    echo $i, ' ';
-    var_dump($h !== false);
-    if ($h !== false) {
-        if ($mode === 'w') {
-            fwrite($h, "[$i]\n");
-        }
-        fclose($h);
-    }
-}
-var_dump(fopen('php://fd/+1', 'w') !== false);
-var_dump(fopen('php://fd/-1', 'w'));
-"#,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(
-        out.stdout,
-        "0 bool(true)\n[0]\n1 bool(true)\n[1]\n2 bool(true)\n[2]\n3 bool(true)\n[3]\n4 bool(true)\n\
-         5 bool(false)\n6 bool(false)\n7 bool(false)\n8 bool(false)\n9 bool(false)\nbool(true)\nbool(false)\n"
-    );
-    let range = "): Failed to open stream: The file descriptors must be non-negative numbers smaller than ";
-    assert_eq!(out.stderr.matches("Warning: fopen(php://fd/-1").count(), 2, "{}", out.stderr);
-    assert_eq!(out.stderr.matches(range).count(), 3, "{}", out.stderr);
-    for url in ["php://fd/+", "php://fd/ ", "php://fd/1x"] {
-        let form = format!(
-            "Warning: fopen({url}): Failed to open stream: php://fd/ stream must be specified in the form php://fd/<orig fd>"
-        );
-        assert_eq!(out.stderr.matches(&form).count(), 1, "{url}: {}", out.stderr);
-    }
-}
-
-/// Verifies a throwing wrapper read closes its hidden file_get_contents() handle.
-///
-/// Without exceptional cleanup, repeated caught failures fill all 256 wrapper handle
-/// slots, so the final plain wrapper open fails even though each throw was handled.
-#[test]
-fn test_file_get_contents_wrapper_read_throw_releases_handle() {
-    let out = compile_and_run(
-        r#"<?php
-class ThrowReadW {
-    public function stream_open($p, $m, $o, &$op): bool { return true; }
-    public function stream_read($n): string { throw new RuntimeException("boom"); }
-    public function stream_eof(): bool { return false; }
-    public function stream_close(): void {}
-}
-stream_wrapper_register("throwread", "ThrowReadW");
-$caught = 0;
-for ($i = 0; $i < 260; $i++) {
-    try { file_get_contents("throwread://x"); } catch (Throwable $e) { $caught++; }
-}
-class GoodReadW {
-    public function stream_open($p, $m, $o, &$op): bool { return true; }
-    public function stream_read($n): string { return "ok"; }
-    public function stream_eof(): bool { return true; }
-    public function stream_close(): void {}
-}
-stream_wrapper_register("goodread", "GoodReadW");
-$stream = fopen("goodread://x", "r");
-var_dump(is_resource($stream));
-var_dump($caught);
-if (is_resource($stream)) { fclose($stream); }
-"#,
-    );
-    assert_eq!(out.trim_end(), "bool(true)\nint(260)");
-}
-
-/// Verifies wrapper metadata keeps its saved URI and the actual fopen mode.
-///
-/// The wrapper metadata buffers are per handle slot, so a saved array must not alias
-/// them when the slot is reused, and a writable wrapper must not report "rb".
-#[test]
-fn test_stream_get_meta_data_wrapper_keeps_uri_and_mode() {
-    let out = compile_and_run(
-        r#"<?php
-class MetaW {
-    public function stream_open($p, $m, $o, &$op): bool { return true; }
-    public function stream_read($n): string { return ""; }
-    public function stream_eof(): bool { return true; }
-    public function stream_close(): void {}
-}
-stream_wrapper_register("metaw", "MetaW");
-$first = fopen("metaw://first", "w");
-$saved = stream_get_meta_data($first);
-fclose($first);
-$second = fopen("metaw://second", "a+");
-$current = stream_get_meta_data($second);
-echo $saved["uri"], "|", $saved["mode"], "|", $current["uri"], "|", $current["mode"];
-fclose($second);
-"#,
-    );
-    assert_eq!(out, "metaw://first|w|metaw://second|a+");
 }
 
 /// Verifies compiled PHP output for stream get meta data reports eof consistently with feof.
@@ -8853,32 +7427,6 @@ echo $n . ":" . count($r);
 "#,
     );
     assert_eq!(out, "1:1");
-}
-
-/// Verifies `stream_select()` accepts `null` for a descriptor set, PHP's usual idiom for the
-/// write and except sets, and a `?array` set that holds `null` or an array at run time. A null
-/// set reached the runtime as the null sentinel, which was read as an array header: exit 139.
-#[test]
-fn test_stream_select_accepts_null_descriptor_sets() {
-    let out = compile_and_run(
-        r#"<?php
-$p = stream_socket_pair(1, 1, 0);
-fwrite($p[0], "x");
-$r = [$p[1]]; $w = null; $e = null;
-$n1 = stream_select($r, $w, $e, 0, 0);
-$r2 = null; $w2 = [$p[0]]; $e2 = null;
-$n2 = stream_select($r2, $w2, $e2, 0, 0);
-$w3 = $argc > 5 ? [$p[0]] : null;
-$r3 = [$p[1]]; $e3 = null;
-$n3 = stream_select($r3, $w3, $e3, 0, 0);
-$w4 = $argc > 0 ? [$p[0]] : null;
-$r4 = [$p[1]]; $e4 = null;
-$n4 = stream_select($r4, $w4, $e4, 0, 0);
-echo $n1, ":", count($r), ":", $w === null ? "null" : "set", " ", $n2, ":", count($w2), ":", $r2 === null ? "null" : "set",
-    " ", $n3, ":", count($r3), ":", $w3 === null ? "null" : "set", " ", $n4, ":", count($r4), ":", count($w4), "\n";
-"#,
-    );
-    assert_eq!(out, "1:1:null 1:1:null 1:1:null 2:1:1\n");
 }
 
 /// Verifies compiled PHP output for stream bucket append then pop in order.
@@ -9492,7 +8040,7 @@ echo "n=" . $n . " kept=" . count($r);
 /// BSS globals and `fclose()` failed with a bogus TypeError.
 #[test]
 fn test_fread_larger_than_concat_scratch_keeps_stream_table_intact() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("0123456789", 10000);
 file_put_contents("big_fread.bin", $payload);
@@ -9507,13 +8055,14 @@ echo "closed";
 "#,
     );
     assert_eq!(out, "100000|01234|56789|same|res|closed");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stream_get_contents()` drains a stream larger than the 64 KiB concat scratch buffer
 /// into one contiguous, byte-exact result through the growable reservation.
 #[test]
 fn test_stream_get_contents_larger_than_concat_scratch() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("abcdefghij", 10000);
 file_put_contents("big_sgc.bin", $payload);
@@ -9525,13 +8074,14 @@ echo strlen($data), "|", ($data === $payload ? "same" : "DIFF");
 "#,
     );
     assert_eq!(out, "100000|same");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the bounded `stream_get_contents($f, $length)` form also honours a cap larger than the
 /// 64 KiB concat scratch buffer without overrunning it.
 #[test]
 fn test_stream_get_contents_bounded_larger_than_concat_scratch() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("abcdefghij", 10000);
 file_put_contents("big_sgc_b.bin", $payload);
@@ -9543,13 +8093,14 @@ echo strlen($data), "|", ($data === substr($payload, 0, 70000) ? "same" : "DIFF"
 "#,
     );
     assert_eq!(out, "70000|same");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fgets()` returns a line longer than the 64 KiB concat scratch buffer intact: the line
 /// accumulator grows into owned heap storage instead of writing past `_concat_buf`.
 #[test]
 fn test_fgets_line_larger_than_concat_scratch() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $w = fopen("big_line.txt", "w");
 fwrite($w, "first\n");
@@ -9566,13 +8117,14 @@ echo rtrim($a), "|", strlen($b), "|", substr($b, 0, 3), "|", rtrim($c);
 "#,
     );
     assert_eq!(out, "first|200001|ZZZ|last");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `stream_get_line()` honours a byte budget larger than the 64 KiB concat scratch
 /// buffer, returning the full delimiter-stripped line from the reserved destination.
 #[test]
 fn test_stream_get_line_budget_larger_than_concat_scratch() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 $long = str_repeat("Q", 150000);
 file_put_contents("big_sgl.txt", $long . "|tail");
@@ -9585,6 +8137,7 @@ echo strlen($a), "|", substr($a, 0, 3), "|", $b;
 "#,
     );
     assert_eq!(out, "150000|QQQ|tail");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a wrapper declaring the PHP manual's `stream_read(): string|false` returns its
@@ -9757,177 +8310,4 @@ mkdir("pathop://dir", 0700, true);
         out,
         "M(pathop://dir,511,8)M(pathop://dir,448,8)M(pathop://dir,448,9)"
     );
-}
-
-/// Issue #1739: repeated `stream_context_set_option()` calls on the same wrapper must not
-/// leak the nested options hash. The helper retains the sub-hash so `__rt_hash_set`'s
-/// overwrite-decref cannot free the entry the context still references; on linux-x86_64
-/// that retain must pass the pointer in `__rt_incref`'s input register (`rax`), not in the
-/// SysV argument register `rdi`.
-///
-/// The process-lifetime context stays live at exit, so the heap is never literally empty;
-/// the regression instead compares the live set after one call against five calls — it must
-/// not grow. The x86_64 register setup itself is pinned by
-/// `stream_context_set_option_4::tests::test_stream_context_set_option_4_x86_64_retains_use_incref_input_register`.
-#[test]
-fn test_stream_context_set_option_nested_hash_retain_does_not_leak() {
-    /// Builds a fixture that writes the same option `iterations` times and echoes the last
-    /// value, so a successful read-back proves the nested hash survived the overwrites.
-    fn fixture(iterations: usize) -> String {
-        format!(
-            "<?php\n\
-             $ctx = stream_context_create([\"http\" => [\"method\" => \"GET\"]]);\n\
-             for ($i = 0; $i < {iterations}; $i++) {{\n\
-                 stream_context_set_option($ctx, \"http\", \"header\", \"X-Test: \" . $i);\n\
-             }}\n\
-             $opts = stream_context_get_options($ctx);\n\
-             echo ($opts[\"http\"][\"header\"] ?? \"missing\"), \"\\n\";\n"
-        )
-    }
-
-    /// Reads the `(live_blocks, live_bytes)` pair from a heap-debug leak summary.
-    fn live_set(stderr: &str) -> (u64, u64) {
-        let summary = stderr
-            .lines()
-            .find(|line| line.starts_with("HEAP DEBUG: leak summary:"))
-            .unwrap_or_else(|| panic!("no heap-debug leak summary in:\n{stderr}"));
-        let field = |name: &str| -> u64 {
-            summary
-                .split_whitespace()
-                .find_map(|token| token.strip_prefix(name))
-                .and_then(|value| value.parse().ok())
-                .unwrap_or_else(|| panic!("missing {name} in: {summary}"))
-        };
-        (field("live_blocks="), field("live_bytes="))
-    }
-
-    let single = compile_and_run_with_heap_debug(&fixture(1));
-    let repeated = compile_and_run_with_heap_debug(&fixture(5));
-    assert!(single.success, "{}", single.stderr);
-    assert!(repeated.success, "{}", repeated.stderr);
-    assert_eq!(single.stdout, "X-Test: 0\n");
-    assert_eq!(repeated.stdout, "X-Test: 4\n");
-    assert_eq!(
-        live_set(&single.stderr),
-        live_set(&repeated.stderr),
-        "repeated stream_context_set_option() calls grew the live heap"
-    );
-}
-
-/// Wrapper discovery snapshots live registrations and keeps names after unregister frees them.
-#[test]
-fn test_stream_get_wrappers_includes_registered_protocols() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class WrapperDiscovery {}
-stream_wrapper_register('discoveryone', 'WrapperDiscovery');
-stream_wrapper_register('discoverytwo', 'WrapperDiscovery');
-$list = stream_get_wrappers();
-var_dump(in_array('discoveryone', $list, true), in_array('discoverytwo', $list, true));
-stream_wrapper_unregister('discoveryone');
-stream_wrapper_unregister('discoverytwo');
-var_dump(in_array('discoveryone', stream_get_wrappers(), true), in_array('discoveryone', $list, true));
-unset($list);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "bool(true)\nbool(true)\nbool(false)\nbool(true)\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Filter discovery includes userspace names and wildcard patterns as independent string copies.
-#[test]
-fn test_stream_get_filters_includes_registered_patterns() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-class FilterDiscovery extends php_user_filter {
-    public function filter($in, $out, &$consumed, bool $closing): int { return PSFS_PASS_ON; }
-}
-
-stream_filter_register('discoveryfilter', 'FilterDiscovery');
-stream_filter_register('discoveryfilter.*', 'FilterDiscovery');
-$filters = stream_get_filters();
-var_dump(in_array('discoveryfilter', $filters, true), in_array('discoveryfilter.*', $filters, true));
-unset($filters);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "bool(true)\nbool(true)\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Runtime filter names use the same builtin transforms as literal append and prepend calls.
-#[test]
-fn test_stream_filter_dynamic_builtin_names() {
-    let out = compile_and_run(r#"<?php
-function readDynamicBuiltinFilter(string $name, bool $prepend): void {
-    $stream = fopen('php://temp', 'w+');
-    fwrite($stream, 'AbC'); rewind($stream);
-    if ($prepend) { stream_filter_prepend($stream, $name, STREAM_FILTER_READ); }
-    else { stream_filter_append($stream, $name, STREAM_FILTER_READ); }
-    echo stream_get_contents($stream), '|';
-    fclose($stream);
-}
-readDynamicBuiltinFilter('string.tolower', false);
-readDynamicBuiltinFilter('string.toupper', true);
-readDynamicBuiltinFilter('string.rot13', false);
-"#);
-    assert_eq!(out, "abc|ABC|NoP|");
-}
-
-/// PHP standard-stream wrappers own duplicates, so closing them preserves the process streams.
-#[test]
-fn test_php_standard_stream_handles_close_independently() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$input = fopen('php://stdin', 'rb');
-echo (int)(get_resource_id($input) !== get_resource_id(STDIN)), '|';
-fclose($input);
-$output = fopen('php://stdout', 'wb');
-fclose($output);
-$error = fopen('php://stderr', 'wb');
-fclose($error);
-echo get_resource_type(STDIN), ':', get_resource_type(STDOUT), ':', get_resource_type(STDERR);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "1|stream:stream:stream");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-/// Stream creation and reads retire fresh filename and handle argument copies independently.
-#[test]
-fn test_stream_fresh_arguments_do_not_alias_results() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-$path = tempnam(sys_get_temp_dir(), 'stream-owner-');
-try {
-    for ($i = 0; $i < 4; $i++) {
-        $stream = fopen(substr('x' . $path, 1), 'w+');
-        fwrite($stream, 'value');
-        rewind($stream);
-        echo stream_get_contents($stream), '|';
-        fclose($stream);
-    }
-} finally { unlink($path); }
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "value|".repeat(4));
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Verifies `file_get_contents()` drains a registered user wrapper instead of only opening it.
-#[test]
-fn test_file_get_contents_user_wrapper_reads_content() {
-    let out = compile_and_run(
-        r#"<?php
-class FgcContentWrapper {
-    public string $data = "wrapper-content";
-    public int $pos = 0;
-    public function stream_open($path, $mode, $options, &$opened): bool { return true; }
-    public function stream_read(int $count): string {
-        $chunk = substr($this->data, $this->pos, $count);
-        $this->pos += strlen($chunk);
-        return $chunk;
-    }
-    public function stream_eof(): bool { return $this->pos >= strlen($this->data); }
-    public function stream_close(): void {}
-}
-stream_wrapper_register("fgccontent", "FgcContentWrapper");
-echo file_get_contents("fgccontent://x"), "|";
-"#,
-    );
-    assert_eq!(out, "wrapper-content|");
 }

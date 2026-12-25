@@ -1,20 +1,20 @@
 //! Purpose:
-//! Maps EIR SSA values needing backing storage to stable stack slots.
+//! Maps EIR SSA values to stable stack slots for the Phase 04 backend.
+//! This deliberately favors simple correctness over register efficiency.
 //!
 //! Called from:
 //! - `crate::codegen` function and instruction lowering helpers.
 //!
 //! Key details:
-//! - Scalar constants with recipes or registers need no backing slots.
-//! - Other non-void values retain slots, including runtime ownership markers.
+//! - Each non-void SSA value gets a slot below the frame pointer.
+//! - Phase 06 replaces this with linear-scan register allocation.
 
 use std::collections::HashMap;
 
 use crate::ir::{Function, Immediate, IrType, Op, Ownership, ValueDef, ValueId};
 use crate::types::PhpType;
-use crate::ir_passes::Allocation;
 
-/// Backing stack slots and dynamic return-ownership markers.
+/// Stack-slot table for the Phase 04 spill-everything backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValuePlacement {
     pub slot_of: HashMap<ValueId, usize>,
@@ -57,23 +57,19 @@ fn publishes_runtime_ownership_status(func: &Function, value: ValueId) -> bool {
         return false;
     };
     func.value(source).is_some_and(|source| {
-        match source.php_type.codegen_repr() {
-            PhpType::Mixed | PhpType::Union(_) => true,
-            PhpType::Object(class) => class.trim_start_matches('\\').is_empty(),
-            _ => false,
-        }
+        matches!(source.php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
     })
 }
 
-/// Allocates backing slots, omitting constants handled by the allocation recipe table.
-pub fn allocate(func: &Function, allocation: &Allocation) -> ValuePlacement {
+/// Allocates a frame slot for every non-void SSA value in a function.
+pub fn allocate(func: &Function) -> ValuePlacement {
     let mut slot_of = HashMap::new();
     let mut runtime_return_ownership_slot_of = HashMap::new();
     let mut offset = 0usize;
     for (index, value) in func.values.iter().enumerate() {
         let value_id = ValueId::from_raw(index as u32);
         let bytes = bytes_for(value.ir_type);
-        if bytes == 0 || allocation.is_constant(value_id) {
+        if bytes == 0 {
             continue;
         }
         offset += bytes;
@@ -117,7 +113,6 @@ mod tests {
     //! Key details:
     //! - These tests verify the stack-slot contract before instruction lowering uses it.
 
-    use crate::ir_passes::Allocation;
     use crate::ir::{
         Builder, DataId, Function, Immediate, IrHeapKind, IrType, LocalSlotId, Op, Ownership,
     };
@@ -135,7 +130,7 @@ mod tests {
         builder.position_at_end(entry);
         let value = builder.emit_const_i64(7);
 
-        let placement = allocate(&function, &Allocation::all_spilled());
+        let placement = allocate(&function);
 
         assert_eq!(placement.slot(value), Some(8));
         assert_eq!(placement.total_slot_bytes, 16);
@@ -152,7 +147,7 @@ mod tests {
         builder.position_at_end(entry);
         let value = builder.emit_const_str(data_id);
 
-        let placement = allocate(&function, &Allocation::all_spilled());
+        let placement = allocate(&function);
 
         assert_eq!(placement.slot(value), Some(16));
         assert_eq!(placement.total_slot_bytes, 16);
@@ -198,7 +193,7 @@ mod tests {
             )
             .expect("iter_start produces a value");
 
-        let placement = allocate(&function, &Allocation::all_spilled());
+        let placement = allocate(&function);
 
         assert_eq!(placement.slot(array), Some(8));
         assert_eq!(placement.slot(iterator), Some(16));
@@ -228,7 +223,7 @@ mod tests {
             )
             .expect("call produces a value");
 
-        let placement = allocate(&function, &Allocation::all_spilled());
+        let placement = allocate(&function);
 
         assert_eq!(placement.slot(result), Some(8));
         assert_eq!(placement.runtime_return_ownership_slot(result), Some(16));
@@ -264,30 +259,8 @@ mod tests {
             )
             .expect("cast produces a value");
 
-        let placement = allocate(&function, &Allocation::all_spilled());
+        let placement = allocate(&function);
 
         assert_eq!(placement.runtime_return_ownership_slot(result), Some(32));
-    }
-
-    /// Only an erased object cast publishes the formatter's dynamic string ownership marker.
-    #[test]
-    fn erased_object_string_cast_reserves_ownership_without_changing_concrete_calls() {
-        for class in ["", "ConcreteStringable"] {
-            let mut function = Function::new("cast".into(), IrType::Str, PhpType::Str);
-            let mut builder = Builder::new(&mut function);
-            let entry = builder.create_named_block("entry", vec![]);
-            builder.set_entry(entry);
-            builder.position_at_end(entry);
-            let source_type = PhpType::Object(class.into());
-            let source = builder.emit(Op::LoadGlobal, vec![],
-                Some(Immediate::GlobalName(DataId::from_raw(0))),
-                IrType::from_php(&source_type), source_type, Ownership::Borrowed).unwrap();
-            let result = builder.emit(Op::Cast, vec![source],
-                Some(Immediate::CastTarget(IrType::Str)),
-                IrType::Str, PhpType::Str, Ownership::MaybeOwned).unwrap();
-            let placement = allocate(&function, &Allocation::all_spilled());
-            assert_eq!(placement.runtime_return_ownership_slot(result),
-                if class.is_empty() { Some(32) } else { None }, "{class}");
-        }
     }
 }

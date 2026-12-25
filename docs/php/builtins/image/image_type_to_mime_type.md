@@ -1,6 +1,8 @@
 ---
 title: "image_type_to_mime_type()"
 description: "Returns the MIME type for an IMAGETYPE_* constant."
+sidebar:
+  order: 455
 ---
 
 ## image_type_to_mime_type()
@@ -18,9 +20,8 @@ Returns the MIME type for an IMAGETYPE_* constant.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

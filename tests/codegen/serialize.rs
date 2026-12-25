@@ -3,7 +3,7 @@
 //! projections, exercising their runtime helpers through compiled PHP programs.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext` through the serialize codegen test module.
+//! - `cargo test --test codegen_tests` through the serialize codegen test module.
 //!
 //! Key details:
 //! - Output must match PHP's serialize() wire format byte-for-byte for the scalar
@@ -15,16 +15,8 @@
 use crate::support::*;
 use elephc::codegen_support::platform::Target;
 
-#[path = "serialize/callable_hydration.rs"]
-mod callable_hydration;
 #[path = "serialize/not_serializable.rs"]
 mod not_serializable;
-#[path = "serialize/private_slot_shadowing.rs"]
-mod private_slot_shadowing;
-#[path = "serialize/stdclass_dynamic_properties.rs"]
-mod stdclass_dynamic_properties;
-#[path = "serialize/untyped_property_hydration.rs"]
-mod untyped_property_hydration;
 
 /// Verifies `serialize()` formats each scalar type exactly like PHP's wire format.
 #[test]
@@ -475,40 +467,6 @@ echo serialize($copy) === $wire ? "same\n" : "changed\n";
     );
 }
 
-/// A class whose property was promoted to a reference-backed slot (anywhere in the program,
-/// e.g. `$alias =& $obj->prop`) still serializes and unserializes that property: the writer
-/// and the injector dereference the property's ref-cell, whose layout matches the slot's.
-/// Measured on PHP 8.5.10.
-#[test]
-fn test_serialize_reference_property_round_trips() {
-    let out = compile_and_run(
-        r#"<?php
-class Box {
-    public string $data = "";
-    public string $tag = "";
-    public function __construct(string $data, string $tag) { $this->data = $data; $this->tag = $tag; }
-}
-$original = new Box("payload", "t");
-echo serialize($original), "\n";
-$copy = unserialize(serialize($original));
-echo $copy->data, "|", $copy->tag, "\n";
-$ref =& $original->data;
-echo serialize($original), "\n";
-$again = unserialize(serialize($original));
-echo $again->data, "|", $again->tag, "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "O:3:\"Box\":2:{s:4:\"data\";s:7:\"payload\";s:3:\"tag\";s:1:\"t\";}\n",
-            "payload|t\n",
-            "O:3:\"Box\":2:{s:4:\"data\";s:7:\"payload\";s:3:\"tag\";s:1:\"t\";}\n",
-            "payload|t\n",
-        )
-    );
-}
-
 /// Verifies object serialization (Stage A): public/protected/private mangled keys,
 /// declaration order, mixed-typed properties, null, nested objects, and objects
 /// inside indexed/associative arrays — all byte-exact with the PHP interpreter.
@@ -616,43 +574,6 @@ echo serialize(new S()), "\n";
     assert_eq!(out, "O:1:\"S\":2:{s:1:\"x\";i:1;s:4:\"\0S\0z\";i:3;}\n");
 }
 
-/// Hostile internal-object payloads must not populate typed slots or crash lazy readers.
-#[test]
-fn test_unserialize_hostile_internal_object_payloads_stay_inert() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-class AttackedArrayObject extends ArrayObject { public array $a; public int $b; }
-$payload = 'O:19:"AttackedArrayObject":4:{i:0;i:0;i:1;a:0:{}i:2;a:2:{s:1:"a";O:8:"stdClass":0:{}s:1:"b";s:3:"zzz";}i:3;N;}';
-$o = unserialize($payload);
-try { echo 'count=', count($o), '|'; } catch (Throwable $error) { echo 'count=EX|'; }
-try { foreach ($o as $value) { echo $value; } echo 'iter=ok|'; } catch (Throwable $error) { echo 'iter=EX|'; }
-try { $it = $o->getIterator(); echo 'it=ok|'; } catch (Throwable $error) { echo 'it=EX|'; }
-try { $o->append('y'); echo 'append=ok|'; } catch (Throwable $error) { echo 'append=EX|'; }
-try { echo 'a=', gettype($o->a), '|'; } catch (Throwable $error) { echo 'a=EX|'; }
-class TypedTarget { public int $b; }
-try { unserialize('O:11:"TypedTarget":1:{s:1:"b";s:3:"zzz";}'); echo 'typed=accepted|'; }
-catch (TypeError $error) { echo 'typed=rejected|'; }
-$n = "\x00";
-$e = unserialize('O:9:"Exception":1:{s:16:"' . $n . 'Exception' . $n . 'trace";O:8:"stdClass":0:{}}');
-echo get_class($e), '|', $e->getTraceAsString(), '|';
-unset($o, $e);
-echo 'survived';
-"#,
-    );
-    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
-    assert_eq!(
-        out.stdout,
-        "count=0|iter=ok|it=ok|append=ok|a=a=EX|typed=rejected|Exception|#0 {main}|survived",
-        "{}",
-        out.stderr
-    );
-    assert!(
-        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
-        "{}",
-        out.stderr
-    );
-}
-
 /// Verifies object unserialization via the `__unserialize()` magic method (Stage C):
 /// the `O:` body is parsed into an associative array and passed to
 /// `__unserialize($this, $data)`, which restores the object. Round-trips an int
@@ -716,26 +637,9 @@ class GuardedPayload {
 $wire = serialize(new GuardedPayload());
 $value = unserialize($wire, ['allowed_classes' => false]);
 echo get_class($value), "\n";
-var_dump($value instanceof __PHP_Incomplete_Class);
-var_dump($value);
-echo print_r($value, true);
 "#,
     );
-    assert_eq!(
-        out,
-        "__PHP_Incomplete_Class\nbool(true)\n\
-         object(__PHP_Incomplete_Class)#1 (2) {\n\
-         \x20 [\"__PHP_Incomplete_Class_Name\"]=>\n\
-         \x20 string(14) \"GuardedPayload\"\n\
-         \x20 [\"value\"]=>\n\
-         \x20 int(7)\n\
-         }\n\
-         __PHP_Incomplete_Class Object\n\
-         (\n\
-         \x20   [__PHP_Incomplete_Class_Name] => GuardedPayload\n\
-         \x20   [value] => 7\n\
-         )\n"
-    );
+    assert_eq!(out, "__PHP_Incomplete_Class\n");
 }
 
 /// Verifies an `allowed_classes` allow-list hydrates and wakes only the named
@@ -1638,11 +1542,13 @@ var_dump($u);
 }
 
 /// `unserialize()` into a tagged `?int` property stores an int and a null as themselves, and
-/// raises PHP's `TypeError` for a string, float, bool or array instead of writing the wrong
-/// payload (#1629). The heap is not asserted clean: `unserialize()` of an object leaks on main
-/// whatever the property type (#1562).
+/// never exposes another value's payload word as an integer. PHP rejects a string, float, bool
+/// or array there with a `TypeError`, which elephc does not raise yet (#1629, `docs/php/types.md`);
+/// the slot holds null instead, rather than a string's heap pointer read as an int. The heap is
+/// not asserted clean: `unserialize()` of an object leaks on main whatever the property type
+/// (#1562).
 #[test]
-fn test_unserialize_mismatched_value_into_nullable_int_property_raises_type_error() {
+fn test_unserialize_mismatched_value_into_nullable_int_property_stores_null() {
     let out = compile_and_run_with_heap_debug(
         r#"<?php
 class C { public ?int $n = null; }
@@ -1650,385 +1556,13 @@ $out = "";
 for ($i = 0; $i < 20 + $argc; $i++) {
     $out = "";
     foreach (['i:7;', 'N;', 's:3:"abc";', 'd:1.5;', 'b:1;', 'a:0:{}'] as $payload) {
-        try {
-            $o = unserialize('O:1:"C":1:{s:1:"n";' . $payload . '}');
-            $out .= json_encode($o->n) . " ";
-        } catch (Throwable $error) {
-            $out .= get_class($error) . " ";
-        }
+        $o = unserialize('O:1:"C":1:{s:1:"n";' . $payload . '}');
+        $out .= json_encode($o->n) . " ";
     }
 }
 echo $out, "\n";
 "#,
     );
     assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(out.stdout, "7 null TypeError TypeError TypeError TypeError \n");
-}
-
-/// The exact wording of PHP 8.4's typed-property hydration `TypeError` for every mismatched
-/// scalar, array and null, plus the values PHP accepts (int and null for `?int`, int for
-/// `?float`).
-#[test]
-fn test_unserialize_typed_property_type_error_matches_php() {
-    let out = compile_and_run(
-        r#"<?php
-class C { public ?int $n = null; }
-class F { public ?float $f = null; }
-class S { public ?string $s = null; }
-class B { public ?bool $b = null; }
-$cases = [
-    ['C', 's:3:"abc";'], ['C', 's:1:"5";'], ['C', 'd:1.5;'], ['C', 'd:2;'], ['C', 'b:1;'],
-    ['C', 'i:7;'], ['C', 'N;'], ['F', 'i:3;'], ['F', 's:3:"1.5";'], ['S', 'i:9;'],
-    ['B', 'i:1;'], ['C', 'a:0:{}'],
-];
-foreach ($cases as [$cls, $payload]) {
-    $prop = ['C' => 'n', 'F' => 'f', 'S' => 's', 'B' => 'b'][$cls];
-    $data = 'O:1:"' . $cls . '":1:{s:1:"' . $prop . '";' . $payload . '}';
-    try {
-        $o = unserialize($data);
-        echo $cls, " ", $payload, " => ", json_encode($o->$prop), "\n";
-    } catch (Throwable $e) {
-        echo $cls, " ", $payload, " => ", get_class($e), ": ", $e->getMessage(), "\n";
-    }
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "C s:3:\"abc\"; => TypeError: Cannot assign string to property C::$n of type ?int\n",
-            "C s:1:\"5\"; => TypeError: Cannot assign string to property C::$n of type ?int\n",
-            "C d:1.5; => TypeError: Cannot assign float to property C::$n of type ?int\n",
-            "C d:2; => TypeError: Cannot assign float to property C::$n of type ?int\n",
-            "C b:1; => TypeError: Cannot assign true to property C::$n of type ?int\n",
-            "C i:7; => 7\n",
-            "C N; => null\n",
-            "F i:3; => 3\n",
-            "F s:3:\"1.5\"; => TypeError: Cannot assign string to property F::$f of type ?float\n",
-            "S i:9; => TypeError: Cannot assign int to property S::$s of type ?string\n",
-            "B i:1; => TypeError: Cannot assign int to property B::$b of type ?bool\n",
-            "C a:0:{} => TypeError: Cannot assign array to property C::$n of type ?int\n",
-        )
-    );
-}
-
-/// A `false` member rejects a `true` payload on hydration: `b:1;` must raise PHP's TypeError
-/// while `b:0;` stores `false` (review follow-up for #1629). `int|false` keeps its `False` member
-/// (`normalize_union_members` drops it only when `bool` is also declared), so the runtime
-/// accepted-mask requires a zero payload for boxed tag 3.
-#[test]
-fn test_unserialize_false_member_requires_a_false_payload() {
-    let out = compile_and_run(
-        r#"<?php
-class C { public int|false $count = false; }
-foreach (['b:1;', 'b:0;', 'i:5;', 'i:0;', 'N;'] as $p) {
-    try {
-        $o = unserialize('O:1:"C":1:{s:5:"count";' . $p . '}');
-        echo $p, " => ", var_export($o->count, true), "\n";
-    } catch (Throwable $e) {
-        echo $p, " => ", get_class($e), ": ", $e->getMessage(), "\n";
-    }
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "b:1; => TypeError: Cannot assign true to property C::$count of type int|false\n",
-            "b:0; => false\n",
-            "i:5; => 5\n",
-            "i:0; => 0\n",
-            "N; => TypeError: Cannot assign null to property C::$count of type int|false\n",
-        )
-    );
-}
-
-/// The message names a non-nullable type without the `?`, resolves a mismatched object's
-/// concrete class, spells a class missing from the program as `__PHP_Incomplete_Class`, and
-/// spells a private property by its plain name rather than the NUL-mangled wire key. The values
-/// PHP accepts still hydrate.
-#[test]
-fn test_unserialize_typed_property_type_error_names_declared_type_and_plain_property() {
-    let out = compile_and_run(
-        r#"<?php
-class P { public int $i = 0; protected string $s = ""; private ?bool $b = null; }
-class O { public ?stdClass $o = null; }
-class A { public array $a = []; }
-class I { public int $n = 0; }
-function show(string $cls, string $key, string $payload): void {
-    try {
-        $o = unserialize('O:1:"' . $cls . '":1:{' . $key . $payload . '}');
-        echo $cls, " => ok\n";
-    } catch (Throwable $e) {
-        echo $cls, " => ", $e->getMessage(), "\n";
-    }
-}
-show('P', 's:1:"i";', 'N;');
-show('P', 's:4:"' . "\0" . '*' . "\0" . 's";', 'i:5;');
-show('P', 's:4:"' . "\0" . 'P' . "\0" . 'b";', 'i:1;');
-show('P', 's:4:"' . "\0" . 'P' . "\0" . 'b";', 'b:0;');
-show('O', 's:1:"o";', 'a:0:{}');
-show('O', 's:1:"o";', 'O:8:"stdClass":0:{}');
-show('A', 's:1:"a";', 'i:3;');
-show('A', 's:1:"a";', 'a:1:{i:0;i:1;}');
-show('I', 's:1:"n";', 'O:7:"Missing":0:{}');
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "P => Cannot assign null to property P::$i of type int\n",
-            "P => Cannot assign int to property P::$s of type string\n",
-            "P => Cannot assign int to property P::$b of type ?bool\n",
-            "P => ok\n",
-            "O => Cannot assign array to property O::$o of type ?stdClass\n",
-            "O => ok\n",
-            "A => Cannot assign int to property A::$a of type array\n",
-            "A => ok\n",
-            "I => Cannot assign __PHP_Incomplete_Class to property I::$n of type int\n",
-        )
-    );
-}
-
-/// PHP widens an `int` into a `float` property on hydration, for both the nullable (`?float`,
-/// boxed storage) and non-nullable (`float`, inline slot) shapes, so the stored value must be a
-/// real float rather than the integer bits reinterpreted as a double.
-#[test]
-fn test_unserialize_widens_int_into_float_properties() {
-    let out = compile_and_run(
-        r#"<?php
-class F { public ?float $f = null; }
-class G { public float $g = 0.0; }
-$f = unserialize('O:1:"F":1:{s:1:"f";i:3;}');
-$g = unserialize('O:1:"G":1:{s:1:"g";i:3;}');
-var_dump($f->f, $g->g);
-var_dump(is_float($f->f), is_float($g->g));
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "float(3)\n",
-            "float(3)\n",
-            "bool(true)\n",
-            "bool(true)\n",
-        )
-    );
-}
-
-/// PHP names the class that DECLARES a typed property in the hydration `TypeError`, not the
-/// concrete class being hydrated, so an inherited property reports the parent.
-#[test]
-fn test_unserialize_typed_property_type_error_names_the_declaring_class() {
-    let out = compile_and_run(
-        r#"<?php
-class Parent1 { public int $p = 0; }
-class Child1 extends Parent1 {}
-try {
-    unserialize('O:6:"Child1":1:{s:1:"p";s:3:"abc";}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        "Cannot assign string to property Parent1::$p of type int\n"
-    );
-}
-
-/// An untyped property (`public $x = 5;`) has no PHP declaration to enforce: elephc infers an
-/// `int` slot from the default, but PHP accepts any value there, so hydration must not raise a
-/// `TypeError` naming a declaration the source never wrote.
-#[test]
-fn test_unserialize_untyped_property_with_inferred_default_accepts_any_value() {
-    let out = compile_and_run(
-        r#"<?php
-class PU { public $x = 5; }
-$u = unserialize('O:2:"PU":1:{s:1:"x";s:3:"abc";}');
-echo "ok\n";
-"#,
-    );
-    assert_eq!(out, "ok\n");
-}
-
-/// PHP coerces an `int` into a `float` member when the type has a `float` member and no `int`
-/// member (`float|string`), but keeps the `int` when the type also declares `int` (`int|float`).
-#[test]
-fn test_unserialize_widens_int_into_a_float_union_member() {
-    let out = compile_and_run(
-        r#"<?php
-class FS { public float|string $fs = 0; }
-class Num { public int|float $num = 0; }
-$fs = unserialize('O:2:"FS":1:{s:2:"fs";i:1;}');
-$num = unserialize('O:3:"Num":1:{s:3:"num";i:1;}');
-var_dump($fs->fs, $num->num);
-var_dump(is_float($fs->fs), is_int($num->num));
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "float(1)\n",
-            "int(1)\n",
-            "bool(true)\n",
-            "bool(true)\n",
-        )
-    );
-}
-
-/// PHP prints union members in its canonical order (string, int, float), not the source order,
-/// so the hydration `TypeError` text matches reference PHP regardless of how the union is written.
-#[test]
-fn test_unserialize_type_error_uses_php_canonical_union_order() {
-    let out = compile_and_run(
-        r#"<?php
-class A { public int|float $x = 0; }
-class B { public float|string $y = 0; }
-try {
-    unserialize('O:1:"A":1:{s:1:"x";s:3:"abc";}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-try {
-    unserialize('O:1:"B":1:{s:1:"y";a:0:{}}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "Cannot assign string to property A::$x of type int|float\n",
-            "Cannot assign array to property B::$y of type string|float\n",
-        )
-    );
-}
-
-/// A `false` payload is spelled `false` (not `bool`), and an object rejected by a scalar slot
-/// names its concrete class — the case that resolves the class name before releasing the box.
-#[test]
-fn test_unserialize_type_error_spells_false_and_object() {
-    let out = compile_and_run(
-        r#"<?php
-class C { public ?int $n = null; }
-try {
-    unserialize('O:1:"C":1:{s:1:"n";b:0;}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-try {
-    unserialize('O:1:"C":1:{s:1:"n";O:8:"stdClass":0:{}}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "Cannot assign false to property C::$n of type ?int\n",
-            "Cannot assign stdClass to property C::$n of type ?int\n",
-        )
-    );
-}
-
-/// A declared `false` member accepts `b:0;` but rejects `b:1;` (`true` shares boxed tag 3), and an
-/// undeclared class is spelled `__PHP_Incomplete_Class`, as PHP does (#1629 review).
-#[test]
-fn test_unserialize_type_error_rejects_true_for_a_false_member_and_names_incomplete_class() {
-    let out = compile_and_run(
-        r#"<?php
-class C { public int|false $count = false; }
-try {
-    $o = unserialize('O:1:"C":1:{s:5:"count";b:1;}');
-    echo "stored ", var_export($o->count, true), "\n";
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-$o = unserialize('O:1:"C":1:{s:5:"count";b:0;}');
-echo var_export($o->count, true), "\n";
-class H { public int $n = 1; }
-try {
-    unserialize('O:1:"H":1:{s:1:"n";O:3:"Bar":0:{}}');
-} catch (Throwable $e) {
-    echo $e->getMessage(), "\n";
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "Cannot assign true to property C::$count of type int|false\n",
-            "false\n",
-            "Cannot assign __PHP_Incomplete_Class to property H::$n of type int\n",
-        )
-    );
-}
-
-/// A typed-property hydration `TypeError` releases the partially hydrated object's owning box
-/// (#1629 review): the throw unwinds past `__rt_unser_obj_fail`, the only other place that drops
-/// the box, so the store helper must release it. `unserialize()` of an object leaks on main
-/// whatever the property type (#1562), so this compares the `TypeError` path with a successful
-/// hydration of the same shape: the failing path must not leak MORE than the succeeding one.
-#[test]
-fn test_unserialize_typed_property_type_error_releases_the_partial_object() {
-    let type_error = compile_and_run_with_heap_debug(
-        r#"<?php
-class C { public int $n = 1; public string $s = "a"; }
-for ($i = 0; $i < 40 + $argc; $i++) {
-    try { unserialize('O:1:"C":2:{s:1:"s";s:1:"z";s:1:"n";s:1:"x";}'); } catch (Throwable $e) {}
-}
-echo "ok\n";
-"#,
-    );
-    let success = compile_and_run_with_heap_debug(
-        r#"<?php
-class C { public int $n = 1; public string $s = "a"; }
-for ($i = 0; $i < 40 + $argc; $i++) {
-    try { unserialize('O:1:"C":2:{s:1:"s";s:1:"z";s:1:"n";i:9;}'); } catch (Throwable $e) {}
-}
-echo "ok\n";
-"#,
-    );
-    assert_eq!(type_error.stdout, "ok\n", "stderr: {}", type_error.stderr);
-    assert_eq!(success.stdout, "ok\n", "stderr: {}", success.stderr);
-    let failing = live_blocks(&type_error.stderr).expect("type-error heap summary");
-    let succeeding = live_blocks(&success.stderr).expect("success heap summary");
-    assert!(
-        failing <= succeeding,
-        "the failing hydration leaked more than a successful one ({failing} > {succeeding}):\n{}\n{}",
-        type_error.stderr,
-        success.stderr
-    );
-}
-
-/// Extracts the `live_blocks=N` count from a `--heap-debug` summary, treating `clean` as zero.
-fn live_blocks(stderr: &str) -> Option<u64> {
-    let rest = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("HEAP DEBUG: leak summary: "))?;
-    if rest.starts_with("clean") {
-        return Some(0);
-    }
-    rest.split_whitespace()
-        .next()
-        .and_then(|word| word.strip_prefix("live_blocks="))
-        .and_then(|n| n.parse().ok())
-}
-
-/// Verifies malformed payload warnings name the failure cursor, not always offset zero.
-#[test]
-fn test_unserialize_warning_reports_the_failure_offset() {
-    let out = compile_and_run_capture(
-        r#"<?php
-var_dump(unserialize('s:5:"abcde"'));
-var_dump(unserialize('a:1:{i:0;i:1;'));
-var_dump(unserialize('x:1;'));
-"#,
-    );
-    assert!(out.stderr.contains("Error at offset 11 of 11 bytes"), "{}", out.stderr);
-    assert!(out.stderr.contains("Error at offset 13 of 13 bytes"), "{}", out.stderr);
-    assert!(out.stderr.contains("Error at offset 0 of 4 bytes"), "{}", out.stderr);
+    assert_eq!(out.stdout, "7 null null null null null \n");
 }

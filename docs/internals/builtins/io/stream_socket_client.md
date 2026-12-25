@@ -1,6 +1,8 @@
 ---
 title: "stream_socket_client() - internals"
 description: "Compiler internals for stream_socket_client(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 386
 ---
 
 ## `stream_socket_client()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for stream_socket_client(): lowering path, type
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/stream_socket_client.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/stream_socket_client.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

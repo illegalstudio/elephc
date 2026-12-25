@@ -12,26 +12,6 @@ use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use std::io::Write;
 
-/// Restores the thread's `phar.require_hash` policy when dropped.
-struct RequireHashGuard(bool);
-
-impl RequireHashGuard {
-    /// Allows fixtures that are intentionally unsigned, like a
-    /// `phar.require_hash=0` test process.
-    fn relaxed() -> Self {
-        let previous = require_hash();
-        set_require_hash(false);
-        Self(previous)
-    }
-}
-
-impl Drop for RequireHashGuard {
-    /// Restores the policy that was active before the fixture ran.
-    fn drop(&mut self) {
-        set_require_hash(self.0);
-    }
-}
-
 struct PharTestTrackingAllocator;
 
 static PHAR_TEST_TRACK_ALLOCATIONS: std::sync::atomic::AtomicBool =
@@ -74,20 +54,12 @@ unsafe impl std::alloc::GlobalAlloc for PharTestTrackingAllocator {
 #[global_allocator]
 static PHAR_TEST_ALLOCATOR: PharTestTrackingAllocator = PharTestTrackingAllocator;
 
-mod entry_ops;
-mod directory_entries;
-mod entry_paths;
 mod extraction;
 mod fixtures;
-mod manifest_listing;
 mod metadata;
 mod mutation;
-mod native_loader;
-mod php_src_compliance;
-mod read_checks;
 mod security;
 mod signatures;
-mod tar_loader;
 mod zip_features;
 
 #[allow(unused_imports)]

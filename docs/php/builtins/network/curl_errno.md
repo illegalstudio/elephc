@@ -1,6 +1,8 @@
 ---
 title: "curl_errno()"
 description: "Returns the last error number for a cURL session."
+sidebar:
+  order: 697
 ---
 
 ## curl_errno()
@@ -18,9 +20,8 @@ Returns the last error number for a cURL session.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected curl prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/curl/curl_errno.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/curl/curl_errno.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

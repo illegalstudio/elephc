@@ -1,6 +1,8 @@
 ---
 title: "mysqli_real_connect()"
 description: "Connects an object created by mysqli_init(), with the full option set."
+sidebar:
+  order: 148
 ---
 
 ## mysqli_real_connect()
@@ -25,9 +27,8 @@ Connects an object created by mysqli_init(), with the full option set.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

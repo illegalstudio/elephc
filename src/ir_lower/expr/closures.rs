@@ -158,12 +158,6 @@ pub(super) fn lower_closure_with_context(
     self_ref_callable_capture: Option<&str>,
     is_static: bool,
 ) -> LoweredValue {
-    // A deprecated constant read in a parameter default deprecates once, whichever call
-    // lowers the default; record the defaults before any of those calls is lowered.
-    crate::ir_lower::initializer_reads::register_closure_defaults(
-        params.iter().filter_map(|(_, _, default, _)| default.as_ref()),
-        ctx.current_class.is_some(),
-    );
     // PHP auto-binds `$this` to non-static closures (including arrow functions)
     // defined inside an instance method, with no `use($this)` needed. The parser
     // never lists `$this` as a capture, so thread it through the existing capture
@@ -193,7 +187,6 @@ pub(super) fn lower_closure_with_context(
     let body_contains_eval = body_contains_eval_call(body);
     let mut captured_values = Vec::with_capacity(captures.len());
     let mut capture_params = Vec::with_capacity(captures.len());
-    let mut logical_capture_params = Vec::with_capacity(captures.len());
     let mut by_value_capture_views = Vec::with_capacity(captures.len());
     for capture in captures {
         let by_ref = capture_refs.iter().any(|name| name == capture);
@@ -217,18 +210,9 @@ pub(super) fn lower_closure_with_context(
                 PhpType::Mixed,
             )
         } else {
-            // A raw by-reference variadic holds its argument array, not a cell (see
-            // `is_raw_reference_variadic`). Its slot is part of the ABI, so it cannot be widened
-            // to Mixed in place: promote it to a cell that keeps the array payload instead.
-            let raw_reference_variadic = by_ref && ctx.is_raw_reference_variadic(capture);
-            let preserves_native_reference_layout = by_ref
-                && ctx.is_ref_bound_local(capture)
-                && ctx.local_load_php_type(capture).is_some_and(|ty|
-                    crate::ir_lower::eval_reference_layouts::contains_unboxed_array(&ty));
             let widens_by_ref_capture = by_ref
                 && self_ref_callable_capture != Some(capture.as_str())
-                && (body_contains_eval || body_writes_local(body, capture))
-                && !preserves_native_reference_layout;
+                && (body_contains_eval || body_writes_local(body, capture));
             let php_type_override = if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
                 Some(PhpType::Callable)
             } else if widens_by_ref_capture {
@@ -243,26 +227,7 @@ pub(super) fn lower_closure_with_context(
             } else {
                 None
             };
-            if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
-                // The capture is created before the closure descriptor is assigned back to its
-                // own variable. Give that shared cell a stable boxed ABI now, while the closure
-                // body keeps the narrower callable view used for direct recursive dispatch.
-                // A first assignment such as `$f = function () use (&$f) { ... };` has no
-                // existing payload to promote. Seed the binding with PHP null so reference-cell
-                // construction never reads an uninitialized frame word as a Mixed pointer.
-                let initialized = ctx
-                    .local_slots
-                    .get(capture)
-                    .copied()
-                    .is_some_and(|slot| ctx.slot_is_initialized(slot));
-                if !initialized {
-                    let null = lower_boxed_null(ctx, expr);
-                    ctx.store_local(capture, null, PhpType::Mixed, Some(expr.span));
-                }
-                ctx.promote_local_mixed_ref_cell(capture, Some(expr.span));
-            } else if raw_reference_variadic {
-                ctx.promote_local_ref_cell(capture, Some(expr.span));
-            } else if widens_by_ref_capture {
+            if widens_by_ref_capture {
                 // Convert the existing payload before changing the slot contract. Merely
                 // widening metadata first leaves a raw array, object, or string in storage that
                 // `PromoteLocalRefCell` then interprets as a boxed Mixed pointer.
@@ -271,8 +236,7 @@ pub(super) fn lower_closure_with_context(
                 // Keep a local cell owner independent of the descriptor's capture lease.
                 ctx.promote_local_ref_cell(capture, Some(expr.span));
             }
-            let captured = if by_ref { ctx.load_local(capture, Some(expr.span)) }
-                else { lower_local_value(ctx, capture, expr.span) };
+            let captured = ctx.load_local(capture, Some(expr.span));
             let php_type = php_type_override
                 .unwrap_or_else(|| ctx.builder.value_php_type(captured.value));
             (captured, php_type)
@@ -281,7 +245,6 @@ pub(super) fn lower_closure_with_context(
         ctx.emit_void(Op::ClosureCapture, vec![captured.value], immediate, Op::ClosureCapture.default_effects(), Some(expr.span));
         if by_ref {
             ctx.mark_ref_bound_local(capture);
-            if ctx.value_is_owning_temporary(captured) { by_value_capture_views.push(captured); }
         } else {
             by_value_capture_views.push(captured);
         }
@@ -289,13 +252,7 @@ pub(super) fn lower_closure_with_context(
             value: captured.value,
             by_ref_local: by_ref.then(|| capture.clone()),
         });
-        let physical_php_type = if by_ref {
-            ctx.local_reference_payload_type(capture)
-        } else {
-            php_type.clone()
-        };
-        capture_params.push((capture.clone(), physical_php_type, by_ref));
-        logical_capture_params.push((capture.clone(), php_type, by_ref));
+        capture_params.push((capture.clone(), php_type, by_ref));
     }
     if ctx.current_class.is_some()
         && (ctx.local_slots.contains_key(CALLED_CLASS_ID_CAPTURE)
@@ -328,13 +285,8 @@ pub(super) fn lower_closure_with_context(
             PhpType::Int,
             false,
         ));
-        logical_capture_params.push((
-            CALLED_CLASS_ID_CAPTURE.to_string(),
-            PhpType::Int,
-            false,
-        ));
     }
-    let signature_capture_params = logical_capture_params
+    let signature_capture_params = capture_params
         .iter()
         .map(|(name, php_type, by_ref)| {
             let signature_type = if name == "this" && ctx.local_slots.contains_key("this") {
@@ -346,33 +298,9 @@ pub(super) fn lower_closure_with_context(
         })
         .collect::<Vec<_>>();
     let name = ctx.next_closure_name();
-    ctx.register_closure_display_name(&name, expr.span.line);
-    if let Some(display) = ctx.peek_closure_display_name(&name) {
-        super::scalar_param_guards::register_closure_param_lines(&display, expr.span);
-    }
     let loop_storage_scope =
         crate::types::nested_loop_storage_scope(&ctx.loop_storage_scope, expr.span);
     let by_ref_return = matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
-    let source_is_generator = ctx.closure_generator_spans.contains(&expr.span);
-    let by_value_collector = variadic.is_some() && !variadic_by_ref;
-    let collector = function::ClosureCollector {
-        boxed: by_value_collector && crate::ir_lower::keyed_variadic_closures::contains(expr.span),
-        element: match &expr.kind {
-            ExprKind::Closure { variadic_type: Some(hint), .. } if by_value_collector => {
-                Some(crate::ir_lower::context::type_expr_to_php_type(hint))
-                    .filter(super::enum_argument_guards::is_declared_scalar_element)
-            }
-            _ => None,
-        },
-    };
-    let hinted_param_types = if contextual_arg_types.is_empty() {
-        crate::ir_lower::closure_param_hints::param_hints(expr.span)
-    } else {
-        None
-    };
-    let contextual_arg_types = hinted_param_types
-        .as_deref()
-        .unwrap_or(contextual_arg_types);
     let signature = if contextual_arg_types.is_empty() && bound_this_context.is_none() {
         function::lower_closure_function(
             ctx,
@@ -383,13 +311,10 @@ pub(super) fn lower_closure_with_context(
             return_type,
             body,
             &capture_params,
-            &logical_capture_params,
             &signature_capture_params,
             self_ref_callable_capture,
             by_ref_return,
             loop_storage_scope,
-            source_is_generator,
-            collector,
         )
     } else {
         function::lower_closure_function_with_context(
@@ -401,15 +326,12 @@ pub(super) fn lower_closure_with_context(
             return_type,
             body,
             &capture_params,
-            &logical_capture_params,
             &signature_capture_params,
             contextual_arg_types,
             bound_this_context,
             self_ref_callable_capture,
             by_ref_return,
             loop_storage_scope,
-            source_is_generator,
-            collector,
         )
     };
     let data = ctx.intern_string(&name);
@@ -419,8 +341,6 @@ pub(super) fn lower_closure_with_context(
             .map(|(name, hint, _, _)| (name.as_str(), hint.as_ref())),
         variadic,
         by_ref_return,
-        // Closures keep the conservative summary.
-        None,
         body,
     );
     let closure_operands = captured_values
@@ -432,8 +352,6 @@ pub(super) fn lower_closure_with_context(
         signature,
         captures: captured_values,
         return_alias,
-        loop_guarded: false,
-        numeric_loop_guarded: false,
     });
     let closure = ctx.emit_value(
         Op::ClosureNew,
@@ -563,8 +481,6 @@ fn stmt_writes_local(stmt: &Stmt, name: &str) -> bool {
         | StmtKind::InterfaceDecl { .. }
         | StmtKind::EnumDecl { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -579,10 +495,8 @@ fn stmt_writes_local(stmt: &Stmt, name: &str) -> bool {
 }
 
 /// Returns true when an expression can store into the local named `name`.
-pub(crate) fn expr_writes_local(expr: &Expr, name: &str) -> bool {
+fn expr_writes_local(expr: &Expr, name: &str) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(_) => true,
-        ExprKind::Reference(inner) => expr_writes_local(inner, name),
         ExprKind::Assignment { target, value, result_target, prelude, .. } => {
             expr_is_variable(target, name)
                 || expr_writes_local(target, name)
@@ -613,7 +527,6 @@ pub(crate) fn expr_writes_local(expr: &Expr, name: &str) -> bool {
         ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. } => call_args_write_local(None, args, name),
         ExprKind::ExprCall { callee, args } => {
             expr_writes_local(callee, name) || call_args_write_local(None, args, name)
@@ -754,7 +667,6 @@ fn expr_is_variable(expr: &Expr, name: &str) -> bool {
 fn instance_of_target_writes_local(target: &InstanceOfTarget, name: &str) -> bool {
     match target {
         InstanceOfTarget::Name(_) => false,
-        InstanceOfTarget::Generic(_) => false,
         InstanceOfTarget::Expr(expr) => expr_writes_local(expr, name),
     }
 }
@@ -869,8 +781,6 @@ pub(super) fn stmt_contains_eval_call(stmt: &Stmt) -> bool {
             .any(|case| case.value.as_ref().is_some_and(expr_contains_eval_call)),
         StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -886,10 +796,8 @@ pub(super) fn stmt_contains_eval_call(stmt: &Stmt) -> bool {
 }
 
 /// Returns true when an expression contains an `eval(...)` call.
-pub(crate) fn expr_contains_eval_call(expr: &Expr) -> bool {
+pub(super) fn expr_contains_eval_call(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_contains_eval_call),
-        ExprKind::Reference(inner) => expr_contains_eval_call(inner),
         ExprKind::FunctionCall { name, args } => {
             is_eval_call_name(name) || args.iter().any(expr_contains_eval_call)
         }
@@ -954,7 +862,6 @@ pub(crate) fn expr_contains_eval_call(expr: &Expr) -> bool {
         ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. } => args.iter().any(expr_contains_eval_call),
         ExprKind::ExprCall { callee, args } => {
             expr_contains_eval_call(callee) || args.iter().any(expr_contains_eval_call)
@@ -1013,7 +920,6 @@ pub(crate) fn expr_contains_eval_call(expr: &Expr) -> bool {
 pub(super) fn instance_of_target_contains_eval_call(target: &InstanceOfTarget) -> bool {
     match target {
         InstanceOfTarget::Name(_) => false,
-        InstanceOfTarget::Generic(_) => false,
         InstanceOfTarget::Expr(expr) => expr_contains_eval_call(expr),
     }
 }

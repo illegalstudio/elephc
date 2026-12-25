@@ -1,6 +1,8 @@
 ---
 title: "array_splice() - internals"
 description: "Compiler internals for array_splice(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 39
 ---
 
 ## `array_splice()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_splice(): lowering path, type checks,
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_splice.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_splice.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for array_splice(): lowering path, type checks,
 ## Signature summary
 
 ```php
-function array_splice(array &$array, int $offset, int $length = null, array $replacement = []): array
+function array_splice(array $array, int $offset, int $length = null, array $replacement = []): array
 ```
 
 ## What the type checker enforces

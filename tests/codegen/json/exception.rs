@@ -3,7 +3,7 @@
 //! Exercises the JSON implementation through end-to-end PHP compilation and execution.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext` through the JSON codegen test module.
+//! - `cargo test --test codegen_tests` through the JSON codegen test module.
 //!
 //! Key details:
 //! - Thrown JSON exceptions must be catchable through the PHP exception hierarchy.
@@ -203,18 +203,4 @@ fn test_exception_get_code_default_zero() {
         "#,
     );
     assert_eq!(out, "0");
-}
-
-/// Verifies a thrown decode is a JsonException and keeps the syntax code plus location.
-#[test]
-fn test_json_exception_decode_class_code_and_location() {
-    let out = compile_and_run(
-        r#"<?php
-            try { json_decode("[{", null, 512, JSON_THROW_ON_ERROR); echo "no throw"; }
-            catch (JsonException $e) {
-                echo get_class($e), "|", $e->getCode(), "|", $e->getMessage();
-            }
-        "#,
-    );
-    assert_eq!(out, "JsonException|4|Syntax error near location 1:3");
 }

@@ -1,14 +1,16 @@
 ---
 title: "imagesx() - internals"
 description: "Compiler internals for imagesx(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 533
 ---
 
 ## `imagesx()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/gd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/gd.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`imagesx`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:2267](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L2267) (`imagesx`)
 - **Function symbol**: `imagesx()`
 
 

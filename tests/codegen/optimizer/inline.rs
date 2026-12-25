@@ -22,14 +22,14 @@ fn compile_run_with_ir_opt(src: &str, ir_opt_on: bool) -> String {
     let id = id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_inline_ac2_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_inline_ac2_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
     let php_path: PathBuf = dir.join("t.php");
     fs::write(&php_path, src).unwrap();
     let _bin_path: PathBuf = dir.join("t");
     // Invoke the built binary (assumes cargo test has a recent build) with flag.
     let elephc = elephc_cli_bin();
     let mut cmd = Command::new(&elephc);
-    cmd.arg("build");
     cmd.arg(&php_path);
     if !ir_opt_on {
         cmd.arg("--no-ir-opt");
@@ -95,11 +95,12 @@ fn test_inline_emits_no_call_for_typed_scalar_helper() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "elephc_inline_struct_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    )));
+    ));
+    fs::create_dir_all(&dir).unwrap();
     let php_path: PathBuf = dir.join("t.php");
     fs::write(
         &php_path,
@@ -109,7 +110,6 @@ fn test_inline_emits_no_call_for_typed_scalar_helper() {
 
     let elephc = elephc_cli_bin();
     let ir = Command::new(&elephc)
-        .arg("build")
         .arg("--emit-ir")
         .arg(&php_path)
         .output()
@@ -118,7 +118,7 @@ fn test_inline_emits_no_call_for_typed_scalar_helper() {
     let text = String::from_utf8_lossy(&ir.stdout);
     // Isolate the `main` function body and assert the call was inlined away.
     let main_body = text
-        .split("function {main}(")
+        .split("function main(")
         .nth(1)
         .expect("main function present in IR");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
@@ -320,16 +320,16 @@ echo calc($argc);
 
     // Structural proof that the later round actually inlined `calc` (which is 48
     // non-nop instructions before folding, well over the threshold).
-    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "elephc_inline_fp_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    )));
+    ));
+    fs::create_dir_all(&dir).unwrap();
     let php_path: PathBuf = dir.join("t.php");
     fs::write(&php_path, src).unwrap();
     let elephc = elephc_cli_bin();
     let ir = Command::new(&elephc)
-        .arg("build")
         .arg("--emit-ir")
         .arg(&php_path)
         .output()
@@ -337,7 +337,7 @@ echo calc($argc);
     assert!(ir.status.success(), "emit-ir failed");
     let text = String::from_utf8_lossy(&ir.stdout);
     let main_body = text
-        .split("function {main}(")
+        .split("function main(")
         .nth(1)
         .expect("main present");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
@@ -380,11 +380,12 @@ fn test_inline_emits_no_call_for_string_helper() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
+    let dir = std::env::temp_dir().join(format!(
         "elephc_inline_str_struct_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    )));
+    ));
+    fs::create_dir_all(&dir).unwrap();
     let php_path: PathBuf = dir.join("t.php");
     fs::write(
         &php_path,
@@ -394,7 +395,6 @@ fn test_inline_emits_no_call_for_string_helper() {
 
     let elephc = elephc_cli_bin();
     let ir = Command::new(&elephc)
-        .arg("build")
         .arg("--emit-ir")
         .arg(&php_path)
         .output()
@@ -402,7 +402,7 @@ fn test_inline_emits_no_call_for_string_helper() {
     assert!(ir.status.success(), "emit-ir failed");
     let text = String::from_utf8_lossy(&ir.stdout);
     let main_body = text
-        .split("function {main}(")
+        .split("function main(")
         .nth(1)
         .expect("main function present in IR");
     let main_body = main_body.split("\n  function ").next().unwrap_or(main_body);
@@ -437,7 +437,8 @@ fn test_inline_small_function_via_include_triggers_variant_path() {
     let id = id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!("elephc_inline_fvc_e2e_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_inline_fvc_e2e_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     let main_path: PathBuf = dir.join("main.php");
     let lib_path: PathBuf = dir.join("lib.php");
@@ -463,7 +464,6 @@ function helper($x) { return $x + 41; }
     // for the small helper remains in the IR text (inlining happened).
     let elephc = elephc_cli_bin();
     let ir_out = Command::new(&elephc)
-        .arg("build")
         .arg("--emit-ir")
         .arg(&main_path)
         .output()

@@ -26,7 +26,24 @@ use serde_json::{json, Value};
 
 /// Renders a `TypeSpec` as a PHP-style type string for documentation JSON.
 fn type_spec_str(ty: &TypeSpec) -> String {
-    ty.to_string()
+    match ty {
+        TypeSpec::Int => "int".to_string(),
+        TypeSpec::Float => "float".to_string(),
+        TypeSpec::Str => "string".to_string(),
+        TypeSpec::Bool => "bool".to_string(),
+        TypeSpec::Object => "object".to_string(),
+        TypeSpec::False => "false".to_string(),
+        TypeSpec::Null => "null".to_string(),
+        TypeSpec::Union(members) => members.iter().map(type_spec_str).collect::<Vec<_>>().join("|"),
+        TypeSpec::Mixed => "mixed".to_string(),
+        TypeSpec::Void => "void".to_string(),
+        // Not a PHP type: the `Area::Pointers` builtins are elephc extensions and this is the
+        // raw address their check hook returns. Rendering it as `mixed` would document a lie.
+        TypeSpec::Ptr => "pointer".to_string(),
+        TypeSpec::Callable => "callable".to_string(),
+        TypeSpec::Array => "array".to_string(),
+        TypeSpec::Nullable(inner) => format!("?{}", type_spec_str(inner)),
+    }
 }
 
 /// Maps a builtin `Area` to its lowercase documentation category name.
@@ -50,13 +67,6 @@ fn area_str(area: Area) -> &'static str {
         Area::Image => "image",
         Area::Opcache => "opcache",
         Area::Xml => "xml",
-        Area::Tidy => "tidy",
-        Area::Ftp => "ftp",
-        Area::Filter => "filter",
-        Area::Random => "random",
-        Area::Sodium => "sodium",
-        Area::Password => "password",
-        Area::Intl => "intl",
     }
 }
 
@@ -85,9 +95,6 @@ fn default_spec_json(default: &DefaultSpec) -> Value {
 fn requirement_json(requirement: BuiltinRequirement) -> Value {
     match requirement {
         BuiltinRequirement::Bridge(name) => json!({"kind": "bridge", "name": name}),
-        BuiltinRequirement::BridgeIdentity(name) => {
-            json!({"kind": "bridge_identity", "name": name})
-        }
         BuiltinRequirement::SystemLibrary(name) => {
             json!({"kind": "system_library", "name": name})
         }
@@ -181,26 +188,19 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
     let argument_lowering = match semantics.argument_lowering {
         BuiltinArgumentLowering::Standard => "standard",
         BuiltinArgumentLowering::PreserveValues => "preserve_values",
-        BuiltinArgumentLowering::PreserveUncoerced => "preserve_uncoerced",
         BuiltinArgumentLowering::MaterializeDefaults => "materialize_defaults",
         BuiltinArgumentLowering::Count => "count",
         BuiltinArgumentLowering::Date => "date",
-        BuiltinArgumentLowering::JsonSource => "json_source",
+        BuiltinArgumentLowering::JsonDecode => "json_decode",
         BuiltinArgumentLowering::Getenv => "getenv",
-        BuiltinArgumentLowering::PreserveNullable => "preserve_nullable",
         BuiltinArgumentLowering::PcntlPreserveOmitted => "pcntl_preserve_omitted",
-        BuiltinArgumentLowering::PreserveOmitted => "preserve_omitted",
         BuiltinArgumentLowering::PregReplaceCallback => "preg_replace_callback",
         BuiltinArgumentLowering::PositionalRegex => "positional_regex",
         BuiltinArgumentLowering::UserValueSort => "user_value_sort",
         BuiltinArgumentLowering::ReverseKeySort => "reverse_key_sort",
-        BuiltinArgumentLowering::PreservePackedKeys => "preserve_packed_keys",
         BuiltinArgumentLowering::OpensslEncrypt => "openssl_encrypt",
         BuiltinArgumentLowering::ArraySplice => "array_splice",
         BuiltinArgumentLowering::XmlHandlerSetter => "xml_handler_setter",
-        BuiltinArgumentLowering::WriteOnlyMixedOutputs(_) => "write_only_mixed_outputs",
-        BuiltinArgumentLowering::BareArrayValues { .. } => "bare_array_values",
-        BuiltinArgumentLowering::WeakStringUnion { .. } => "weak_string_union",
         BuiltinArgumentLowering::ArrayInternalPointer(_) => "array_internal_pointer",
     };
     let callable = match semantics.callable {
@@ -302,7 +302,7 @@ fn build_json(include_internal: bool) -> Value {
             "summary": spec.summary,
             "examples": spec.examples,
             "php_manual": spec.php_manual,
-            "deprecated": spec.deprecation.map(|deprecation| deprecation.message),
+            "deprecated": spec.deprecation,
         }));
     }
     Value::Array(out)
@@ -443,15 +443,8 @@ mod tests {
             "pcntl_wifstopped",
             "pcntl_wstopsig",
             "pcntl_wtermsig",
-            "posix_errno",
-            "posix_get_last_error",
-            "posix_geteuid",
-            "posix_getpgrp",
-            "posix_isatty",
-            "posix_kill",
             "posix_setpgid",
             "posix_setsid",
-            "posix_strerror",
         ]
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();

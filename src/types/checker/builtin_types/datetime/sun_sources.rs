@@ -1,6 +1,5 @@
 //! Purpose:
-//! Test-only transcribed PHP oracles for the AST-built solar calculations and
-//! timezone-abbreviation lookup bodies.
+//! Parsed-PHP solar calculations and timezone-abbreviation lookup sources.
 //!
 //! Called from:
 //! - DateTime procedural helper method assembly.
@@ -214,7 +213,6 @@ return false;
 pub(super) fn datetime_tz_name_from_abbr() -> ClassMethod {
     let body = super::bodies::tz_name_from_abbr();
     ClassMethod {
-        type_params: Vec::new(),
         name: "__elephc_timezone_name_from_abbr".to_string(),
         visibility: Visibility::Public,
         is_static: true,

@@ -1,28 +1,27 @@
 ---
 title: "html_entity_decode()"
-description: "Converts HTML entities in a string back into their corresponding characters. Compiled code supports the HTML 4.01 doctype and UTF-8 only: a constant HTML5, XML or XHTML doctype flag or any other encoding argument is a compile error, and an HTML5, XML or XHTML flag in a variable throws at run time."
+description: "Converts HTML entities in a string back into their corresponding characters."
+sidebar:
+  order: 808
 ---
 
 ## html_entity_decode()
 
 ```php
-function html_entity_decode(string $string, int $flags = 11, ?string $encoding = null): string
+function html_entity_decode(string $string): string
 ```
 
-Converts HTML entities in a string back into their corresponding characters. Compiled code supports the HTML 4.01 doctype and UTF-8 only: a constant HTML5, XML or XHTML doctype flag or any other encoding argument is a compile error, and an HTML5, XML or XHTML flag in a variable throws at run time.
+Converts HTML entities in a string back into their corresponding characters.
 
 **Parameters**:
 - `$string` (`string`)
-- `$flags` (`int`), default `11`, optional
-- `$encoding` (`?string`), default `null`, optional
 
 **Returns**: `string`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/html_entity_decode.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/html_entity_decode.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

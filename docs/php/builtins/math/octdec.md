@@ -1,6 +1,8 @@
 ---
 title: "octdec()"
 description: "Converts a octal string to its decimal number."
+sidebar:
+  order: 591
 ---
 
 ## octdec()
@@ -18,9 +20,8 @@ Converts a octal string to its decimal number.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

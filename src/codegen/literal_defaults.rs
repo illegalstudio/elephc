@@ -89,11 +89,15 @@ pub(crate) enum LiteralDefaultValue {
     /// already worked because its default is evaluated as a parameter before the assignment;
     /// a DIRECTLY declared property had no form for it at all.
     ///
-    /// Module-aware resolution supplies the canonical case and ordered singleton reads.
-    /// The selected case is loaded last; union and mixed slots box that borrowed object.
+    /// Recognition is by shape only, because this function has no module: whether the receiver
+    /// really names an enum, and the constant one of its cases, is settled by
+    /// `emit_property_default`, which does. The checker has already validated the pair by then
+    /// (`schema::defaults::validate_deferred_default`); the emit-side lookup is what keeps a
+    /// non-enum `Foo::BAR` in an object slot reporting unsupported rather than loading a symbol
+    /// that does not exist.
     EnumCase {
-        value: crate::codegen::const_default_values::EnumCaseDefault,
-        boxed: bool,
+        enum_name: String,
+        case_name: String,
     },
 }
 
@@ -163,22 +167,6 @@ pub(crate) fn literal_default_value(
     if let Some(folded) = fold_named_class_constant(expr) {
         return literal_default_value(context, php_type, &folded, op_name);
     }
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr, crate::codegen_support::compile_php_version()) {
-        return literal_default_value(context, php_type, &folded, op_name);
-    }
-    if php_type.coerces_integer_to_float() {
-        let integer = match expr {
-            ExprKind::IntLiteral(value) => Some(*value),
-            ExprKind::Negate(inner) => match inner.kind {
-                ExprKind::IntLiteral(value) => value.checked_neg(),
-                _ => None,
-            },
-            _ => None,
-        };
-        if let Some(value) = integer {
-            return literal_default_value(context, php_type, &ExprKind::FloatLiteral(value as f64), op_name);
-        }
-    }
     match (php_type, expr) {
         (PhpType::Int, ExprKind::IntLiteral(value)) => Ok(LiteralDefaultValue::Int(*value)),
         (PhpType::Int, ExprKind::Negate(inner)) => match &inner.kind {
@@ -219,12 +207,6 @@ pub(crate) fn literal_default_value(
         }
         (php_type, ExprKind::Null) if php_type.codegen_repr() == PhpType::TaggedScalar => {
             Ok(LiteralDefaultValue::TaggedNull)
-        }
-        // A `?ptr<T>` slot holds a raw pointer word whose null is address 0, so its null
-        // default is the zero word. This arm must precede the `Union(_)` boxing arms: boxing
-        // would store a non-zero Mixed cell address that every later `=== null` reads as set.
-        (php_type, ExprKind::Null) if crate::types::is_nullable_pointer_type(php_type) => {
-            Ok(LiteralDefaultValue::Null)
         }
         (PhpType::Mixed | PhpType::Union(_), ExprKind::StringLiteral(value)) => {
             Ok(LiteralDefaultValue::BoxedStr(value.clone()))
@@ -320,21 +302,20 @@ pub(crate) fn literal_default_value(
                 elements,
             })
         }
+        // `public Level $level = Level::Low;` — the enum case singleton, not a literal. See
+        // `LiteralDefaultValue::EnumCase` for why the receiver is taken on shape alone here.
+        (
+            PhpType::Object(_),
+            ExprKind::ScopedConstantAccess {
+                receiver: crate::parser::ast::StaticReceiver::Named(enum_name),
+                name: case_name,
+            },
+        ) => Ok(LiteralDefaultValue::EnumCase {
+            enum_name: enum_name.to_string(),
+            case_name: case_name.clone(),
+        }),
         _ => Err(unsupported_literal_default(context, php_type, op_name)),
     }
-}
-
-/// Selects raw or boxed storage for an enum default resolved against module metadata.
-pub(crate) fn enum_case_default_value(
-    context: &str, php_type: &PhpType,
-    value: crate::codegen::const_default_values::EnumCaseDefault, op_name: &str,
-) -> Result<LiteralDefaultValue> {
-    if !matches!(php_type, PhpType::Object(_) | PhpType::Mixed | PhpType::Union(_)) {
-        return Err(unsupported_literal_default(context, php_type, op_name));
-    }
-    Ok(LiteralDefaultValue::EnumCase {
-        value, boxed: matches!(php_type, PhpType::Mixed | PhpType::Union(_)),
-    })
 }
 
 /// Emits a string literal default into the canonical string result registers.
@@ -342,15 +323,7 @@ pub(crate) fn emit_string_literal_default_to_result(
     ctx: &mut FunctionContext<'_>,
     value: &str,
 ) {
-    let bytes = elephc_builtin_contract::string_literal::literal_bytes(value);
-    emit_string_bytes_default_to_result(ctx, &bytes);
-}
-
-/// Emits raw PHP bytes, including symbol-name metadata that has no literal escape markers.
-pub(crate) fn emit_string_bytes_default_to_result(
-    ctx: &mut FunctionContext<'_>, value: &[u8],
-) {
-    let (label, len) = ctx.data.add_string(value);
+    let (label, len) = ctx.data.add_string(value.as_bytes());
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
@@ -543,8 +516,7 @@ fn materialize_assoc_literal_key_aarch64(ctx: &mut FunctionContext<'_>, key: &Li
             abi::emit_load_int_immediate(ctx.emitter, "x2", -1);
         }
         LiteralArrayKey::Str(value) => {
-            let bytes = elephc_builtin_contract::string_literal::literal_bytes(value);
-            let (label, len) = ctx.data.add_string(&bytes);
+            let (label, len) = ctx.data.add_string(value.as_bytes());
             abi::emit_symbol_address(ctx.emitter, "x1", &label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
             abi::emit_call_label(ctx.emitter, "__rt_hash_normalize_key");
@@ -563,8 +535,7 @@ fn materialize_assoc_literal_key_x86_64(ctx: &mut FunctionContext<'_>, key: &Lit
             abi::emit_load_int_immediate(ctx.emitter, "rdx", -1);
         }
         LiteralArrayKey::Str(value) => {
-            let bytes = elephc_builtin_contract::string_literal::literal_bytes(value);
-            let (label, len) = ctx.data.add_string(&bytes);
+            let (label, len) = ctx.data.add_string(value.as_bytes());
             abi::emit_symbol_address(ctx.emitter, "rax", &label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
             abi::emit_call_label(ctx.emitter, "__rt_hash_normalize_key");
@@ -591,9 +562,6 @@ fn literal_array_element(
     // will expect. A scalar element type cannot hold a container and is refused as before.
     // Delegating to `literal_default_value` shares the top-level arms, including PHP's implicit
     // `0,1,2,…` keys for a positional literal stored into hash storage (issue #1052).
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr, crate::codegen_support::compile_php_version()) {
-        return literal_array_element(context, elem_type, &folded, op_name);
-    }
     if matches!(expr, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_)) {
         let nested_type = match elem_type.codegen_repr() {
             PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => match expr {
@@ -664,11 +632,6 @@ fn literal_array_element(
             ExprKind::StringLiteral(value) => Ok(LiteralArrayElement::Str(value.clone())),
             _ => Err(unsupported_literal_default(context, elem_type, op_name)),
         },
-        // A pointer element's only literal is `null`, the null pointer word 0.
-        PhpType::Pointer(_) => match expr {
-            ExprKind::Null => Ok(LiteralArrayElement::Int(0)),
-            _ => Err(unsupported_literal_default(context, elem_type, op_name)),
-        },
         _ => Err(unsupported_literal_default(context, elem_type, op_name)),
     }
 }
@@ -701,13 +664,13 @@ fn literal_array_key(context: &str, expr: &ExprKind, op_name: &str) -> Result<Li
         ExprKind::IntLiteral(value) => Ok(LiteralArrayKey::Int(*value)),
         ExprKind::BoolLiteral(value) => Ok(LiteralArrayKey::Int(i64::from(*value))),
         ExprKind::Null => Ok(LiteralArrayKey::Str(String::new())),
-        ExprKind::FloatLiteral(value) => Ok(LiteralArrayKey::Int(crate::types::php_float_array_key(*value))),
+        ExprKind::FloatLiteral(value) => Ok(LiteralArrayKey::Int(*value as i64)),
         ExprKind::Negate(inner) => match &inner.kind {
             ExprKind::IntLiteral(value) => value
                 .checked_neg()
                 .map(LiteralArrayKey::Int)
                 .ok_or_else(|| unsupported_literal_default(context, &PhpType::Int, op_name)),
-            ExprKind::FloatLiteral(value) => Ok(LiteralArrayKey::Int(crate::types::php_float_array_key(-*value))),
+            ExprKind::FloatLiteral(value) => Ok(LiteralArrayKey::Int((-value) as i64)),
             _ => Err(unsupported_literal_default(context, &PhpType::Int, op_name)),
         },
         _ => Err(unsupported_literal_default(context, &PhpType::Int, op_name)),
@@ -764,7 +727,10 @@ fn emit_array_element_value(
             Ok(PhpType::Float)
         }
         LiteralArrayElement::Str(value) => {
-            emit_string_literal_default_to_result(ctx, value);
+            let (label, len) = ctx.data.add_string(value.as_bytes());
+            let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+            abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+            abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
             Ok(PhpType::Str)
         }
         LiteralArrayElement::Null => {
@@ -824,9 +790,7 @@ fn append_array_literal_element(
         PhpType::Array(_) | PhpType::AssocArray { .. } => {
             append_refcounted_array_literal_element(ctx, value_type);
         }
-        PhpType::Int | PhpType::Bool | PhpType::Pointer(_) | PhpType::Buffer(_) => {
-            append_scalar_array_literal_element(ctx)
-        }
+        PhpType::Int | PhpType::Bool => append_scalar_array_literal_element(ctx),
         PhpType::Float => append_float_array_literal_element(ctx),
         PhpType::Str => append_string_array_literal_element(ctx),
         other => {
@@ -1111,13 +1075,12 @@ fn materialize_assoc_literal_concrete_value_x86_64(
     }
 }
 
-/// Returns the runtime value tag to pass for one literal hash insertion. A pointer hash entry
-/// keeps its raw word under `POINTER_ARRAY_VALUE_TYPE`, as `hash_set` stores it.
+/// Returns the runtime value tag to pass for one literal hash insertion.
 fn assoc_literal_value_tag(storage_value_type: &PhpType, actual_value_type: &PhpType) -> i64 {
     if matches!(storage_value_type.codegen_repr(), PhpType::Mixed | PhpType::Iterable) {
         runtime_value_tag(&actual_value_type.codegen_repr()) as i64
     } else {
-        crate::codegen::container_value_tag(&storage_value_type.codegen_repr())
+        runtime_value_tag(&storage_value_type.codegen_repr()) as i64
     }
 }
 
@@ -1134,8 +1097,6 @@ fn array_element_size(elem_type: &PhpType) -> Result<i64> {
         | PhpType::AssocArray { .. }
         | PhpType::Union(_)
         | PhpType::Iterable
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_)
         | PhpType::Void => Ok(8),
         other => Err(CodegenIrError::unsupported(format!(
             "array default element PHP type {:?}",
@@ -1154,7 +1115,7 @@ pub(crate) fn fold_named_class_constant(expr: &ExprKind) -> Option<ExprKind> {
         ExprKind::ClassConstant {
             receiver: crate::parser::ast::StaticReceiver::Named(name),
         } => Some(ExprKind::StringLiteral(
-            crate::names::class_name_literal(name.as_str()),
+            name.as_str().trim_start_matches('\\').to_string(),
         )),
         _ => None,
     }

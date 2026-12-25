@@ -7,10 +7,6 @@
 //!
 //! Key details:
 //! - Expression inference shares environments with statement checking, so variable and effect updates must stay synchronized.
-//! - Call surfaces that own runtime iteration visit spread-source effects without imposing the
-//!   ordinary direct-call array-only constraint before their authoritative checker runs.
-
-mod callable_properties;
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -19,49 +15,10 @@ use crate::types::{PhpType, TypeEnv};
 
 use super::super::super::null_probe;
 use super::super::super::Checker;
-use super::buffer_merges::buffer_merge_result_type;
 use super::merge_match_arm_result_type;
-use super::null_coalesce::{
-    coalesce_default_type, null_coalesce_buffer_merge_type, null_coalesce_result_type,
-    operand_is_never_null,
-};
-
-/// Returns what a local holds after `++`/`--`, or `None` when the update cannot retype it.
-///
-/// An `int` becomes `int|float`, because PHP promotes at the boundary — `PHP_INT_MAX++` is
-/// `float(9.223372036854776E+18)` in php-src and in elephc — and NOT `mixed`, which is what this
-/// used to say. The difference is not cosmetic: `mixed` is the top type, so every value derived
-/// from a counter became `mixed` too, and `for ($i = 0; …) { $out[] = $i; }` could not even be
-/// DESCRIBED as a list of numbers. `int|float` keeps the same boxed storage (`codegen_repr` maps
-/// both to `Mixed`) while saying something true, which is what a diagnostic and a downstream
-/// inference can both use.
-///
-/// A `string` stays `mixed`: `"9"++` is `int(10)`, `"a"++` is `"b"` and `""++` is `"1"`, so the
-/// result genuinely spans three types and none of them is knowable here.
-/// A fixed tagged reference remains Int on normal continuation; overflow exits.
-fn incremented_local_type(checker: &Checker, current: Option<&PhpType>, fixed_tagged_reference: bool) -> Option<PhpType> {
-    if let Some(ty) = current {
-        if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(
-            &BinOp::Add, ty, &PhpType::Int, &checker.classes,
-        ) {
-            let result = plan.result_type(&BinOp::Add);
-            if result.is_int_float_union() { return Some(result); }
-        }
-    }
-    match current {
-        Some(PhpType::Int) if fixed_tagged_reference => Some(PhpType::Int),
-        Some(PhpType::Int) => Some(PhpType::Union(vec![PhpType::Int, PhpType::Float])),
-        Some(PhpType::Str) => Some(PhpType::Mixed),
-        _ => None,
-    }
-}
+use super::null_coalesce::{null_coalesce_result_type, operand_is_never_null};
 
 impl Checker {
-    /// Merges array layout changes from a conditionally evaluated boolean operand.
-    pub(crate) fn merge_short_circuit_storage_effects(env: &mut TypeEnv, branch: &TypeEnv) {
-        merge_array_storage_effects(env, branch);
-    }
-
     /// Infers the type of an expression while tracking assignment effects through the environment.
     ///
     /// Handles expression forms where variable assignments within sub-expressions must be
@@ -91,20 +48,6 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let result = match &expr.kind {
-            ExprKind::Throw(value) => {
-                let thrown = self.infer_type_with_assignment_effects(value, env)?;
-                self.validate_finally_throw_type(&thrown, expr.span)?;
-                self.record_finally_throw(&thrown, value, env);
-                Ok(PhpType::Void)
-            }
-            ExprKind::Closure { capture_refs, .. } => {
-                for name in capture_refs {
-                    self.invalidate_local_flow_narrowing(name, env);
-                }
-                let result = self.infer_type(expr, env);
-                if result.is_ok() { self.definitely_bound_locals.extend(capture_refs.iter().cloned()); }
-                result
-            }
             ExprKind::Variable(name) if self.eval_barrier_active && !env.contains_key(name) => {
                 env.insert(name.clone(), PhpType::Mixed);
                 Ok(PhpType::Mixed)
@@ -139,40 +82,35 @@ impl Checker {
             }
             ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
                 let old_ty = env.get(name).cloned();
-                let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
-                // A declared scalar local binds the step's result back to its declared type.
-                if self.record_declared_scalar_step(name, expr.span, env) {
-                    return Ok(result_ty);
-                }
-                if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
-                    self.record_local_storage_effect(name, &updated);
-                    env.insert(name.clone(), updated);
+                // `int` can overflow to float and `string` can become int/float
+                // (`"9"++` is `int(10)`), so the local is dynamically typed afterwards.
+                if matches!(old_ty, Some(PhpType::Int) | Some(PhpType::Str)) {
+                    env.insert(name.clone(), PhpType::Mixed);
                 }
                 Ok(result_ty)
             }
             ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
                 let old_ty = env.get(name).cloned();
-                let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
-                if self.record_declared_scalar_step(name, expr.span, env) {
-                    return Ok(result_ty);
-                }
                 // Same retype as the pre-form: only the RESULT differs, and it was already
                 // computed above against the type the local held before the update.
-                if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
-                    self.record_local_storage_effect(name, &updated);
-                    env.insert(name.clone(), updated);
+                if matches!(old_ty, Some(PhpType::Int) | Some(PhpType::Str)) {
+                    env.insert(name.clone(), PhpType::Mixed);
                 }
                 Ok(result_ty)
             }
-            ExprKind::BinaryOp { op: BinOp::And | BinOp::Or, .. } => {
-                self.infer_short_circuit_type(expr, env, true)
-            }
-            ExprKind::BinaryOp { left, right, .. } => {
+            ExprKind::BinaryOp { left, op, right } => {
                 self.infer_type_with_assignment_effects(left, env)?;
-                self.infer_type_with_assignment_effects(right, env)?;
-                self.infer_type(expr, env)
+                if matches!(op, BinOp::And | BinOp::Or) {
+                    let mut right_env = env.clone();
+                    self.infer_type_with_assignment_effects(right, &mut right_env)?;
+                    merge_array_storage_effects(env, &right_env);
+                    Ok(PhpType::Bool)
+                } else {
+                    self.infer_type_with_assignment_effects(right, env)?;
+                    self.infer_type(expr, env)
+                }
             }
             ExprKind::NullCoalesce { value, default } => {
                 // `$neverDefined ?? $d` is a null probe: PHP answers `$d` without an
@@ -185,50 +123,30 @@ impl Checker {
                 let default_ty = if value_ty == PhpType::Void {
                     self.infer_type_with_assignment_effects(default, env)?
                 } else {
-                    let mut flow = self.snapshot_conditional_flow(env);
                     let mut default_env = env.clone();
-                    let default_ty = self.with_conditional_flow_arm(&mut flow,
-                        &mut default_env, |checker, env| checker.infer_type_with_assignment_effects(default, env))?;
+                    let default_ty =
+                        self.infer_type_with_assignment_effects(default, &mut default_env)?;
                     merge_array_storage_effects(env, &default_env);
-                    self.finish_conditional_flow(flow, env);
                     default_ty
                 };
-                let default_ty = coalesce_default_type(default, default_ty);
-                match null_coalesce_buffer_merge_type(
+                Ok(null_coalesce_result_type(
                     self,
-                    value,
-                    &value_ty,
                     value_is_never_null,
-                    default,
-                    &default_ty,
-                    expr.span,
-                )? {
-                    Some(buffer) => Ok(buffer),
-                    None => Ok(null_coalesce_result_type(
-                        self,
-                        value_is_never_null,
-                        value_ty,
-                        default_ty,
-                    )),
-                }
+                    value_ty,
+                    default_ty,
+                ))
             }
             ExprKind::ShortTernary { value, default } => {
                 let value_ty = self.infer_type_with_assignment_effects(value, env)?;
-                let (default_ty, flow) = if matches!(value_ty, PhpType::Void | PhpType::False) {
-                    (self.infer_type_with_assignment_effects(default, env)?, None)
+                if value_ty == PhpType::Void {
+                    self.infer_type_with_assignment_effects(default, env)?;
                 } else {
-                    let mut flow = self.snapshot_conditional_flow(env);
                     let mut default_env = env.clone();
-                    let ty = self.with_conditional_flow_arm(&mut flow, &mut default_env,
-                        |checker, env| checker.infer_type_with_assignment_effects(default, env))?;
+                    self.infer_type_with_assignment_effects(default, &mut default_env)?;
                     merge_array_storage_effects(env, &default_env);
-                    (ty, Some(flow))
-                };
-                let arms = [(&**value, value_ty.clone()), (&**default, default_ty.clone())];
-                let result = buffer_merge_result_type("a `?:`", &arms, expr.span)?.unwrap_or_else(||
-                    merge_match_arm_result_type(self, super::truthy_short_ternary_type(self, value_ty), default_ty));
-                if let Some(flow) = flow { self.finish_conditional_flow(flow, env); }
-                Ok(result)
+                }
+                // Result type comes from the Mixed-aware short-ternary merge in `infer_type`.
+                self.infer_type(expr, env)
             }
             ExprKind::Ternary {
                 condition,
@@ -239,31 +157,19 @@ impl Checker {
                 // Flow-narrowing across the branches (see guard_narrowing): `$x instanceof X`
                 // and simple `$x->prop instanceof X` guards narrow the branch envs. A ternary is a
                 // single expression, so branch narrowing is write-invalidation-safe.
-                let guards = self.guard_narrowings(condition, env)?;
-                let mut flow = self.snapshot_conditional_flow(env);
-                self.exclude_conditional_binding_entry(&mut flow);
+                let guard = self.guard_narrowing(condition, env)?;
                 let mut then_env = env.clone();
                 let mut else_env = env.clone();
-                let then_ty = self.with_conditional_flow_arm(&mut flow, &mut then_env,
-                    |checker, env| checker.with_flow_narrowings(&guards, true, env,
-                        |checker, env| checker.infer_type_with_assignment_effects(then_expr, env)))?;
+                if let Some(guard) = guard {
+                    then_env.insert(guard.var.clone(), guard.then_ty);
+                    else_env.insert(guard.var, guard.else_ty);
+                }
+                let then_ty = self.infer_type_with_assignment_effects(then_expr, &mut then_env)?;
                 merge_array_storage_effects(env, &then_env);
                 merge_array_storage_effects(&mut else_env, &then_env);
-                let else_ty = self.with_conditional_flow_arm(&mut flow, &mut else_env,
-                    |checker, env| checker.with_flow_narrowings(&guards, false, env,
-                        |checker, env| checker.infer_type_with_assignment_effects(else_expr, env)))?;
+                let else_ty = self.infer_type_with_assignment_effects(else_expr, &mut else_env)?;
                 merge_array_storage_effects(env, &else_env);
-                self.finish_conditional_flow(flow, env);
-                // A `throw` arm types as `null` here, so the buffer merge skips it by its shape,
-                // as `infer_type` does through `match_arm_result_type`.
-                let arms = [(&**then_expr, then_ty), (&**else_expr, else_ty)];
-                match buffer_merge_result_type("a ternary", &arms, expr.span)? {
-                    Some(buffer) => Ok(buffer),
-                    None => {
-                        let [(_, then_ty), (_, else_ty)] = arms;
-                        Ok(merge_match_arm_result_type(self, then_ty, else_ty))
-                    }
-                }
+                Ok(merge_match_arm_result_type(self, then_ty, else_ty))
             }
             ExprKind::ArrayLiteral(elems) => {
                 for elem in elems {
@@ -286,7 +192,29 @@ impl Checker {
                 }
                 self.infer_type(expr, env)
             }
-            ExprKind::Match { .. } => self.infer_match_effects(expr, env),
+            ExprKind::Match {
+                subject,
+                arms,
+                default,
+            } => {
+                self.infer_type_with_assignment_effects(subject, env)?;
+                for (conditions, result) in arms {
+                    let mut arm_env = env.clone();
+                    for condition in conditions {
+                        self.infer_type_with_assignment_effects(condition, &mut arm_env)?;
+                    }
+                    self.infer_type_with_assignment_effects(result, &mut arm_env)?;
+                    merge_array_storage_effects(env, &arm_env);
+                }
+                if let Some(default) = default {
+                    let mut default_env = env.clone();
+                    self.infer_type_with_assignment_effects(default, &mut default_env)?;
+                    merge_array_storage_effects(env, &default_env);
+                }
+                // Result type comes from the Mixed-aware match merge in `infer_type`
+                // (assignment effects must not reintroduce the Str-absorbing syntactic join).
+                self.infer_type(expr, env)
+            }
             ExprKind::ArrayAccess { array, index } => {
                 self.infer_type_with_assignment_effects(array, env)?;
                 self.infer_type_with_assignment_effects(index, env)?;
@@ -295,6 +223,7 @@ impl Checker {
             ExprKind::Negate(inner)
             | ExprKind::Not(inner)
             | ExprKind::BitNot(inner)
+            | ExprKind::Throw(inner)
             | ExprKind::ErrorSuppress(inner)
             | ExprKind::Print(inner)
             | ExprKind::Spread(inner) => {
@@ -308,8 +237,6 @@ impl Checker {
             ExprKind::FunctionCall { name, args } => {
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let builtin_name = name.trim_start_matches('\\');
-                let preg_capture = crate::builtins::preg_capture_output_type(
-                    &php_symbol_key(builtin_name), args);
                 // `isset`/`unset` are lazy language constructs: an operand may be
                 // an undeclared property routed to `__isset`/`__unset`, which must
                 // not be inferred as a bare property access here. The call's own
@@ -345,16 +272,11 @@ impl Checker {
                     // parameter it names, wherever it sits in the call, so
                     // `xml_set_character_data_handler(handler: fn(...) => ..., parser: $p)`
                     // skips the closure at source index 0 too.
-                    let captures_array_property =
-                        callable_properties::builtin_captures_live_array_property(builtin_name);
-                    let contextual_sig = if contextual_callbacks.is_empty() && !captures_array_property {
+                    let contextual_sig = if contextual_callbacks.is_empty() {
                         None
                     } else {
                         crate::types::signatures::builtin_call_sig(builtin_name)
                     };
-                    let user_sig = self
-                        .canonical_function_name_folded(builtin_name)
-                        .and_then(|name| self.functions.get(&name).cloned());
                     for (idx, arg) in expanded_args.iter().enumerate() {
                         let param_idx = match &arg.kind {
                             ExprKind::NamedArg { name, .. } => contextual_sig
@@ -364,80 +286,23 @@ impl Checker {
                                         param.trim_start_matches('$') == name.trim_start_matches('$')
                                     })
                                 })
-                                .or_else(|| {
-                                    user_sig.as_ref().and_then(|sig| {
-                                        sig.params.iter().position(|(param, _)| {
-                                            param.trim_start_matches('$') == name.trim_start_matches('$')
-                                        })
-                                    })
-                                })
                                 .unwrap_or(idx),
                             _ => idx,
                         };
                         if contextual_callbacks.contains(&param_idx) {
-                            self.infer_contextual_callback_effects(arg, env)?;
                             continue;
-                        }
-                        if captures_array_property && param_idx == 0 {
-                            // Form the reference at this source position, before a later
-                            // by-reference argument can widen or rebind its object variable.
-                            self.promote_array_property_reference_slot(arg, env, true)?;
-                        }
-                        // A prelude-provided builtin may declare a `mixed &$out` parameter. Give
-                        // an undeclared caller variable its canonical boxed cell before the call
-                        // is lowered, so the callee writes through a live Mixed cell instead of
-                        // an uninitialized slot. Regex capture outputs have a precise typed
-                        // storage contract handled below, so they must not be pre-seeded as Mixed.
-                        let regex_capture_output =
-                            matches!(php_symbol_key(builtin_name).as_str(), "preg_match" | "preg_match_all")
-                                && param_idx == 2;
-                        if !regex_capture_output {
-                        if let Some(sig) = crate::types::signatures::builtin_call_sig(builtin_name) {
-                            if sig.ref_params.get(param_idx).copied().unwrap_or(false)
-                                && sig.params.get(param_idx).is_some_and(|(_, ty)| {
-                                    ty.codegen_repr() == PhpType::Mixed
-                                })
-                            {
-                                if let Some(name) = output_variable(arg) {
-                                    if !env.contains_key(name) {
-                                        env.insert(name.clone(), PhpType::Mixed);
-                                        self.boxed_reference_promotion_sites
-                                            .entry((self.current_loop_storage_scope.clone(), arg.span))
-                                            .or_default()
-                                            .insert(name.clone());
-                                    }
-                                }
-                            }
-                        }
-                        }
-                        // A by-reference user parameter creates the variable it receives. The
-                        // call checker records the fresh output; the eager effect pass must not
-                        // report the argument as an undefined read first.
-                        if user_sig
-                            .as_ref()
-                            .is_some_and(|sig| {
-                                sig.ref_params.get(param_idx).copied().unwrap_or(false)
-                            })
-                        {
-                            if let Some(name) = output_variable(arg) {
-                                if env.get(name.as_str()).is_none() {
-                                    continue;
-                                }
-                            }
                         }
                         if crate::builtins::mbstring::is_capture_output_argument(builtin_name, arg, idx) {
                             // Forming the output reference requires dynamic storage before later
                             // source arguments can pass that same variable to a mutating call.
                             if let Some(name) = output_variable(arg) {
-                                self.record_local_storage_effect(name, &PhpType::Mixed);
                                 env.insert(name.clone(), PhpType::Mixed);
                             }
                             continue;
                         }
-                        if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
+                        if (builtin_name.eq_ignore_ascii_case("preg_match") && idx == 2)
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
-                            || prelude_output_type(builtin_name, arg, idx).is_some()
-                            || scalar_output_type(builtin_name, arg, idx).is_some()
+                            || xml_struct_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -445,77 +310,52 @@ impl Checker {
                         }
                         if is_empty {
                             let probe = null_probe::begin_null_probe_root(self, arg, env);
-                            let effects = self.infer_null_probe_operand_with_effects(arg, env);
+                            let effects = self.infer_type_with_assignment_effects(arg, env);
                             null_probe::end_null_probe_root(probe, env);
                             effects?;
                             continue;
                         }
-                        let runtime_iterated_spread = idx > 0
+                        if php_symbol_key(builtin_name) == "call_user_func"
+                            && idx > 0
                             && matches!(arg.kind, ExprKind::Spread(_))
-                            && matches!(
-                                crate::builtins::call_user_func_equivalent(
-                                    &php_symbol_key(builtin_name)
-                                ),
-                                "array_push" | "call_user_func"
-                            );
-                        if runtime_iterated_spread {
+                        {
                             self.infer_spread_source_assignment_effects(arg, env)?;
-                        } else if !Self::is_undefined_variable_argument(arg, env) {
+                        } else {
                             self.infer_type_with_assignment_effects(arg, env)?;
                         }
                     }
                 }
                 let ty = self.infer_type(expr, env)?;
                 // The callee may mutate any reachable object; drop property narrowings. (The
-                // call's own argument checking above still saw them.) A `readonly` property's
-                // narrowing survives: no call can reassign it.
-                self.purge_property_narrowings_after_call(env);
-                for (idx, arg) in expanded_args.iter().enumerate() {
-                    if let Some(output_ty) = preg_output_type(preg_capture.as_ref(), arg, idx) {
+                // call's own argument checking above still saw them.)
+                Self::purge_property_narrowings(env);
+                if builtin_name.eq_ignore_ascii_case("preg_match") {
+                    if let Some(arg) = expanded_args.get(2) {
                         if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &output_ty);
-                            self.definitely_bound_locals.insert(name.clone());
-                            self.regex_output_locals.insert(name.clone(), self.current_statement_block);
-                            env.insert(name.clone(), output_ty);
+                            env.insert(name.clone(), PhpType::Array(Box::new(PhpType::Str)));
                         }
                     }
+                }
+                for (idx, arg) in expanded_args.iter().enumerate() {
                     if crate::builtins::mbstring::is_capture_output_argument(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &PhpType::Mixed);
-                            self.definitely_bound_locals.insert(name.clone());
                             env.insert(name.clone(), PhpType::Mixed);
                         }
                     }
                     if let Some(output_ty) = pcntl_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &output_ty);
-                            self.definitely_bound_locals.insert(name.clone());
                             env.insert(name.clone(), output_ty);
                         }
                     }
-                    if let Some(output_ty) = prelude_output_type(builtin_name, arg, idx) {
+                    if let Some(output_ty) = xml_struct_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &output_ty);
-                            self.definitely_bound_locals.insert(name.clone());
-                            env.insert(name.clone(), output_ty);
-                        }
-                    }
-                    if let Some(output_ty) = scalar_output_type(builtin_name, arg, idx) {
-                        if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &output_ty);
-                            self.definitely_bound_locals.insert(name.clone());
                             env.insert(name.clone(), output_ty);
                         }
                     }
                 }
-                // A key-preserving sort of a packed local leaves an int-keyed hash, and a
-                // renumbering mutator turns an int-keyed hash back into a list.
-                self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
                 if builtin_name.eq_ignore_ascii_case("openssl_encrypt") {
                     if let Some(arg) = openssl_encrypt_tag_arg(&expanded_args) {
                         if let Some(name) = output_variable(arg) {
-                            self.record_local_storage_effect(name, &PhpType::Str);
-                            self.definitely_bound_locals.insert(name.clone());
                             env.insert(name.clone(), PhpType::Str);
                         }
                     }
@@ -527,9 +367,9 @@ impl Checker {
                     // `unset($a)` on an eligible local KILLS the binding, which is what PHP
                     // does: a later read is "Undefined variable" and a later assignment binds
                     // fresh, at whatever type it likes. Ineligible names (conditional depth,
-                    // reference-aliased, `global`, `static`, declared-typed) keep the binding
-                    // but invalidate its temporary read facts. Iterating the SOURCE args keeps
-                    // the recorded span on a node EIR lowering actually visits.
+                    // reference-aliased, `global`, `static`, declared-typed) keep today's
+                    // typing no-op. Iterating the SOURCE args keeps the recorded span on a node
+                    // EIR lowering actually visits.
                     //
                     // ONLY from statement position. `unset` is a statement in PHP's grammar, but
                     // elephc's parser also accepts it as an expression, so this arm is reachable
@@ -550,7 +390,6 @@ impl Checker {
                             // `unset($var)` ends this binding even when escaped-reference
                             // conservatism keeps the name in `ref_aliased_locals`. A later `=&`
                             // assignment must establish fresh cell provenance for the new binding.
-                            self.definitely_bound_locals.remove(var);
                             self.invalidate_boxed_ref_alias_binding(var);
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.
@@ -560,11 +399,7 @@ impl Checker {
                                         .insert(var.clone());
                                     self.active_ref_params.remove(var);
                                     self.active_external_ref_bindings.remove(var);
-                                    self.by_ref_captured_locals.remove(var);
                                     self.ref_aliased_locals.remove(var);
-                                    self.property_ref_aliased_locals.remove(var);
-                                    self.non_builtin_ref_aliased_locals.remove(var);
-                                    self.ref_assign_aliased_locals.remove(var);
                                 } else if let Some(names) = self.local_ref_detach_sites.get_mut(&arg.span) {
                                     if names.remove(var.as_str()) {
                                         self.retired_ref_detach_sites.insert((arg.span, var.clone()));
@@ -580,7 +415,6 @@ impl Checker {
                             // rest of the program reaching storage the environment no longer knows.
                             // Lowering refuses to abandon the same slots, from the same collected
                             // set — see `Checker::top_level_binding_is_program_global`.
-                            self.invalidate_local_flow_narrowing(var, env);
                             if env.contains_key(var)
                                 && self.local_binding_is_killable(var)
                                 && !self.top_level_binding_is_program_global(var)
@@ -641,18 +475,13 @@ impl Checker {
             ExprKind::NewObject { args, .. } | ExprKind::StaticMethodCall { args, .. } => {
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 for arg in &expanded_args {
-                    if Self::is_undefined_variable_argument(arg, env) {
-                        continue;
-                    }
                     self.infer_type_with_assignment_effects(arg, env)?;
                 }
                 let ty = self.infer_type(expr, env)?;
-                self.purge_property_narrowings_after_call(env);
+                Self::purge_property_narrowings(env);
                 Ok(ty)
             }
             ExprKind::ClosureCall { var, args } => {
-                let callee = Expr::new(ExprKind::Variable(var.clone()), expr.span);
-                let property_mode = self.callable_property_reference_mode(&callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback =
                     self.variable_targets_preg_replace_callback(var.as_str());
@@ -660,10 +489,8 @@ impl Checker {
                     || self.callable_array_targets.contains_key(var);
                 for (idx, arg) in expanded_args.iter().enumerate() {
                     if skip_contextual_callback && idx == 1 {
-                        self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
-                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if descriptor_args && matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {
@@ -671,28 +498,18 @@ impl Checker {
                     }
                 }
                 let ty = self.infer_type(expr, env)?;
-                self.purge_property_narrowings_after_call(env);
-                Ok(ty)
-            }
-            ExprKind::Pipe { value, callable } => {
-                self.infer_type_with_assignment_effects(value, env)?;
-                self.infer_type_with_assignment_effects(callable, env)?;
-                let ty = self.infer_type(expr, env)?;
                 Self::purge_property_narrowings(env);
                 Ok(ty)
             }
             ExprKind::ExprCall { callee, args } => {
                 self.infer_type_with_assignment_effects(callee, env)?;
-                let property_mode = self.callable_property_reference_mode(callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback = self
                     .expr_targets_preg_replace_callback(callee);
                 for (idx, arg) in expanded_args.iter().enumerate() {
                     if skip_contextual_callback && idx == 1 {
-                        self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
-                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {
@@ -700,21 +517,20 @@ impl Checker {
                     }
                 }
                 let ty = self.infer_type(expr, env)?;
-                self.purge_property_narrowings_after_call(env);
+                Self::purge_property_narrowings(env);
                 Ok(ty)
             }
             ExprKind::NamedArg { value, .. } => {
                 self.infer_type_with_assignment_effects(value, env)?;
                 self.infer_type(expr, env)
             }
-            ExprKind::NullsafePropertyAccess { .. } | ExprKind::NullsafeDynamicPropertyAccess { .. }
-            | ExprKind::NullsafeMethodCall { .. } | ExprKind::NullsafeDynamicMethodCall { .. } =>
-                self.infer_nullsafe_effects(expr, env),
-            ExprKind::PropertyAccess { object, .. } => {
+            ExprKind::PropertyAccess { object, .. }
+            | ExprKind::NullsafePropertyAccess { object, .. } => {
                 self.infer_type_with_assignment_effects(object, env)?;
                 self.infer_type(expr, env)
             }
-            ExprKind::DynamicPropertyAccess { object, property } => {
+            ExprKind::DynamicPropertyAccess { object, property }
+            | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
                 self.infer_type_with_assignment_effects(object, env)?;
                 self.infer_type_with_assignment_effects(property, env)?;
                 self.infer_type(expr, env)
@@ -723,19 +539,34 @@ impl Checker {
                 object,
                 method,
                 args,
+            }
+            | ExprKind::NullsafeMethodCall {
+                object,
+                method,
+                args,
             } => {
                 self.infer_type_with_assignment_effects(object, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 self.promote_pdo_binding_ref_storage(object, method, &expanded_args, env)?;
                 for arg in &expanded_args {
-                    if Self::is_undefined_variable_argument(arg, env) {
-                        continue;
-                    }
                     self.infer_type_with_assignment_effects(arg, env)?;
                 }
                 let ty = self.infer_type(expr, env)?;
-                self.purge_property_narrowings_after_call(env);
+                Self::purge_property_narrowings(env);
                 Ok(ty)
+            }
+            ExprKind::NullsafeDynamicMethodCall {
+                object,
+                method,
+                args,
+            } => {
+                self.infer_type_with_assignment_effects(object, env)?;
+                self.infer_type_with_assignment_effects(method, env)?;
+                let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
+                for arg in &expanded_args {
+                    self.infer_type_with_assignment_effects(arg, env)?;
+                }
+                self.infer_type(expr, env)
             }
             ExprKind::BufferNew { len, .. } => {
                 self.infer_type_with_assignment_effects(len, env)?;
@@ -747,37 +578,15 @@ impl Checker {
                     self.infer_type_with_assignment_effects(arg, env)?;
                 }
                 let ty = self.infer_type(expr, env)?;
-                self.purge_property_narrowings_after_call(env);
+                Self::purge_property_narrowings(env);
                 Ok(ty)
             }
-            _ => {
-                self.infer_fallback_operand_effects(expr, env)?;
-                self.infer_type(expr, env)
-            },
+            _ => self.infer_type(expr, env),
         };
         if result.is_ok() {
-            let captures = std::mem::take(&mut self.pending_ref_capture_invalidations);
-            for name in captures {
-                self.invalidate_local_flow_narrowing(&name, env);
-            }
             self.apply_boxed_reference_outputs(expr.span, env);
-            self.record_operation_exception_flow(expr, env);
         }
         result
-    }
-
-    /// Returns true for a never-declared bare variable argument.
-    ///
-    /// Call argument pre-walks record assignment effects, but an undefined variable has none.
-    /// Deferring the read to the callee's own validation lets a by-reference parameter create
-    /// the variable (PHP's `$obj->getOffset($ts, true, $raw, $dst)` idiom) without masking the
-    /// ordinary by-value `Undefined variable` diagnostic.
-    fn is_undefined_variable_argument(arg: &Expr, env: &TypeEnv) -> bool {
-        let arg = match &arg.kind {
-            ExprKind::NamedArg { value, .. } => value.as_ref(),
-            _ => arg,
-        };
-        matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name))
     }
 
     /// Visits a call-unpack source for assignment effects without choosing its container policy.
@@ -805,11 +614,13 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<(), CompileError> {
         match &arg.kind {
-            ExprKind::PropertyAccess { object, .. } => {
+            ExprKind::PropertyAccess { object, .. }
+            | ExprKind::NullsafePropertyAccess { object, .. } => {
                 self.infer_type_with_assignment_effects(object, env)?;
                 Ok(())
             }
-            ExprKind::DynamicPropertyAccess { object, property } => {
+            ExprKind::DynamicPropertyAccess { object, property }
+            | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
                 self.infer_type_with_assignment_effects(object, env)?;
                 self.infer_type_with_assignment_effects(property, env)?;
                 Ok(())
@@ -848,7 +659,7 @@ impl Checker {
     }
 
     /// Widens PDO binding destinations before by-reference signature validation.
-    pub(super) fn promote_pdo_binding_ref_storage(
+    fn promote_pdo_binding_ref_storage(
         &mut self,
         object: &Expr,
         method: &str,
@@ -877,21 +688,18 @@ impl Checker {
         else {
             return Ok(());
         };
-        self.record_local_storage_effect(name, &PhpType::Mixed);
         env.insert(name.clone(), PhpType::Mixed);
         Ok(())
     }
 
     /// Marks the active statement stream as having crossed eval and widens local facts.
     fn mark_eval_barrier(&mut self, env: &mut TypeEnv) {
-        self.definitely_bound_locals.clear();
         self.eval_barrier_active = true;
         let local_names = env.keys().cloned().collect::<Vec<_>>();
         for ty in env.values_mut() {
             *ty = PhpType::Mixed;
         }
         for name in local_names {
-            self.record_local_storage_effect(&name, &PhpType::Mixed);
             self.closure_return_types.remove(&name);
             self.callable_sigs.remove(&name);
             self.callable_captures.remove(&name);
@@ -952,18 +760,6 @@ fn output_variable(arg: &Expr) -> Option<&String> {
     }
 }
 
-/// Identifies regex output parameters independently of named-argument source order.
-///
-/// `capture` is `preg_capture_output_type()` for the whole call: the type `$matches` holds
-/// afterwards, or `None` when the callee is not a capturing regex builtin.
-fn preg_output_type(capture: Option<&PhpType>, arg: &Expr, index: usize) -> Option<PhpType> {
-    let matches = match &arg.kind {
-        ExprKind::NamedArg { name, .. } => name == "matches",
-        _ => index == 2,
-    };
-    capture.filter(|_| matches).cloned()
-}
-
 /// Returns the post-call type of a write-only PCNTL output argument, when applicable.
 fn pcntl_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
     let builtin = php_symbol_key(builtin);
@@ -1001,37 +797,24 @@ fn pcntl_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType>
     }
 }
 
-/// Returns the post-call type of a prelude-backed write-only output argument:
-/// `xml_parse_into_struct()`'s `$values` (the tag structures) and `$index` (positions by
-/// tag name), and `proc_open()`'s `$pipes`, are boxed values handed over by their
-/// prelude helpers, so each is `mixed` after the call.
-fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
-    let (parameters, outputs): (&[&str], &[&str]) = match php_symbol_key(builtin).as_str() {
-        "xml_parse_into_struct" => (&["parser", "data", "values", "index"], &["values", "index"]),
-        "proc_open" => (&["command", "descriptor_spec", "pipes"], &["pipes"]),
-        _ => return None,
-    };
+/// Returns the post-call type of an `xml_parse_into_struct()` write-only output argument:
+/// `$values` (the tag structures) and `$index` (positions by tag name) are boxed arrays
+/// handed over by the xml prelude, so both are `mixed` after the call.
+fn xml_struct_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    if php_symbol_key(builtin) != "xml_parse_into_struct" {
+        return None;
+    }
     let parameter = match &arg.kind {
         ExprKind::NamedArg { name, .. } => php_symbol_key(name),
-        _ => parameters.get(index).copied()?.to_string(),
+        _ => ["parser", "data", "values", "index"]
+            .get(index)
+            .copied()?
+            .to_string(),
     };
-    outputs.contains(&parameter.as_str()).then_some(PhpType::Mixed)
-}
-
-/// Returns the post-call type of a write-only scalar output that a builtin's lowering
-/// assigns: `similar_text()`'s `$percent` is a `float` and `getopt()`'s `$rest_index` an
-/// `int` after the call.
-fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
-    let (parameter, position, output) = match php_symbol_key(builtin).as_str() {
-        "similar_text" => ("percent", 2, PhpType::Float),
-        "getopt" => ("rest_index", 2, PhpType::Int),
-        _ => return None,
-    };
-    let is_output = match &arg.kind {
-        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == parameter,
-        _ => index == position,
-    };
-    is_output.then_some(output)
+    match parameter.as_str() {
+        "values" | "index" => Some(PhpType::Mixed),
+        _ => None,
+    }
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

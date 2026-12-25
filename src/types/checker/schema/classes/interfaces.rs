@@ -18,20 +18,18 @@ use crate::types::traits::FlattenedClass;
 use crate::types::{PhpType, PropertyHookContract};
 
 use super::super::super::Checker;
-use super::super::repeated_interfaces::reject_repeated_interface;
 use super::super::validation::{
     declaration_is_source, declared_return_type_compatible,
     is_pdo_exception_get_code_contract, late_static_return_compatible,
-    method_parameter_widening, validate_signature_compatibility, ParameterWidening,
+    validate_signature_compatibility,
 };
 use super::state::ClassBuildState;
 
 /// Collects all interfaces (including transitive parents) that `class` implements.
 ///
-/// Validates that each interface exists and is listed once, that `Throwable` is only implementable by
-/// `Error`/`Exception`, that non-interfaces are not being implemented as interfaces, and
-/// that only enums implement `UnitEnum`/`BackedEnum`. Pushes collected interface names
-/// onto `state.interfaces` in breadth-first order.
+/// Validates that each interface exists, that `Throwable` is only implementable by
+/// `Error`/`Exception`, and that non-interfaces are not being implemented as interfaces.
+/// Pushes collected interface names onto `state.interfaces` in breadth-first order.
 pub(super) fn collect_interfaces(
     state: &mut ClassBuildState,
     class: &FlattenedClass,
@@ -40,15 +38,6 @@ pub(super) fn collect_interfaces(
 ) -> Result<(), CompileError> {
     let mut seen_interfaces: HashSet<String> = state.interfaces.iter().cloned().collect();
     let mut queue = Vec::new();
-    // PHP rejects a repeated name before any interface handler (`Throwable`, `UnitEnum`) runs.
-    reject_repeated_interface(
-        "Class",
-        &class.name,
-        &class.implements.iter().map(String::as_str).collect::<Vec<_>>(),
-        &state.interfaces,
-        |name| checker.interfaces.contains_key(name),
-        class.span,
-    )?;
     for interface_name in class.implements.iter().rev() {
         if interface_is_throwable_contract(checker, interface_name)
             && !class_can_implement_throwable_contract(state, class)
@@ -78,14 +67,6 @@ pub(super) fn collect_interfaces(
         }
         queue.push(interface_name.clone());
     }
-    if !checker.enums.contains_key(&class.name) {
-        if let Some(interface) = first_rejected_enum_interface(checker, &class.implements) {
-            return Err(CompileError::new(
-                class.span,
-                &format!("Non-enum class {} cannot implement interface {}", class.name, interface),
-            ));
-        }
-    }
     while let Some(interface_name) = queue.pop() {
         if !seen_interfaces.insert(interface_name.clone()) {
             continue;
@@ -102,67 +83,6 @@ pub(super) fn collect_interfaces(
         state.interfaces.push(interface_name);
     }
     Ok(())
-}
-
-/// Returns the enum interface PHP rejects first on a non-enum class, if any.
-///
-/// PHP links a class's `implements` list in source order. Each named interface runs its
-/// handler, then links its inherited table in reverse and runs those handlers, so the
-/// interface a diagnostic names depends on that walk rather than on the first match.
-fn first_rejected_enum_interface(
-    checker: &Checker,
-    implements: &[String],
-) -> Option<&'static str> {
-    let implements_enum_contract = implements.iter().any(|interface_name| {
-        php_symbol_key(interface_name) == "unitenum"
-            || checker.interface_extends_interface(interface_name, "UnitEnum")
-    });
-    if !implements_enum_contract {
-        return None;
-    }
-    let mut linked = implements.to_vec();
-    for interface_name in implements {
-        let inherited_start = linked.len();
-        link_inherited_interfaces(&mut linked, &php_interface_table(checker, interface_name));
-        let rejected = std::iter::once(interface_name)
-            .chain(&linked[inherited_start..])
-            .find_map(|name| enum_interface_name(name));
-        if rejected.is_some() {
-            return rejected;
-        }
-    }
-    None
-}
-
-/// Returns the canonical spelling when `interface_name` is `UnitEnum` or `BackedEnum`.
-fn enum_interface_name(interface_name: &str) -> Option<&'static str> {
-    match php_symbol_key(interface_name).as_str() {
-        "unitenum" => Some("UnitEnum"),
-        "backedenum" => Some("BackedEnum"),
-        _ => None,
-    }
-}
-
-/// Builds PHP's interface table: declared parents, then each parent's table as inherited.
-fn php_interface_table(checker: &Checker, interface_name: &str) -> Vec<String> {
-    let Some(interface_info) = checker.interfaces.get(interface_name) else {
-        return Vec::new();
-    };
-    let mut table = interface_info.parents.clone();
-    for parent_name in &interface_info.parents {
-        link_inherited_interfaces(&mut table, &php_interface_table(checker, parent_name));
-    }
-    table
-}
-
-/// Appends `inherited` in reverse, skipping names linked before this call.
-fn link_inherited_interfaces(linked: &mut Vec<String>, inherited: &[String]) {
-    let linked_before = linked.len();
-    for interface_name in inherited.iter().rev() {
-        if !linked[..linked_before].contains(interface_name) {
-            linked.push(interface_name.clone());
-        }
-    }
 }
 
 /// Returns `true` if `interface_name` is or extends `Throwable` (case-insensitive).
@@ -197,29 +117,34 @@ fn interface_self_return_conforms(
     required_return: &PhpType,
     actual_return: &PhpType,
 ) -> bool {
-    match (required_return, actual_return) {
-        (PhpType::Union(expected), PhpType::Union(actual)) => actual.iter().all(|actual| {
-            expected.iter().any(|expected| interface_self_return_conforms(checker, class, interface_name, expected, actual)
-                || declared_return_type_compatible(checker, expected, actual))
-        }),
-        (PhpType::Union(expected), actual) => expected.iter().any(|expected| {
-            interface_self_return_conforms(checker, class, interface_name, expected, actual)
-                || declared_return_type_compatible(checker, expected, actual)
-        }),
-        (expected, PhpType::Union(actual)) => actual.iter().all(|actual| {
-            interface_self_return_conforms(checker, class, interface_name, expected, actual)
-                || declared_return_type_compatible(checker, expected, actual)
-        }),
-        (PhpType::Object(expected_name), PhpType::Object(actual_name)) => {
-            actual_name == &class.name
-                && (expected_name == interface_name
+    // Both sides may be unions (`RecursiveIterator|null`, `RecursiveArrayIterator|null`, …); the
+    // class's own name conforms when it implements a required object member.
+    let required_objects = object_member_names(required_return);
+    object_member_names(actual_return).into_iter().any(|actual_name| {
+        actual_name == class.name.as_str()
+            && required_objects.iter().any(|expected_name| {
+                *expected_name == interface_name
                     || checker.interface_extends_interface(interface_name, expected_name)
                     || class.implements.iter().any(|declared| {
                         declared == expected_name
                             || checker.interface_extends_interface(declared, expected_name)
-                    }))
-        }
-        _ => false,
+                    })
+            })
+    })
+}
+
+/// Returns the object class/interface names carried by `ty` (itself or its union members).
+fn object_member_names(ty: &PhpType) -> Vec<&str> {
+    match ty {
+        PhpType::Object(name) => vec![name.as_str()],
+        PhpType::Union(members) => members
+            .iter()
+            .filter_map(|member| match member {
+                PhpType::Object(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -388,13 +313,11 @@ fn validate_static_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        if checker.enums.contains_key(&class.name) {
-            ParameterWidening::CallShape
-        } else {
-            ParameterWidening::Exact
-        },
     )?;
-    if required_sig.declared_return && !actual_sig.declared_return {
+    if required_sig.declared_return
+        && !actual_sig.declared_return
+        && !actual_method.is_some_and(super::super::validation::has_return_type_will_change)
+    {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)
@@ -455,7 +378,10 @@ fn validate_static_interface_method(
             &actual_sig.return_type,
         )
     });
-    if required_sig.declared_return && !return_compatible {
+    if required_sig.declared_return
+        && !return_compatible
+        && !actual_method.is_some_and(super::super::validation::has_return_type_will_change)
+    {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)
@@ -588,7 +514,7 @@ fn validate_interface_method(
                 .insert(method_name.to_string(), Visibility::Public);
             state
                 .method_declaring_classes
-                .insert(method_name.to_string(), interface_name.to_string());
+                .insert(method_name.to_string(), class.name.clone());
             state.method_impl_classes.remove(method_name);
             state.abstract_methods.insert(method_name.to_string());
             if !state.vtable_slots.contains_key(method_name) {
@@ -612,35 +538,6 @@ fn validate_interface_method(
         .methods
         .iter()
         .find(|m| php_symbol_key(&m.name) == method_name);
-    let required_owner = interface_info.method_declaring_interfaces
-        .get(method_name).map(String::as_str).unwrap_or(interface_name);
-    let has_return_type_will_change = actual_method.is_some_and(|method| {
-        method.attributes.iter().any(|group| {
-            group.attributes.iter().any(|attribute| {
-                attribute.name.as_str().trim_start_matches('\\')
-                    .eq_ignore_ascii_case("ReturnTypeWillChange")
-            })
-        })
-    });
-    // PHP allows `__toString` to omit its declared return, and `Countable::count()` carries a
-    // tentative `int` return: any implementor may replace it under
-    // `#[ReturnTypeWillChange]`, not only a SimpleXMLElement subclass. Limit the relaxation to
-    // the representations count() can coerce without an object conversion warning.
-    let count_scalar_return = matches!(
-        actual_sig.return_type.codegen_repr(),
-        PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str | PhpType::Mixed
-    );
-    // Legacy SPL implementations keep their tentative returns under the PHP compatibility attribute.
-    let tentative_iterator_return = matches!(
-        php_symbol_key(required_owner).as_str(), "iterator" | "arrayaccess"
-    ) && !declaration_is_source(checker, required_owner) && has_return_type_will_change;
-    let tentative_return = tentative_iterator_return || php_symbol_key(required_owner) == "serializable"
-        || (method_name == "__tostring" && !actual_sig.declared_return)
-        || (php_symbol_key(required_owner) == "countable"
-            && !declaration_is_source(checker, required_owner)
-            && method_name == "count"
-            && has_return_type_will_change
-            && count_scalar_return);
     validate_signature_compatibility(
         actual_method.map(|m| m.span).unwrap_or(class.span),
         &class.name,
@@ -660,13 +557,11 @@ fn validate_interface_method(
                     || declaration_is_source(checker, interface_name),
                     |owner| declaration_is_source(checker, owner),
                 ),
-        if checker.enums.contains_key(&class.name) {
-            ParameterWidening::CallShape
-        } else {
-            method_parameter_widening(method_name, false)
-        },
     )?;
-    if required_sig.declared_return && !actual_sig.declared_return && !tentative_return {
+    if required_sig.declared_return
+        && !actual_sig.declared_return
+        && !actual_method.is_some_and(super::super::validation::has_return_type_will_change)
+    {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)
@@ -715,6 +610,8 @@ fn validate_interface_method(
         .unwrap_or(&class.name);
     // Only Throwable's original contract has PDO's internal SQLSTATE exception.
     // A user interface can inherit that contract, but its own getCode declaration cannot.
+    let required_owner = interface_info.method_declaring_interfaces
+        .get(method_name).map(String::as_str).unwrap_or(interface_name);
     let pdo_throwable_exemption = php_symbol_key(required_owner) == "throwable"
         && [contract_owner, implementing_class, class.name.as_str()]
         .into_iter()
@@ -733,7 +630,10 @@ fn validate_interface_method(
                 &actual_sig.return_type,
             )
         });
-    if required_sig.declared_return && !return_compatible && !tentative_return {
+    if required_sig.declared_return
+        && !return_compatible
+        && !actual_method.is_some_and(super::super::validation::has_return_type_will_change)
+    {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)

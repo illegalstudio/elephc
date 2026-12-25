@@ -10,33 +10,8 @@
 use super::*;
 
 /// Returns true when a module function should expose metadata to eval fragments.
-///
-/// `__elephc_gmp_*` is the one compiler-internal prefix eval must reach: the public `gmp_*`
-/// registry builtins have no prelude functions of their own, so their Magician homes forward
-/// to the hidden prelude helper of the same suffix. Only the 51 public helpers are registered;
-/// the rest of the GMP prelude remains invisible to eval.
 pub(super) fn function_has_eval_metadata(function: &Function) -> bool {
-    if function.flags.is_main {
-        return false;
-    }
-    if matches!(function.name.as_str(), "__elephc_gmp_unserialize" | "__elephc_pg_object_row") {
-        return true;
-    }
-    if let Some(helper) = function.name.strip_prefix("__elephc_gmp_") {
-        return elephc_builtin_contract::GMP_FUNCTIONS
-            .iter()
-            .any(|name| name.strip_prefix("gmp_") == Some(helper));
-    }
-    if let Some(helper) = function.name.strip_prefix("__elephc_sodium_") {
-        return elephc_builtin_contract::SODIUM_FUNCTIONS
-            .iter()
-            .any(|name| name.strip_prefix("sodium_") == Some(helper))
-            || matches!(
-                helper,
-                "take_state" | "take_payload" | "pull_state" | "pull_result"
-            );
-    }
-    !function.name.starts_with('_')
+    !function.flags.is_main && !function.name.starts_with('_')
 }
 
 /// Returns true when eval can dispatch a native function through the generated bridge.
@@ -60,7 +35,6 @@ pub(super) fn eval_native_function_ref_param_supported(ty: &PhpType) -> bool {
             | PhpType::Mixed
             | PhpType::Object(_)
             | PhpType::Str
-            | PhpType::TaggedScalar
     )
 }
 
@@ -84,10 +58,8 @@ pub(super) fn constructor_signature_can_bridge_with_eval(signature: &FunctionSig
 }
 
 /// Returns true when one native method argument type fits the eval method bridge.
-///
-/// A `?ptr<T>` argument is cast like an int by the bridge: PHP null becomes address 0.
 pub(super) fn eval_native_method_param_supported(ty: &PhpType) -> bool {
-    crate::types::is_nullable_pointer_type(ty) || matches!(
+    matches!(
         ty.codegen_repr(),
         PhpType::Int
             | PhpType::Bool
@@ -104,10 +76,8 @@ pub(super) fn eval_native_method_param_supported(ty: &PhpType) -> bool {
 }
 
 /// Returns true when one native constructor argument type fits the eval bridge.
-///
-/// A `?ptr<T>` argument is cast like an int by the bridge: PHP null becomes address 0.
 pub(super) fn eval_native_constructor_param_supported(ty: &PhpType) -> bool {
-    crate::types::is_nullable_pointer_type(ty) || matches!(
+    matches!(
         ty.codegen_repr(),
         PhpType::Int
             | PhpType::Bool
@@ -124,10 +94,8 @@ pub(super) fn eval_native_constructor_param_supported(ty: &PhpType) -> bool {
 }
 
 /// Returns true when one native method return type can be boxed back for eval.
-///
-/// A `?ptr<T>` return is boxed by its declared union, address 0 as PHP null.
 pub(super) fn eval_native_method_return_supported(ty: &PhpType) -> bool {
-    crate::types::is_nullable_pointer_type(ty) || matches!(
+    matches!(
         ty.codegen_repr(),
         PhpType::Void
             | PhpType::Int
@@ -171,21 +139,12 @@ pub(super) fn eval_native_callable_param_type_specs(signature: &FunctionSig) -> 
             {
                 return None;
             }
-            if let Some(type_expr) = signature
+            signature
                 .param_type_exprs
                 .get(index)
                 .and_then(Option::as_ref)
-            {
-                return eval_native_type_expr_spec(type_expr);
-            }
-            // A source-untyped parameter occupies a boxed ABI slot, which
-            // `eir_runtime_metadata_signature` marks as declared for the invoker. It has no
-            // PHP type; only a genuinely retained type expression or a concrete inferred
-            // type can answer one.
-            if matches!(php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
-                return None;
-            }
-            eval_native_php_type_spec(php_type, false)
+                .and_then(eval_native_type_expr_spec)
+                .or_else(|| eval_native_php_type_spec(php_type, false))
         })
         .collect()
 }
@@ -201,9 +160,6 @@ pub(super) fn eval_native_callable_return_type_spec(signature: &FunctionSig) -> 
 /// Formats one parsed PHP type expression for eval native metadata registration.
 pub(super) fn eval_native_type_expr_spec(type_expr: &TypeExpr) -> Option<String> {
     match type_expr {
-        // `eval` sees the runtime shape, and that is a bare callable: a declared signature is
-        // checked ahead of time and leaves nothing for a runtime fragment to verify.
-        TypeExpr::CallableSig { .. } => Some("callable".to_string()),
         TypeExpr::Int => Some("int".to_string()),
         TypeExpr::Float => Some("float".to_string()),
         TypeExpr::Bool => Some("bool".to_string()),
@@ -212,15 +168,9 @@ pub(super) fn eval_native_type_expr_spec(type_expr: &TypeExpr) -> Option<String>
         TypeExpr::Void => Some("null".to_string()),
         TypeExpr::Never => None,
         TypeExpr::Iterable => Some("iterable".to_string()),
-        // Both array forms report the PHP-visible name. A type argument is an elephc
-        // extension with no PHP reflection equivalent, so `array<string, Foo>` is `array`
-        // here, exactly as `array<int>` is.
-        TypeExpr::Array(_) | TypeExpr::AssocArray { .. } => Some("array".to_string()),
+        TypeExpr::Array(_) => Some("array".to_string()),
         TypeExpr::Ptr(_) | TypeExpr::Buffer(_) => None,
         TypeExpr::Named(name) => Some(name.as_str().to_string()),
-        // The instantiated class is an ordinary class by the time reflection runs; should
-        // one reach here uninstantiated, its head is the name PHP would print.
-        TypeExpr::GenericClass { name, .. } => Some(name.as_str().to_string()),
         TypeExpr::Nullable(inner) => {
             let inner = eval_native_type_expr_spec(inner)?;
             Some(format!("?{}", inner))
@@ -257,7 +207,7 @@ pub(super) fn eval_native_php_type_spec(php_type: &PhpType, allow_return_atoms: 
         PhpType::Iterable => Some("iterable".to_string()),
         PhpType::Mixed => Some("mixed".to_string()),
         PhpType::Array(_) | PhpType::AssocArray { .. } => Some("array".to_string()),
-        PhpType::Callable | PhpType::DeclaredCallable => Some("callable".to_string()),
+        PhpType::Callable => Some("callable".to_string()),
         PhpType::Object(name) if name.is_empty() => Some("object".to_string()),
         PhpType::Object(name) => Some(name.clone()),
         PhpType::Union(members) => eval_native_php_type_member_specs(members),
@@ -265,7 +215,6 @@ pub(super) fn eval_native_php_type_spec(php_type: &PhpType, allow_return_atoms: 
         | PhpType::Packed(_)
         | PhpType::Pointer(_)
         | PhpType::Resource(_)
-        | PhpType::Narrow(_)
         | PhpType::TaggedScalar => None,
     }
 }
@@ -345,15 +294,6 @@ pub(super) fn eval_native_signature_shape(sig: &FunctionSig) -> EvalNativeSignat
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Nullable integer reference parameters use the supported two-word tagged-scalar bridge.
-    #[test]
-    fn nullable_integer_reference_parameters_can_bridge_with_eval() {
-        assert!(eval_native_function_ref_param_supported(&PhpType::Union(vec![
-            PhpType::Int,
-            PhpType::Void,
-        ])));
-    }
 
     /// Builds a signature whose hidden slots mirror what `crate::func_args` appends.
     ///

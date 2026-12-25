@@ -1,6 +1,8 @@
 ---
 title: "strlen() - internals"
 description: "Compiler internals for strlen(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 924
 ---
 
 ## `strlen()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for strlen(): lowering path, type checks, and r
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/strlen.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/strlen.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -20,8 +22,8 @@ description: "Compiler internals for strlen(): lowering path, type checks, and r
 ## Semantic descriptor
 
 - **Target strategy**: `eir_graph`
-- **Validation**: `checker_hook`
-- **Result type source**: `checked`
+- **Validation**: `shared`
+- **Result type source**: `declared`
 - **Result ownership**: `non_heap`
 - **Effects**: `shared`
 - **Requirements**: `static (0 requirements)`

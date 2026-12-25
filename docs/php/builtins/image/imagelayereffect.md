@@ -1,6 +1,8 @@
 ---
 title: "imagelayereffect()"
 description: "Selects the alpha blending effect used by subsequent drawing."
+sidebar:
+  order: 516
 ---
 
 ## imagelayereffect()
@@ -19,9 +21,8 @@ Selects the alpha blending effect used by subsequent drawing.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

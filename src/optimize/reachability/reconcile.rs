@@ -9,10 +9,6 @@
 //! - Synthetic checker-only classes are preserved unless backed by a pruned source declaration.
 //! - Vtable survivor order is stable and slots are compacted from zero.
 //! - Shared virtual methods retain identical slots along every live inheritance lineage.
-//! - Bridge runtimes are recomputed apart from link identity, so a pruned call that needed a
-//!   bridge runtime stops enabling it even when a native call keeps the library linked.
-//! - Libraries a builtin callable reference requires are never dropped: the usage scan sees
-//!   only direct calls, so it cannot prove such a reference died with its declaration.
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,32 +17,13 @@ use crate::types::{CheckResult, ClassInfo};
 
 use super::graph::{ClassKind, DeclarationIndex, Reachability};
 
-/// Link libraries the builtin calls of one program version contribute.
-pub(super) struct BuiltinLibraries {
-    /// Every library a builtin call links, identity-only requirements included.
-    required: HashSet<String>,
-    /// Libraries whose bridge runtime a builtin call reaches.
-    runtime_bridges: HashSet<String>,
-}
-
-impl BuiltinLibraries {
-    /// Collects the builtin link requirements of every call in `program`.
-    pub(super) fn scan(program: &[crate::parser::ast::Stmt]) -> Self {
-        let usage = super::usage::scan_program(program);
-        Self {
-            required: usage.required_libraries,
-            runtime_bridges: usage.runtime_bridge_libraries,
-        }
-    }
-}
-
 /// Mutates checker metadata so every declaration table agrees with the pruned AST.
 pub(super) fn check_result(
     check: &mut CheckResult,
     reachability: &Reachability,
     declarations: &DeclarationIndex,
-    original_builtin_libraries: &BuiltinLibraries,
-    remaining_builtin_libraries: &BuiltinLibraries,
+    original_builtin_libraries: &HashSet<String>,
+    remaining_builtin_libraries: &HashSet<String>,
 ) {
     let declared_extern_libraries: HashSet<String> = check
         .extern_functions
@@ -130,8 +107,6 @@ fn retain_class_metadata(
     }
     #[cfg(debug_assertions)]
     assert_inherited_vtable_slots_aligned(&check.classes);
-    #[cfg(debug_assertions)]
-    assert_instantiation_vtable_slots_aligned(&check.classes);
     check.interfaces.retain(|name, _| {
         let key = php_symbol_key(name);
         !matches!(
@@ -152,58 +127,6 @@ fn retain_class_metadata(
     });
 }
 
-/// Asserts two instantiations of one template number their shared methods identically.
-///
-/// Variance relates `Box<Dog>` to `Box<Animal>` with no inheritance edge between them, so the
-/// assertion above cannot see the relation and cannot fire on it. A widened call takes the slot
-/// from the EXPECTED instantiation and indexes the ACTUAL one's table, which is only sound while
-/// the two agree.
-///
-/// They agreed by construction until pruning recompacted each class independently: `Box<Animal>`,
-/// named in a parameter type but never constructed, lost the `__construct` that `Box<Dog>` kept,
-/// and `whoAmI` moved from slot 2 to slot 1 in one of them. The call then landed on `get`, whose
-/// returned object was read as a string — silently, exit code 0. `prune_class_methods` now keeps
-/// every method NAME on an instantiated class for exactly this reason; this is the guard that
-/// says so out loud if that ever stops being true.
-#[cfg(debug_assertions)]
-fn assert_instantiation_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
-    // `Box<int>` and `Box<string>` share the template `box`; an ordinary class has no `<` and
-    // is never grouped with anything.
-    let mut by_template: HashMap<&str, Vec<(&String, &ClassInfo)>> = HashMap::new();
-    for (name, info) in classes {
-        let Some(template) = name.split_once('<').map(|(head, _)| head) else {
-            continue;
-        };
-        by_template.entry(template).or_default().push((name, info));
-    }
-    for (template, siblings) in by_template {
-        let Some(((first_name, first), rest)) = siblings.split_first() else {
-            continue;
-        };
-        for (other_name, other) in rest {
-            for (method, slot) in &first.vtable_slots {
-                if let Some(other_slot) = other.vtable_slots.get(method) {
-                    debug_assert_eq!(
-                        slot, other_slot,
-                        "instance vtable slot for {method} diverged between {first_name} and \
-                         {other_name}, two instantiations of {template}: a widened call takes the \
-                         slot from one and indexes the other",
-                    );
-                }
-            }
-            for (method, slot) in &first.static_vtable_slots {
-                if let Some(other_slot) = other.static_vtable_slots.get(method) {
-                    debug_assert_eq!(
-                        slot, other_slot,
-                        "static vtable slot for {method} diverged between {first_name} and \
-                         {other_name}, two instantiations of {template}",
-                    );
-                }
-            }
-        }
-    }
-}
-
 /// Asserts shared virtual methods retain one slot number across each live inheritance edge.
 #[cfg(debug_assertions)]
 fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
@@ -220,13 +143,8 @@ fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
         };
         for (method, parent_slot) in &parent.vtable_slots {
             if let Some(child_slot) = child.vtable_slots.get(method) {
-                // A widening override moves the method key to a new slot and keeps the
-                // parent's slot under a generated key that still names the same method.
-                let retired = child.narrowed_vtable_slots.iter().any(|(key, narrowed)| {
-                    narrowed.method == *method && child.vtable_slots.get(key) == Some(parent_slot)
-                });
-                debug_assert!(
-                    child_slot == parent_slot || retired,
+                debug_assert_eq!(
+                    child_slot, parent_slot,
                     "instance vtable slot for {class_name}::{method} diverged from {parent_name}",
                 );
             }
@@ -332,35 +250,12 @@ fn prune_class_methods(
     info.method_attribute_args
         .retain(|key, _| keep_any.contains(key));
 
-    // An INSTANTIATION must number its slots exactly like its siblings, and compacting each one
-    // independently pulls them apart. A widened call site computes the slot from one
-    // instantiation and indexes ANOTHER's table: `inspect(Box<Animal> $b)` reached by a
-    // `Box<Dog>` takes `whoAmI`'s number out of `Box<Animal>`. `Box<Animal>` is never
-    // constructed, so its `__construct` is not live, so compaction moves `whoAmI` from slot 2 to
-    // slot 1 — and the call lands on `Box<Dog>::get`, whose returned object is then read as a
-    // string. Silently.
-    //
-    // Keeping the NAME keeps the number. The body is still pruned: with no entry in
-    // `method_impl_classes` the emitter writes a null into that slot, and nothing ever
-    // dispatches through the hole, because a receiver that reaches it carries the real entry.
-    // `assert_inherited_vtable_slots_aligned` guards the same property across an inheritance
-    // edge; variance relates two classes with no such edge, which is why it needs its own.
-    let instantiated = class_key.contains('<');
-    // A retired slot left by a widening override lives exactly as long as its method's slot.
-    let narrowed = std::mem::take(&mut info.narrowed_vtable_slots);
     info.vtable_methods.retain(|key| {
-        let method = narrowed.get(key).map_or(key.as_str(), |slot| slot.method.as_str());
-        instantiated
-            || keep_instance.contains(method)
-            || reachable_instance_slots.contains(method)
+        keep_instance.contains(key) || reachable_instance_slots.contains(key.as_str())
     });
-    info.narrowed_vtable_slots = narrowed
-        .into_iter()
-        .filter(|(key, _)| info.vtable_methods.contains(key))
-        .collect();
     info.vtable_slots = compact_slots(&info.vtable_methods);
     info.static_vtable_methods.retain(|key| {
-        instantiated || keep_static.contains(key) || reachable_static_slots.contains(key.as_str())
+        keep_static.contains(key) || reachable_static_slots.contains(key.as_str())
     });
     info.static_vtable_slots = compact_slots(&info.static_vtable_methods);
 }
@@ -454,25 +349,15 @@ fn retain_callable_parameter_metadata(
 fn recompute_required_libraries(
     check: &mut CheckResult,
     declared_extern_libraries: &HashSet<String>,
-    original: &BuiltinLibraries,
-    remaining: &BuiltinLibraries,
+    original_builtin_libraries: &HashSet<String>,
+    remaining_builtin_libraries: &HashSet<String>,
 ) {
-    let original_builtin_libraries = &original.required;
-    let remaining_builtin_libraries = &remaining.required;
     let remaining_extern_libraries: HashSet<String> = check
         .extern_functions
         .values()
         .filter_map(|signature| signature.library.clone())
         .collect();
-    let callable_libraries: HashSet<&str> = check
-        .callable_builtin_libraries
-        .iter()
-        .map(String::as_str)
-        .collect();
     check.required_libraries.retain(|library| {
-        if callable_libraries.contains(library.as_str()) {
-            return true;
-        }
         let removed_builtin_requirement = original_builtin_libraries.contains(library)
             && !remaining_builtin_libraries.contains(library)
             && !remaining_extern_libraries.contains(library);
@@ -480,14 +365,5 @@ fn recompute_required_libraries(
             && !remaining_extern_libraries.contains(library)
             && !remaining_builtin_libraries.contains(library);
         !removed_builtin_requirement && !removed_extern_requirement
-    });
-    // A surviving identity-only call keeps the library linked, but must not keep the bridge
-    // runtime that only pruned calls reached.
-    let required = &check.required_libraries;
-    check.runtime_bridge_libraries.retain(|library| {
-        let removed_runtime_requirement = original.runtime_bridges.contains(library)
-            && !remaining.runtime_bridges.contains(library)
-            && !callable_libraries.contains(library.as_str());
-        required.contains(library) && !removed_runtime_requirement
     });
 }

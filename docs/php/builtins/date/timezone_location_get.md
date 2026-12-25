@@ -1,6 +1,8 @@
 ---
 title: "timezone_location_get()"
 description: "Returns a timezone's country code, latitude, longitude, and comments."
+sidebar:
+  order: 246
 ---
 
 ## timezone_location_get()
@@ -18,9 +20,8 @@ Returns a timezone's country code, latitude, longitude, and comments.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected tz prelude.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

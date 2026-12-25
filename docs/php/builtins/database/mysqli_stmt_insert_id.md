@@ -1,12 +1,14 @@
 ---
 title: "mysqli_stmt_insert_id()"
 description: "Returns the id the last prepared INSERT generated."
+sidebar:
+  order: 171
 ---
 
 ## mysqli_stmt_insert_id()
 
 ```php
-function mysqli_stmt_insert_id(mixed $statement): mixed
+function mysqli_stmt_insert_id(mixed $statement): int
 ```
 
 Returns the id the last prepared INSERT generated.
@@ -14,13 +16,12 @@ Returns the id the last prepared INSERT generated.
 **Parameters**:
 - `$statement` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,12 +1,14 @@
 ---
 title: "stream_socket_recvfrom()"
 description: "Receives data from a socket, connected or not."
+sidebar:
+  order: 390
 ---
 
 ## stream_socket_recvfrom()
 
 ```php
-function stream_socket_recvfrom(resource $socket, int $length, int $flags = 0, string &$address = ''): mixed
+function stream_socket_recvfrom(resource $socket, int $length, int $flags = 0, string $address = ''): mixed
 ```
 
 Receives data from a socket, connected or not.
@@ -21,9 +23,8 @@ Receives data from a socket, connected or not.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_recvfrom.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_recvfrom.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

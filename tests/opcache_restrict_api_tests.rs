@@ -6,7 +6,7 @@
 //! prefix from a path-component match.
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_restrict_api_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_restrict_api_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every expectation here is PINNED FROM REFERENCE PHP 8.5.6 (Homebrew, `Zend OPcache`
@@ -73,13 +73,13 @@ const ALLOWED_STDOUT: &str = "status=ARRAY9\nconfig=ARRAY3\nreset=true\ncached=t
 
 /// Creates an isolated temp dir unique across parallel test threads/processes, returned
 /// CANONICALIZED so a prefix built from it matches the entry path elephc bakes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -102,9 +102,7 @@ fn compile(dir: &Path, stem: &str, ini: &[&str]) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, PROBE).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     for assignment in ini {
@@ -320,9 +318,7 @@ fn restriction_follows_the_entry_script_not_the_executing_file() {
         let php = entrydir.join(format!("{stem}.php"));
         fs::write(&php, &entry_src).unwrap();
         let mut cmd = Command::new(elephc_bin());
-        cmd.arg("build");
         cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-        cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
         cmd.current_dir(&entrydir);
         cmd.arg(&php);
         cmd.arg("--ini").arg("opcache.enable_cli=1");
@@ -370,9 +366,8 @@ fn a_runtime_eval_source_is_refused_as_native_calls_are() {
     assert!(!source.contains("opcache"), "PREMISE: nothing statically names the OPcache API");
     let build = |stem: &str, restrict: &str| -> PathBuf {
         fs::write(dir.join(format!("{stem}.php")), source).unwrap();
-        let output = Command::new(elephc_bin()).arg("build")
+        let output = Command::new(elephc_bin())
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
-            .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
             .current_dir(&dir)
             .arg(dir.join(format!("{stem}.php")))
             .args(["--php-version", "8.5"])
@@ -432,9 +427,8 @@ fn a_refused_eval_call_takes_byte_paths_and_checks_its_closure() {
     let source = "<?php\n$p = '/nonexistent' . chr(255);\n$code = getenv('REVIEW_CODE');\neval($code);\n";
     assert!(!source.contains("opcache"), "PREMISE: nothing statically names the OPcache API");
     fs::write(dir.join("main.php"), source).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .args(["--php-version", "8.5"])
@@ -480,9 +474,8 @@ fn a_refused_eval_call_still_evaluates_its_arguments_in_order() {
     let source = "<?php\n$code = getenv('REVIEW_CODE');\neval($code);\n";
     assert!(!source.contains("opcache"), "PREMISE: nothing statically names the OPcache API");
     fs::write(dir.join("main.php"), source).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .args(["--php-version", "8.5"])

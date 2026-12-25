@@ -10,7 +10,7 @@
 use super::*;
 
 /// Returns the checked signature for an instance method call when metadata is available.
-pub(in crate::ir_lower) fn method_signature(
+pub(super) fn method_signature(
     ctx: &LoweringContext<'_, '_>,
     object: crate::ir::ValueId,
     method: &str,
@@ -30,20 +30,7 @@ pub(super) fn method_signature_for_receiver_type(
     let key = php_symbol_key(method);
     if let Some((class_name, _)) = singular_object_class(object_ty) {
         let normalized = class_name.trim_start_matches('\\');
-        if !normalized.is_empty() {
-            return class_method_signature(ctx, normalized, &key).cloned();
-        }
-    }
-    // A union that mixes one object class with non-object members still has exactly one
-    // possible method owner. Its signature pads omitted defaults at the call site, which the
-    // mixed dispatch needs because the callee ABI always has every physical parameter.
-    if let Some(class_name) = unique_union_object_class(object_ty) {
-        let normalized = class_name.trim_start_matches('\\');
-        if !normalized.is_empty() {
-            if let Some(signature) = class_method_signature(ctx, normalized, &key).cloned() {
-                return Some(signature);
-            }
-        }
+        return class_method_signature(ctx, normalized, &key).cloned();
     }
     if dynamic_method_receiver_needs_mixed_fallback(object_ty) {
         if ctx.has_eval_barrier() {
@@ -116,11 +103,7 @@ pub(super) fn method_return_arg_alias(
     if let Some((class_name, _)) = singular_object_class(&object_ty) {
         let base_class = class_name.trim_start_matches('\\');
         let Some(base_info) = ctx.classes.get(base_class) else {
-            // An interface has no class entry: any class declaring the method may answer the
-            // call, as for a dynamic receiver. A narrowed interface receiver dispatches a method
-            // the interface does not declare that way, and an `Unknown` summary kept its owned
-            // arguments alive after the call.
-            return declaring_classes_return_arg_alias(ctx, &method_key);
+            return ReturnArgAlias::Unknown;
         };
         if base_info.is_final || base_info.final_methods.contains(&method_key) {
             return class_method_return_arg_alias(ctx, base_class, &method_key)
@@ -141,33 +124,18 @@ pub(super) fn method_return_arg_alias(
         return summary.unwrap_or(ReturnArgAlias::Unknown);
     }
     if dynamic_method_receiver_needs_mixed_fallback(&object_ty) {
-        return declaring_classes_return_arg_alias(ctx, &method_key);
-    }
-    summary.unwrap_or(ReturnArgAlias::Unknown)
-}
-
-/// Merges the return-alias summaries of every class that declares `method_key`, for a receiver
-/// whose runtime class can be any of them. `Unknown` behind an eval barrier or when none does.
-///
-/// The candidates need not share one signature, so the caller may have none to consult when it
-/// retires its arguments. Each summary is therefore narrowed by its own signature here.
-fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key: &str) -> ReturnArgAlias {
-    if ctx.has_eval_barrier() {
-        return ReturnArgAlias::Unknown;
-    }
-    let mut summary: Option<ReturnArgAlias> = None;
-    for candidate in ctx.classes.keys() {
-        let Some(alias) = class_method_return_arg_alias(ctx, candidate, method_key) else {
-            continue;
-        };
-        let alias = match class_method_signature(ctx, candidate, method_key) {
-            Some(signature) => alias.narrowed_by_signature(signature),
-            None => alias,
-        };
-        summary = Some(match summary {
-            Some(current) => current.merge(&alias),
-            None => alias,
-        });
+        if ctx.has_eval_barrier() {
+            return ReturnArgAlias::Unknown;
+        }
+        for candidate in ctx.classes.keys() {
+            let Some(alias) = class_method_return_arg_alias(ctx, candidate, &method_key) else {
+                continue;
+            };
+            summary = Some(match summary {
+                Some(current) => current.merge(&alias),
+                None => alias,
+            });
+        }
     }
     summary.unwrap_or(ReturnArgAlias::Unknown)
 }
@@ -253,12 +221,7 @@ pub(super) fn method_call_result_type_for_receiver_type(
     let Some(return_ty) = method_signature_for_receiver_type(ctx, object_ty, method)
         .map(|signature| normalize_value_php_type(signature.return_type))
     else {
-        // A named receiver lacks the method only when the checker narrowed it to a class that
-        // has it (`if ($animal instanceof Dog)`). Codegen dispatches that call on the runtime
-        // class, which hands back a boxed result, as for an untyped receiver.
-        if dynamic_method_receiver_needs_mixed_fallback(object_ty)
-            || singular_object_class(object_ty).is_some()
-        {
+        if dynamic_method_receiver_needs_mixed_fallback(object_ty) {
             return PhpType::Mixed;
         }
         return fallback_expr_type(expr);
@@ -336,15 +299,8 @@ pub(super) fn common_dynamic_method_signature(
     ctx: &LoweringContext<'_, '_>,
     method_key: &str,
 ) -> Option<FunctionSig> {
-    if method_key == "__invoke" { return None; }
     let mut common = None;
     for class_name in ctx.classes.keys() {
-        if ctx.classes[class_name].methods.contains_key("__call")
-            && class_method_signature(ctx, class_name, method_key).is_none()
-        {
-            // A magic hook can return a different representation and accepts its own keys.
-            return None;
-        }
         let Some(signature) = class_method_signature(ctx, class_name, method_key).cloned() else {
             continue;
         };
@@ -357,26 +313,10 @@ pub(super) fn common_dynamic_method_signature(
     common
 }
 
-/// Returns the single object class in a union that may also contain non-object members.
-fn unique_union_object_class(php_type: &PhpType) -> Option<&str> {
-    let PhpType::Union(members) = php_type else { return None };
-    let mut found = None;
-    for member in members {
-        if let PhpType::Object(name) = member {
-            if found.is_some_and(|existing| existing != name.as_str()) {
-                return None;
-            }
-            found = Some(name.as_str());
-        }
-    }
-    found
-}
-
 /// Returns true when an instance-method receiver has no single compile-time class.
 pub(super) fn dynamic_method_receiver_needs_mixed_fallback(php_type: &PhpType) -> bool {
     match php_type {
         PhpType::Mixed => true,
-        PhpType::Object(name) => name.is_empty(),
         PhpType::Union(members) => members
             .iter()
             .any(|member| matches!(member, PhpType::Mixed | PhpType::Object(_))),

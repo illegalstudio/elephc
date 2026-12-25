@@ -1,6 +1,8 @@
 ---
 title: "date_interval_format()"
 description: "Formats a DateInterval according to a format string."
+sidebar:
+  order: 202
 ---
 
 ## date_interval_format()
@@ -19,9 +21,8 @@ Formats a DateInterval according to a format string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

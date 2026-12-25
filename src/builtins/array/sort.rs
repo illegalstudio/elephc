@@ -25,11 +25,30 @@ builtin! {
 /// Validates the argument type for a `sort` call.
 ///
 /// Accepts concrete and declared PHP arrays. Arity (exactly 1) is
-/// pre-validated by the registry. Returns `Ok(PhpType::Bool)` on success.
+/// pre-validated by the registry. Returns `Ok(PhpType::Void)` on success.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) && !ty.is_php_array() {
-        return Err(CompileError::new(cx.span, &format!("{}() argument must be array", cx.name)));
+    if matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) || ty.is_php_array() {
+        return Ok(PhpType::Void);
     }
-    Ok(PhpType::Bool)
+    // php defers the argument TypeError of these internal functions to run time; a
+    // statically-decidable mismatch is recorded as a runtime throw site, and `mixed`
+    // is judged at run time.
+    if matches!(ty, PhpType::Mixed | PhpType::Never | PhpType::Void) {
+        return Ok(PhpType::Void);
+    }
+    let message = format!(
+        "{}(): Argument #1 ($array) must be of type array, {} given",
+        cx.name,
+        crate::types::checker::Checker::php_error_type_name(&ty),
+    );
+    crate::types::checker::record_throw_access_site(
+        &mut cx.checker.throw_access_sites,
+        cx.span,
+        crate::types::ThrowAccessInfo {
+            span: cx.span,
+            kind: crate::types::ThrowAccessKind::ParamType { message },
+        },
+    );
+    Ok(PhpType::Void)
 }

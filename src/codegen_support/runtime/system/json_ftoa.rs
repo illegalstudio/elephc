@@ -30,9 +30,8 @@
 //!   (`39528480211503568`) instead of `zend_gcvt`'s shortest round-trip digits
 //!   zero-padded to `decpt` (`39528480211503570`). That range is emitted by hand
 //!   instead, copying the scratch digits and appending `E - p` zeros.
-//! - Output ABI matches `__rt_ftoa`: result bytes land in a `__rt_float_window` (the scratch at the
-//!   current `_concat_off`, or a spill slot when fewer than 64 bytes remain), `_concat_off` advances by
-//!   the byte count for a scratch result, and the
+//! - Output ABI matches `__rt_ftoa`: result bytes land in `_concat_buf` at the
+//!   current `_concat_off`, the cursor is advanced by the byte count, and the
 //!   pointer/length are returned in `x1`/`x2` (AArch64) or `rax`/`rdx`
 //!   (x86_64). The caller's `JSON_PRESERVE_ZERO_FRACTION` post-pass still runs.
 
@@ -60,7 +59,7 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.comment("--- runtime: json_ftoa (serialize_precision=-1 shortest round-trip) ---");
     emitter.label_global("__rt_json_ftoa");
 
-    // -- set up stack frame (144 bytes; [sp, #128] keeps the destination window) --
+    // -- set up stack frame (128 bytes) --
     emitter.instruction("sub sp, sp, #144");                                    // variadic area, scratch, saved double, saved regs, exp char
     emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
     emitter.instruction("add x29, sp, #112");                                   // establish a new frame pointer
@@ -80,11 +79,9 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #8]");                                    // Apple variadic arg 1: the double value (on stack)
     emitter.instruction("ldr x3, [sp, #0]");                                    // AAPCS64 variadic arg 0: int precision p (in x3)
     emitter.bl_c("snprintf");                                                   // format x at precision p (double stays in d0 for AAPCS64)
-    emitter.instruction("add x0, sp, #16");                                     // normalize the probe spelling in place
-    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("add x0, sp, #16");                                     // strtod source = formatted scratch string
     emitter.instruction("mov x1, #0");                                          // strtod endptr = NULL
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.bl_c("strtod");                                                     // parse the formatted string back to a double (d0)
     emitter.instruction("ldr d1, [sp, #80]");                                   // reload the original input double
     emitter.instruction("fcmp d0, d1");                                         // did the formatted string round-trip exactly?
     emitter.instruction("b.eq __rt_json_ftoa_probe_done");                      // shortest precision found
@@ -123,20 +120,23 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("cmp x9, #0");                                          // is the fractional digit count negative?
     emitter.instruction("b.lt __rt_json_ftoa_intpad");                          // decpt exceeds the significant digits: zero-pad instead
     emitter.instruction("str x9, [sp, #0]");                                    // Apple variadic arg 0: fractional digit count (stack)
-    emitter.instruction("bl __rt_float_window");                                // bounded window: the scratch tail, or a spill slot when the scratch is nearly full
-    emitter.instruction("str x0, [sp, #128]");                                  // keep the window across snprintf
+    abi::emit_symbol_address(emitter, "x10", "_concat_off");
+    emitter.instruction("ldr x11, [x10]");                                      // current concat offset
+    abi::emit_symbol_address(emitter, "x12", "_concat_buf");
+    emitter.instruction("add x0, x12, x11");                                    // destination = concat_buf + offset
     emitter.instruction("mov x1, #48");                                         // destination size cap
     abi::emit_symbol_address(emitter, "x2", "_fmt_star_f");
     emitter.instruction("ldr d0, [sp, #80]");                                   // reload the input double
     emitter.instruction("str d0, [sp, #8]");                                    // Apple variadic arg 1: the double value (stack)
     emitter.instruction("ldr x3, [sp, #0]");                                    // AAPCS64 variadic arg 0: fractional digit count (x3)
     emitter.bl_c("snprintf");                                                   // format the decimal digits (double stays in d0 for AAPCS64)
-    emitter.instruction("str x0, [sp, #0]");                                    // save the formatted length across normalization
-    emitter.instruction("ldr x0, [sp, #128]");                                  // normalize the formatted window in place
-    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
-    emitter.instruction("ldr x2, [sp, #0]");                                    // result length = bytes written
-    emitter.instruction("ldr x1, [sp, #128]");                                  // result pointer = the window
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the digits when the window is the scratch
+    emitter.instruction("mov x2, x0");                                          // result length = bytes written
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");                                       // original offset (unchanged by snprintf)
+    abi::emit_symbol_address(emitter, "x11", "_concat_buf");
+    emitter.instruction("add x1, x11, x10");                                    // result pointer = concat_buf + offset
+    emitter.instruction("add x10, x10, x2");                                    // advance the cursor past the digits
+    emitter.instruction("str x10, [x9]");                                       // publish the new concat offset
     emitter.instruction("b __rt_json_ftoa_done");                               // finished decimal layout
 
     // -- zero-padded integer form: the shortest digits followed by (E - p) zeros --
@@ -144,8 +144,10 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     // EXACT decimal expansion (39528480211503568) instead of `zend_gcvt`'s shortest
     // round-trip digits padded with zeros (39528480211503570).
     emitter.label("__rt_json_ftoa_intpad");
-    emitter.instruction("bl __rt_float_window");                                // bounded window: the scratch tail, or a spill slot when the scratch is nearly full
-    emitter.instruction("mov x12, x0");                                         // cursor = the window
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");                                       // current concat offset
+    abi::emit_symbol_address(emitter, "x11", "_concat_buf");
+    emitter.instruction("add x12, x11, x10");                                   // cursor = concat_buf + offset
     emitter.instruction("mov x1, x12");                                         // remember the result start pointer
     emitter.instruction("cbz x20, __rt_json_ftoa_intpad_first");                // skip sign when the value is non-negative
     emitter.instruction("mov w13, #45");                                        // ASCII '-'
@@ -175,13 +177,18 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("b __rt_json_ftoa_intpad_zloop");                       // continue padding
     emitter.label("__rt_json_ftoa_intpad_end");
     emitter.instruction("sub x2, x12, x1");                                     // result length = cursor - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the emitted bytes when the window is the scratch
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");                                       // original concat offset
+    emitter.instruction("add x10, x10, x2");                                    // advance past the emitted bytes
+    emitter.instruction("str x10, [x9]");                                       // publish the new concat offset
     emitter.instruction("b __rt_json_ftoa_done");                               // finished zero-padded integer layout
 
     // -- exponential form: d.dddde[+-]E with json conventions, byte by byte --
     emitter.label("__rt_json_ftoa_exp");
-    emitter.instruction("bl __rt_float_window");                                // bounded window: the scratch tail, or a spill slot when the scratch is nearly full
-    emitter.instruction("mov x12, x0");                                         // cursor = the window
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");                                       // current concat offset
+    abi::emit_symbol_address(emitter, "x11", "_concat_buf");
+    emitter.instruction("add x12, x11, x10");                                   // cursor = concat_buf + offset
     emitter.instruction("mov x1, x12");                                         // remember the result start pointer
     emitter.instruction("cbz x20, __rt_json_ftoa_exp_first");                   // skip sign when the value is non-negative
     emitter.instruction("mov w13, #45");                                        // ASCII '-'
@@ -241,7 +248,10 @@ pub(crate) fn emit_json_ftoa(emitter: &mut Emitter) {
     emitter.instruction("add w13, w17, #48");                                   // ones digit to ASCII
     emitter.instruction("strb w13, [x12], #1");                                 // emit ones digit
     emitter.instruction("sub x2, x12, x1");                                     // result length = cursor - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the emitted bytes when the window is the scratch
+    abi::emit_symbol_address(emitter, "x9", "_concat_off");
+    emitter.instruction("ldr x10, [x9]");                                       // original concat offset
+    emitter.instruction("add x10, x10, x2");                                    // advance past the emitted bytes
+    emitter.instruction("str x10, [x9]");                                       // publish the new concat offset
 
     emitter.label("__rt_json_ftoa_done");
     emitter.instruction("ldr x21, [sp, #88]");                                  // restore callee-saved register x21
@@ -285,11 +295,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsd xmm0, QWORD PTR [rsp + 64]");                    // variadic double = input value
     emitter.instruction("mov eax, 1");                                          // one vector register used by the variadic call
     emitter.instruction("call snprintf");                                       // format x at precision p into scratch
-    emitter.instruction("lea rdi, [rsp]");                                      // normalize the probe spelling in place
-    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
     emitter.instruction("lea rdi, [rsp]");                                      // strtod source = formatted scratch
     emitter.instruction("xor esi, esi");                                        // strtod endptr = NULL
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.instruction("call strtod");                                         // parse the formatted string back to a double (xmm0)
     emitter.instruction("movsd xmm1, QWORD PTR [rsp + 64]");                    // reload the original input double
     emitter.instruction("ucomisd xmm0, xmm1");                                  // did the formatted string round-trip exactly?
     emitter.instruction("je __rt_json_ftoa_probe_done_x");                      // shortest precision found
@@ -325,25 +333,27 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rcx, r13");                                        // ... minus E
     emitter.instruction("test rcx, rcx");                                       // is the fractional digit count negative?
     emitter.instruction("js __rt_json_ftoa_intpad_x");                          // decpt exceeds the significant digits: zero-pad instead
-    emitter.instruction("call __rt_float_window");                              // bounded window in r10: the scratch tail, or a spill slot when the scratch is nearly full
-    emitter.instruction("mov QWORD PTR [rsp + 88], r10");                       // keep the window across snprintf
-    emitter.instruction("mov rdi, r10");                                        // destination = the window
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // current concat offset
+    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
+    emitter.instruction("lea rdi, [r9 + r8]");                                  // destination = concat_buf + offset
     emitter.instruction("mov esi, 48");                                         // destination size cap
     abi::emit_symbol_address(emitter, "rdx", "_fmt_star_f");
     emitter.instruction("movsd xmm0, QWORD PTR [rsp + 64]");                    // variadic double = input value
     emitter.instruction("mov eax, 1");                                          // one vector register used by the variadic call
     emitter.instruction("call snprintf");                                       // format the decimal digits into concat_buf
-    emitter.instruction("mov QWORD PTR [rsp], rax");                            // save the formatted length across normalization
-    emitter.instruction("mov rdi, QWORD PTR [rsp + 88]");                       // normalize the formatted window in place
-    abi::emit_call_label(emitter, "__rt_normalize_decimal_point");              // replace LC_NUMERIC's separator with '.'
-    emitter.instruction("mov rdx, QWORD PTR [rsp]");                            // result length = bytes written
-    emitter.instruction("mov rax, QWORD PTR [rsp + 88]");                       // result pointer = the window
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the digits when the window is the scratch
+    emitter.instruction("mov rdx, rax");                                        // result length = bytes written
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // original offset (unchanged by snprintf)
+    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
+    emitter.instruction("lea rax, [r9 + r8]");                                  // result pointer = concat_buf + offset
+    emitter.instruction("add r8, rdx");                                         // advance the cursor past the digits
+    abi::emit_store_reg_to_symbol(emitter, "r8", "_concat_off", 0);             // publish the new concat offset
     emitter.instruction("jmp __rt_json_ftoa_done_x");                           // finished decimal layout
 
     // -- zero-padded integer form: the shortest digits followed by (E - p) zeros --
     emitter.label("__rt_json_ftoa_intpad_x");
-    emitter.instruction("call __rt_float_window");                              // bounded window in r10: the scratch tail, or a spill slot when the scratch is nearly full
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // current concat offset
+    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
+    emitter.instruction("lea r10, [r9 + r8]");                                  // cursor = concat_buf + offset
     emitter.instruction("mov r14, r10");                                        // remember the result start pointer
     emitter.instruction("test r12, r12");                                       // is the value negative?
     emitter.instruction("jz __rt_json_ftoa_intpad_first_x");                    // skip sign when non-negative
@@ -379,11 +389,15 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r14");                                        // result pointer = start
     emitter.instruction("mov rdx, r10");                                        // cursor (one past the last byte)
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the emitted bytes when the window is the scratch
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // original concat offset
+    emitter.instruction("add r8, rdx");                                         // advance past the emitted bytes
+    abi::emit_store_reg_to_symbol(emitter, "r8", "_concat_off", 0);             // publish the new concat offset
     emitter.instruction("jmp __rt_json_ftoa_done_x");                           // finished zero-padded integer layout
 
     emitter.label("__rt_json_ftoa_exp_x");
-    emitter.instruction("call __rt_float_window");                              // bounded window in r10: the scratch tail, or a spill slot when the scratch is nearly full
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // current concat offset
+    abi::emit_symbol_address(emitter, "r9", "_concat_buf");
+    emitter.instruction("lea r10, [r9 + r8]");                                  // cursor = concat_buf + offset
     emitter.instruction("mov r14, r10");                                        // remember the result start pointer
     emitter.instruction("test r12, r12");                                       // is the value negative?
     emitter.instruction("jz __rt_json_ftoa_exp_first_x");                       // skip sign when non-negative
@@ -458,7 +472,9 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r14");                                        // result pointer = start
     emitter.instruction("mov rdx, r10");                                        // cursor (one past the last byte)
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the emitted bytes when the window is the scratch
+    abi::emit_load_symbol_to_reg(emitter, "r8", "_concat_off", 0);              // original concat offset
+    emitter.instruction("add r8, rdx");                                         // advance past the emitted bytes
+    abi::emit_store_reg_to_symbol(emitter, "r8", "_concat_off", 0);             // publish the new concat offset
 
     emitter.label("__rt_json_ftoa_done_x");
     emitter.instruction("add rsp, 96");                                         // release the scratch frame

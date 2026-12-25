@@ -13,48 +13,6 @@ use std::fmt::Write;
 
 use super::platform::{Arch, Platform, Target};
 
-mod row_capture;
-pub(crate) use row_capture::{EVAL_REGISTER_ROWS_ROUTINE, EVAL_REGISTER_ROW_WORDS};
-
-/// Returns how many stack-passed argument words a Rust-called x86_64 export takes, or `None`
-/// when the label is not called from Rust and keeps the emitter's own register convention.
-///
-/// Every `__elephc_eval_*` global is declared in the eval bridge's `extern "C"` blocks
-/// (`crates/elephc-magician/src/runtime_hooks/externs.rs`). The callable invokers already save
-/// every callee-saved register they use (`codegen::runtime_callable_invoker`). The stack word
-/// counts are the integer parameters past the sixth; a test checks them against the externs.
-///
-/// `name` is the TARGET-MANGLED symbol `label_c_global` emits, not the Rust-side name: Mach-O
-/// prefixes an external symbol with `_`, so the same export arrives here as
-/// `___elephc_eval_*`. Stripping the target's own prefix keeps the family match below
-/// platform-independent — matching the raw name would silently skip the shim on macOS.
-fn rust_called_export_stack_words(target: Target, name: &str) -> Option<usize> {
-    let name = unmangled(target, name);
-    if !name.starts_with("__elephc_eval_") || name.starts_with("__elephc_eval_callable_invoker_") {
-        return None;
-    }
-    Some(match name {
-        "__elephc_eval_value_method_call" | "__elephc_eval_value_static_property_set" => 1,
-        "__elephc_eval_value_static_method_call" => 2,
-        "__elephc_eval_reflection_owner_new" => 11,
-        _ => 0,
-    })
-}
-
-/// Strips the target's external-symbol prefix (`_` on Mach-O) from a mangled label.
-fn unmangled(target: Target, name: &str) -> &str {
-    let extern_prefix = target.extern_symbol("");
-    name.strip_prefix(extern_prefix.as_str()).unwrap_or(name)
-}
-
-/// Returns whether a mangled label belongs to the eval bridge's `__elephc_eval_*` family.
-///
-/// `label_global` owns the register convention of that whole family: it shims the Rust-called
-/// entries and deliberately leaves the callable invokers, which save what they use, alone.
-fn is_eval_bridge_name(target: Target, name: &str) -> bool {
-    unmangled(target, name).starts_with("__elephc_eval_")
-}
-
 /// Assembly emitter.
 pub struct Emitter {
     buf: String,
@@ -66,18 +24,11 @@ pub struct Emitter {
     /// addressing. Required for shared-library output, where the loader cannot
     /// resolve cross-object `R_X86_64_PC32` relocations at dlopen time.
     pub pic_data_refs: bool,
-    /// Capacity of the shared `_concat_buf` result arena in bytes. The default
-    /// matches the historical 64 KiB scratch buffer; runtime generation raises
-    /// it to the program's configured heap budget so string producers can use
-    /// the same memory ceiling as PHP instead of an artificial 64 KiB cap.
-    pub concat_capacity: usize,
     /// When `true`, user frames publish exceptional cleanup activations and
     /// process-fatal runtime paths may unwind through the cdylib host boundary.
     /// This is deliberately independent from position-independent addressing:
     /// PIC is a relocation choice, while boundary recovery is an ABI contract.
     pub cdylib_boundary: bool,
-    /// Routes final output to a malloc-only producer callback, never to the host stdout fd.
-    pub phpext_output: bool,
     /// When `true`, macOS runtime emission is prepared for per-symbol dead
     /// stripping: `label()` records each internal label name in
     /// `internal_labels` so the final assembly can rename them to Mach-O
@@ -88,28 +39,14 @@ pub struct Emitter {
     /// Only set for the macOS executable runtime object; Linux uses per-section
     /// `--gc-sections` and cdylibs never dead-strip.
     pub dead_strip: bool,
-    /// The platform-mangled symbol of the hosted-extension shutdown routine, when this module
-    /// hosts PHP extensions. Every process-exit sequence calls it after flushing output, which
-    /// is where php-src runs request shutdown (RSHUTDOWN) and then module shutdown (MSHUTDOWN).
-    pub exit_hook: Option<String>,
     /// Names of internal (`label()`) labels recorded while `dead_strip` is set,
     /// used by `localize_internal_labels` to rewrite them `L`-prefixed.
     internal_labels: HashSet<String>,
-    /// Whole functions emitted while another was being written, appended after every other
-    /// line of text by [`Self::output`]. See [`Self::begin_out_of_line`].
-    out_of_line: String,
-    /// Active eval-inventory register-call capture, see [`row_capture`].
-    row_capture: Option<row_capture::RowCapture>,
-}
-
-/// The caller's text, held aside while an out-of-line function is written.
-///
-/// Returned by [`Emitter::begin_out_of_line`] and consumed by [`Emitter::end_out_of_line`]. It
-/// owns everything the caller had emitted so far, so dropping it without closing the scope would
-/// lose that text rather than misplace it — hence `must_use`.
-#[must_use = "an out-of-line function must be closed with `end_out_of_line`, or its caller's text is lost"]
-pub struct OutOfLine {
-    caller: String,
+    /// Name of the last `.text.<name>` section opened, so a caller that emits a
+    /// global entry *inside* a function body can put the body back where it was.
+    /// Only ELF splits text per symbol; Mach-O keeps one flat `__text`, so this
+    /// stays `None` there and reopening is a no-op.
+    current_text_section: Option<String>,
 }
 
 impl Emitter {
@@ -120,14 +57,10 @@ impl Emitter {
             target,
             platform: target.platform,
             pic_data_refs: false,
-            concat_capacity: 65_536,
             cdylib_boundary: false,
-            phpext_output: false,
             dead_strip: false,
-            exit_hook: None,
             internal_labels: HashSet::new(),
-            out_of_line: String::new(),
-            row_capture: None,
+            current_text_section: None,
         }
     }
 
@@ -180,9 +113,7 @@ impl Emitter {
         {
             self.internal_labels.insert(name.to_string());
         }
-        let before = self.buf.len();
         let _ = writeln!(self.buf, "{}:", name);
-        self.row_capture_inert_text(before);
     }
 
     /// Takes ownership of the recorded internal-label names, clearing the set.
@@ -223,227 +154,66 @@ impl Emitter {
             let _ = writeln!(self.buf, ".globl {}", name);
             let _ = writeln!(self.buf, ".type {}, %function", name);
             let _ = writeln!(self.buf, "{}:", name);
+            self.current_text_section = Some(name.to_string());
         } else {
             let _ = writeln!(self.buf, ".globl {}", name);
             let _ = writeln!(self.buf, "{}:", name);
         }
-        // SysV only. Win64 passes the first four integer arguments in
-        // rcx/rdx/r8/r9, reserves 32 bytes of shadow space and makes rdi/rsi
-        // caller-saved, so a shim built for SysV would corrupt the call rather
-        // than fix it. Windows has no working backend yet; this gate keeps the
-        // shim from silently becoming wrong when one lands.
-        if self.target.arch == Arch::X86_64 && self.platform.uses_sysv_abi() {
-            if let Some(stack_words) = rust_called_export_stack_words(self.target, name) {
-                self.emit_sysv_callee_saved_shim(name, stack_words);
-            }
-        }
     }
 
-    /// Makes a Rust-called export preserve rbx and r12-r15, which SysV requires of it.
-    ///
-    /// The x86_64 runtime and lowering use r12-r15 as scratch without saving them, and the
-    /// register allocator only parks values in rbx (`ir_passes::regalloc::callee_int_pool`).
-    /// That convention holds between emitted functions, but the eval bridge calls these
-    /// exports from Rust, which keeps its own values in those registers across the call once
-    /// optimized: `new SplFixedArray()` in eval came back with the bridge's r12 overwritten
-    /// by `__rt_spl_fixed_new`'s loop counter. The shim saves the registers, copies the
-    /// stack-passed arguments so the body sees the standard layout, and calls the body,
-    /// which follows the export label.
-    ///
-    /// The body label is assembler-local (`.L` on ELF, `L` on Mach-O), so no exported or
-    /// runtime symbol can collide with it: a plain `foo_sysv_body` clashed with a library
-    /// export of that name. The SysV alignment audit keeps `.L` labels and walks the body as
-    /// an entry reached by `call`, at the standard offset.
-    fn emit_sysv_callee_saved_shim(&mut self, name: &str, stack_words: usize) {
-        let body = format!("{}{}_sysv_body", self.platform.local_label_prefix(), name);
-        self.emit_sysv_callee_saved_call(&body, stack_words);
-        let _ = writeln!(self.buf, "{}:", body);
+    /// The section a later [`Self::reopen_text_section`] should return to.
+    pub fn current_text_section(&self) -> Option<String> {
+        self.current_text_section.clone()
     }
 
-    /// Emits a global entry that a foreign C host calls, preserving rbx and r12-r15 on SysV.
+    /// Reopens a section previously captured with [`Self::current_text_section`].
     ///
-    /// The `--emit cdylib` / `--emit staticlib` export wrappers and lifecycle entries reach
-    /// runtime helpers that use r12-r15 as scratch (`__rt_fread` through a stream filter, for
-    /// one), so a C host got r13-r15 back clobbered. On x86_64 SysV this emits the same shim
-    /// as [`Self::sysv_callee_saved_entry`] in front of the body that follows: every `ret` of
-    /// the body, including those reached after a `_longjmp` landing, returns into the shim,
-    /// which restores the host's registers. `stack_words` is how many 8-byte arguments the
-    /// host passed on the stack. Other targets get the plain global label: AArch64 entries
-    /// rely on every frame saving the x19-x28 it uses.
-    ///
-    /// The `__elephc_eval_*` family is left to `label_global`, which already shims its
-    /// Rust-called entries (a second shim would define the body label twice) and leaves the
-    /// self-saving callable invokers alone. Library exports cannot take that name: `exports`
-    /// rejects the reserved prefixes.
-    pub fn label_global_c_entry(&mut self, name: &str, stack_words: usize) {
-        self.label_global(name);
-        if self.target.arch != Arch::X86_64 || !self.platform.uses_sysv_abi() {
+    /// Needed because [`Self::label_global`] opens a fresh `.text.<name>` on ELF: code
+    /// emitted after an inline global thunk would otherwise continue inside *that*
+    /// thunk's section, leaving the enclosing function's tail — epilogue and `ret`
+    /// included — in another function's section. That is invisible on Mach-O and inert
+    /// on ELF until something needs a cross-section difference, at which point
+    /// `--debug-info`'s function extents stop assembling.
+    pub fn reopen_text_section(&mut self, section: Option<String>) {
+        if self.platform != Platform::Linux {
             return;
         }
-        if is_eval_bridge_name(self.target, name) {
-            debug_assert!(
-                rust_called_export_stack_words(self.target, name).is_none_or(|words| words == stack_words),
-                "{name}: the eval-bridge shim copies a different number of stack words"
-            );
+        let Some(name) = section else { return };
+        if self.current_text_section.as_deref() == Some(name.as_str()) {
             return;
         }
-        self.emit_sysv_callee_saved_shim(name, stack_words);
-    }
-
-    /// Emits the global `entry`, which Rust calls through a function pointer, running the
-    /// argument-less `target` with rbx and r12-r15 preserved for it.
-    ///
-    /// The `--web` bridge calls the request handler, and in application mode the ready,
-    /// request and shutdown callbacks, through function pointers from Rust. Those bodies
-    /// follow the emitter's convention, not SysV's: the lowering uses r12-r15 as scratch.
-    /// Once the bridge is optimized, its worker loop keeps values in r12-r14 across the
-    /// handler call, so the worker died after its first request.
-    ///
-    /// SysV-only: Win64 passes the first four integer arguments in rcx/rdx/r8/r9, reserves
-    /// 32 bytes of shadow space and keeps its state in different registers, so this wrapper
-    /// would preserve the wrong ones there.
-    pub fn sysv_callee_saved_entry(&mut self, entry: &str, target: &str) {
-        debug_assert_eq!(self.target.arch, Arch::X86_64);
-        debug_assert!(
-            self.platform.uses_sysv_abi(),
-            "the SysV callee-saved entry is not defined for {:?}",
-            self.platform
-        );
-        self.label_global(entry);
-        self.emit_sysv_callee_saved_call(target, 0);
-    }
-
-    /// Saves rbx and r12-r15, calls `target`, restores the registers and returns its result.
-    ///
-    /// `stack_words` copies that many caller stack arguments below the saved registers so the
-    /// body sees them at the offsets its own prologue expects. The `--web` entry passes 0;
-    /// the count exists because an export called from Rust with more than six integer
-    /// arguments needs the same treatment.
-    fn emit_sysv_callee_saved_call(&mut self, target: &str, stack_words: usize) {
-        for reg in ["rbx", "r12", "r13", "r14", "r15"] {
-            self.instruction(&format!("push {}", reg));                     // save a register Rust may keep a value in across this call
-        }
-        // The return address and five saves leave rsp 16-byte aligned; pad an odd copy count.
-        let padding = if stack_words % 2 == 1 { 8 } else { 0 };
-        if padding != 0 {
-            self.instruction("sub rsp, 8");                                     // keep rsp 16-byte aligned at the body call
-        }
-        // Copying the last argument first keeps every source at the same offset from rsp.
-        let source = 48 + padding + 8 * stack_words.saturating_sub(1);
-        for _ in 0..stack_words {
-            self.instruction(&format!("push QWORD PTR [rsp + {}]", source));   // copy a stack-passed argument below the saved registers
-        }
-        self.instruction(&format!("call {}", target));                          // run the body with the caller's registers saved
-        let pushed = 8 * stack_words + padding;
-        if pushed != 0 {
-            self.instruction(&format!("add rsp, {}", pushed));                  // drop the copied arguments and the padding
-        }
-        for reg in ["r15", "r14", "r13", "r12", "rbx"] {
-            self.instruction(&format!("pop {}", reg));                          // restore the caller's register
-        }
-        self.instruction("ret");                                                // return the body's rax/rdx/xmm0 result untouched
-    }
-
-    /// Starts writing a whole function that is needed WHILE another one is being written.
-    ///
-    /// Descriptor invokers and PHP-ABI wrappers are discovered mid-body — the first callable that
-    /// needs one is where it gets emitted — and they used to be spliced into the caller's text at
-    /// that point, behind a jump over them. That puts every later block of the caller as far away
-    /// as the thunk is long, and a conditional branch only reaches ±1MB on AArch64: in a program
-    /// using `eval`, the callable-argument normalizer carried 464 thunks between its `cmp`/`b.eq`
-    /// dispatch and its own arms, ~283k instructions, and `as` refused it with "fixup value out of
-    /// range". Every eval program failed to assemble on macos-aarch64.
-    ///
-    /// Linux never showed it, and that is the same mechanism rather than luck: `label_global` gives
-    /// each symbol its own `.text.<name>` section there, so the thunk's bytes never sat between the
-    /// caller's labels — but the caller's TAIL then continued in the thunk's section, which is what
-    /// broke `--debug-info`'s function extents on every PDO program and needed a section reopen.
-    ///
-    /// Writing the thunk out of line answers both. Its text goes to a side buffer and lands after
-    /// all other text in [`Self::output`], so the caller stays contiguous in its own section on
-    /// every platform and nothing has to be put back. Scopes nest: a thunk that needs a thunk
-    /// sets its own caller aside the same way.
-    pub fn begin_out_of_line(&mut self) -> OutOfLine {
-        self.row_capture_scope_opened();
-        OutOfLine {
-            caller: std::mem::take(&mut self.buf),
-        }
-    }
-
-    /// Finishes an out-of-line function and resumes the caller exactly where it stopped.
-    ///
-    /// Each body is filed behind its own plain `.text`. A body that opens its own ELF section
-    /// through `label_global` moves on from there; one that only has a local entry label would
-    /// otherwise land inside whatever section the PREVIOUS out-of-line body left open — the very
-    /// "tail filed under another function" mistake this whole mechanism exists to avoid.
-    pub fn end_out_of_line(&mut self, scope: OutOfLine) {
-        let body = std::mem::replace(&mut self.buf, scope.caller);
-        self.row_capture_scope_closed();
-        self.push_out_of_line(&body);
-    }
-
-    /// Files a body taken with [`Self::end_detached`] after all other text, as
-    /// [`Self::end_out_of_line`] would have.
-    pub fn push_out_of_line(&mut self, body: &str) {
-        self.out_of_line.push_str(".text\n");
-        self.out_of_line.push_str(body);
-    }
-
-    /// Finishes a detached scope opened by [`Self::begin_out_of_line`] and returns its text.
-    ///
-    /// Unlike [`Self::end_out_of_line`], the body is handed back to the caller instead of being
-    /// filed after all other output, so a function emitter can place cold paths at the end of the
-    /// SAME function (keeping its branches intra-function and its section intact).
-    pub fn end_detached(&mut self, scope: OutOfLine) -> String {
-        self.row_capture_scope_closed();
-        std::mem::replace(&mut self.buf, scope.caller)
-    }
-
-    /// Returns the byte length of the text written to the current buffer so far.
-    ///
-    /// Used as a start marker for [`Self::rewrite_text_from`]; the offset stays valid across
-    /// nested out-of-line scopes because each one restores the caller's buffer intact.
-    pub fn text_len(&self) -> usize {
-        self.buf.len()
-    }
-
-    /// Replaces the text written since `start` with `rewrite(text)` when it returns `Some`.
-    ///
-    /// Late machine peepholes run on one finished function region through this hook; `None`
-    /// leaves the region untouched without copying it.
-    pub fn rewrite_text_from(&mut self, start: usize, rewrite: impl FnOnce(&str) -> Option<String>) {
-        if let Some(rewritten) = rewrite(&self.buf[start..]) {
-            self.buf.truncate(start);
-            self.buf.push_str(&rewritten);
-        }
-    }
-
-    /// Appends already formatted assembly text verbatim.
-    pub fn append_text(&mut self, text: &str) {
-        self.buf.push_str(text);
+        let _ = writeln!(self.buf, ".section .text.{},\"ax\",@progbits", name);
+        self.current_text_section = Some(name);
     }
 
     /// Emits a line comment using the target's comment prefix.
     pub fn comment(&mut self, text: &str) {
-        let before = self.buf.len();
         let _ = writeln!(
             self.buf,
             "    {} {}",
             self.target.line_comment_prefix(),
             text
         );
-        self.row_capture_inert_text(before);
     }
 
     /// Emits a blank line for visual separation.
     pub fn blank(&mut self) {
-        let before = self.buf.len();
         self.buf.push('\n');
-        self.row_capture_inert_text(before);
     }
 
     /// Emits raw text directly to the output buffer without formatting.
     pub fn raw(&mut self, text: &str) {
+        // `raw` is the escape hatch every hand-written directive goes through, so a
+        // section change can arrive here rather than via `label_global`. Track it, or
+        // `reopen_text_section` would restore a section that is no longer the one the
+        // caller was in — a stale restore is worse than none.
+        let line = text.trim_start();
+        if let Some(rest) = line.strip_prefix(".section .text.") {
+            self.current_text_section =
+                Some(rest.split(&[',', ' '][..]).next().unwrap_or_default().to_string());
+        } else if line.starts_with(".section") || line == ".text" || line.starts_with(".data") {
+            self.current_text_section = None;
+        }
         self.buf.push_str(text);
         self.buf.push('\n');
     }
@@ -456,12 +226,8 @@ impl Emitter {
         self.raw(".text");
     }
 
-    /// Returns the accumulated assembly output as a String, out-of-line functions last.
-    ///
-    /// Each out-of-line body already starts from a plain `.text` (see [`Self::end_out_of_line`]),
-    /// which is what the caller's text — ending in any section — needs before the first of them.
-    pub fn output(mut self) -> String {
-        self.buf.push_str(&self.out_of_line);
+    /// Returns the accumulated assembly output as a String.
+    pub fn output(self) -> String {
         self.buf
     }
 
@@ -695,234 +461,71 @@ mod tests {
         );
     }
 
-
-    /// Emits `_php_outer`, whose body is split by an out-of-line `_thunk`, and returns the text.
+    /// A function that emits a global thunk mid-body must resume in its own section.
     ///
-    /// `HEAD` and `TAIL` are the caller's instructions on either side of the point where the
-    /// thunk was needed; `THUNK` is the thunk's body.
-    fn caller_with_out_of_line_thunk(platform: Platform) -> String {
-        let mut e = Emitter::new(Target::new(platform, Arch::AArch64));
+    /// On ELF `label_global` opens `.text.<name>`, so without restoring it the code
+    /// after an inline thunk continues inside the *thunk's* section — the enclosing
+    /// function's epilogue and `ret` end up filed under another symbol. Nothing
+    /// complains until something needs a cross-section difference, and then
+    /// `--debug-info`'s `Lelephc_fend_N - <fn>` extents stop assembling ("can't
+    /// resolve"), which is how every PDO program failed to build on Linux.
+    #[test]
+    fn test_a_global_thunk_does_not_swallow_the_rest_of_its_caller() {
+        let mut e = Emitter::new(Target::new(Platform::Linux, Arch::AArch64));
         e.label_global("_php_outer");
-        e.instruction("mov x0, #1 // HEAD");
-        let scope = e.begin_out_of_line();
+        let enclosing = e.current_text_section();
+        assert_eq!(enclosing.as_deref(), Some("_php_outer"));
+
         e.label_global("_thunk");
-        e.instruction("mov x0, #2 // THUNK");
-        e.end_out_of_line(scope);
-        e.instruction("mov x0, #3 // TAIL");
-        e.output()
-    }
+        assert_eq!(e.current_text_section().as_deref(), Some("_thunk"));
 
-    /// A thunk needed mid-body must not sit between its caller's instructions.
-    ///
-    /// Spliced inline behind a jump, every thunk pushed the caller's later labels further from its
-    /// earlier branches, until the normalizer's `b.eq` to its own arm crossed 464 thunks (~1.1MB)
-    /// and `as` refused the program: "fixup value out of range". On Mach-O nothing splits `__text`,
-    /// so this is the platform where that distance was real.
-    #[test]
-    fn test_an_out_of_line_thunk_leaves_its_caller_contiguous_on_mach_o() {
-        let out = caller_with_out_of_line_thunk(Platform::MacOS);
-        let head = out.find("HEAD").expect("caller head");
-        let tail = out.find("TAIL").expect("caller tail");
-        let thunk = out.find("THUNK").expect("thunk body");
-        assert!(head < tail && tail < thunk, "the thunk must follow its whole caller:\n{out}");
-        assert!(!out[head..tail].contains("_thunk"), "the thunk was spliced into its caller:\n{out}");
-        let text = out.rfind(".text").expect("out-of-line text is reopened");
-        assert!(tail < text && text < thunk, "the thunk must follow a `.text`:\n{out}");
-    }
+        e.reopen_text_section(enclosing);
+        assert_eq!(e.current_text_section().as_deref(), Some("_php_outer"));
 
-    /// On ELF the caller keeps its own section without anything having to reopen it.
-    ///
-    /// Inline, `label_global` opened `.text._thunk` mid-caller, the caller's tail — epilogue and
-    /// `ret` included — continued in the thunk's section, and `--debug-info`'s
-    /// `Lelephc_fend_N - <fn>` extents stopped assembling, which is how every PDO program failed to
-    /// build on Linux. That needed a section reopen after each thunk. Out of line, the caller's
-    /// section is opened once and its tail is simply never displaced.
-    #[test]
-    fn test_an_out_of_line_thunk_needs_no_section_reopen_on_elf() {
-        let out = caller_with_out_of_line_thunk(Platform::Linux);
-        assert_eq!(
-            out.matches(".section .text._php_outer").count(),
-            1,
-            "the caller's section must be opened exactly once:\n{out}"
-        );
-        let head = out.find("HEAD").expect("caller head");
-        let tail = out.find("TAIL").expect("caller tail");
-        assert!(!out[head..tail].contains(".section"), "the caller left its section:\n{out}");
-        let thunk_section = out.find(".section .text._thunk").expect("the thunk keeps its own section");
-        assert!(tail < thunk_section, "the thunk must follow its caller:\n{out}");
-    }
-
-    /// A thunk that needs a thunk sets its own caller aside the same way, and each body stays whole.
-    #[test]
-    fn test_out_of_line_scopes_nest_without_splitting_either_body() {
-        let mut e = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        e.label_global("_php_outer");
-        e.instruction("mov x0, #1 // CALLER_HEAD");
-        let outer = e.begin_out_of_line();
-        e.label_global("_outer_thunk");
-        e.instruction("mov x0, #2 // OUTER_HEAD");
-        let inner = e.begin_out_of_line();
-        e.label_global("_inner_thunk");
-        e.instruction("mov x0, #3 // INNER");
-        e.end_out_of_line(inner);
-        e.instruction("mov x0, #4 // OUTER_TAIL");
-        e.end_out_of_line(outer);
-        e.instruction("mov x0, #5 // CALLER_TAIL");
+        // The tail of the caller must sit after a reopening of its own section, and
+        // the reopen must not redeclare the symbol (that would be a duplicate).
         let out = e.output();
-
-        let at = |needle: &str| out.find(needle).unwrap_or_else(|| panic!("missing {needle}:\n{out}"));
-        assert!(at("CALLER_HEAD") < at("CALLER_TAIL"), "{out}");
-        assert!(at("CALLER_TAIL") < at("INNER") && at("CALLER_TAIL") < at("OUTER_HEAD"), "{out}");
+        let tail = &out[out.rfind(".section .text._php_outer").expect("section reopened")..];
+        assert!(!tail.contains(".globl"), "reopening redeclared the symbol: {tail}");
         assert!(
-            !out[at("OUTER_HEAD")..at("OUTER_TAIL")].contains("INNER"),
-            "the inner thunk was spliced into the outer one:\n{out}"
+            out.matches(".section .text._php_outer").count() == 2,
+            "expected the caller's section opened once and reopened once:\n{out}"
         );
     }
 
-    /// An emitter that never goes out of line produces exactly what it did before.
-    ///
-    /// Runtime objects are emitted this way and never defer anything, so their text must not grow
-    /// a trailing `.text` — that would change every runtime object for no reason.
+    /// A plain `.text` (or any raw section directive) invalidates the tracked section,
+    /// so a later restore cannot resurrect a section the caller has already left.
     #[test]
-    fn test_an_emitter_without_out_of_line_functions_is_unchanged() {
+    fn test_a_raw_section_directive_retracks_or_clears() {
+        let mut e = Emitter::new(Target::new(Platform::Linux, Arch::AArch64));
+        e.label_global("_php_outer");
+        assert_eq!(e.current_text_section().as_deref(), Some("_php_outer"));
+
+        e.emit_text_prelude(); // plain `.text` — no longer in a per-symbol section
+        assert_eq!(e.current_text_section(), None);
+
+        e.raw(".section .text._other,\"ax\",@progbits");
+        assert_eq!(e.current_text_section().as_deref(), Some("_other"));
+
+        e.raw(".section .rodata");
+        assert_eq!(e.current_text_section(), None);
+
+        // Restoring nothing must emit nothing: the three directives above and no more.
+        e.reopen_text_section(None);
+        let out = e.output();
+        assert_eq!(out.matches(".section").count(), 3, "{out}");
+    }
+
+    /// Mach-O keeps one flat `__text`, so there is no section to restore there.
+    #[test]
+    fn test_reopening_a_section_is_inert_on_mach_o() {
         let mut e = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
         e.label_global("_php_outer");
-        e.instruction("ret");
-        assert_eq!(e.output(), ".globl _php_outer\n_php_outer:\n    ret\n");
-    }
-
-    /// The web entry wrapper must save and restore exactly the registers Rust keeps state in,
-    /// and must not be emitted where its SysV assumptions do not hold.
-    #[test]
-    fn test_sysv_callee_saved_entry_wraps_the_web_handler() {
-        let mut linux = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        linux.sysv_callee_saved_entry("_elephc_web_handler_rust_entry", "_elephc_web_handler");
-        let output = linux.output();
-        let expected = "_elephc_web_handler_rust_entry:\n    push rbx\n    push r12\n    push r13\n    push r14\n    push r15\n    call _elephc_web_handler\n    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop rbx\n    ret\n";
-        assert!(output.ends_with(expected), "{output}");
-
-        // Darwin is SysV too, so the wrapper applies unchanged there.
-        let mut darwin = Emitter::new(Target::new(Platform::MacOS, Arch::X86_64));
-        darwin.sysv_callee_saved_entry("__elephc_web_handler_rust_entry", "__elephc_web_handler");
-        assert!(darwin.output().contains("__elephc_web_handler_rust_entry:\n    push rbx\n"));
-    }
-
-    /// An x86_64 eval export saves rbx and r12-r15 for its Rust caller and hands the body its
-    /// stack arguments where SysV puts them; other labels and AArch64 exports are left alone.
-    #[test]
-    fn test_x86_rust_called_exports_preserve_callee_saved_registers() {
-        let shim = |name: &str| {
-            let mut e = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-            e.label_global(name);
-            e.output()
-        };
-        let saves = "    push rbx\n    push r12\n    push r13\n    push r14\n    push r15\n";
-        let restores = "    pop r15\n    pop r14\n    pop r13\n    pop r12\n    pop rbx\n    ret\n";
-
-        let plain = shim("__elephc_eval_value_add");
-        assert!(plain.contains(&format!("__elephc_eval_value_add:\n{saves}    call .L__elephc_eval_value_add_sysv_body\n{restores}")), "{plain}");
-        assert!(plain.ends_with(".L__elephc_eval_value_add_sysv_body:\n"), "{plain}");
-
-        // One stack word: pad to keep alignment, then copy the caller's [rsp + 8] from above the
-        // return address, five saves and the padding.
-        let one = shim("__elephc_eval_value_method_call");
-        assert!(one.contains(&format!("{saves}    sub rsp, 8\n    push QWORD PTR [rsp + 56]\n    call ")), "{one}");
-        assert!(one.contains(&format!("    add rsp, 16\n{restores}")), "{one}");
-
-        // Two words: no padding, and each copy reads the same offset as rsp moves down.
-        let two = shim("__elephc_eval_value_static_method_call");
-        let copy = "    push QWORD PTR [rsp + 56]\n";
-        assert!(two.contains(&format!("{saves}{copy}{copy}    call ")), "{two}");
-        assert!(two.contains(&format!("    add rsp, 16\n{restores}")), "{two}");
-
-        for name in ["__elephc_eval_callable_invoker_7", "__rt_spl_fixed_new", "_php_main"] {
-            assert!(!shim(name).contains("push rbx"), "{name} must keep the internal convention");
-        }
-        let mut arm = Emitter::new(Target::new(Platform::Linux, Arch::AArch64));
-        arm.label_global("__elephc_eval_value_add");
-        let arm = arm.output();
-        assert!(!arm.contains("sysv_body"), "{arm}");
-
-        // Darwin mangles the export with a leading `_`, and the shim must still apply: keying
-        // on the unmangled name silently skipped it on macOS x86_64.
-        let mut darwin = Emitter::new(Target::new(Platform::MacOS, Arch::X86_64));
-        darwin.label_global("___elephc_eval_value_method_call");
-        let darwin = darwin.output();
-        assert!(
-            darwin.contains("L___elephc_eval_value_method_call_sysv_body:"),
-            "the Mach-O spelling of an eval export needs the shim too: {darwin}"
-        );
-        assert!(darwin.contains(&saves), "{darwin}");
-    }
-
-    /// Win64 does not use the SysV convention, so the shim must not be emitted there.
-    ///
-    /// It assumes six register arguments, no shadow space and the SysV callee-saved set;
-    /// all three are wrong under Win64, so emitting it would corrupt the call rather than
-    /// preserve registers.
-    #[test]
-    fn test_x86_win64_exports_do_not_get_the_sysv_shim() {
-        let mut e = Emitter::new(Target::new(Platform::Windows, Arch::X86_64));
-        e.label_global("__elephc_eval_value_method_call");
-        let output = e.output();
-        assert!(!output.contains("sysv_body"), "{output}");
-        assert!(!output.contains("push rbx"), "{output}");
-    }
-
-    /// The shim's stack word counts match the eval bridge's `extern "C"` declarations: an
-    /// export taking more than six integer arguments that the table missed would hand its body
-    /// the shim's saved registers as arguments.
-    #[test]
-    fn test_rust_called_export_stack_words_match_the_eval_bridge_externs() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/elephc-magician/src");
-        let mut files = vec![root];
-        let mut checked = 0;
-        while let Some(path) = files.pop() {
-            if path.is_dir() {
-                files.extend(std::fs::read_dir(&path).unwrap().map(|entry| entry.unwrap().path()));
-                continue;
-            }
-            if path.extension().is_none_or(|ext| ext != "rs") {
-                continue;
-            }
-            let source = std::fs::read_to_string(&path).unwrap();
-            let mut link_name = None;
-            for (index, line) in source.lines().enumerate() {
-                let line = line.trim();
-                if let Some(rest) = line.strip_prefix("#[link_name = \"") {
-                    link_name = rest.split('"').next().map(str::to_string);
-                    continue;
-                }
-                let Some(declared) = line.split("fn ").nth(1).filter(|_| line.contains("fn __elephc_eval_")) else {
-                    continue;
-                };
-                let name = declared.split('(').next().unwrap().trim();
-                let symbol = link_name.take().unwrap_or_else(|| name.to_string());
-                let signature = source.lines().skip(index).take(40).collect::<Vec<_>>().join(" ");
-                let (_, declared) = signature.split_once(&format!("fn {name}")).unwrap();
-                let (_, rest) = declared.split_once('(').unwrap();
-                let (params, tail) = rest.split_once(')').unwrap();
-                // Rust definitions under the same prefix are called by the assembly, not from Rust.
-                if tail.find('{').is_some_and(|brace| tail.find(';').is_none_or(|semi| brace < semi)) {
-                    continue;
-                }
-                let integers = params
-                    .split(',')
-                    .filter(|param| param.contains(':'))
-                    .filter(|param| {
-                        let ty = param.split(':').nth(1).unwrap().trim();
-                        ty != "f64" && ty != "f32"
-                    })
-                    .count();
-                assert_eq!(
-                    rust_called_export_stack_words(Target::new(Platform::Linux, Arch::X86_64), &symbol),
-                    Some(integers.saturating_sub(6)),
-                    "{symbol} in {} takes {integers} integer arguments",
-                    path.display()
-                );
-                checked += 1;
-            }
-        }
-        assert!(checked > 100, "only {checked} eval bridge externs found");
+        let enclosing = e.current_text_section();
+        assert_eq!(enclosing, None);
+        e.label_global("_thunk");
+        e.reopen_text_section(enclosing);
+        let out = e.output();
+        assert!(!out.contains(".section"), "{out}");
     }
 }

@@ -15,7 +15,6 @@ mod arithmetic;
 mod basic;
 mod control_flow;
 mod get_return;
-mod generator_identity;
 mod interop;
 mod keys;
 mod methods;

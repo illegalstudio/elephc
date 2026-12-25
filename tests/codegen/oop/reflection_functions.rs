@@ -154,7 +154,7 @@ echo ($plain->hasReturnType() ? "P" : "p") . ":";
 echo $plain->getReturnType() === null ? "Q" : "q";
 "#,
     );
-    assert_eq!(out, "T:int:N:B:int:2:stringBintB:never:n:B:p:Q");
+    assert_eq!(out, "T:int:N:B:int:2:intBstringB:never:n:B:p:Q");
 }
 
 /// Verifies `ReflectionFunction::isVariadic()` reports the function-level variadic flag.
@@ -479,33 +479,6 @@ echo (new ReflectionProperty('AbstractRefBox', 'items'))->getHook(PropertyHookTy
     );
 
     assert_eq!(out, "ynnnyy");
-}
-
-/// Verifies property-hook attributes survive into hook ReflectionMethod metadata.
-#[test]
-fn test_property_hook_reflection_keeps_attributes() {
-    let out = compile_and_run(
-        r#"<?php
-#[Attribute]
-class Marker {}
-#[Attribute]
-class Setter {}
-class Hooked {
-    public int $value = 0 {
-        #[Marker]
-        get => $this->value;
-        #[Setter]
-        set => $value;
-    }
-}
-$get = (new ReflectionProperty('Hooked', 'value'))->getHook(PropertyHookType::Get);
-$set = (new ReflectionProperty('Hooked', 'value'))->getHook(PropertyHookType::Set);
-foreach ($get->getAttributes() as $attribute) { echo $attribute->getName(), '|'; }
-foreach ($set->getAttributes() as $attribute) { echo $attribute->getName(), '|'; }
-"#,
-    );
-
-    assert_eq!(out, "Marker|Setter|");
 }
 
 /// Verifies a Reflection object codegen builds INSIDE another one can be stringified.

@@ -8,7 +8,6 @@
 //! - Preserves target-aware ABI handling, runtime calls, and result ownership.
 
 use super::*;
-use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// Lowers `stream_isatty(stream)`.
 pub(crate) fn lower_stream_isatty(
@@ -102,15 +101,16 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "x2");
-            ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
-            ctx.emitter.instruction("cmp x2, x9");                              // negative or synthetic descriptor (unsigned compare)?
-            ctx.emitter.instruction(&format!("b.hs {}", default_label));        // such descriptors have no table entry and report the default
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "x2", "x9");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the previous per-fd chunk size
+            ctx.emitter.instruction("cmp x2, #0");                              // negative descriptors cannot index the chunk-size table
+            ctx.emitter.instruction(&format!("b.lt {}", default_label));        // out-of-range descriptors report the default
+            ctx.emitter.instruction("cmp x2, #256");                            // descriptors above the fixed table are ignored
+            ctx.emitter.instruction(&format!("b.ge {}", default_label));        // out-of-range descriptors report the default
+            abi::emit_symbol_address(ctx.emitter, "x9", "_stream_chunk_size");
+            ctx.emitter.instruction("ldr x10, [x9, x2, lsl #3]");               // load the previous per-fd chunk size
             ctx.emitter.instruction(&format!("cbnz x10, {}", have_old_label));  // keep a previously stored size when present
             ctx.emitter.instruction("mov x10, #8192");                          // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("str x1, [x9]");                            // store the new chunk size for this fd
+            ctx.emitter.instruction("str x1, [x9, x2, lsl #3]");                // store the new chunk size for this fd
             ctx.emitter.instruction("mov x0, x10");                             // return the previous chunk size
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the default-only path
             ctx.emitter.label(&default_label);
@@ -120,15 +120,17 @@ pub(crate) fn lower_stream_set_chunk_size(
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // keep the new chunk size while restoring the stream fd
             abi::emit_pop_reg(ctx.emitter, "rdi");
-            ctx.emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
-            ctx.emitter.instruction(&format!("jae {}", default_label));         // such descriptors have no table entry and report the default
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "rdi", "r9");
-            ctx.emitter.instruction("mov rax, QWORD PTR [r9]");                 // load the previous per-fd chunk size
+            ctx.emitter.instruction("cmp rdi, 0");                              // negative descriptors cannot index the chunk-size table
+            ctx.emitter.instruction(&format!("jl {}", default_label));          // out-of-range descriptors report the default
+            ctx.emitter.instruction("cmp rdi, 256");                            // descriptors above the fixed table are ignored
+            ctx.emitter.instruction(&format!("jge {}", default_label));         // out-of-range descriptors report the default
+            abi::emit_symbol_address(ctx.emitter, "r9", "_stream_chunk_size");
+            ctx.emitter.instruction("mov rax, QWORD PTR [r9 + rdi * 8]");       // load the previous per-fd chunk size
             ctx.emitter.instruction("test rax, rax");                           // check whether a previous size exists
             ctx.emitter.instruction(&format!("jnz {}", have_old_label));        // keep a previously stored size when present
             ctx.emitter.instruction("mov eax, 8192");                           // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("mov QWORD PTR [r9], rsi");                 // store the new chunk size for this fd
+            ctx.emitter.instruction("mov QWORD PTR [r9 + rdi * 8], rsi");       // store the new chunk size for this fd
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the default-only path
             ctx.emitter.label(&default_label);
             ctx.emitter.instruction("mov eax, 8192");                           // report PHP's default chunk size
@@ -207,14 +209,11 @@ pub(crate) fn lower_stream_select(
 ) -> Result<()> {
     ensure_arg_count_between(inst, "stream_select", 4, 5)?;
     let result_reg = abi::int_result_reg(ctx.emitter);
-    for idx in 0..3 {
+    for idx in 0..4 {
         let value = expect_operand(inst, idx)?;
-        load_stream_select_set_to_result(ctx, value)?;
+        ctx.load_value_to_result(value)?;
         abi::emit_push_reg(ctx.emitter, result_reg);
     }
-    let seconds = expect_operand(inst, 3)?;
-    ctx.load_value_to_result(seconds)?;
-    abi::emit_push_reg(ctx.emitter, result_reg);
     if inst.operands.len() == 5 {
         let microseconds = expect_operand(inst, 4)?;
         ctx.load_value_to_result(microseconds)?;
@@ -246,43 +245,6 @@ pub(crate) fn lower_stream_select(
     }
     abi::emit_call_label(ctx.emitter, "__rt_stream_select");
     store_if_result(ctx, inst)
-}
-
-/// Loads one `stream_select()` descriptor set into the result register as the array pointer the
-/// runtime walks, or zero for an absent set: a `null` argument (`$write = null`, PHP's usual
-/// idiom), or a boxed `?array` holding no indexed array. A null set used to reach the runtime as
-/// the null sentinel, which it read as an array header and crashed on.
-fn load_stream_select_set_to_result(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
-    let ty = ctx.load_value_to_result(value)?;
-    match ty.codegen_repr() {
-        PhpType::Array(_) | PhpType::AssocArray { .. } => {}
-        PhpType::Mixed | PhpType::Union(_) => {
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #4");                      // runtime tag 4 = indexed-array payload
-                    ctx.emitter.instruction("csel x0, x1, xzr, eq");            // keep the array pointer, or pass no set
-                }
-                Arch::X86_64 => {
-                    let kept = ctx.next_label("stream_select_set_kept");
-                    ctx.emitter.instruction("cmp rax, 4");                      // runtime tag 4 = indexed-array payload
-                    ctx.emitter.instruction("mov rax, rdi");                    // take the unboxed array pointer
-                    ctx.emitter.instruction(&format!("je {kept}"));             // an indexed array is a descriptor set
-                    ctx.emitter.instruction("xor eax, eax");                    // anything else (null) passes no set
-                    ctx.emitter.label(&kept);
-                }
-            }
-        }
-        _ => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("mov x0, #0");                          // a null argument passes no set
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("xor eax, eax");                        // a null argument passes no set
-            }
-        },
-    }
-    Ok(())
 }
 
 /// Lowers `stream_resolve_include_path(filename)` as realpath-backed `string|false`.

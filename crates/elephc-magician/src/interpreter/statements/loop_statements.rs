@@ -6,7 +6,6 @@
 //!
 //! Key details:
 //! - Break/continue control, foreach array/object/iterator traversal, and key materialization are preserved.
-//! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
 
 use super::*;
 
@@ -76,7 +75,6 @@ pub(in crate::interpreter) fn execute_switch_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
     Ok(EvalControl::None)
@@ -97,7 +95,6 @@ pub(in crate::interpreter) fn execute_do_while_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
         if !eval_condition(condition, context, scope, values)? {
             break;
@@ -122,7 +119,6 @@ pub(in crate::interpreter) fn execute_for_stmt(
         EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
         EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
         EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-        EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
     }
     loop {
         if let Some(condition) = condition {
@@ -136,7 +132,6 @@ pub(in crate::interpreter) fn execute_for_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
         match execute_statements(update, context, scope, values)? {
             EvalControl::None | EvalControl::Continue => {}
@@ -144,7 +139,6 @@ pub(in crate::interpreter) fn execute_for_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
     Ok(EvalControl::None)
@@ -160,8 +154,8 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let array = eval_owned_expr(array, context, scope, values)?;
-    let result = (|| match values.type_tag(array)? {
+    let array = eval_expr(array, context, scope, values)?;
+    match values.type_tag(array)? {
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => {
             execute_foreach_array_stmt(array, key_name, value_name, body, context, scope, values)
         }
@@ -169,17 +163,6 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
             execute_foreach_object_stmt(array, key_name, value_name, body, context, scope, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
-    })();
-    let released = eval_release_value(context, values, array);
-    match (result, released) {
-        (Ok(control), Ok(())) => Ok(control),
-        (Err(status), _) => Err(status),
-        (Ok(control), Err(status)) => {
-            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                let _ = eval_release_value(context, values, value);
-            }
-            Err(status)
-        }
     }
 }
 
@@ -227,7 +210,6 @@ pub(super) fn execute_foreach_array_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
     Ok(EvalControl::None)
@@ -250,7 +232,7 @@ pub(super) fn execute_foreach_object_stmt(
     }
     if eval_foreach_object_is_a(object, "IteratorAggregate", context, values)? {
         let iterator = eval_method_call_result(object, "getIterator", Vec::new(), context, values)?;
-        let result = (|| match values.type_tag(iterator)? {
+        return match values.type_tag(iterator)? {
             EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => execute_foreach_array_stmt(
                 iterator, key_name, value_name, body, context, scope, values,
             ),
@@ -260,17 +242,6 @@ pub(super) fn execute_foreach_object_stmt(
                 )
             }
             _ => Err(EvalStatus::RuntimeFatal),
-        })();
-        let released = eval_release_value(context, values, iterator);
-        return match (result, released) {
-            (Ok(control), Ok(())) => Ok(control),
-            (Err(status), _) => Err(status),
-            (Ok(control), Err(status)) => {
-                if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                    let _ = eval_release_value(context, values, value);
-                }
-                Err(status)
-            }
         };
     }
     Err(EvalStatus::RuntimeFatal)
@@ -341,13 +312,12 @@ pub(super) fn execute_foreach_iterator_stmt(
             EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
             EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
             EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
         }
     }
 }
 
-/// Shares iterator-interface detection between foreach and iterator builtins.
-pub(in crate::interpreter) fn eval_foreach_object_is_a(
+/// Returns whether a foreach object satisfies one iterator interface.
+pub(super) fn eval_foreach_object_is_a(
     object: RuntimeCellHandle,
     target: &str,
     context: &ElephcEvalContext,
@@ -355,4 +325,52 @@ pub(in crate::interpreter) fn eval_foreach_object_is_a(
 ) -> Result<bool, EvalStatus> {
     dynamic_object_is_a(object, target, false, context, values)?
         .map_or_else(|| values.object_is_a(object, target, false), Ok)
+}
+
+/// Returns PHP's next automatic integer key for `$array[]` append writes.
+pub(in crate::interpreter) fn eval_array_append_key(
+    array: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let len = values.array_len(array)?;
+    let mut next_key = None;
+    let mut operands = Vec::new();
+    let result = (|| {
+        for position in 0..len {
+            let key = values.array_iter_key(array, position)?;
+            operands.push(key);
+            if values.type_tag(key)? != EVAL_TAG_INT {
+                continue;
+            }
+            let one = values.int(1)?;
+            operands.push(one);
+            let candidate = values.add(key, one)?;
+            operands.push(candidate);
+            let replace = if let Some(current) = next_key {
+                let is_greater = values.compare(EvalBinOp::Gt, candidate, current)?;
+                operands.push(is_greater);
+                values.truthy(is_greater)?
+            } else {
+                true
+            };
+            if replace {
+                next_key = Some(candidate);
+            }
+        }
+        next_key.map_or_else(|| values.int(0), Ok)
+    })();
+    let mut released = Ok(());
+    for operand in operands {
+        if result.as_ref().is_ok_and(|result| *result == operand) { continue; }
+        let cleanup = values.release(operand);
+        if released.is_ok() { released = cleanup; }
+    }
+    match (result, released) {
+        (Err(status), _) => Err(status),
+        (Ok(value), Err(status)) => {
+            let _ = values.release(value);
+            Err(status)
+        }
+        (Ok(value), Ok(())) => Ok(value),
+    }
 }

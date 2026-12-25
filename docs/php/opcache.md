@@ -1,33 +1,31 @@
 ---
 title: "OPcache"
-description: "The Zend OPcache API over compiled scripts and the runtime cache for dynamic include and require."
+description: "The observable Zend OPcache API emulated over elephc's compile-time script manifest."
 sidebar:
   order: 20
 ---
 
-elephc compiles ordinary PHP source ahead of time. Its **script manifest** records
-the PHP files baked into the executable, which stay resident for the life of the
-process. Programs that reach the eval interpreter also have a
-[runtime script cache](#the-runtime-script-cache) for dynamic `include` and
-`require`: it stores parsed scripts in process memory and can persist them in an
-optional file cache. There is no shared-memory cache or tracing JIT.
+elephc is an ahead-of-time compiler. There is no opcode cache, no runtime
+compiler, and no shared-memory segment: the binary **is** the cache. Every PHP
+source file that ends up in the executable was compiled once, at build time, and
+stays resident for the life of the process.
 
-The observable OPcache API reports both tiers. `opcache_get_status()` combines
-the compiled manifest with live runtime entries and statistics;
-`opcache_is_script_cached()` checks both, and `opcache_compile_file()` can parse
-and cache a dynamic file without executing it. Programs with no interpreter tier
-report only their compiled manifest. The configuration surface
-(`opcache_get_configuration()`, `ini_get()`, `ini_get_all()`) uses a per-version
-directive matrix compiled into the binary.
+What elephc provides is an emulation of OPcache's *observable API* over that
+fact. The cache it reports is virtual and compile-time-known — the **script
+manifest**, the exact set of PHP files baked into this binary. Queries against
+it (`opcache_get_status()`, `opcache_is_script_cached()`,
+`opcache_compile_file()`) answer from the manifest; the configuration surface
+(`opcache_get_configuration()`, `ini_get()`, `ini_get_all()`) answers from a
+per-version directive matrix compiled into the binary.
 
 The `Zend OPcache` *extension* is always reported present, on every target.
 Only the *cache* has an enabled state, and it follows the SAPI exactly as
 reference PHP does.
 
-OPcache functions are real PHP declarations injected when referenced, or when
-configured dynamic eval needs the complete API. `function_exists('opcache_reset')`
-can therefore see the injected declaration, an unrelated program pays nothing,
-and a program that declares its own `opcache_reset()` keeps it.
+Each OPcache function is a real declared PHP function injected into the program
+only when it is referenced, so `function_exists('opcache_reset')` reports
+`true`, an unrelated program pays nothing, and a program that declares its own
+`opcache_reset()` keeps it.
 
 ## Enabled state
 
@@ -67,7 +65,7 @@ either build off. Both are compile-time flags; see
 [CLI reference — INI directives](../compiling/cli-reference.md#ini-directives).
 
 ```bash
-elephc build --ini opcache.enable_cli=1 app.php
+elephc --ini opcache.enable_cli=1 app.php
 ```
 
 Because the state is baked, `opcache.enable` / `opcache.enable_cli` are **not**
@@ -84,7 +82,7 @@ provided: `opcache_get_configuration`, `opcache_get_status`, `opcache_reset`,
 ### `opcache_get_configuration()`
 
 ```php
-opcache_get_configuration(): array|false
+opcache_get_configuration(): array
 ```
 
 Returns the compile-time configuration in both the enabled and the disabled
@@ -152,16 +150,13 @@ order:
 empty). `preload_statistics` is unaffected by that flag and still precedes
 `jit`, matching reference PHP.
 
-`num_cached_scripts` and `num_cached_keys` count the combined scripts map:
-manifest entries, runtime entries, and the synthetic `$PRELOAD$` entry when
-[preloading](#opcachepreload) is configured. A canonical path present in both
-tiers counts once.
+`num_cached_scripts` and `num_cached_keys` are the manifest size, plus one for the
+synthetic `$PRELOAD$` entry when [preloading](#opcachepreload) is configured.
 `max_cached_keys` is the first prime `>=` `opcache.max_accelerated_files` from
 php-src's own table (`223, 463, 983, 1979, 3907, 7963, 16229, 32531, 65407,
 130987, 262237, 524521, 1048793`), so the default `10000` reports `16229` and
 `--ini opcache.max_accelerated_files=1000` reports `1979`. Memory figures are
-synthetic for the manifest, with live runtime-cache usage added, and internally
-coherent: `free_memory = memory_consumption -
+synthetic but internally coherent: `free_memory = memory_consumption -
 used_memory - wasted_memory` with `wasted_memory = 0`, and
 `free_memory = buffer_size - used_memory` (with `used_memory` strictly below
 `buffer_size`, so `free_memory` is never zero or negative) for the
@@ -385,7 +380,7 @@ Compile with `--strict-opcache` to make that case throw a `RuntimeException`
 instead:
 
 ```console
-$ elephc build --strict-opcache --ini opcache.enable=1 --ini opcache.enable_cli=1 app.php
+$ elephc --strict-opcache --ini opcache.enable=1 --ini opcache.enable_cli=1 app.php
 ```
 
 The throw is deliberately narrow — only the request that cannot be honored:
@@ -593,10 +588,10 @@ size has moved.
 
 ```bash
 # Pick up a changed include immediately, at the cost of a stat per include.
-elephc build --ini opcache.enable_cli=1 --ini opcache.revalidate_freq=0 app.php
+elephc --ini opcache.enable_cli=1 --ini opcache.revalidate_freq=0 app.php
 
 # Never stat again: the entry is authoritative until opcache_reset().
-elephc build --ini opcache.enable_cli=1 --ini opcache.validate_timestamps=0 app.php
+elephc --ini opcache.enable_cli=1 --ini opcache.validate_timestamps=0 app.php
 ```
 
 **This is a behaviour change with the cache on**: at the default
@@ -864,11 +859,8 @@ $all = ini_get_all('core');           // the unfiltered surface
 `'core'` selects the unfiltered surface, reproducing php-src's rule that Core's
 module number is 0 so the per-module filter is skipped. `ini_get_all()` is
 therefore `array|false` — narrow with `is_array()` before counting or indexing.
-The unfiltered surface joins the 54 `opcache.*` entries with the Core, `standard`
-and mbstring directives elephc models (`memory_limit`, `include_path`,
-`max_execution_time`, `zend.assertions`, `assert.*`, `highlight.*`, `mbstring.*`
-and the shared Core rows): 86 entries on CLI and 119 under `--web`, which adds
-the 33 `session.*` entries, all sorted ascending by name. Pinned by
+The unfiltered surface is 54 entries on CLI and 87 under `--web` (33 `session.*`
+in registration order, then 54 `opcache.*` sorted). Pinned by
 `tests/opcache_ini_tests.rs` and
 `tests/web_session_tests.rs::session_ini_surface_is_pinned`.
 
@@ -968,7 +960,7 @@ of parsed scripts** there, so a process that starts cold skips the read, the
 `<?php` scan and the parse for anything it cached before:
 
 ```bash
-elephc build --ini opcache.enable_cli=1 --ini opcache.file_cache=/var/cache/elephc app.php
+elephc --ini opcache.enable_cli=1 --ini opcache.file_cache=/var/cache/elephc app.php
 ```
 
 That matters most under `--web`, where workers are forked from a master that has
@@ -1039,7 +1031,7 @@ error reporting, so the line carries its timestamp and pid and the process exits
 with status **254** (php-src's `exit(-2)`):
 
 ```console
-$ elephc build --ini opcache.enable_cli=1 --ini opcache.file_cache=/no/such/dir app.php
+$ elephc --ini opcache.enable_cli=1 --ini opcache.file_cache=/no/such/dir app.php
 $ ./app
 Sat Sep 12 18:19:28 2026 (26639): Fatal Error opcache.file_cache must be a full path of an accessible directory
 $ echo $?
@@ -1403,7 +1395,7 @@ on macOS arm64.
 | `version.version` | The running patch release (`8.5.6`) | The targeted language version (`8.5.0`) | elephc targets a PHP minor, not a patch. Understating is the safe direction — a caller gating on `>= 8.5.6` applies a redundant workaround rather than skipping a fix elephc may not have. See [System and I/O](system-and-io.md) for the full rationale and its cost |
 | Diagnostics | `Warning: … in <file> on line <n>` | Same text, no ` in <file> on line <n>` suffix | elephc does not synthesize the call-site suffix |
 | `opcache.max_accelerated_files` / `opcache.interned_strings_buffer` out of range | Refuses the store and logs through `zend_accel_error`, which is silent below `opcache.log_verbosity_level = 2` | Refuses the store, silently | The refusal is exact, and it happens at COMPILE time, where there is no running process to log from. The `zend_accel_error` channel itself now exists — it is what carries the [`opcache.file_cache`](#opcachefile_cache) fatals — but only at run time. At reference PHP's default verbosity these two lines are not printed either |
-| `ini_get_all()` unfiltered | Every directive of every loaded module (403 on the reference build) | Only the blocks elephc owns — 86 on CLI, 119 under `--web` | The filter *rule* is reproduced; the population is elephc's |
+| `ini_get_all()` unfiltered | Every directive of every loaded module (403 on the reference build) | Only the blocks elephc owns — 54 on CLI, 87 under `--web` | The filter *rule* is reproduced; the population is elephc's |
 | `ini_get_all('pdo')` in a `--with-pdo` build | `[]` (known module) | `false` + `E_WARNING` | The known-module list is rendered before codegen decides the link set |
 | Per-directive environment override | Does not exist (`PHP_INI_opcache_jit`, `opcache_jit`, `opcache.jit` in the environment all do nothing) | `ELEPHC_INI_*` re-points 36 of the 54 directives at run time | An elephc extension, not parity: an AOT binary has no `php.ini` to edit |
 | `extension_loaded()` under `eval()` | n/a | Reports only the core set, so `extension_loaded('PDO')` is `false` under `eval()` even in a `--with-pdo` build | The eval interpreter runs at compile time with no link step |
@@ -1427,13 +1419,13 @@ Generated from the shared symbol catalog by `scripts/docs/gen_module_sections.py
 
 | Function | Signature | Returns | AOT | eval() |
 |---|---|---|:-:|:-:|
-| [`opcache_compile_file()`](./builtins/misc/opcache_compile_file.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
-| [`opcache_get_configuration()`](./builtins/misc/opcache_get_configuration.md) | `(): array|false` | `array|false` | ✓ | ✓ |
-| [`opcache_get_status()`](./builtins/misc/opcache_get_status.md) | `(mixed $include_scripts = true): mixed` | `mixed` | ✓ | ✓ |
-| [`opcache_invalidate()`](./builtins/misc/opcache_invalidate.md) | `(mixed $filename, mixed $force = false): bool` | `bool` | ✓ | ✓ |
-| [`opcache_is_script_cached()`](./builtins/misc/opcache_is_script_cached.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
-| [`opcache_is_script_cached_in_file_cache()`](./builtins/misc/opcache_is_script_cached_in_file_cache.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
-| [`opcache_jit_blacklist()`](./builtins/misc/opcache_jit_blacklist.md) | `(mixed $closure): void` | `void` | ✓ | ✓ |
-| [`opcache_reset()`](./builtins/misc/opcache_reset.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`opcache_compile_file()`](./builtins/misc/opcache_compile_file.md) | `(mixed $filename): bool` | `bool` | ✓ | - |
+| [`opcache_get_configuration()`](./builtins/misc/opcache_get_configuration.md) | `(): array` | `array` | ✓ | - |
+| [`opcache_get_status()`](./builtins/misc/opcache_get_status.md) | `(mixed $include_scripts = true): mixed` | `mixed` | ✓ | - |
+| [`opcache_invalidate()`](./builtins/misc/opcache_invalidate.md) | `(mixed $filename, mixed $force = false): bool` | `bool` | ✓ | - |
+| [`opcache_is_script_cached()`](./builtins/misc/opcache_is_script_cached.md) | `(mixed $filename): bool` | `bool` | ✓ | - |
+| [`opcache_is_script_cached_in_file_cache()`](./builtins/misc/opcache_is_script_cached_in_file_cache.md) | `(mixed $filename): bool` | `bool` | ✓ | - |
+| [`opcache_jit_blacklist()`](./builtins/misc/opcache_jit_blacklist.md) | `(mixed $closure): void` | `void` | ✓ | - |
+| [`opcache_reset()`](./builtins/misc/opcache_reset.md) | `(): bool` | `bool` | ✓ | - |
 
 <!-- elephc:generated:symbols:end -->

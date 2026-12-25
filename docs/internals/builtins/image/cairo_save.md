@@ -1,14 +1,16 @@
 ---
 title: "cairo_save() - internals"
 description: "Compiler internals for cairo_save(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 432
 ---
 
 ## `cairo_save()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_save`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13365](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13365) (`cairo_save`)
 - **Function symbol**: `cairo_save()`
 
 

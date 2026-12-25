@@ -3,7 +3,7 @@
 //! Covers recursive array storage, recursive filters, parent filtering, and traversal modes.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_oop` through the SPL test module.
+//! - `cargo test --test codegen_tests` through the SPL test module.
 //!
 //! Key details:
 //! - RecursiveArrayIterator children are built from runtime mixed array values.
@@ -153,6 +153,117 @@ foreach ($child as $key => $value) {
             "child:1:x=1;0:a=array;0:b=2;",
         )
     );
+}
+
+/// Verifies `RecursiveTreeIterator` renders php's ASCII tree prefix and postfix.
+///
+/// The default prefixes (`| `, `  `, `|-`, `\-`) are chosen per active level from each level's
+/// `hasNext()`, and `setPrefixPart()`/`setPostfix()` replace one part.
+#[test]
+fn test_recursive_tree_iterator_prefix_and_postfix() {
+    let out = compile_and_run(
+        r#"<?php
+$it = new RecursiveTreeIterator(new RecursiveArrayIterator(["a" => [1, 2], "b" => 3]));
+foreach ($it as $key => $value) {
+    echo "[$key] => $value\n";
+}
+$it2 = new RecursiveTreeIterator(new RecursiveArrayIterator(["a" => [1]]));
+$it2->setPostfix("!");
+$it2->setPrefixPart(RecursiveTreeIterator::PREFIX_END_LAST, "+");
+foreach ($it2 as $key => $value) {
+    echo "[$key] => $value\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[a] => |-Array\n",
+            "[0] => | |-1\n",
+            "[1] => | \\-2\n",
+            "[b] => \\-3\n",
+            "[a] => +Array!\n",
+            "[0] =>   +1!\n",
+        )
+    );
+}
+
+/// Verifies `RecursiveTreeIterator::setPrefixPart()` rejects an out-of-range part index.
+#[test]
+fn test_recursive_tree_iterator_set_prefix_part_rejects_out_of_range() {
+    let out = compile_and_run(
+        r#"<?php
+$it = new RecursiveTreeIterator(new RecursiveArrayIterator([1]));
+try {
+    $it->setPrefixPart(6, "");
+} catch (ValueError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    $it->setPrefixPart(-1, "");
+} catch (ValueError $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "RecursiveTreeIterator::setPrefixPart(): Argument #1 ($part) must be a \
+             RecursiveTreeIterator::PREFIX_* constant\n",
+            "RecursiveTreeIterator::setPrefixPart(): Argument #1 ($part) must be a \
+             RecursiveTreeIterator::PREFIX_* constant\n",
+        )
+    );
+}
+
+/// Verifies php's begin/end-iteration and next-element hooks fire on a subclass.
+///
+/// `beginIteration()` fires once after the root frame exists but before the first advance,
+/// `nextElement()` fires before each yielded element, and `endIteration()` fires from the first
+/// exhausted `valid()` — matching php-src's `spl_recursive_it_*` traversal.
+#[test]
+fn test_recursive_iterator_iterator_traversal_hooks() {
+    let out = compile_and_run(
+        r#"<?php
+class HookedRecursiveIteratorIterator extends RecursiveIteratorIterator {
+    public function beginIteration(): void { echo "begin\n"; }
+    public function endIteration(): void { echo "end\n"; }
+    public function nextElement(): void { echo "nextElement\n"; }
+}
+$it = new HookedRecursiveIteratorIterator(new RecursiveArrayIterator([1, 2]));
+foreach ($it as $element) {
+    var_dump($element);
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "begin\nnextElement\nint(1)\nnextElement\nint(2)\nend\n"
+    );
+}
+
+/// Verifies `beginIteration()` can call `$this->next()` to skip the first element.
+///
+/// php's `next()` advances even from the not-yet-started state the hook runs in, so the loop
+/// resumes on the second element.
+#[test]
+fn test_recursive_iterator_iterator_begin_iteration_can_skip() {
+    let out = compile_and_run(
+        r#"<?php
+class SkipsFirstRecursiveIteratorIterator extends RecursiveIteratorIterator {
+    public function beginIteration(): void {
+        echo "begin\n";
+        $this->next();
+    }
+}
+$it = new SkipsFirstRecursiveIteratorIterator(new RecursiveArrayIterator([1, 2]));
+foreach ($it as $element) {
+    var_dump($element);
+}
+"#,
+    );
+    assert_eq!(out, "begin\nint(2)\n");
 }
 
 /// Verifies that recursive iterator iterator sees source mutation after rewind.
@@ -392,30 +503,58 @@ foreach ($parents as $key => $value) {
     assert_eq!(out, "0:a=array;0:c=array;1:y=array;");
 }
 
-
-/// Verifies the traversal re-queries the active sub-iterator's `valid()` and probes
-/// `hasChildren()` once per visited element, matching php-src's RS_START/RS_NEXT protocol.
+/// Verifies that RecursiveIteratorIterator resolves an IteratorAggregate root through
+/// getIterator() and rejects a non-recursive result with InvalidArgumentException.
 #[test]
-fn test_recursive_iterator_iterator_requeries_valid_and_has_children() {
+fn test_recursive_iterator_iterator_resolves_iterator_aggregate_root() {
     let out = compile_and_run(
         r#"<?php
-class CountingValidIterator extends RecursiveArrayIterator {
-    public int $calls = 0;
-    public function valid(): bool { $this->calls++; return parent::valid(); }
+$ar = [1, 2, [31, 32, [331]], 4];
+foreach (new RecursiveIteratorIterator(new ArrayObject($ar, 0, "RecursiveArrayIterator")) as $v) {
+    echo "$v\n";
 }
-class CountingChildrenIterator extends RecursiveArrayIterator {
-    public int $calls = 0;
-    public function hasChildren(): bool { $this->calls++; return parent::hasChildren(); }
+$it = new ArrayObject($ar);
+var_dump($it->getIteratorClass());
+try {
+    foreach (new RecursiveIteratorIterator(new ArrayObject($ar)) as $v) {
+        echo "$v\n";
+    }
+} catch (InvalidArgumentException $e) {
+    echo $e->getMessage() . "\n";
 }
-$validRoot = new CountingValidIterator(["a" => ["x" => 1], "b" => 2]);
-$valid = new RecursiveIteratorIterator($validRoot, RecursiveIteratorIterator::SELF_FIRST);
-foreach ($valid as $key => $value) { echo $key, ';'; }
-echo '|', $validRoot->calls, '|';
-$childrenRoot = new CountingChildrenIterator(["a" => ["x" => 1], "b" => 2]);
-$children = new RecursiveIteratorIterator($childrenRoot, RecursiveIteratorIterator::SELF_FIRST);
-foreach ($children as $key => $value) { echo $key, ';'; }
-echo '|', $childrenRoot->calls;
+$it->setIteratorClass("RecursiveArrayIterator");
+var_dump($it->getIteratorClass());
+foreach (new RecursiveIteratorIterator($it) as $v) {
+    echo "$v\n";
+}
 "#,
     );
-    assert_eq!(out, "a;x;b;|6|a;x;b;|2");
+    assert_eq!(
+        out,
+        concat!(
+            "1\n2\n31\n32\n331\n4\n",
+            "string(13) \"ArrayIterator\"\n",
+            "An instance of RecursiveIterator or IteratorAggregate creating it is required\n",
+            "string(22) \"RecursiveArrayIterator\"\n",
+            "1\n2\n31\n32\n331\n4\n",
+        )
+    );
+}
+
+/// Verifies a method the interface schema does not declare is dispatched to the concrete
+/// class at run time (php semantics), instead of a compile-time "Undefined method".
+#[test]
+fn test_interface_receiver_dispatches_undeclared_method_dynamically() {
+    let out = compile_and_run(
+        r#"<?php
+interface Subj { public function attach(object $o): void; }
+class C implements Subj {
+    public function attach(object $o): void {}
+    public function getName(): string { return "hi"; }
+}
+function f(Subj $s): string { return $s->getName(); }
+echo f(new C()), "\n";
+"#,
+    );
+    assert_eq!(out, "hi\n");
 }

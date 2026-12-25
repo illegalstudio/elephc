@@ -1,26 +1,27 @@
 ---
 title: "exit()"
 description: "Terminates execution with an optional status."
+sidebar:
+  order: 751
 ---
 
 ## exit()
 
 ```php
-function exit(string|int $status = 0): void
+function exit(int $status = 0): void
 ```
 
 Terminates execution with an optional status.
 
 **Parameters**:
-- `$status` (`string|int`), default `0`, optional
+- `$status` (`int`), default `0`, optional
 
 **Returns**: `void`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through a dedicated compiler language-construct path.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/exit.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/exit.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

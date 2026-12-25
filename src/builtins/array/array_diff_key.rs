@@ -32,20 +32,11 @@ builtin! {
 /// argument once for side effects. The result preserves the first-operand array shape.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    let ty1 = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty1, false);
     if !matches!(ty1, PhpType::Array(_) | PhpType::AssocArray { .. }) {
         return Err(CompileError::new(
             cx.span,
             &format!("{}() first argument must be array", cx.name),
         ));
     }
-    // PHP keeps each survivor's original key, so an indexed first operand of any element type
-    // yields an integer-keyed hash: keys are compared, never the values.
-    match ty1 {
-        PhpType::Array(value) => Ok(PhpType::AssocArray {
-            key: Box::new(PhpType::Int),
-            value,
-        }),
-        other => Ok(other),
-    }
+    Ok(ty1)
 }

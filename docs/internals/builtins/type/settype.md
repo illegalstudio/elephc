@@ -1,6 +1,8 @@
 ---
 title: "settype() - internals"
 description: "Compiler internals for settype(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 973
 ---
 
 ## `settype()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for settype(): lowering path, type checks, and 
 ## Where it lives
 
 - **Signature**: [`src/builtins/types/settype.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/types/settype.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for settype(): lowering path, type checks, and 
 ## Signature summary
 
 ```php
-function settype(mixed &$var, string $type): bool
+function settype(mixed $var, string $type): bool
 ```
 
 ## What the type checker enforces

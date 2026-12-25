@@ -44,6 +44,8 @@ if (false) {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a `while (false)` loop body is pruned so no `pow` call appears
@@ -80,6 +82,8 @@ echo 3;
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `for (false)` eliminates both the loop body and the update clause
@@ -116,6 +120,8 @@ echo $i;
         &[],
     );
     assert_eq!(out, "1");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a constant `match` expression selects the correct arm and prunes
@@ -153,6 +159,8 @@ echo match (3) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a constant `switch` expression prunes leading dead cases so no
@@ -195,6 +203,8 @@ switch (3) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that statements dominated by a function `return` are pruned so no
@@ -231,6 +241,8 @@ echo answer();
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that pure expression statements (e.g., `strlen(...)` with no output)
@@ -258,6 +270,8 @@ echo 7;
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that statements after an unconditional `break` in a switch are pruned
@@ -297,6 +311,8 @@ switch (1) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that an exhaustive `if` (both branches return) eliminates post-if
@@ -337,6 +353,8 @@ echo answer(true);
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that an exhaustive `switch` (every case returns) eliminates post-switch
@@ -378,6 +396,8 @@ echo answer(1);
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a ternary with a constant true condition prunes the unselected
@@ -413,4 +433,6 @@ echo true ? answer() : (2 ** 8);
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }

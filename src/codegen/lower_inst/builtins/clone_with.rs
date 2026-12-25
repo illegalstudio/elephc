@@ -21,9 +21,6 @@
 //!   cannot: it reads the trailing hidden ABI operand and compares it against the statically
 //!   computed set of scopes the hook is visible from, so one escaped `clone(...)` reports
 //!   `global scope` and `scope X` at the two places it is invoked from.
-//! - A clone emitted inside a compiler-injected `DateTime`/`DateTimeImmutable` method skips the
-//!   hook visibility check: it models php-src's internal `date_clone_immutable()` copy, whose
-//!   `zend_objects_clone_members()` calls a private or protected `__clone()` unchecked.
 //! - An object Magician declared inside `eval()` has no generated class layout at all, so EVERY
 //!   object operand is offered to the installed eval clone callback FIRST. A statically typed
 //!   operand is offered too: a parameter annotated with an emitted base class can still hold an
@@ -109,7 +106,6 @@ pub(crate) fn lower_clone_with(ctx: &mut FunctionContext<'_>, inst: &Instruction
         inst.operands.get(2).copied(),
         &eval_handled,
     )?;
-    emit_declared_uncloneable_guard(ctx, object)?;
     emit_boxed_shallow_clone(ctx, object)?;
     emit_uncloneable_guard(ctx);
 
@@ -120,6 +116,7 @@ pub(crate) fn lower_clone_with(ctx: &mut FunctionContext<'_>, inst: &Instruction
     abi::emit_temporary_stack_address(ctx.emitter, &owner_addr, 0);
     abi::emit_link_call_operand_owner_at_stack(ctx.emitter, &owner_addr, false, 16);
 
+    emit_enum_uncloneable_guard(ctx);
     emit_clone_hook(ctx, object, inst.operands.get(2).copied())?;
     // An omitted second argument IS the empty override array, so there is nothing to apply.
     if let Some(properties) = inst.operands.get(1).copied() {
@@ -197,8 +194,21 @@ fn emit_eval_clone_bridge(
         abi::emit_store_to_sp(ctx.emitter, &scratch, offset);
     }
 
-    let source = load_clone_source(ctx, object)?;
-    abi::emit_store_to_sp(ctx.emitter, source, EVAL_CLONE_OBJECT_OFFSET);
+    // The callback keys on the raw object identity, exactly like the destructor bridge, and the
+    // operand stays borrowed for the whole call. A concrete slot already holds that pointer; a
+    // boxed one has to be unboxed first.
+    ctx.load_value_to_result(object)?;
+    if matches!(object_ty, PhpType::Object(_)) {
+        abi::emit_store_to_sp(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            EVAL_CLONE_OBJECT_OFFSET,
+        );
+    } else {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+        abi::emit_store_to_sp(ctx.emitter, payload_reg, EVAL_CLONE_OBJECT_OFFSET);
+    }
 
     let owns_properties_box = emit_eval_clone_properties_operand(ctx, properties)?;
     emit_eval_clone_invocation_scope(ctx, invocation_scope)?;
@@ -301,7 +311,7 @@ fn emit_eval_clone_invocation_scope(
     invocation_scope: Option<ValueId>,
 ) -> Result<()> {
     let Some(invocation_scope) = invocation_scope else {
-        let Some(lexical_class) = ctx.lexical_class().map(str::to_owned) else {
+        let Some(lexical_class) = ctx.function.lexical_class.clone() else {
             return Ok(());
         };
         emit_store_eval_clone_scope_name(ctx, &lexical_class);
@@ -522,7 +532,7 @@ fn static_type_name(ty: &PhpType) -> &str {
         PhpType::Resource(_) | PhpType::Buffer(_) | PhpType::Pointer(_) => "resource",
         PhpType::Callable => "Closure",
         PhpType::Iterable => "object",
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::TaggedScalar | PhpType::Narrow(_) => "mixed",
+        PhpType::Mixed | PhpType::Union(_) | PhpType::TaggedScalar => "mixed",
     }
 }
 
@@ -565,19 +575,13 @@ fn emit_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&cloned_label);
 }
 
-/// Loads the source identity without copying or retaining its native handle.
-fn load_clone_source(ctx: &mut FunctionContext<'_>, object: ValueId) -> Result<&'static str> {
-    if matches!(ctx.load_value_to_result(object)?.codegen_repr(), PhpType::Object(_)) {
-        return Ok(abi::int_result_reg(ctx.emitter));
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    Ok(crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target))
-}
-
-/// Rejects enum cases and uncloneable internal classes before copying their properties.
-/// A duplicate native handle would let the refused copy's destructor close the source.
-fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>, object: ValueId) -> Result<()> {
-    let mut forbidden = ctx
+/// Refuses an enum case, which php forbids cloning, naming the enum the way php-src does.
+///
+/// The shared shallow-copy adapter happily copies an enum case, so the refusal is decided here
+/// from the clone's own runtime class id. It runs INSIDE the owner window, so the copy the
+/// adapter already made is released by the unwinder instead of leaking.
+fn emit_enum_uncloneable_guard(ctx: &mut FunctionContext<'_>) {
+    let mut enums = ctx
         .module
         .enum_infos
         .keys()
@@ -588,29 +592,25 @@ fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>, object: ValueI
                 .map(|info| (info.class_id as i64, name.clone()))
         })
         .collect::<Vec<_>>();
-    for (name, info) in &ctx.module.class_infos {
-        if !crate::types::builtin_classes::class_allows_clone(name, &ctx.module.class_infos) {
-            forbidden.push((info.class_id as i64, name.clone()));
-        }
+    if enums.is_empty() {
+        return;
     }
-    if forbidden.is_empty() {
-        return Ok(());
-    }
-    forbidden.sort_by(|left, right| left.0.cmp(&right.0));
-    let cloneable = ctx.next_label("clone_class_allowed");
-    let labels = forbidden
+    enums.sort_by(|left, right| left.0.cmp(&right.0));
+    let cloneable = ctx.next_label("clone_not_an_enum");
+    let labels = enums
         .iter()
-        .map(|(class_id, _)| ctx.next_label(&format!("clone_forbidden_{class_id}")))
+        .map(|(class_id, _)| ctx.next_label(&format!("clone_enum_{class_id}")))
         .collect::<Vec<_>>();
     let class_id_reg = abi::symbol_scratch_reg(ctx.emitter).to_string();
-    let source = load_clone_source(ctx, object)?;
-    crate::codegen::sentinels::emit_branch_if_null_container(ctx.emitter, source, &class_id_reg, &cloneable);
-    abi::emit_load_from_address(ctx.emitter, &class_id_reg, source, 0);
-    for ((class_id, _), label) in forbidden.iter().zip(labels.iter()) {
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+    abi::emit_load_from_address(ctx.emitter, &class_id_reg, payload_reg, 0);
+    for ((class_id, _), label) in enums.iter().zip(labels.iter()) {
         emit_branch_if_reg_equals_immediate(ctx, &class_id_reg, *class_id, label);
     }
     abi::emit_jump(ctx.emitter, &cloneable);
-    for ((_, name), label) in forbidden.iter().zip(labels.iter()) {
+    for ((_, name), label) in enums.iter().zip(labels.iter()) {
         ctx.emitter.label(label);
         super::super::exceptions::emit_error(
             ctx,
@@ -618,7 +618,6 @@ fn emit_declared_uncloneable_guard(ctx: &mut FunctionContext<'_>, object: ValueI
         );
     }
     ctx.emitter.label(&cloneable);
-    Ok(())
 }
 
 /// Dispatches `__clone()` by runtime class id, or does nothing when the class has no hook.
@@ -722,38 +721,9 @@ fn clone_hook_candidates(ctx: &FunctionContext<'_>) -> Result<Vec<CloneHookCandi
             }
             owner = info.parent.as_deref();
         }
-        if let Some(method) = native_clone_method(ctx, runtime_class) {
-            let target = resolve_method_call_target(ctx, runtime_class, method, 1)?;
-            if let Some(candidate) = candidates.last_mut().filter(|candidate|
-                candidate.class_id == runtime_info.class_id)
-            {
-                // Native storage replaces the user callback while preserving its access check.
-                candidate.target = target;
-            } else {
-                candidates.push(CloneHookCandidate {
-                    class_id: runtime_info.class_id,
-                    class_name: runtime_class.clone(),
-                    declaring_class: runtime_class.clone(),
-                    visibility: Visibility::Public,
-                    target,
-                });
-            }
-        }
     }
     candidates.sort_by_key(|candidate| candidate.class_id);
     Ok(candidates)
-}
-
-/// Finds a reviewed native-storage clone handler on the class or its ancestors.
-fn native_clone_method(ctx: &FunctionContext<'_>, class: &str) -> Option<&'static str> {
-    let mut current = Some(class);
-    while let Some(name) = current {
-        if let Some(method) = elephc_builtin_contract::lookup_class(name)
-            .and_then(|class| class.operators).and_then(|ops| ops.native_clone)
-        { return Some(method); }
-        current = ctx.module.class_infos.get(name).and_then(|info| info.parent.as_deref());
-    }
-    None
 }
 
 /// Dispatches the cloned receiver's dense class id to its resolved hook branch.
@@ -996,30 +966,16 @@ fn emit_branch_if_tag_is_object(ctx: &mut FunctionContext<'_>, tag_reg: &str, la
 
 /// Returns whether the active lexical class may invoke this runtime class's clone hook.
 fn clone_hook_is_visible(ctx: &FunctionContext<'_>, candidate: &CloneHookCandidate) -> bool {
-    if lexical_class_is_internal_date(ctx) {
-        return true;
-    }
     let declaring = candidate.declaring_class.as_str();
     match candidate.visibility {
         Visibility::Public => true,
-        Visibility::Private => ctx.lexical_class() == Some(declaring),
-        Visibility::Protected => ctx.lexical_class().is_some_and(|current| {
+        Visibility::Private => ctx.function.lexical_class.as_deref() == Some(declaring),
+        Visibility::Protected => ctx.function.lexical_class.as_deref().is_some_and(|current| {
             current == declaring
                 || class_is_subclass_of(ctx, current, declaring)
                 || class_is_subclass_of(ctx, declaring, current)
         }),
     }
-}
-
-/// Returns whether the clone is emitted by a compiler-injected `DateTime`/`DateTimeImmutable`
-/// method body. Those clones stand for php-src's internal `date_clone_immutable()` copy, which
-/// runs the receiver's `__clone()` hook without the access check of a `clone` expression, so a
-/// subclass with a private or protected hook still gets its modified copy back.
-fn lexical_class_is_internal_date(ctx: &FunctionContext<'_>) -> bool {
-    ctx.lexical_class().is_some_and(|class| {
-        (class == "DateTime" || class == "DateTimeImmutable")
-            && ctx.module.class_infos.get(class).is_some_and(|info| info.is_internal)
-    })
 }
 
 /// Walks the emitted parent chain for protected hook access checks.
@@ -1047,7 +1003,9 @@ fn class_is_subclass_of(ctx: &FunctionContext<'_>, class_name: &str, ancestor: &
 /// PHP writes `from global scope` at the top level and `from scope Other` inside a class,
 /// so the phrase carries its own trailing word and callers must not append one.
 fn invocation_scope_phrase(ctx: &FunctionContext<'_>) -> String {
-    ctx.lexical_class()
+    ctx.function
+        .lexical_class
+        .as_deref()
         .map_or_else(|| "global scope".to_string(), |class| format!("scope {class}"))
 }
 

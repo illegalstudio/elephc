@@ -1,6 +1,8 @@
 ---
 title: "cairo_matrix_multiply()"
 description: "Returns the product of two transformation matrices."
+sidebar:
+  order: 417
 ---
 
 ## cairo_matrix_multiply()
@@ -19,9 +21,8 @@ Returns the product of two transformation matrices.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

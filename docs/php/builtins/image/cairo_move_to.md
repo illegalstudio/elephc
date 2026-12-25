@@ -1,6 +1,8 @@
 ---
 title: "cairo_move_to()"
 description: "Begins a new subpath at the given point."
+sidebar:
+  order: 419
 ---
 
 ## cairo_move_to()
@@ -20,9 +22,8 @@ Begins a new subpath at the given point.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -9,22 +9,14 @@
 //! - Entries here are neutral contract data, not compiler lowering hooks.
 //! - Absence means AOT consumes the canonical signature exactly.
 
-use crate::{BuiltinContract, BuiltinId, BuiltinSignature, DefaultSpec, ParamSpec, TypeSpec};
+use crate::{BuiltinContract, BuiltinId, BuiltinSignature, ParamSpec, TypeSpec};
 
-/// Why the compiler intentionally exposes a signature that differs from the canonical
-/// shared contract.
+/// Why the compiler intentionally exposes a signature narrower than the
+/// canonical shared contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AotSignatureOverrideReason {
-    /// The native builtin keeps a leading subset of the parameters. A call that passes
-    /// one of the remaining parameters is renamed by the compiler's name resolver to an
-    /// injected prelude helper implementing the full signature, so compiled code still
-    /// accepts the canonical contract.
-    PreludeRoutedParameters,
-    /// The injected prelude accepts PHP's full call shape and reports the argument count
-    /// itself, because an internal function raises `ArgumentCountError` at call time.
-    RuntimeArityValidation,
-    /// Concrete parameter slots used to dispatch PHP internal overloads.
-    InternalOverload,
+    /// An injected prelude currently implements only a strict signature subset.
+    PreludeSignatureSubset,
 }
 
 /// Selected AOT signature plus an explicit compatibility reason.
@@ -43,65 +35,33 @@ pub fn aot_signature(contract: &BuiltinContract) -> BuiltinSignature {
 
 /// Returns the compiler signature and any deliberate divergence reason.
 pub fn aot_signature_profile(contract: &BuiltinContract) -> AotSignatureProfile {
-    if contract.module == crate::PhpModule::Pgsql {
-        if let Some(params) = crate::catalog_pgsql::overload_params(contract.name) {
-            return AotSignatureProfile {
-                signature: BuiltinSignature { params, ..contract.signature() },
-                override_reason: Some(AotSignatureOverrideReason::InternalOverload),
-            };
-        }
-    }
-    aot_signature_override(contract).unwrap_or_else(|| AotSignatureProfile {
+    aot_signature_override(contract.id).unwrap_or_else(|| AotSignatureProfile {
         signature: contract.signature(),
         override_reason: None,
     })
 }
 
 /// Finds a deliberate compiler compatibility signature by stable builtin ID.
-fn aot_signature_override(contract: &BuiltinContract) -> Option<AotSignatureProfile> {
-    let id = contract.id;
-    if id == BuiltinId::from_canonical_name("hash")
-        || id == BuiltinId::from_canonical_name("hash_file")
-    {
-        return Some(AotSignatureProfile {
-            signature: BuiltinSignature {
-                params: &contract.params[..HASH_NATIVE_PARAM_COUNT],
-                variadic: None,
-                required_param_count: None,
-            },
-            override_reason: Some(AotSignatureOverrideReason::PreludeRoutedParameters),
-        });
+fn aot_signature_override(id: BuiltinId) -> Option<AotSignatureProfile> {
+    if id != BuiltinId::from_canonical_name("hash_init") {
+        return None;
     }
-    if id == BuiltinId::from_canonical_name("random_bytes") {
-        return Some(AotSignatureProfile {
-            signature: BuiltinSignature {
-                params: RANDOM_BYTES_PARAMS,
-                variadic: Some(RANDOM_BYTES_VARIADIC),
-                required_param_count: None,
-            },
-            override_reason: Some(AotSignatureOverrideReason::RuntimeArityValidation),
-        });
-    }
-    None
+    Some(AotSignatureProfile {
+        signature: BuiltinSignature {
+            params: HASH_INIT_PARAMS,
+            variadic: None,
+            required_param_count: None,
+        },
+        override_reason: Some(AotSignatureOverrideReason::PreludeSignatureSubset),
+    })
 }
 
-/// Parameters the native `hash()` and `hash_file()` builtins implement: `$algo`, the
-/// data or filename, and `$binary`. The trailing `$options` goes through the hash
-/// prelude helpers.
-const HASH_NATIVE_PARAM_COUNT: usize = 3;
-
-/// The random prelude's arity-tolerating shim: `$length` defaults so a zero-argument call
-/// reaches the body (which raises `ArgumentCountError`), and the tail carries PHP's surplus
-/// positional arguments and unknown named parameters.
-const RANDOM_BYTES_PARAMS: &[ParamSpec] = &[ParamSpec {
-    name: "length",
-    ty: TypeSpec::Int,
-    default: Some(DefaultSpec::Int(0)),
+const HASH_INIT_PARAMS: &[ParamSpec] = &[ParamSpec {
+    name: "algo",
+    ty: TypeSpec::Str,
+    default: None,
     by_ref: false,
 }];
-
-/// Name of the random prelude shim's variadic tail.
-const RANDOM_BYTES_VARIADIC: &str = "extra";
 
 #[cfg(test)]
 mod tests {
@@ -117,32 +77,17 @@ mod tests {
         assert_eq!(signature.variadic, contract.variadic);
     }
 
-    /// Verifies the native hash builtins keep their three-parameter shape while the
-    /// shared contract documents PHP's `$options`.
+    /// Verifies the hash prelude's narrower compiler signature is explicit.
     #[test]
-    fn hash_builtins_route_options_through_the_prelude() {
-        for name in ["hash", "hash_file"] {
-            let contract = lookup(name).expect("hash contract must exist");
-            assert_eq!(contract.params.len(), 4, "{name}");
-            assert_eq!(contract.params[3].name, "options", "{name}");
-            let profile = aot_signature_profile(contract);
-            assert_eq!(profile.signature.params.len(), 3, "{name}");
-            assert_eq!(profile.signature.params[2].name, "binary", "{name}");
-            assert_eq!(
-                profile.override_reason,
-                Some(AotSignatureOverrideReason::PreludeRoutedParameters),
-                "{name}"
-            );
-        }
-    }
-
-    /// Verifies `hash_init` compiles with PHP's full signature.
-    #[test]
-    fn hash_init_uses_the_canonical_signature() {
+    fn hash_init_retains_the_prelude_signature_subset() {
         let contract = lookup("hash_init").expect("hash_init contract must exist");
         let profile = aot_signature_profile(contract);
-        assert_eq!(profile.signature.params.len(), 4);
-        assert_eq!(profile.override_reason, None);
+        assert_eq!(profile.signature.params.len(), 1);
+        assert_eq!(profile.signature.params[0].name, "algo");
+        assert_eq!(
+            profile.override_reason,
+            Some(AotSignatureOverrideReason::PreludeSignatureSubset)
+        );
     }
 
     /// Verifies every AOT signature divergence is enumerated and reasoned.
@@ -156,43 +101,7 @@ mod tests {
                     .map(|reason| (contract.name, reason))
             })
             .collect::<Vec<_>>();
-        let overloads: Vec<_> = overridden.iter()
-            .filter(|(_, reason)| *reason == AotSignatureOverrideReason::InternalOverload)
-            .map(|(name, _)| *name).collect();
-        let pgsql_overloads: Vec<_> = contracts().iter()
-            .filter(|c| c.module == crate::PhpModule::Pgsql
-                && c.params.iter().any(|p| p.default == Some(DefaultSpec::Expr("UNKNOWN"))))
-            .map(|c| c.name).collect();
-        assert_eq!(overloads, pgsql_overloads);
-        assert_eq!(overridden.len(), 3 + overloads.len());
-        for name in ["hash", "hash_file"] {
-            assert!(overridden.contains(&(
-                name,
-                AotSignatureOverrideReason::PreludeRoutedParameters
-            )));
-        }
-        assert!(overridden.contains(&(
-            "random_bytes",
-            AotSignatureOverrideReason::RuntimeArityValidation
-        )));
-    }
-
-    /// Verifies the random prelude shim accepts PHP's full call shape.
-    #[test]
-    fn random_bytes_accepts_every_call_shape_for_runtime_validation() {
-        let contract = lookup("random_bytes").expect("random_bytes contract must exist");
-        let profile = aot_signature_profile(contract);
-        assert_eq!(profile.signature.params.len(), 1);
-        assert_eq!(profile.signature.params[0].name, "length");
-        assert_eq!(
-            profile.signature.params[0].default,
-            Some(DefaultSpec::Int(0))
-        );
-        assert_eq!(profile.signature.variadic, Some("extra"));
-        assert_eq!(profile.signature.required_param_count(), 0);
-        assert_eq!(
-            profile.override_reason,
-            Some(AotSignatureOverrideReason::RuntimeArityValidation)
-        );
+        assert_eq!(overridden.len(), 1);
+        assert_eq!(overridden[0].0, "hash_init");
     }
 }

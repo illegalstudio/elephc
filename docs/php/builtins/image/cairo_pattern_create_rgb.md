@@ -1,6 +1,8 @@
 ---
 title: "cairo_pattern_create_rgb()"
 description: "Creates a solid opaque color pattern."
+sidebar:
+  order: 427
 ---
 
 ## cairo_pattern_create_rgb()
@@ -20,9 +22,8 @@ Creates a solid opaque color pattern.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

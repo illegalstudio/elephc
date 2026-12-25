@@ -1,6 +1,8 @@
 ---
 title: "imagepolygon()"
 description: "Draws the outline of a closed polygon."
+sidebar:
+  order: 522
 ---
 
 ## imagepolygon()
@@ -20,9 +22,8 @@ Draws the outline of a closed polygon.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

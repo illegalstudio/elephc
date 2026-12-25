@@ -12,7 +12,7 @@ use super::*;
 /// Returns true for builtin SPL methods intentionally lowered into EIR today.
 pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str) -> bool {
     match class_name {
-        "Error" | "Exception" => matches!(method_key, "__construct" | "__tostring"),
+        "Error" | "Exception" => method_key == "__construct",
         "SplFileInfo" => matches!(
             method_key,
             "__construct"
@@ -72,8 +72,13 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "setmaxlinelen"
                 | "setcsvcontrol"
                 | "getcsvcontrol"
+                | "fflush"
+                | "flock"
+                | "fstat"
                 | "fgetcsv"
                 | "fputcsv"
+                | "fpassthru"
+                | "fscanf"
         ),
         "SplTempFileObject" => matches!(
             method_key,
@@ -120,8 +125,17 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         "ArrayIterator" => matches!(
             method_key,
             "__construct"
-                | "__elephc_offset_index"
-                | "__elephc_fetch_for_write"
+                | "natsort"
+                | "natcasesort"
+                | "__elephcstrnatcmp"
+                | "__elephcisnatspace"
+                | "__elephcstoragearray"
+                | "__elephcstoragearrayof"
+                | "__elephcstoragerawstore"
+                | "__elephcwritestoreproperty"
+                | "__elephcunsetstoreproperty"
+                | "__elephcwritestorageoffset"
+                | "__elephcremovestorageoffset"
                 | "current"
                 | "key"
                 | "next"
@@ -129,35 +143,50 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "valid"
                 | "seek"
                 | "count"
+                | "getflags"
+                | "setflags"
+                | "asort"
+                | "ksort"
+                | "uasort"
+                | "uksort"
                 | "offsetexists"
                 | "offsetget"
                 | "offsetset"
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
-                | "__serialize"
-                | "__unserialize"
-                | "__elephc-load-storage"
         ),
         "ArrayObject" => matches!(
             method_key,
             "__construct"
-                | "__elephc_offset_index"
-                | "__elephc_fetch_for_write"
+                | "natsort"
+                | "natcasesort"
+                | "__elephcstrnatcmp"
+                | "__elephcisnatspace"
+                | "__elephcstoragearray"
+                | "__elephcstoragearrayof"
+                | "__elephcstoragerawstore"
+                | "__elephcwritestoreproperty"
+                | "__elephcunsetstoreproperty"
+                | "__elephcwritestorageoffset"
+                | "__elephcremovestorageoffset"
                 | "getiterator"
-                | "__elephc-restore"
-                | "__elephc-check-iterator-class"
+                | "count"
+                | "getflags"
+                | "setflags"
                 | "getiteratorclass"
                 | "setiteratorclass"
-                | "count"
+                | "exchangearray"
+                | "asort"
+                | "ksort"
+                | "uasort"
+                | "uksort"
                 | "offsetexists"
                 | "offsetget"
                 | "offsetset"
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
-                | "__serialize"
-                | "__unserialize"
         ),
         "SplFixedArray" => matches!(
             method_key,
@@ -227,11 +256,11 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "recoverfromcorruption"
                 | "iscorrupted"
                 | "__debuginfo"
+                | "__serialize"
+                | "__unserialize"
                 | "compare"
                 | "__elephcbestindex"
                 | "__elephcremoveat"
-                | "__serialize"
-                | "__unserialize"
         ),
         "SplMaxHeap" | "SplMinHeap" => matches!(method_key, "compare"),
         "SplPriorityQueue" => matches!(
@@ -253,11 +282,11 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "recoverfromcorruption"
                 | "iscorrupted"
                 | "__debuginfo"
+                | "__serialize"
+                | "__unserialize"
                 | "__elephcbestindex"
                 | "__elephcoutputat"
                 | "__elephcremoveat"
-                | "__serialize"
-                | "__unserialize"
         ),
         "SplObjectStorage" => matches!(
             method_key,
@@ -357,7 +386,16 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
         ),
         "IteratorIterator" => matches!(
             method_key,
-            "current" | "key" | "next" | "rewind" | "valid" | "getinneriterator"
+            "__construct"
+                | "current"
+                | "key"
+                | "next"
+                | "rewind"
+                | "valid"
+                | "getinneriterator"
+                | "__elephcassumeiterator"
+                | "__elephcinnerasmixed"
+                | "__call"
         ),
         "LimitIterator" => matches!(
             method_key,
@@ -474,9 +512,30 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "getdepth"
                 | "getinneriterator"
                 | "getsubiterator"
+                | "beginiteration"
+                | "enditeration"
+                | "beginchildren"
+                | "endchildren"
+                | "nextelement"
                 | "__elephcadvance"
                 | "__elephcslotfordepth"
                 | "__elephcassumerecursiveiterator"
+                | "__elephcresolveroot"
+                | "callhaschildren"
+                | "callgetchildren"
+                | "setmaxdepth"
+                | "getmaxdepth"
+        ),
+        "RecursiveTreeIterator" => matches!(
+            method_key,
+            "__construct"
+                | "getprefix"
+                | "setprefixpart"
+                | "getentry"
+                | "setpostfix"
+                | "getpostfix"
+                | "current"
+                | "key"
         ),
         "__ElephcAppendIteratorArrayIterator" => matches!(
             method_key,

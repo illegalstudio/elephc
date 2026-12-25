@@ -1,6 +1,8 @@
 ---
 title: "error_log()"
 description: "Sends an error message to the log, a file, or an email address."
+sidebar:
+  order: 976
 ---
 
 ## error_log()
@@ -21,9 +23,8 @@ Sends an error message to the log, a file, or an email address.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

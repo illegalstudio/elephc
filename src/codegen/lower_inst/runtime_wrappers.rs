@@ -8,10 +8,6 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 //! - Descriptor invokers bind raw user arguments; the hidden argc/count prefixes are
 //!   synthesized inside the invoker body, never passed by the caller.
-//! - Hidden invocation profiles preserve weak legacy scope ids and encode strict scope as -id-3.
-//! - A builtin wrapper raises the builtin's active contract deprecation at its entry, so
-//!   every dynamic call form reports it; the eval bridge registers a variant that leaves it
-//!   to Magician.
 
 use super::*;
 
@@ -40,13 +36,11 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         }
     });
     let Some(operation) = operation else {
-        // A transform that persists its result (`strtoupper`) must not be copied again here.
-        let owns_string_return = sig.return_type.codegen_repr() == PhpType::Str
-            && super::builtin_returns_owned_string(name);
-        return emit_runtime_callable_invoker_with_string_owner(ctx, sig, &[], owns_string_return, false);
+        return emit_runtime_callable_invoker_inline(ctx, sig, &[]);
     };
     if operation == elephc_builtin_contract::RuntimeBuiltinId::MbConvertVariables {
         let label = ctx.next_global_label("callable_invoker");
+        let done_label = ctx.next_label("callable_invoker_done");
         let defaults = crate::codegen::runtime_callable_invoker::resolve_invoker_defaults(
             ctx.module, None, sig,
         );
@@ -59,18 +53,18 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
             owns_string_return: false,
             php_return_status: false,
             defaults: &defaults,
-            scalar_guards: None,
         };
-        // Out of line, not spliced into the function that first needed it: see
-        // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
-        let scope = ctx.emitter.begin_out_of_line();
+        let enclosing = ctx.emitter.current_text_section();
+        abi::emit_jump(ctx.emitter, &done_label);
         super::super::runtime_callable_invoker::emit_runtime_callable_invoker(
             ctx.emitter, ctx.data, &invoker,
         );
-        ctx.emitter.end_out_of_line(scope);
+        ctx.emitter.reopen_text_section(enclosing);
+        ctx.emitter.label(&done_label);
         return label;
     }
     let label = ctx.next_global_label("callable_invoker");
+    let done_label = ctx.next_label("callable_invoker_done");
     let defaults = crate::codegen::runtime_callable_invoker::resolve_invoker_defaults(
         ctx.module, None, sig,
     );
@@ -83,15 +77,14 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         owns_string_return: sig.return_type.codegen_repr() == PhpType::Str,
         php_return_status: false,
         defaults: &defaults,
-        scalar_guards: None,
     };
-    // Out of line, not spliced into the function that first needed it: see
-    // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
-    let scope = ctx.emitter.begin_out_of_line();
+    let enclosing = ctx.emitter.current_text_section();
+    abi::emit_jump(ctx.emitter, &done_label);
     super::super::runtime_callable_invoker::emit_runtime_callable_invoker(
         ctx.emitter, ctx.data, &invoker,
     );
-    ctx.emitter.end_out_of_line(scope);
+    ctx.emitter.reopen_text_section(enclosing);
+    ctx.emitter.label(&done_label);
     label
 }
 
@@ -118,22 +111,6 @@ pub(super) fn emit_runtime_callable_invoker_in_class(
     php_return_status: bool,
     current_class: Option<&str>,
 ) -> String {
-    emit_runtime_callable_invoker_named(
-        ctx, sig, captures, owns_string_return, php_return_status, current_class, None,
-    )
-}
-
-/// Shared body of the user-callable invoker emitters; `guard_callee` overrides the descriptor
-/// name in scalar-parameter errors.
-fn emit_runtime_callable_invoker_named(
-    ctx: &mut FunctionContext<'_>,
-    sig: &FunctionSig,
-    captures: &[(String, PhpType, bool)],
-    owns_string_return: bool,
-    php_return_status: bool,
-    current_class: Option<&str>,
-    guard_callee: Option<&str>,
-) -> String {
     ctx.shared.callable_argument_normalizer |=
         crate::codegen::runtime_callable_invoker::needs_callable_argument_normalizer(sig);
     let defaults = crate::codegen::runtime_callable_invoker::resolve_invoker_defaults(
@@ -141,22 +118,14 @@ fn emit_runtime_callable_invoker_named(
         current_class,
         sig,
     );
-    // A user callable (the descriptors that report a PHP return status) checks boxed arguments
-    // bound to its declared scalar parameters like a direct call does. The methods of the
-    // internal `ext/uri` prelude classes are exempt, as their direct calls are: PHP coerces a
-    // `null` there with a deprecation. Whether the invoker checks keys its cache entry.
-    let internal_callee = current_class.is_some_and(crate::uri_prelude::is_internal_uri_class);
-    let scalar_guards = invoker_scalar_guards(ctx, sig, php_return_status, guard_callee, internal_callee);
-    // 0: no checks, 1: checks, 2: strict-mode checks only (an internal URI method).
-    let scalar_guarded = scalar_guards.as_ref().map_or(0, |guards| if guards.strict_only { 2 } else { 1 });
-    let guard_callee = scalar_guards.as_ref().and_then(|guards| guards.callee.clone());
-    if let Some(label) = ctx.shared.runtime_callable_invoker(
-        sig, captures, owns_string_return, php_return_status, &defaults, scalar_guarded,
-        guard_callee.as_deref(),
-    ) {
+    if let Some(label) =
+        ctx.shared
+            .runtime_callable_invoker(sig, captures, owns_string_return, php_return_status, &defaults)
+    {
         return label;
     }
     let label = ctx.next_global_label("callable_invoker");
+    let done_label = ctx.next_label("callable_invoker_done");
     let invoker = super::super::runtime_callable_invoker::RuntimeCallableInvoker {
         label: &label,
         sig,
@@ -166,58 +135,20 @@ fn emit_runtime_callable_invoker_named(
         owns_string_return,
         php_return_status,
         defaults: &defaults,
-        scalar_guards,
     };
-    // Out of line, not spliced into the function that first needed it: see
-    // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
-    let scope = ctx.emitter.begin_out_of_line();
+    // The thunk's global entry opens its own `.text` section on ELF; put the
+    // enclosing function back before continuing it, or its tail lands in there.
+    let enclosing = ctx.emitter.current_text_section();
+    abi::emit_jump(ctx.emitter, &done_label);
     super::super::runtime_callable_invoker::emit_runtime_callable_invoker(ctx.emitter, ctx.data, &invoker);
-    ctx.emitter.end_out_of_line(scope);
+    ctx.emitter.reopen_text_section(enclosing);
+    ctx.emitter.label(&done_label);
     ctx.shared
-        .cache_runtime_callable_invoker(
-            sig, captures, owns_string_return, php_return_status, &defaults, scalar_guarded,
-            guard_callee.as_deref(), &label,
-        );
+        .cache_runtime_callable_invoker(sig, captures, owns_string_return, php_return_status, &defaults, &label);
     label
 }
 
-/// Returns the scalar-parameter checks a user callable's invoker performs, emitting the shared
-/// numeric helpers the first time an `int`/`float` parameter needs them.
-///
-/// Builtin and extern descriptors (`php_return_status == false`) never check: PHP only
-/// deprecates `null` for builtins, and externs bind through the C ABI.
-fn invoker_scalar_guards(
-    ctx: &mut FunctionContext<'_>,
-    sig: &FunctionSig,
-    php_return_status: bool,
-    callee: Option<&str>,
-    strict_only: bool,
-) -> Option<crate::codegen::runtime_callable_invoker::InvokerScalarGuards> {
-    if !php_return_status {
-        return None;
-    }
-    let guarded = (0..sig.params.len())
-        .filter_map(|index| crate::types::param_binding::runtime_scalar_guard_param(sig, index))
-        .collect::<Vec<_>>();
-    if guarded.is_empty() {
-        return None;
-    }
-    super::emit_invoker_refuse_argument_helper(ctx);
-    if !strict_only && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float)) {
-        super::scalar_param_guard::emit_invoker_numeric_param_helpers(ctx);
-    }
-    Some(crate::codegen::runtime_callable_invoker::InvokerScalarGuards {
-        stringable: super::objects::classify_named_target(ctx, "Stringable"),
-        eval_bridge: ctx.module.required_runtime_features.eval_bridge,
-        callee: callee.map(str::to_string),
-        strict_only,
-    })
-}
-
 /// Emits a synthetic EIR builtin wrapper so callable descriptors can use the PHP ABI.
-///
-/// The wrapper raises the builtin's contract deprecation, since every dynamic call form
-/// (first-class callable, string or array callable, callback) enters it.
 pub(in crate::codegen) fn emit_runtime_builtin_wrapper_inline(
     ctx: &mut FunctionContext<'_>,
     name: &str,
@@ -228,70 +159,13 @@ pub(in crate::codegen) fn emit_runtime_builtin_wrapper_inline(
         ctx,
         name,
         sig,
-        RuntimeCallWrapperKind::Builtin {
-            strict_php,
-            reports_deprecation: reports_wrapper_deprecation(name),
-        },
+        RuntimeCallWrapperKind::Builtin { strict_php },
     )
-}
-
-/// Emits the builtin wrapper the eval runtime bridge registers as an internal function.
-///
-/// Magician raises the contract deprecation itself before it binds the arguments, under its
-/// own `@` silencing, so this wrapper does not raise it again. Builtins without an active
-/// deprecation share the ordinary wrapper.
-pub(in crate::codegen) fn emit_eval_bridge_builtin_wrapper_inline(
-    ctx: &mut FunctionContext<'_>,
-    name: &str,
-    sig: &FunctionSig,
-    strict_php: bool,
-) -> Result<String> {
-    emit_runtime_call_wrapper_inline(
-        ctx,
-        name,
-        sig,
-        RuntimeCallWrapperKind::Builtin { strict_php, reports_deprecation: false },
-    )
-}
-
-/// Returns whether a builtin's callable wrapper raises a deprecation under the selected
-/// PHP profile.
-fn reports_wrapper_deprecation(name: &str) -> bool {
-    crate::builtins::registry::lookup(name).is_some_and(|def| {
-        crate::builtins::registry::active_deprecation_message(
-            def,
-            crate::codegen::compile_php_version(),
-        )
-        .is_some()
-    })
 }
 
 /// Returns the registry/runtime-descriptor ABI used by builtin callable wrappers.
 pub(in crate::codegen) fn runtime_builtin_wrapper_sig(name: &str, sig: &FunctionSig) -> FunctionSig {
     let mut sig = sig.clone();
-    // `array_rand` forwards to a prelude helper whose first parameter is `mixed`: the helper
-    // validates the array and raises PHP's TypeError, so the wrapper must hand it a boxed
-    // value instead of assuming the descriptor already bound an array.
-    if crate::names::php_symbol_key(name.trim_start_matches('\\')) == "array_rand" {
-        if let Some((_, ty)) = sig.params.first_mut() {
-            *ty = PhpType::Mixed;
-        }
-        if let Some(ty) = sig.param_type_exprs.first_mut() {
-            *ty = None;
-        }
-    }
-    // `proc_terminate()`/`proc_nice()` hand their raw operands to a prelude helper that
-    // applies php-src's checks: an `int` slot here would let the invoker cast `[9]` to `1`.
-    if crate::builtins::proc::callable_takes_boxed_operands(name) {
-        for (index, (_, ty)) in sig.params.iter_mut().enumerate() {
-            if !sig.ref_params.get(index).copied().unwrap_or(false) {
-                *ty = PhpType::Mixed;
-                if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
-                    *type_expr = None;
-                }
-            }
-        }
-    }
     if let Some(def) = crate::builtins::registry::lookup(name) {
         if let crate::builtins::semantics::BuiltinRuntimeFunctions::One(runtime_fn) =
             def.spec.semantics.runtime_functions
@@ -314,10 +188,7 @@ pub(in crate::codegen) fn emit_runtime_extern_wrapper_inline(
 /// Kind of call instruction used by a descriptor entry wrapper.
 #[derive(Clone, Copy)]
 enum RuntimeCallWrapperKind {
-    /// A registry builtin. `reports_deprecation` is set only for a builtin whose contract
-    /// deprecation is active, so the eval bridge's silent variant of every other builtin is
-    /// the same cached wrapper.
-    Builtin { strict_php: bool, reports_deprecation: bool },
+    Builtin { strict_php: bool },
     Extern,
 }
 
@@ -329,8 +200,8 @@ fn emit_runtime_call_wrapper_inline(
     kind: RuntimeCallWrapperKind,
 ) -> Result<String> {
     let cached = match kind {
-        RuntimeCallWrapperKind::Builtin { strict_php, reports_deprecation } => {
-            ctx.shared.runtime_builtin_wrapper(name, sig, strict_php, reports_deprecation)
+        RuntimeCallWrapperKind::Builtin { strict_php } => {
+            ctx.shared.runtime_builtin_wrapper(name, sig, strict_php)
         }
         RuntimeCallWrapperKind::Extern => ctx.shared.runtime_extern_wrapper(name, sig),
     };
@@ -342,31 +213,26 @@ fn emit_runtime_call_wrapper_inline(
         RuntimeCallWrapperKind::Extern => "callable_extern",
     };
     let label = ctx.next_global_label(label_prefix);
+    let done_label = ctx.next_label(&format!("{}_done", label_prefix));
     // Reserve the label before lowering the synthetic body. A callable-taking builtin
     // can itself require the open runtime callable table while its wrapper is being
     // emitted. Publishing the reservation here makes that recursion reuse this entry
     // instead of recursively cloning and lowering the same wrapper forever.
     match kind {
-        RuntimeCallWrapperKind::Builtin { strict_php, reports_deprecation } => {
-            ctx.shared.cache_runtime_builtin_wrapper(
-                name,
-                sig,
-                strict_php,
-                reports_deprecation,
-                &label,
-            )
+        RuntimeCallWrapperKind::Builtin { strict_php } => {
+            ctx.shared
+                .cache_runtime_builtin_wrapper(name, sig, strict_php, &label)
         }
         RuntimeCallWrapperKind::Extern => {
             ctx.shared.cache_runtime_extern_wrapper(name, sig, &label)
         }
     }
-    let mut wrapper_module = ctx.shared.take_wrapper_module(ctx.module);
+    let mut wrapper_module = ctx.module.clone();
     let wrapper = build_runtime_call_wrapper_function(&mut wrapper_module, &label, name, sig, kind)?;
     ctx.shared.record_generated_runtime_features(&wrapper);
-    // Out of line, not spliced into the function that first needed it: see
-    // `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
-    let scope = ctx.emitter.begin_out_of_line();
-    let emitted = super::super::block_emit::emit_synthetic_function_with_label(
+    let enclosing = ctx.emitter.current_text_section();
+    abi::emit_jump(ctx.emitter, &done_label);
+    super::super::block_emit::emit_synthetic_function_with_label(
         &wrapper_module,
         &wrapper,
         &label,
@@ -374,12 +240,9 @@ fn emit_runtime_call_wrapper_inline(
         ctx.data,
         ctx.shared,
         false,
-    );
-    // Closed on the error path too: the scope holds the caller's text, and returning early with
-    // it would drop everything the caller had emitted so far.
-    ctx.emitter.end_out_of_line(scope);
-    ctx.shared.recycle_wrapper_module(wrapper_module);
-    emitted?;
+    )?;
+    ctx.emitter.reopen_text_section(enclosing);
+    ctx.emitter.label(&done_label);
     Ok(label)
 }
 
@@ -391,40 +254,7 @@ fn build_runtime_call_wrapper_function(
     sig: &FunctionSig,
     kind: RuntimeCallWrapperKind,
 ) -> Result<Function> {
-    if let RuntimeCallWrapperKind::Builtin { strict_php, .. } = kind {
-        // GMP's homes lower through the prelude helper graph, which first-class callable
-        // wrappers must reproduce. Other EIR-graph homes already build their own callable
-        // body through the generic wrapper path, so widening this predicate would duplicate
-        // their allocation graph (for example `gc_status`).
-        let prepared_eir_lowering = crate::builtins::registry::lookup(name).is_some_and(|def| {
-            def.spec.semantics.runtime_functions
-                == crate::builtins::semantics::BuiltinRuntimeFunctions::None
-                && matches!(
-                    def.spec.semantics.lowering,
-                    crate::builtins::semantics::BuiltinLowering::Eir(_)
-                )
-                && elephc_builtin_contract::lookup(name)
-                    .is_some_and(|contract| contract.module == elephc_builtin_contract::PhpModule::Gmp)
-        });
-        // The boxed proc wrappers reuse it too, so the helper sees the caller's strict_types,
-        // and so does every runtime target whose wrapper binds by the caller's mode.
-        if prepared_eir_lowering
-            || crate::builtins::proc::callable_takes_boxed_operands(name)
-            || crate::builtins::registry::lookup(name).is_some_and(|def| matches!(
-            def.spec.semantics.argument_lowering,
-            crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { .. }
-        ) || matches!(
-            def.spec.semantics.runtime_functions,
-            crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
-                if target.callable_wrapper_reads_caller_strict_types()
-        )) {
-            let function = crate::ir_lower::lower_prepared_builtin_callable(
-                module, label, name, sig, strict_php,
-            );
-            crate::ir::validate_function(&function).map_err(|error|
-                CodegenIrError::invalid_module(format!("prepared builtin callable: {error:?}")))?;
-            return Ok(function);
-        }
+    if let RuntimeCallWrapperKind::Builtin { strict_php } = kind {
         let packed_merge = crate::builtins::registry::lookup(name).is_some_and(|def| {
             def.spec.semantics.runtime_functions
                 == crate::builtins::semantics::BuiltinRuntimeFunctions::One(crate::ir::RuntimeFnId::ArrayMerge)
@@ -495,36 +325,23 @@ fn build_runtime_call_wrapper_function(
     builder.position_at_end(entry);
     let mut operands = wrapper_param_operands(&mut builder, sig);
     if carries_invocation_scope {
-        let profile = builder.emit_load_local(
+        operands.push(builder.emit_load_local(
             LocalSlotId::from_raw(sig.params.len() as u32),
             IrType::I64,
             PhpType::Int,
-        );
-        operands.push(decode_invocation_scope(&mut builder, profile));
+        ));
     }
     let result = match kind {
-        RuntimeCallWrapperKind::Builtin { strict_php, reports_deprecation } => {
+        RuntimeCallWrapperKind::Builtin { strict_php } => {
             let def = crate::builtins::registry::lookup(name).ok_or_else(|| {
                 CodegenIrError::invalid_module(format!(
                     "callable wrapper {} is not registry-backed",
                     name,
                 ))
             })?;
-            let deprecation = reports_deprecation
-                .then(|| {
-                    crate::builtins::registry::active_deprecation_message(
-                        def,
-                        crate::codegen::compile_php_version(),
-                    )
-                })
-                .flatten();
-            if let Some(message) = deprecation {
-                emit_wrapper_builtin_deprecation(&mut builder, &mut module.data, &message);
-            }
             let mut lowering = WrapperBuiltinLoweringContext {
                 builder: &mut builder,
                 data: &mut module.data,
-                functions: &module.functions,
                 strict_php,
             };
             let result = crate::builtins::semantics::lower_registry_call(
@@ -567,68 +384,6 @@ fn build_runtime_call_wrapper_function(
     };
     builder.terminate(Terminator::Return { value: result });
     Ok(function)
-}
-
-/// Raises a deprecated builtin's `E_DEPRECATED` at the wrapper's entry, after its arguments
-/// were bound and before the builtin runs, reported at the file and line of the dynamic call
-/// (`DiagnosticCallerFile` / `DiagnosticCallerLine`). Direct calls raise it while the call
-/// is lowered and never enter the wrapper, so each call reports once.
-fn emit_wrapper_builtin_deprecation(
-    builder: &mut Builder<'_>,
-    data: &mut crate::ir::DataPool,
-    message: &str,
-) {
-    let message = data.intern_string(message);
-    let message = builder.emit_const_str(message);
-    let level = builder.emit_const_i64(8_192);
-    let core = |builder: &mut Builder<'_>, operation: crate::ir::CoreBuiltinOp, php_type: PhpType| {
-        builder
-            .emit_with_effects(
-                Op::CoreBuiltin,
-                Vec::new(),
-                Some(Immediate::I64(operation.as_i64())),
-                IrType::from_php(&php_type),
-                php_type.clone(),
-                Ownership::for_php_type(&php_type),
-                operation.effects(),
-                None,
-            )
-            .expect("diagnostic location operations produce a value")
-    };
-    let file = core(builder, crate::ir::CoreBuiltinOp::DiagnosticCallerFile, PhpType::Str);
-    let line = core(builder, crate::ir::CoreBuiltinOp::DiagnosticCallerLine, PhpType::Int);
-    let operation = crate::ir::CoreBuiltinOp::BuiltinDeprecated;
-    builder.emit_with_effects(
-        Op::CoreBuiltin,
-        vec![message, level, file, line],
-        Some(Immediate::I64(operation.as_i64())),
-        IrType::from_php(&PhpType::Bool),
-        PhpType::Bool,
-        Ownership::NonHeap,
-        operation.effects(),
-        None,
-    );
-}
-
-/// Removes source strictness before the clone wrapper consumes its lexical class id.
-fn decode_invocation_scope(builder: &mut Builder<'_>, profile: ValueId) -> ValueId {
-    let global = builder.emit_const_i64(-1);
-    let strict = builder.emit(Op::ICmp, vec![profile, global],
-        Some(Immediate::CmpPredicate(crate::ir::CmpPredicate::Slt)),
-        IrType::I64, PhpType::Bool, Ownership::NonHeap).unwrap();
-    let decode = builder.create_named_block("scope.strict", Vec::new());
-    let merge = builder.create_named_block("scope.decoded", vec![(IrType::I64, PhpType::Int)]);
-    builder.terminate(Terminator::CondBr {
-        cond: strict, then_target: decode, then_args: Vec::new(),
-        else_target: merge, else_args: vec![profile],
-    });
-    builder.position_at_end(decode);
-    let base = builder.emit_const_i64(-3);
-    let decoded = builder.emit(Op::ISub, vec![base, profile], None,
-        IrType::I64, PhpType::Int, Ownership::NonHeap).unwrap();
-    builder.terminate(Terminator::Br { target: merge, args: vec![decoded] });
-    builder.position_at_end(merge);
-    builder.block_param(merge, 0)
 }
 
 /// Maps a builtin's shared ownership contract onto its synthetic wrapper result.
@@ -675,8 +430,6 @@ fn wrapper_result_ownership(
 struct WrapperBuiltinLoweringContext<'a, 'f> {
     builder: &'a mut Builder<'f>,
     data: &'a mut crate::ir::DataPool,
-    /// Lowered functions, for the callee signature a generated wrapper call must match.
-    functions: &'a [crate::ir::Function],
     strict_php: bool,
 }
 
@@ -686,20 +439,6 @@ impl crate::builtins::semantics::BuiltinLoweringContext
     /// Returns PHP metadata attached to one synthetic-wrapper operand.
     fn value_php_type(&self, value: ValueId) -> PhpType {
         self.builder.value_php_type(value)
-    }
-
-    /// Reads the literal text of a `ConstStr` operand from the wrapper module's data pool.
-    fn string_literal(&self, value: ValueId) -> Option<String> {
-        let inst = self.builder.value_defining_instruction(value)?;
-        let (Op::ConstStr, Some(Immediate::Data(data))) = (inst.op, inst.immediate.as_ref()) else {
-            return None;
-        };
-        self.data.strings.get(data.as_raw() as usize).cloned()
-    }
-
-    /// Records that a forwarded string value owns nothing of its own.
-    fn mark_value_borrowed(&mut self, value: ValueId) {
-        self.builder.set_value_ownership(value, Ownership::Borrowed);
     }
 
     /// Rejects class-name interning because synthetic wrappers do not own the module data pool.
@@ -796,179 +535,26 @@ impl crate::builtins::semantics::BuiltinLoweringContext
         )
     }
 
-    /// Emits a direct call to a declared PHP function from the synthetic wrapper body.
-    ///
-    /// A builtin whose semantic lowering composes a prelude helper (`array_rand` forwards to
-    /// `__elephc_array_rand`) can then serve a runtime-selected callable, because the wrapper
-    /// interns the callee name in the module data pool exactly like AST lowering does. The
-    /// callee must be declared in the same module; the registry policy that admits dynamic
-    /// dispatch is what guarantees reachability retained it.
+    /// A synthetic wrapper has no function-name pool to intern a callee into, and no
+    /// registry builtin that composes user calls admits a runtime-selected callable
+    /// (`BuiltinCallablePolicy::StaticOnly`), so this is never reached; it answers a
+    /// null constant rather than a call so a future policy change fails visibly in tests
+    /// instead of emitting an unresolved symbol.
     fn emit_user_call(
         &mut self,
-        name: &str,
-        operands: Vec<ValueId>,
+        _name: &str,
+        _operands: Vec<ValueId>,
         php_type: PhpType,
         span: Option<crate::span::Span>,
     ) -> crate::builtins::semantics::LoweredBuiltinValue {
-        // A call generated here bypasses the `func_args::desugar` AST rewrite; when the
-        // callee carries the hidden surplus-argument collector, supply an empty one.
-        let mut operands = operands;
-        let callee_sig = self
-            .functions
-            .iter()
-            .find(|function| {
-                crate::names::php_symbol_key(&function.name)
-                    == crate::names::php_symbol_key(name)
-            })
-            .and_then(|function| function.signature.as_ref());
-        let mut collector = None;
-        if callee_sig.is_some_and(crate::func_args::sig_collects_surplus_args) {
-            let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
-            let empty = self.emit_value(
-                Op::ArrayNew,
-                Vec::new(),
-                Some(Immediate::Capacity(0)),
-                array_ty,
-                Op::ArrayNew.default_effects(),
-                span,
-            );
-            if callee_sig.is_some_and(crate::func_args::sig_collects_optional_arg_count) {
-                let count = self.emit_value(
-                    Op::ConstI64,
-                    Vec::new(),
-                    Some(Immediate::I64(operands.len() as i64)),
-                    PhpType::Int,
-                    Op::ConstI64.default_effects(),
-                    span,
-                );
-                let boxed = self.emit_value(
-                    Op::MixedBox,
-                    vec![count.value],
-                    None,
-                    PhpType::Mixed,
-                    Op::MixedBox.default_effects(),
-                    span,
-                );
-                self.emit_void(
-                    Op::ArrayPush,
-                    vec![empty.value, boxed.value],
-                    None,
-                    Op::ArrayPush.default_effects(),
-                    span,
-                );
-                self.emit_void(
-                    Op::Release,
-                    vec![boxed.value],
-                    None,
-                    Op::Release.default_effects(),
-                    span,
-                );
-            }
-            // The helper can throw (array_rand's ValueError/TypeError). Register the collector
-            // with the exception guard chain so a caught failure releases it; the normal path
-            // unguards and releases it below.
-            let anchor = self.emit_value(
-                Op::ConstI64,
-                Vec::new(),
-                Some(Immediate::I64(0)),
-                PhpType::Int,
-                Op::ConstI64.default_effects(),
-                span,
-            );
-            let guard = self.emit_value(
-                Op::RuntimeCall,
-                vec![empty.value, anchor.value],
-                Some(Immediate::RuntimeCall(
-                    crate::ir::RuntimeCallTarget::ExceptionGuardOwned,
-                )),
-                PhpType::Int,
-                crate::ir::Effects::WRITES_GLOBAL,
-                span,
-            );
-            collector = Some((empty.value, guard.value));
-            operands.push(empty.value);
-        }
-        let data = self.data.intern_function_name(name);
-        let result = self.emit_value(
-            Op::Call,
-            operands,
-            Some(Immediate::Data(data)),
+        self.emit_value(
+            Op::ConstNull,
+            Vec::new(),
+            None,
             php_type,
-            Op::Call.default_effects(),
+            Op::ConstNull.default_effects(),
             span,
-        );
-        if let Some((collector, guard)) = collector {
-            self.emit_void(
-                Op::RuntimeCall,
-                vec![guard],
-                Some(Immediate::RuntimeCall(
-                    crate::ir::RuntimeCallTarget::ExceptionUnguardOwned,
-                )),
-                crate::ir::Effects::WRITES_GLOBAL,
-                span,
-            );
-            self.emit_void(
-                Op::Release,
-                vec![collector],
-                None,
-                Op::Release.default_effects(),
-                span,
-            );
-        }
-        result
-    }
-
-    /// Guards each lowering-owned box with the exception chain for the call (the surplus
-    /// collector's model), so a caught helper failure releases it; the normal path unguards
-    /// and releases it.
-    fn emit_user_call_owning(
-        &mut self,
-        name: &str,
-        operands: Vec<ValueId>,
-        owned: &[ValueId],
-        php_type: PhpType,
-        span: Option<crate::span::Span>,
-    ) -> crate::builtins::semantics::LoweredBuiltinValue {
-        let mut guards = Vec::new();
-        for value in owned {
-            let anchor = self.emit_value(
-                Op::ConstI64,
-                Vec::new(),
-                Some(Immediate::I64(0)),
-                PhpType::Int,
-                Op::ConstI64.default_effects(),
-                span,
-            );
-            let guard = self.emit_value(
-                Op::RuntimeCall,
-                vec![*value, anchor.value],
-                Some(Immediate::RuntimeCall(
-                    crate::ir::RuntimeCallTarget::ExceptionGuardOwned,
-                )),
-                PhpType::Int,
-                crate::ir::Effects::WRITES_GLOBAL,
-                span,
-            );
-            guards.push(guard.value);
-        }
-        let result = crate::builtins::semantics::BuiltinLoweringContext::emit_user_call(
-            self, name, operands, php_type, span,
-        );
-        for guard in guards.into_iter().rev() {
-            self.emit_void(
-                Op::RuntimeCall,
-                vec![guard],
-                Some(Immediate::RuntimeCall(
-                    crate::ir::RuntimeCallTarget::ExceptionUnguardOwned,
-                )),
-                crate::ir::Effects::WRITES_GLOBAL,
-                span,
-            );
-        }
-        for value in owned {
-            self.emit_void(Op::Release, vec![*value], None, Op::Release.default_effects(), span);
-        }
-        result
+        )
     }
 
     /// A wrapper's operands are its own parameters, never a caller's locals, so there is
@@ -1060,7 +646,7 @@ mod tests {
                 "clone_scope_probe",
                 "clone",
                 &sig,
-                RuntimeCallWrapperKind::Builtin { strict_php: false, reports_deprecation: false },
+                RuntimeCallWrapperKind::Builtin { strict_php: false },
             )
             .unwrap();
             assert_eq!(sig.params.len(), 2, "{target}");
@@ -1101,7 +687,7 @@ mod tests {
                 "debug_backtrace_array_probe",
                 "debug_backtrace",
                 &sig,
-                RuntimeCallWrapperKind::Builtin { strict_php: false, reports_deprecation: false },
+                RuntimeCallWrapperKind::Builtin { strict_php: false },
             ).unwrap();
             assert_eq!(wrapper.return_php_type, expected, "{target}");
             assert_eq!(
@@ -1132,7 +718,7 @@ mod tests {
             let sig = crate::builtins::registry::first_class_callable_sig("gc_status").unwrap();
             let wrapper = build_runtime_call_wrapper_function(
                 &mut module, "gc_status_owner_probe", "gc_status", &sig,
-                RuntimeCallWrapperKind::Builtin { strict_php: false, reports_deprecation: false },
+                RuntimeCallWrapperKind::Builtin { strict_php: false },
             ).unwrap();
             let allocations: Vec<_> = wrapper.instructions.iter()
                 .filter(|inst| matches!(inst.op, Op::HashNew | Op::MixedBox))
@@ -1144,50 +730,5 @@ mod tests {
             }
             assert!(wrapper.instructions.iter().any(|inst| inst.op == Op::Release), "{target}");
         }
-    }
-
-    /// Every builtin deprecated under the PHP 8.6 profile raises its deprecation from the
-    /// callable wrapper, and the eval-bridge variant leaves it to Magician.
-    #[test]
-    fn deprecated_builtin_wrappers_raise_the_contract_deprecation() {
-        let previous = (crate::codegen::compile_php_version(), crate::codegen_support::compile_is_web_sapi());
-        crate::codegen_support::set_compile_profile(crate::web_prelude::PhpVersion::Php86, false);
-        let deprecated: Vec<&str> = crate::builtins::registry::names()
-            .filter(|name| {
-                crate::builtins::registry::lookup(name).is_some_and(|def| {
-                    crate::builtins::registry::active_deprecation_message(
-                        def,
-                        crate::web_prelude::PhpVersion::Php86,
-                    )
-                    .is_some()
-                })
-            })
-            .collect();
-        for name in ["utf8_encode", "utf8_decode", "doubleval", "metaphone", "strcoll"] {
-            assert!(deprecated.contains(&name), "{name} is not a deprecated registry builtin");
-        }
-        let raises = |wrapper: &Function| {
-            wrapper.instructions.iter().any(|inst| {
-                inst.op == Op::CoreBuiltin
-                    && inst.immediate
-                        == Some(Immediate::I64(crate::ir::CoreBuiltinOp::BuiltinDeprecated.as_i64()))
-            })
-        };
-        for name in deprecated {
-            let sig = crate::builtins::registry::first_class_callable_sig(name).unwrap();
-            for reports_deprecation in [true, false] {
-                let mut module = Module::new(crate::codegen::platform::Target::parse("linux-x86_64").unwrap());
-                let wrapper = build_runtime_call_wrapper_function(
-                    &mut module,
-                    "deprecated_builtin_probe",
-                    name,
-                    &sig,
-                    RuntimeCallWrapperKind::Builtin { strict_php: false, reports_deprecation },
-                )
-                .unwrap();
-                assert_eq!(raises(&wrapper), reports_deprecation, "{name}");
-            }
-        }
-        crate::codegen_support::set_compile_profile(previous.0, previous.1);
     }
 }

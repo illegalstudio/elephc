@@ -1,6 +1,8 @@
 ---
 title: "gzinflate()"
 description: "Inflate a deflated string."
+sidebar:
+  order: 797
 ---
 
 ## gzinflate()
@@ -19,9 +21,8 @@ Inflate a deflated string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/gzinflate.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/gzinflate.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

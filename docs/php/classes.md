@@ -102,19 +102,10 @@ The compiler injects the following interfaces, available without any
 | `SplSubject` | `attach(SplObserver $observer): void`, `detach(SplObserver $observer): void`, `notify(): void` |
 | `Stringable` | `__toString(): string` |
 | `JsonSerializable` | `jsonSerialize(): mixed` |
-| `Serializable` | `serialize(): ?string`, `unserialize(string $data): void` |
-| `UnitEnum` | Static `cases(): array`, implemented implicitly by enums |
-| `BackedEnum` extends `UnitEnum` | Static `from(int|string $value): static`, `tryFrom(int|string $value): ?static` |
 | `Throwable` | `getMessage(): string`, `getCode(): int`, `getFile(): string`, `getLine(): int`, `getTrace(): array`, `getTraceAsString(): string`, `getPrevious(): ?Throwable`, `__toString(): string` |
 
 `count($obj)` automatically dispatches to `Countable::count()` when
-`$obj` is an instance of a class implementing `Countable`. The runtime class
-decides for an `object`, any interface-typed value (`Countable $c`, an
-interface extending it, or an `Iterator $it` holding an `ArrayIterator`), and a
-non-final class-typed value that is not statically `Countable` (a base-class
-parameter holding a `Countable` subclass): it is counted when its runtime class
-implements `Countable`, and throws PHP's `TypeError` naming that runtime class
-otherwise.
+`$obj` is an instance of a class implementing `Countable`.
 
 User classes cannot implement `Throwable` directly, matching PHP. Extend
 `Exception` or `Error` instead; user interfaces may extend `Throwable`, and
@@ -131,16 +122,10 @@ or property holding it. This holds for variables, `$this`, instance and static
 properties declared with an `ArrayAccess` class type, and call results; a nullable
 receiver holding `null` is empty without either call. A nullable static
 property (`static ?Box $box`) is read as a plain value, so `empty()` on it goes
-straight to `offsetGet()`. `$obj[$key] ?? $default`, `$obj[$key] ??= $value` and
-the inner subscripts of an `isset()`, `empty()` or `??` chain
-(`$obj['a']['b'] ?? $default`) read the offset the same way: `offsetExists()`
-first, and `offsetGet()` only when it answers `true`, so a missing `WeakMap` key
-gives the default instead of throwing.
+straight to `offsetGet()`.
 
-`Serializable` supports legacy opaque `C:` serialization payloads. Modern
-`__serialize` / `__unserialize` hooks take precedence when present. See
-[Core classes and constants](core-symbols.md) for enum interfaces, weak
-references, weak maps, attribute objects, and additional exceptions.
+`Serializable` is intentionally not provided: it is deprecated since
+PHP 8.1. Use the `__serialize` / `__unserialize` magic methods instead.
 
 ### Built-in SPL containers and storage iterators
 
@@ -253,8 +238,7 @@ final class InvoiceNumber {
 - `final class` cannot be extended
 - `final` methods cannot be overridden by subclasses
 - `final` properties cannot be redeclared by subclasses
-- `final` preserves object layout and PHP call semantics; for non-generic receiver classes, final methods and methods on a statically known final class can call their emitted implementation directly
-- Generic instantiations retain virtual dispatch so variance selects the actual instantiation's compiled method and static storage
+- `final` does not change object layout or dispatch for normal calls
 - `abstract final` classes and methods are rejected
 - `final private` methods emit a warning, matching PHP, because private methods are not overridden; `__construct` is the exception
 - `final private` properties are rejected, matching PHP
@@ -263,22 +247,13 @@ final class InvoiceNumber {
 - `public`, `protected`, `private` visibility
 - Optional default values
 - Optional type declarations, for example `public int $id` or `public ?string $email = null`
-- `readonly` properties (initialized once from a scope allowed by their setter visibility)
+- `readonly` properties (only assigned in `__construct`)
 - `final` properties, which can be read normally but cannot be redeclared by subclasses
 - Static properties with `public static`, `protected static`, or `private static`, including typed static properties
 - `readonly class` makes all instance properties readonly; static properties stay mutable
 - Several properties in one declaration, separated by commas: `public int $w = 40, $h = 22;`. The type and every modifier are shared by the whole list, and each name carries its own optional default. A property with a **hook block** needs a declaration of its own, as in PHP.
 
-Statically-known access violations, such as calling a `private`/`protected` method from an inaccessible scope, raise a catchable `Error` exception at runtime. Without a `try`/`catch` handler the exception is a fatal uncaught exit.
-
-A typed readonly property without an explicit setter has an implicit `protected(set)` setter. Its declaring class or a subclass can initialize it once, including outside a constructor. An explicit `public(set)` setter also permits a first assignment from global scope. A denied first assignment reports the setter-access error; an assignment to an initialized readonly property instead reports `Cannot modify readonly property Class::$property` when read visibility permits access. The same rules apply to eval-declared classes and native objects accessed from `eval()`, including writes through factory-style object unions before narrowing. A `??=` write keeps a non-null initialized value without evaluating its fallback; an initialized `null` value still rejects the fallback overwrite.
-
-The right-hand side is evaluated before that initialized-property error, even if
-its type is incompatible. An authorized first write still checks the declared
-type at runtime: an incompatible value raises `TypeError` without initializing
-the slot. Nullable inline storage follows the same ordering and cleanup rules.
-
-elephc also accepts untyped readonly declarations as a legacy extension that PHP rejects. Their implicitly initialized `null` slots retain the declaring constructor's write exemption, rather than the typed one-shot initialization rules above.
+Statically-known access violations — calling a `private`/`protected` method from an inaccessible scope, or writing a `readonly` property outside its declaring constructor — raise a catchable `Error` exception at runtime, matching PHP. Without a `try`/`catch` handler the exception is a fatal uncaught exit.
 
 ```php
 <?php
@@ -295,32 +270,11 @@ class User {
 
 Property type declarations are checked at compile time for both instance and static properties. Defaults and later assignments must be compatible with the declared type, including constructor assignments through untyped parameters. Typed properties without an explicit default start in PHP's uninitialized state; reading an instance or static property before the first assignment is a fatal runtime error, while assigning values such as `0`, `false`, `""`, or `null` to compatible nullable storage initializes the slot normally. Nullable shorthand (`?T`) and union storage use the compiler's boxed mixed representation internally, except `?int` / `int|null`, which keeps an inline `{payload, tag}` pair in the property slot under the default tagged null representation; `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`/`unserialize()`, `get_object_vars()` and `(array)` read either form. `void` and `callable` property types are rejected.
 
-An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. A default is a writer like any other: `public $d = 5;` next to a method that only assigns `null` stores `mixed`, so `$d` reads `int(5)` until that method runs, and the same holds for a promoted constructor property (its default when the argument is left out, the argument of each `new` site, and a null write of another method each take part). A program that calls `eval()` stores its untyped static properties as `mixed`, since evaluated code can write any value to them. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type. A property that no assignment in the program ever gives a non-null value stays a null-only slot: it holds the null sentinel, owns nothing, and `var_dump()`, `print_r()`, `var_export()`, `json_encode()`, `serialize()`, `get_object_vars()` and `(array)` all render it as `null`. A program that can build objects of its own classes from data (it calls `unserialize()`, names it as a callable string or a first-class callable, decodes `--web` sessions, or uses `eval()`) stores every untyped instance property of those classes as `mixed` instead, null-only ones included, because the payload is a writer whose type no assignment shows: `unserialize()` then stores whatever value PHP stores there (`public $d = 5;` given `s:3:"abc";` holds the string). Declared types are unaffected and keep PHP's `TypeError` check.
+An untyped property with no explicit default (`public $x;`, instance or static) is initialized to `null`, exactly like `public $x = null;` — matching PHP, where untyped properties are implicitly nullable. When later assignments give such a property a concrete scalar or array type, the slot keeps nullable storage (the same layout as a typed `?T` property) so the null default stays observable before the first write; heterogeneous assignments widen the slot to `mixed`. Assignments made inside the class's own constructor initialize the slot before any observable read, so those keep the precise inferred type.
 
-A named `Foo::class` is a compile-time string, so it can be a property default anywhere a string literal can: `public static string $handler = JsonHandler::class;`, or as an array value or key, as in `public array $map = [Square::class => 4]`. `self::class` and `parent::class` also work in instance, static, array, and promoted-constructor defaults. They bind to the declaring class and its parent, or to the consuming class for a trait, not to a later subclass or caller. Late-static `static::class` and `static::CONST` defaults are rejected.
+A named `Foo::class` is a compile-time string, so it can be a property default anywhere a string literal can: `public static string $handler = JsonHandler::class;`, or as an array value or key, as in `public array $map = [Square::class => 4]`. `self::class` and `parent::class` defaults are not supported yet (#1351).
 
-A trait consumer without a parent may be declared with a `parent::class` default. Ordinary or static property defaults then raise a catchable `Error` when the class initializes, including construction and static-property access. An imported method or promoted constructor parameter evaluates its default only when omitted, so passing that parameter explicitly remains valid. A directly declared `parent::class` property or method-parameter default with no parent is rejected at compile time. Ordinary `parent::CONST` defaults remain legal declarations even without a parent; materializing them raises `Cannot access "parent" when current class scope has no parent`, rather than the `Cannot use "parent"` diagnostic for class-name defaults.
-
-For static array compound writes, the eager right-hand side runs before an element
-read raises a deferred class-initialization `Error`, even with a literal index.
-A throwing right-hand side therefore wins over that deferred error. Coalescing
-assignment (`??=`) keeps its lazy right-hand side.
-
-Deferred accesses inside default arrays remain part of the surrounding expression.
-An untaken literal ternary or coalescing branch does not evaluate the failing access.
-For method and constructor parameters, an omitted nested default keeps its
-`catch (Error)` handler and releases earlier supplied temporaries on failure.
-Callback calls and native `ReflectionParameter` use the same lazy default tree;
-reflection reports its presence before `getDefaultValue()` evaluates it.
-
-`ReflectionProperty::hasDefaultValue()` preserves the presence of a deferred default. `getDefaultValue()` raises its catchable `Error` only when that particular default is materialized, without evaluating other properties in the class. This also applies to native property metadata accessed through `eval()`.
-
-Interface method parameters may also declare a lazy `parent::CONST` default:
-interfaces have no parent class scope, so `ReflectionParameter::getDefaultValue()`
-raises the same catchable missing-parent `Error`. Implementations may supply
-their own valid default without evaluating the interface's default.
-
-Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally. As in PHP, a dynamic `new $variable(...)` that passes more positional arguments than a non-variadic user-declared constructor declares still evaluates every argument in source order and runs `__construct` with the declared ones; the surplus is ignored (and remains visible to `func_get_args()`). A builtin constructor (`Exception`, `SplFileInfo`, ..., also when a user subclass inherits it) throws PHP's `ArgumentCountError` instead. A static `new ClassName(...)` with surplus arguments is still rejected at compile time.
+Property default values are applied both for the normal `new ClassName()` form and for dynamic `new $variable()` instantiation (and therefore for runtime-instantiated stream wrappers and stream filters). When the class name resolves to a known class, dynamic instantiation follows the same allocation path as direct construction, so constructor arguments are evaluated and `__construct` runs normally.
 
 An `array`-typed (or untyped) property may take an associative literal default such as `['a' => 1]`. The property is then stored as an associative array, so string-key reads and writes (`$this->data['a']`, `$this->data[$key]`) type-check and run like any other associative array. A positional literal default (`[1, 2, 3]`) keeps integer-keyed list storage.
 
@@ -366,7 +320,6 @@ Rules:
 - `protected(set)` allows writes from the declaring class and its subclasses; `private(set)` only from the declaring class.
 - The write visibility must not be weaker than the read visibility (`private public(set)` is rejected).
 - The property must be typed, and the modifier is not allowed on static properties.
-- A property may have only one `(set)` modifier. Explicit `public(set)` on a public readonly property suppresses the implicit `protected(set)` reflection flag.
 - Indirect writes through an array element (`$obj->items[] = x`, `$obj->items['k'] = x`) are writes too, so they honor the `set` visibility — not the (wider) read visibility.
 - Abstract and interface property hook contracts may carry asymmetric write visibility on writable (`{ set; }`) contracts. `private(set)` contracts are final and cannot be implemented or redeclared by a concrete child property.
 - Promoted constructor properties accept the same modifiers (`public private(set) int $x`, `protected(set) readonly string $label`), with the same rules, write checks, and Reflection flags as the equivalent declared property. See [Constructor](#constructor).
@@ -376,29 +329,11 @@ Rules:
 A child class may redeclare a property inherited from a non-private parent. The redeclaration is checked at compile time and must follow PHP rules:
 
 - Visibility cannot be reduced (`public` → `protected` is rejected; `protected` → `public` is allowed).
-- Effective write visibility cannot narrow the inherited setter access. Without a `(set)` modifier, public readonly properties (including properties of readonly classes) have an implicit `protected(set)`; other properties use their read visibility. A getter-only virtual parent has no setter access contract to narrow.
 - Declared types are invariant. A typed parent property must be redeclared with the same type. A typed parent property cannot become untyped, and an untyped parent property cannot gain a type in the child.
-- The `readonly` modifier is invariant for non-private concrete inherited properties, including virtual getters. A child cannot add or remove `readonly`, even with explicit `public(set)` access. Abstract parent properties are exempt from this flag comparison, but their setter access and hook contracts still apply. Readonly storage can implement an abstract getter; over a getter/setter contract it is allowed on an abstract child, while a concrete child redeclaring the property still lacks the setter implementation. A private parent property is a separate slot and may be shadowed independently.
-
+- `readonly` is monotonic — a `readonly` parent property must stay `readonly` in the child. A non-readonly parent property may become `readonly` in the child.
 - The by-reference qualifier on a property cannot change across inheritance.
-- `final` parent properties cannot be redeclared. A `private(set)` restriction on a public or protected property makes it implicitly final, including promoted properties. An entirely private property still permits a separate child property with the same name.
+- `final` parent properties cannot be redeclared.
 - The child shares the parent's slot, so reads of the property from inherited methods see the child's value.
-
-An abstract readonly storage redeclaration must still accept the inherited setter's
-type. A setter-only contract permits a broader backing type, such as `int|string`
-storage over an `int` setter, in native and eval declarations, including native
-parents extended from eval. An inherited getter still constrains the readable
-type. Its backing storage implements the getter, but the abstract setter remains a
-no-op and Reflection keeps its original declaring class. A concrete descendant
-without a redeclaration is legal; writes through that setter still leave the slot
-uninitialized, so reading it throws the typed-property initialization `Error`.
-`ReflectionProperty::setValue()` also invokes that retained setter, validates its
-original parameter type and leaves the backing slot uninitialized.
-Setter `self` and `parent` types bind to the original declaring class, not the
-caller's scope. A class setter type may use an implemented interface as broader
-storage, including inherited interfaces and classes declared later. Reflected
-`getHooks()['set']` parameters retain the original setter type rather than the
-broader backing-storage type.
 
 Private parent properties are different: they are not overridden. A child may
 declare a same-named property, and elephc keeps a separate storage slot for each
@@ -428,7 +363,7 @@ echo $child->value . ":" . $child->parentValue(); // 5:1
 
 A property can define **hooks** that run when it is read or written, replacing hand-written getter and setter methods. The hooks live in a `{ ... }` block after the property name. Reading the property runs its `get` hook; assigning to it runs its `set` hook.
 
-A property whose hooks never access its own backing slot is **virtual** and has no stored value. A virtual `get`-only property is read-only. A backed getter without a setter keeps ordinary writes to its stored value. The short form `get => expr;` returns `expr`; the block form `get { ... }` runs statements and returns a value:
+A `get`-only property is **virtual** — it has no stored value of its own and is read-only. The short form `get => expr;` returns `expr`; the block form `get { ... }` runs statements and returns a value:
 
 ```php
 <?php
@@ -497,7 +432,7 @@ echo $n->value; // Ada
 
 Rules:
 
-- A virtual property with a `get` hook but no `set` hook is read-only. Writing it is a compile-time error. A backed getter-only property retains its implicit write operation.
+- A property with a `get` hook but no `set` hook is read-only. Writing it is a compile-time error.
 - Hooked properties cannot have a default value and cannot be `static`, `final`, or `readonly`.
 - Each hook may be declared at most once per property.
 - `set => expr;` is equivalent to assigning `expr` to the property's own backing slot.
@@ -524,21 +459,9 @@ Counter::$count = 5;
 echo Counter::bump(); // 6
 ```
 
-Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. A runtime-valued receiver (`$class::$prop` or `($expr)::$prop`) is accepted when a preceding compile-time pass resolves it to a literal class name, such as a literal `foreach` that the optimizer unrolls; a receiver that remains dynamic is reported by the checker. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
+Supported receivers are `ClassName::$prop`, `self::$prop`, `parent::$prop`, and `static::$prop`. Static property visibility and declared types are checked at compile time. Typed static properties without defaults use the same uninitialized-read fatal as typed instance properties. Inherited static properties share the declaring class storage until a subclass redeclares the property. Redeclarations follow PHP rules: non-private inherited properties keep invariant declared types, cannot reduce visibility, and cannot override `final` properties. Private static properties redeclared in subclasses are independent slots; `static::$prop` is still late-bound and reports a fatal runtime error if the current method scope cannot access the matched private slot.
 
-Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc. `C::$prop = &$local` aliases the static slot to the local in both directions, matching PHP's symmetric reference set; the compiler desugars that form into the value store followed by the local-to-static reference binding.
-
-Instance writes through static properties capture the RHS once before selecting the
-current static receiver; computed key expressions keep their PHP evaluation order.
-The temporary capture retires at the end of the assignment, not at function exit.
-Keeping the assignment result extends its ordinary PHP lifetime. A null receiver
-raises a catchable `Error` after RHS evaluation. If an intermediate receiver's
-destructor throws, selected child and RHS temporaries retire before the catch runs.
-The same rules apply through dynamic property hops such as
-`Registry::$object->$name->child->value`, including compound updates.
-Computed name expressions run once before the RHS; variable names are read when
-the delayed chain is traversed. An intermediate null hop reports a catchable
-`Attempt to modify property "name" on null` error.
+Static properties in elephc, like in PHP, are always mutable — even on a `readonly class`. PHP's `readonly` modifier only constrains instance properties; declaring `public readonly static` is a compile error in both PHP and elephc.
 
 Static array properties support direct element writes:
 
@@ -616,7 +539,7 @@ $counter->value = 3;
 echo $value;           // 3
 ```
 
-By-reference promoted parameters may also have defaults. If no argument is passed, elephc creates a private reference cell for the default value; if a variable is passed, the promoted property aliases that variable. Exact `mixed` promoted references own their shared storage, so the object can outlive the caller's local scope. Native and eval aliases of these Mixed properties preserve writes across inherited constructors, clone and unset. A `readonly` by-reference promoted property (declared `readonly` or in a `readonly` class) compiles as in PHP, and constructing the object throws a catchable `Error: Cannot indirectly modify readonly property C::$p` when the constructor reaches that parameter's binding, before the constructor body runs.
+By-reference promoted parameters may also have defaults. If no argument is passed, elephc creates a private reference cell for the default value; if a variable is passed, the promoted property aliases that variable. `readonly` by-reference promoted properties are rejected at compile time because construction would have to bind an indirect mutable alias to a readonly slot.
 
 ## Instance methods and $this
 Virtual dispatch for overrides.
@@ -644,74 +567,6 @@ Binds to lexical class, not runtime child.
 
 ## static::method()
 Late static binding — resolves against called class at runtime.
-
-When the method is a private static method of the class that contains the call, the
-called class's own `method` still decides, as in PHP: a subclass that does not redeclare
-it runs the private method, a public or protected redeclaration (or a class inheriting
-one) runs instead, and a private redeclaration throws
-`Error: Call to private method B::method() from scope A`, unless the called class has
-`__call()` (called on `$this` from an instance method) or `__callStatic()`, which then runs.
-An instance-method redeclaration runs on `$this` from an instance method and throws
-`Error: Non-static method B::method() cannot be called statically` from a static one. A
-static call whose called class is abstract and sees an abstract redeclaration throws
-`Error: Cannot call abstract method B::method()`. Only
-classes that redeclare the method get a runtime check; when none does, the call binds
-directly, and when every redeclaration has the private method's signature the check is a
-branch inside the one call.
-
-## forward_static_call()
-
-`forward_static_call($callback, ...$args)` and `forward_static_call_array($callback, $args)`
-call a callback like `call_user_func()` and `call_user_func_array()`, with the same argument
-binding, but a static method keeps the caller's late static binding: when the calling
-class is the callback's class or one of its descendants, `static::` inside the method names
-the calling class, as `parent::method()` would. Any other callback (a function, a closure,
-an object method) is called unchanged. Unlike `call_user_func()`, the callback's parameters
-bind coercively even in a file that declared `strict_types=1`, because PHP calls it from the
-internal function's frame.
-
-```php
-<?php
-class Model {
-    public static function create() { return static::class; }
-}
-class User extends Model {
-    public static function make() {
-        echo call_user_func([Model::class, 'create']), "\n";      // Model
-        echo forward_static_call([Model::class, 'create']), "\n"; // User
-    }
-}
-User::make();
-```
-
-Outside a class, `forward_static_call()` evaluates its arguments and throws
-`Error: Cannot call forward_static_call() when no class scope is active`;
-`forward_static_call_array()` has no such check and calls like `call_user_func_array()`.
-A `func_get_args()`, `func_get_arg()` or `func_num_args()` callback is a dynamic call: once
-the arguments are evaluated, PHP throws an `ArgumentCountError` when their number does not
-fit the function (`func_num_args() expects exactly 0 arguments, 1 given`), and otherwise
-refuses with `Error: Cannot call func_num_args() dynamically`. `eval()` throws both. Compiled
-code refuses such a callback at compile time with PHP's message, the dynamic-call one when the
-number of arguments is known only at run time; a `forward_static_call()` outside a class
-still throws the class-scope `Error` above (see [Functions](./functions.md)).
-
-Compiled code forwards a static method callback known at compile time: an array of a
-literal class name (or `Class::class`, `self::class`) and method name, `Class::method(...)`,
-or a local that holds one. An array of an object and the literal name of a static method
-forwards too, against the object's run-time class, as in PHP, and an object that is `null`
-throws PHP's invalid-callback `TypeError` once the arguments are evaluated. An object of a
-class declared in `eval()` is taken for its nearest compiled ancestor (#2820). A callback known only at run
-time, or an object callback whose static method a subclass of the object's declared class
-redeclares, runs like `call_user_func()` does, with the callback's own class.
-Outside a class, compiled code throws the `Error` without validating the callback first,
-where PHP reports an invalid callback's `TypeError` before it. Inside `eval()`, a static
-method callback forwards in every form, including one known only at run time.
-
-`forward_static_call()` passes no named argument to its callback: PHP throws
-`ArgumentCountError: forward_static_call() does not accept unknown named parameters` once
-the arguments are evaluated, and so does `eval()`. Compiled code refuses a named argument
-other than `callback:` at compile time, like other builtins; the string keys of an array
-spread only at run time still reach the callback as named arguments (#2806).
 
 ## Static methods
 Called with `::`, no `$this`.
@@ -809,7 +664,7 @@ Rules:
 
 - `self` resolves to the class the member is declared in; `parent` resolves to that class's parent.
 - A method return declared as `static` binds to the receiver class or interface at each call site, including inherited methods and fluent chains.
-- Overrides and interface implementations must preserve a required late-bound `static`; replacing it with the current concrete class is rejected for classes. Enums cannot be subclassed, so an enum's `self` return may satisfy a trait or interface requirement of `static`. Covariant narrowing such as `static|false` to `static` remains valid.
+- Overrides and interface implementations must preserve a required late-bound `static`; replacing it with the current concrete class is rejected. Covariant narrowing such as `static|false` to `static` remains valid.
 - They are accepted in parameter, return, and property type positions, and may be combined with the nullable shorthand (`?self`) or unions (`self|null`).
 - Used inside a trait, `self` resolves to the using class and a return `static` remains late-bound within that class hierarchy.
 - Using `self`, `static`, or `parent` as a type outside of a class is rejected.
@@ -889,38 +744,15 @@ Rules:
 - `new readonly class { ... }` is supported.
 
 ## Override rules
-An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. As in PHP, an instance method may append trailing optional parameters:
-
-```php
-<?php
-interface PsrContainer { public function get(string $id); }
-class Container implements PsrContainer {
-    public function get(string $id, int $invalidBehavior = 1) { return "$id:$invalidBehavior"; }
-}
-function fetch(PsrContainer $c) { return $c->get("svc"); }
-echo fetch(new Container()); // svc:1
-```
-
-An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
+Same parameter count, same pass-by-reference positions, same default layout, same variadic shape.
 
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.
-
-An `as` adaptation takes one modifier, an alias, or both: a visibility (`foo as protected;`, `foo as private bar;`) or, as in PHP 8.3+, `final` (`foo as final;` makes the imported method final, `foo as final bar;` only the alias). A word after the modifier is always the alias, so `foo as public final;` aliases the method as `final`. `as static` and `as abstract` are rejected with PHP's `Cannot use "static" as method modifier in trait alias`, and `as readonly` with `Cannot use the readonly modifier on a method`. An abstract trait method made final stays an abstract final method of an abstract class, so no subclass can implement it, and a method of the same name on the importing class, enum or trait fails with `Cannot override final method T::foo`, while a concrete trait method made final can still be replaced there. `as final` on a method the trait declares private warns like `final private`.
-
-Two traits that bring the same method name collide unless `insteadof` picks one, as in PHP: `Trait method B::foo has not been applied as C::foo, because of collision with A::foo`. The same trait method reached along two paths (`trait A { use T; } trait B { use T; } class C { use A, B; }`) is one method, not a collision. An abstract trait method is a requirement, not a definition: another trait's method or the class's own method satisfies it, and must be compatible with its signature.
 
 Traits may declare abstract hooked property contracts. A concrete class using the trait must satisfy the contract directly or inherit it through an abstract base class that is later completed by a concrete child.
 
 ## Property access
 `->` for properties and methods.
-
-Writing through a receiver that is `null` at run time throws a catchable `Error`, as in PHP,
-including a receiver whose static type is a class, such as a missing element of an
-`array<Node>`: `$nodes[5]->count = 2` reports `Attempt to assign property "count" on null`,
-and an element write or append (`$nodes[5]->items[] = 1`) reports `Attempt to modify property
-"items" on null`. Reading the missing element still emits PHP's `Undefined array key` warning
-first, where PHP fetches it for write silently.
 
 ### Dynamic property access
 
@@ -942,36 +774,6 @@ $p->{$field} = 9;
 echo $p->x;               // 9
 ```
 
-### Undeclared property writes
-
-An assignment to a name the class does not declare is accepted. PHP 8.5 creates the
-property and reports `Deprecated: Creation of dynamic property C::$p is deprecated`;
-elephc stores the value in the class's per-instance property hash and emits the same
-notice when the write creates the entry. The name then participates in reads,
-`isset()`, `unset()`, clone/copy, property enumeration, and `var_dump()` / `print_r()` /
-`var_export()` exactly like an `#[\AllowDynamicProperties]` property. A stored entry wins
-over `__isset()` and `__get()`: `isset($object->name)` answers from the entry, including a
-stored `null` (which answers `false`), and only a name the hash does not hold reaches the
-accessor. A class that declares `__get()` but no `__isset()` therefore still reports a
-stored name as set, and never calls `__get()` for a probe.
-
-```php
-<?php
-class Box { public int $x = 1; }
-$b = new Box();
-$b->y = 3;                // Deprecated: Creation of dynamic property Box::$y is deprecated
-echo $b->y;               // 3
-var_dump(isset($b->y));   // true
-unset($b->y);
-var_dump(isset($b->y));   // false
-```
-
-A `readonly` class carries PHP's no-dynamic-properties flag: the write still compiles,
-but it throws `Error: Cannot create dynamic property C::$p` at runtime and creates
-nothing. The same applies to php-src's internal readonly classes, including
-`Uri\Rfc3986\Uri` and `Uri\WhatWg\Url`. A class marked `#[\AllowDynamicProperties]`
-creates the property without the deprecation notice.
-
 ## Enums
 ```php
 <?php
@@ -985,17 +787,13 @@ echo Color::from(2) === Color::Green; // 1
 ```
 Pure and backed enums. Every case exposes the read-only `->name` property (the case identifier); backed cases also expose `->value`. Case names are case-sensitive and may use PHP keywords other than the reserved `class` name; their exact declaration spelling is retained, so `case Match` and `case MATCH` are distinct and report `Match` / `MATCH` through `->name`. Plus `::from()`, `::tryFrom()`, `::cases()`. Only `int` and `string` backing types.
 
-As in PHP 8.2+, a backed case value may be a constant expression rather than a literal: a global `const` (also one declared later in the file or in a `require_once`d file), a class or interface constant (including one inherited from a parent class or implemented interface), and concatenation, arithmetic, bitwise shifts, or a constant ternary over them, for example `case Orders = API_PREFIX . "orders";` or `case NotFound = HttpCodes::BASE_ERROR + 4;`. The value is folded at compile time and must produce the backing type: an `int` constant cannot back a `string` enum (`Enum case type int does not match enum backing type string`, as in PHP), and folded duplicates are rejected like literal duplicates (`Duplicate value in enum E for cases A and B`). Not yet folded, and reported as `Enum case value E::A cannot be evaluated at compile time`: the enum's own constants (`self::X`), constants of an enum declared later in the file, runtime `define()` constants, float operands in a concatenation, and enum-case property reads such as `Other::Case->value`.
-
-Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing, and so does a numeric string outside the `int` range (`"9223372036854775808"`, `"1e999"`).
+Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing.
 
 A dynamically-typed (`mixed`) argument — such as a `foreach` value or an untyped parameter — is also accepted and coerced on its runtime type: an integer or numeric string resolves (or throws `ValueError`), a float truncates, a bool/null coerces, and an array/object/resource/closure throws `TypeError` naming the given type (objects report `object` rather than the class name).
 
 ### Enum methods, constants, and interfaces
 
 Enums may declare instance methods, static methods, constants, and an `implements` clause. Instance methods dispatch on the case singleton, so `$this` is the case:
-
-Trait constants are imported alongside trait methods. Reflection lists the enum's own cases and constants in declaration order, followed by imported trait constants. Instance and static methods retain their `final` modifiers. Enum methods cannot remain abstract, including abstract requirements imported from traits.
 
 ```php
 <?php
@@ -1034,21 +832,6 @@ Rules:
 - Instance methods may use `$this` (the case), `match ($this)`, the case `$this->name`, the backing `$this->value`, and `self::CONST`.
 - Static methods dispatch like class static methods and can act as factories.
 - An enum can `implements` one or more interfaces and be used through them.
-- Magic methods other than `__call()`, `__callStatic()` and `__invoke()` are rejected in an
-  enum, also when a trait provides them, as in PHP.
-- Calls through an enum interface bind runtime array unpacks against the selected
-  implementation's parameter names and defaults. Supplied values are type-checked
-  before later missing arguments, including static unpacks with numeric or named
-  keys. Source arrays run once, duplicate named keys keep their last value, and
-  binding stops at the first omitted required parameter. Named omissions are
-  diagnosed by the selected enum method at runtime rather than rejected before
-  argument side effects. Fractional key conversion is diagnosed only while
-  constructing the source array, not again when checking its supplied values.
-  Literal `false`, `iterable` and `callable` hints are checked before storage
-  conversion. Variadic diagnostics report the supplied argument's PHP position,
-  not the collector parameter's position or name. Named variadic entries preserve
-  their keys without increasing the positional argument count. A method's returned
-  reference remains usable after unpacking.
 - Enums can `use` traits that provide methods, including `insteadof` and `as`
   adaptations. Traits with properties are rejected because PHP enums cannot have
   properties.
@@ -1084,23 +867,6 @@ var_dump($config->level === Level::Low);         // bool(true)
 
 Every form stores the case's **canonical singleton**, so `===` against the case holds, exactly as it does for a case read anywhere else. Cases are materialized lazily, and a default is resolved through that same materialization rather than by copying the slot, so a default written before the case's first use elsewhere in the program is still the singleton and not `null`.
 
-Instance and static defaults also support nullable (`?Level` or `Level|null`), union,
-and `mixed` property types. Class and interface constant aliases resolve to the same
-case; `self::` and `parent::` bind to the property's declaring class, including on
-inherited properties and properties shadowing a private parent slot. PHP forbids
-`static::` in a property default. `ReflectionClass::getDefaultProperties()` and
-`ReflectionProperty::getDefaultValue()` return the enum case object for both pure
-and backed enums, including when these APIs are called inside `eval()`.
-
-Aliases can also select a case from a constant array, such as
-`const DEFAULT = self::CASES[0]`. Evaluated cases retain PHP's materialization
-order; cases on an untaken conditional branch remain lazy. The same projections and
-branches can be written directly on the property (`public Level $first =
-Holder::CASES[0];`, `public Level $level = Level::Low ? Level::High : Level::Low;`),
-an offset or key may itself depend on an enum (`self::CASES[Level::Low ? 1 : 0]`),
-and a scalar property may be selected by an enum condition (`public int $n =
-Level::Low ? 1 : 2;`); all of them initialize and reflect like PHP.
-
 A default naming a case that does not exist is a compile error (`Undefined enum case: Level::Missing`), and a scoped constant that resolves to a scalar is still rejected for an enum-typed slot.
 
 ### Built-in `SortDirection`
@@ -1133,12 +899,6 @@ echo sqlSortKeyword(SortDirection::Descending); // DESC
 - `__invoke(...$args)` — calling an object directly, including `$this(...)` from inside its own class. The class that contains `$this(...)` must declare or inherit `__invoke`: an abstract parent that relies on a subclass's `__invoke` is refused at compile time, where PHP resolves it at run time
 - `__call($name, $args)` — intercepting missing instance methods
 - `__callStatic($name, $args)` — intercepting missing static methods
-
-Instance `__call` dispatch also works through `mixed` and bare `object` receivers.
-The hook receives the method name as written and an argument array that preserves
-named keys, including keys supplied through argument unpacking. Exceptions thrown
-by the hook remain catchable, and temporary argument containers are released on
-both normal return and exception unwinding.
 
 ## Property interception (`__get`, `__set`, `__isset`, `__unset`)
 
@@ -1211,17 +971,6 @@ the default instead of raising, on instance and static typed properties alike,
 including reads through a nullable receiver (`?Row $r` → `$r->id ?? "none"`). A
 plain read still raises the catchable `Error`.
 
-An eval function can retain a reference parameter bound to an ordinary `mixed`
-instance property. The alias observes subsequent native and eval writes and can
-outlive the object. Cloning preserves shared aliases; unsetting the property
-detaches its storage while surviving aliases keep their value.
-
-The same eval reference-parameter binding shares ordinary `mixed` static
-properties with native reads, writes and aliases. Inherited static properties
-share their declaring class's storage; a redeclaration in a child has separate
-storage. Static storage releases its owner during request teardown. PHP rejects
-unsetting a static property, so that operation leaves the shared value intact.
-
 ### `unset()` on a dynamic property
 
 A property that lives in the object's **dynamic-property hash** — every `stdClass`
@@ -1265,13 +1014,10 @@ removed, `isset()` answers `false`, object-property renderers omit the property,
 normal read emits `Warning: Undefined property: C::$foo` and answers `null`. A later
 assignment clears the marker and recreates the property with any supported PHP value.
 
-For an object-owned typed property referenced through `$alias = &$object->value`
-or a method returning that property by reference, `unset()` installs a fresh
-uninitialized cell. Surviving aliases keep the old value, and later writes to the
-property leave those aliases detached. Native code and opaque eval use the same
-operation, including when the old value's destructor recreates the property.
-Borrowed constructor-promoted references (`public function __construct(public int
-&$p) {}`) and untyped reference-property slots remain unsupported.
+`unset()` on a **by-reference** property (`public function __construct(public int
+&$p) {}`) is rejected for the same reason: the slot holds an object-owned reference
+cell that the destructor still frees and that a later write would write *through*,
+which would revive the very alias `unset()` is supposed to break.
 
 Packed fields are also rejected because their native layout has no room for a removed
 marker. A dynamic name on a class that both permits dynamic properties and declares
@@ -1385,8 +1131,6 @@ Rules and notes:
   allowed (PHP calls it regardless), so it may be `public`, `protected`, or
   `private`.
 - A subclass without its own `__destruct` inherits its parent's.
-- Calling `$obj->__destruct()` explicitly runs it like any other method and
-  returns what it returns. When the runtime calls it, that result is discarded.
 - Taking a temporary copy of `$this` inside the destructor is safe; the object
   is not freed twice.
 - Objects that form a reference cycle (e.g. `$a->next = $b; $b->next = $a;`) are
@@ -1445,9 +1189,6 @@ Supported syntax:
 - **`#[\Override]`** (PHP 8.3) — the type checker verifies that the marked method actually overrides a method declared in a parent class or implemented interface (transitively). A typo in the method name or a missing parent method becomes a compile-time error: `<class>::<method>() has #[\Override] attribute, but no matching parent method was found`. Both the unqualified `#[Override]` and fully-qualified `#[\Override]` forms are recognized.
 - **`#[\Deprecated]`** / **`#[\Deprecated("reason")]`** (PHP 8.4) — calls to the marked function, method, or static method emit a compile warning: `Call to deprecated function: name() — reason`. The reason argument (if a string literal) is appended to the message.
 - **`#[\AllowDynamicProperties]`** (PHP 8.2) — instances of the marked class accept assignment of undeclared properties at runtime. Each instance carries a per-object hashtable side-table allocated by the constructor (~296 bytes); the type checker accepts undeclared reads as `mixed`. The hashtable is freed automatically with the object.
-  `property_exists()` reports declared slots only: a name created dynamically on an instance
-  is visible to `isset()`, reads, and `unset()`, but `property_exists($object, "name")`
-  answers `false` (PHP answers `true` for an object target and `false` for a class string).
 
 Built-in attributes follow PHP class-name resolution. In a namespace, `#[Deprecated]` means `#[CurrentNamespace\Deprecated]`; use `#[\Deprecated]` or an import alias such as `use Deprecated as Old; #[Old]` to target the global built-in attribute.
 
@@ -1515,10 +1256,6 @@ foreach (class_get_attributes('Greeter') as $attr) {
 // Author: [Ada][1815]
 // Version: [1.0][1]
 ```
-
-User subclasses of the supported Reflection owner classes use ordinary object allocation, so their property defaults, reference cells, dynamic properties, and constructors remain active. A custom constructor must call `parent::__construct()` as its first action and pass the built-in constructor's leading parameters unchanged and in order. Elephc rejects other constructor shapes because it cannot prove that the metadata populated before the user constructor matches the arguments eventually forwarded to PHP's Reflection owner.
-
-The public `name` and `class` metadata properties are populated in both AOT and eval-created Reflection objects. As in PHP, assigning directly to one raises `ReflectionException`; compound writes and `unset()` retain their distinct behavior and are not treated as language-level `readonly` operations. Compiled code can bind references to the public metadata mirrors of eval-created reflectors; these object-owned cells preserve the private reflection metadata. Binding a reference to a native Reflection property from inside eval remains unsupported.
 
 Reflection is also available for class members:
 
@@ -1631,7 +1368,7 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionClass::hasConstant()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol has the named class constant or enum case; lookup is case-sensitive |
 | `ReflectionClass::getConstant()` | `new ReflectionClass($class_name)` | Return the reflected constant value, enum case object, or `false` when no such constant is visible |
 | `ReflectionClass::getConstants()` | `new ReflectionClass($class_name)` | Return an associative array of visible constant values keyed by constant or enum-case name |
-| `ReflectionClass::getDefaultProperties()` | `new ReflectionClass($class_name)` | Return an associative array of supported materialized instance/static property defaults keyed by property name; deferred native property errors remain catchable inside eval instead of silently omitting the invalid slot |
+| `ReflectionClass::getDefaultProperties()` | `new ReflectionClass($class_name)` | Return an associative array of supported materialized instance/static property defaults keyed by property name |
 | `ReflectionClass::getStaticProperties()` | `new ReflectionClass($class_name)` | Return an associative array of supported materialized static property values keyed by property name |
 | `ReflectionClass::getStaticPropertyValue()` | `new ReflectionClass($class_name)` | Return a supported static property value, return the explicit default when the property is missing, or throw `ReflectionException` for supported missing-property lookups without a default |
 | `ReflectionClass::setStaticPropertyValue()` | `new ReflectionClass($class_name)` | Write a supported static property value |
@@ -1710,11 +1447,11 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionParameter::getDeclaringClass()` | Same construction forms as `ReflectionParameter::hasType()` | Return a `ReflectionClass` object for method parameters, or `null` for function parameters |
 | `ReflectionParameter::getDeclaringFunction()` | Same construction forms as `ReflectionParameter::hasType()` | Return a `ReflectionMethod` object for method parameters or a `ReflectionFunction` object for function parameters |
 | `ReflectionParameter::isDefaultValueAvailable()` | Same construction forms as `ReflectionParameter::isOptional()` | Return whether a reflected parameter has a materialized default value |
-| `ReflectionParameter::getDefaultValue()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return supported scalar/null, class-constant, array literal, and object default values with up to eight supported scalar/null constructor parameters (positional or named), including resolved constant expressions and omitted constructor defaults, or throw `ReflectionException` when no default is available |
+| `ReflectionParameter::getDefaultValue()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return supported scalar/null, class-constant, array literal, and object default values with up to eight supported scalar/null constructor arguments from literals or constants, including omitted constructor defaults, or throw `ReflectionException` when no default is available |
 | `ReflectionParameter::isDefaultValueConstant()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return whether the retained default came from a named constant |
 | `ReflectionParameter::getDefaultValueConstantName()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return the retained constant name when the default is constant-backed, `null` otherwise |
 | `ReflectionNamedType::getName()` / `allowsNull()` / `isBuiltin()` / `__toString()` | `ReflectionParameter::getType()` | Return and stringify simple parameter type metadata |
-| `ReflectionUnionType::getTypes()` / `allowsNull()` / `__toString()` | `ReflectionParameter::getType()` | Return non-null union members as `ReflectionNamedType` objects, report whether `null` was part of the union, and stringify retained union metadata. Members print in PHP's order, not the declared one — class names first (in declared order), then `static`, `callable`, `object`, `array`, `iterable`, `string`, `int`, `float`, `bool`, `false`, `true`, `null` — so `int\|string` renders as `string\|int`, matching what `ReflectionMethod::__toString()` prints for the same signature |
+| `ReflectionUnionType::getTypes()` / `allowsNull()` / `__toString()` | `ReflectionParameter::getType()` | Return non-null union members as `ReflectionNamedType` objects, report whether `null` was part of the union, and stringify retained union metadata |
 | `ReflectionIntersectionType::getTypes()` / `allowsNull()` / `__toString()` | `ReflectionParameter::getType()` | Return intersection members as `ReflectionNamedType` objects, report `false` for nullability, and stringify retained intersection metadata |
 | `ReflectionProperty::getName()` | `new ReflectionProperty($class_name, $property_name)` | Return the reflected property name |
 | `ReflectionProperty::getDeclaringClass()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return a `ReflectionClass` object for the class-like symbol that declares the reflected property |
@@ -1735,9 +1472,6 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionProperty::isLazy()` | Same as `ReflectionProperty::isDefault()` plus an object argument | Return `false` for supported declared and dynamic properties because elephc does not implement lazy properties |
 | `ReflectionProperty::skipLazyInitialization()` | Same as `ReflectionProperty::isLazy()` | Accepted as a no-op for supported non-static, non-virtual declared properties |
 | `ReflectionProperty::__toString()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Format retained generated/eval property metadata as a PHP-style `Property [ ... ]` descriptor |
-| `ReflectionMethod::__toString()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethods()` | Format the method as PHP's `Method [ ... ] { ... }` dump, with its modifiers, overwritten method, prototype, parameters and return type |
-| `ReflectionFunction::__toString()` | `new ReflectionFunction($function_name)` | Format the function as PHP's `Function [ ... ] { ... }` dump |
-| `ReflectionParameter::__toString()` | Same construction forms as `ReflectionParameter::hasType()` | Format the parameter as PHP's `Parameter #0 [ <required> int $a ]` line |
 | `ReflectionProperty::hasHooks()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return whether the reflected property has retained get/set hook metadata |
 | `ReflectionProperty::getHooks()` | Same as `ReflectionProperty::hasHooks()` | Return a string-keyed map of retained concrete generated/AOT property hook `ReflectionMethod` objects |
 | `ReflectionProperty::hasHook(PropertyHookType $type)` | Same as `ReflectionProperty::hasHooks()` plus `PropertyHookType::Get` / `PropertyHookType::Set` | Return whether the reflected property exposes the requested get/set hook |
@@ -1745,8 +1479,8 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionProperty::hasType()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return whether the reflected property has a retained declared type |
 | `ReflectionProperty::getType()` | Same as `ReflectionProperty::hasType()` | Return a `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType` for supported property types, or `null` when no type is declared |
 | `ReflectionProperty::getSettableType()` | Same as `ReflectionProperty::hasType()` | Return the retained settable property type as a `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType`, or `null` when no type is declared; for the supported property surface this currently matches `getType()` |
-| `ReflectionProperty::hasDefaultValue()` | Same as `ReflectionProperty::hasType()` | Return whether the reflected property has a default, including deferred defaults; untyped concrete properties without an explicit initializer report PHP's implicit `null` default |
-| `ReflectionProperty::getDefaultValue()` | Same as `ReflectionProperty::hasDefaultValue()` | Materialize the selected property's supported default, raising its deferred `Error` if necessary, or return `null` when no default is available |
+| `ReflectionProperty::hasDefaultValue()` | Same as `ReflectionProperty::hasType()` | Return whether the reflected property has a materialized default value; untyped concrete properties without an explicit initializer report PHP's implicit `null` default |
+| `ReflectionProperty::getDefaultValue()` | Same as `ReflectionProperty::hasDefaultValue()` | Return supported materialized property defaults, or `null` when no default is available |
 | `ReflectionProperty::isInitialized()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` for supported known properties; runtime-held static reflectors use the materialized declaring-class snapshot | Return whether a supported instance/static property slot is initialized without reading the property value |
 | `ReflectionProperty::getValue()` | `ReflectionProperty` for instance properties with an explicit object argument, inline `new ReflectionProperty($class_name, $property_name)` / `ReflectionClass::getProperty()` for known static properties, or runtime-held static reflectors backed by the declaring-class snapshot | Read supported instance/static property storage; positional and named arguments are normalized |
 | `ReflectionProperty::setValue()` | Instance reflectors with an explicit object/value argument, or inline/tracked known static property reflectors | Write supported instance/static property storage |
@@ -1768,7 +1502,7 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `ReflectionEnumUnitCase::getValue()` / `ReflectionEnumBackedCase::getValue()` | Same as enum-case `getName()` | Return the reflected enum-case object |
 | `ReflectionEnumBackedCase::getBackingValue()` | `new ReflectionEnumBackedCase($enum_name, $case_name)` | Return the scalar backing value for the reflected backed enum case |
 | `ReflectionEnumUnitCase::getAttributes()` / `ReflectionEnumBackedCase::getAttributes()` | Same as enum-case `getName()` | Return `ReflectionAttribute` objects for enum-case attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionEnumUnitCase::getDeclaringClass()` / `ReflectionEnumBackedCase::getDeclaringClass()` | Same as enum-case `getName()` | Return a `ReflectionEnum` object for the enum that declares the reflected case |
+| `ReflectionEnumUnitCase::getDeclaringClass()` / `ReflectionEnumBackedCase::getDeclaringClass()` | Same as enum-case `getName()` | Return a `ReflectionClass` object for the enum that declares the reflected case |
 | `ReflectionEnumUnitCase::getEnum()` / `ReflectionEnumBackedCase::getEnum()` | Same as enum-case `getName()` | Return a `ReflectionEnum` object for the enum that declares the reflected case |
 | `ReflectionEnumUnitCase::isDeprecated()` / `ReflectionEnumBackedCase::isDeprecated()` | Same as enum-case `getName()` | Return PHP's current non-deprecated default for retained enum-case metadata |
 | `ReflectionEnumUnitCase::hasType()` / `ReflectionEnumBackedCase::hasType()` | Same as enum-case `getName()` | Return `false` because enum cases expose no class-constant type metadata |
@@ -1839,54 +1573,16 @@ name with `isBuiltin()` false.
 | `ReflectionIntersectionType::getTypes()` | `ReflectionNamedType[]` | The named members of a supported intersection |
 | `ReflectionIntersectionType::allowsNull()` | `bool` | Always false for supported intersections |
 
-Builtin Reflection objects expose PHP's public `name` and `class` mirrors through property access,
-array casts, `get_object_vars()`, `var_dump()`, `print_r()`, and `var_export()` while keeping
-compiler-only private backing slots hidden. User subclasses of supported Reflection owners retain
-their ordinary property defaults, reference-property storage, dynamic-property capacity, and user
-constructors while receiving the same compile-time Reflection metadata as the builtin owner. As in
-PHP, `unset()` and compound writes mutate only the public mirror, while plain
-direct assignment raises `ReflectionException`; private metadata getters remain unchanged.
-
 Limitations today:
 - All arguments to `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, and `new ReflectionClass/Function/Method/Property/Parameter(...)` must be compile-time class/member/function strings or literal parameter selectors. `ClassName::class` is accepted for supported class-name arguments, and normal named-argument / static associative-spread normalization runs before the literal-string check. `ReflectionClass` can resolve statically known classes, enums, interfaces, traits, and statically typed object expressions, including anonymous-class objects; class-attribute materialization is currently backed by class/enum metadata. Dynamic class, method, property, function, parameter, or attribute names require a runtime name->id lookup table that is not yet implemented.
 - Attribute arguments materialized by reflection today include: string, int, float, bool, null, negation (`-N`) of a numeric literal, `ClassName::class` strings, arrays (positional and associative, nested, with heterogeneous element types), **named arguments**, and **symbolic references** - a global constant (`#[A(SOME_CONST)]`), a class/interface constant (`#[A(C::BAR)]`), or an enum case (`#[A(E::Case)]`). `ReflectionClass`/`ReflectionMethod`/`ReflectionProperty::getAttributes()` -> `getArguments()` returns named arguments under their string keys and positional arguments under their integer keys, matching PHP. A constant reference resolves to its value and an enum-case reference resolves to the case object (so reading its `->value`/`->name` works just like PHP), and `newInstance()` constructs the attribute with those arguments.
-- A symbolic reference that elephc cannot resolve is treated as unsupported metadata: the attribute still parses and compiles and `class_attribute_names()` still lists it, but its arguments are not reflectable through `getAttributes()`/`class_get_attributes()`/`class_attribute_args()`.
+- A symbolic reference that elephc cannot resolve - for example a built-in class constant such as `Attribute::TARGET_CLASS`, which is not registered - is treated as unsupported metadata: the attribute still parses and compiles and `class_attribute_names()` still lists it, but its arguments are not reflectable through `getAttributes()`/`class_get_attributes()`/`class_attribute_args()`.
 - The flat `class_attribute_args()` helper materializes supported literal and array values directly, but symbolic references are resolved through `ReflectionClass::getAttributes()->getArguments()` / `ReflectionAttribute::newInstance()` instead.
 - When several attributes share a name on the same class, `class_attribute_args()` returns the args of the first match; `class_get_attributes()` does expose every occurrence as a separate `ReflectionAttribute` in source order.
-- `ReflectionClass` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `getAttributes()`, `isFinal()`, `isAbstract()`, `isInterface()`, `isTrait()`, `isEnum()`, `isReadOnly()`, `isAnonymous()`, `isInstantiable()`, `isCloneable()`, `isIterable()`, `isIterateable()`, `isInternal()`, `isUserDefined()`, `getModifiers()`, `hasMethod()`, `hasProperty()`, `hasConstant()`, `getConstant()`, `getConstants()`, `getDefaultProperties()`, `getReflectionConstant()`, `getReflectionConstants()`, `implementsInterface()`, `isSubclassOf()`, `isInstance()`, `getInterfaceNames()`, `getInterfaces()`, `getTraitNames()`, `getTraits()`, `getTraitAliases()`, `getMethods()`, `getConstructor()`, `getParentClass()`, `getProperties()`, `newInstance()`, `newInstanceArgs()`, and `newInstanceWithoutConstructor()`. Its constructor accepts class-name strings and object arguments; object arguments reflect the runtime class of eval-created or generated/AOT objects. It also exposes PHP-compatible `ReflectionClass::IS_IMPLICIT_ABSTRACT`, `ReflectionClass::IS_FINAL`, `ReflectionClass::IS_EXPLICIT_ABSTRACT`, and `ReflectionClass::IS_READONLY` constants. `ReflectionClass::implementsInterface()` returns the metadata predicate for known interface names and throws PHP-compatible `ReflectionException` messages when the argument is missing or names a non-interface class-like symbol. `ReflectionClass::isSubclassOf()` returns the metadata predicate for known class/interface targets, excludes the reflected symbol itself, returns `false` for trait and enum targets, and throws PHP-compatible `ReflectionException` messages for missing names. `ReflectionClass::isInstance()` checks the provided object against the reflected class/interface/enum metadata and returns `false` for trait targets. `ReflectionClass::getDefaultProperties()` returns supported materialized property defaults, including static and instance properties, omits typed properties without an initializer, and reports implicit `null` for untyped concrete properties without an explicit initializer. `ReflectionClass::newInstance()` constructs eval-declared and bridge-supported generated/AOT reflected classes with public constructors and forwards positional, named, unpacked, and defaulted constructor arguments through eval's call binding. `ReflectionClass::newInstanceArgs()` constructs those reflected classes from indexed or string-keyed argument arrays, including arrays built at eval runtime; string keys become named constructor arguments. When the receiver is an inline `new ReflectionClass(Known::class)` expression, named arguments, static string-keyed unpacking, and constructor defaults are normalized through the reflected constructor signature. `ReflectionClass::newInstanceWithoutConstructor()` allocates concrete non-enum reflected classes with supported property defaults while skipping `__construct()`; specialized internal classes with runtime-owned storage still require dedicated support. Dynamic unpacking and named-argument forwarding from a `ReflectionClass` object held only in runtime storage still require richer runtime constructor binding. `ReflectionFunction` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `getClosureUsedVariables()`, `invoke()`, `invokeArgs()`, `isDisabled()`, and `__toString()` for statically known user functions and supported first-class-callable builtins. AOT invocation supports reflected user functions with declared or inferred/untyped parameter contracts, plus supported callable builtins. Inside eval fragments, registered generated/AOT free-function defaults are reflected through `ReflectionParameter` metadata. `ReflectionMethod` construction accepts class-name strings and object arguments; object arguments resolve to the runtime class before method lookup. `ReflectionMethod` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `hasPrototype()`, `getPrototype()`, `getDeclaringClass()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isConstructor()`, `isDestructor()`, `getModifiers()`, and `__toString()`. It also exposes PHP-compatible `ReflectionMethod::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, and `IS_ABSTRACT` constants. `ReflectionParameter` supports direct construction for statically known user function names or supported callable-builtin names (`"function"`), class/interface/trait method arrays (`[ClassLike::class, "method"]`), and statically typed object-expression method arrays (`[$object_expr, "method"]`) outside eval; those object expressions are still evaluated before reflection metadata is materialized. Inside eval fragments it can also resolve object-method arrays from evaluated runtime objects, including inline `new` expressions. It also supports `getName()`, `getPosition()`, `isOptional()`, `isVariadic()`, `isPassedByReference()`, `canBePassedByValue()`, `isPromoted()`, `hasType()`, `getType()` for simple named, union, and intersection parameter types, `allowsNull()`, `isArray()`, `isCallable()`, `getAttributes()` for function and method parameter attributes, `getDeclaringClass()`, `getDeclaringFunction()`, `isDefaultValueAvailable()`, `getDefaultValue()`, `isDefaultValueConstant()`, `getDefaultValueConstantName()` for supported scalar/null/global-constant/class-constant/default-array metadata, and `__toString()` and object defaults with up to eight supported scalar/null constructor arguments from literals or constants, including omitted constructor defaults. `ReflectionNamedType` supports `getName()`, `allowsNull()`, and `isBuiltin()`. `ReflectionUnionType` and `ReflectionIntersectionType` support `getTypes()` and `allowsNull()`. `ReflectionProperty` supports `getName()`, `getDeclaringClass()`, `getAttributes()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isReadOnly()`, `isPromoted()`, `isProtectedSet()`, `isPrivateSet()`, `getModifiers()`, `isDefault()`, `isDynamic()`, `isLazy()`, `skipLazyInitialization()`, `__toString()`, `hasHooks()`, `getHooks()`, `hasHook()`, `getHook()`, `hasType()`, `getType()`, `getSettableType()`, `hasDefaultValue()`, `getDefaultValue()` for supported property defaults, and `isInitialized()` for supported known property slots. It also exposes PHP-compatible `ReflectionProperty::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, `IS_ABSTRACT`, `IS_READONLY`, `IS_VIRTUAL`, `IS_PROTECTED_SET`, and `IS_PRIVATE_SET` constants. `ReflectionClassConstant` supports `getName()`, `getValue()`, `getAttributes()`, `getDeclaringClass()`, `isEnumCase()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isDeprecated()`, `hasType()`, `getType()` for retained named, nullable, union, and intersection declarations, and `getModifiers()`. It also exposes PHP-compatible `ReflectionClassConstant::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, and `IS_FINAL` constants. `ReflectionEnumUnitCase` and `ReflectionEnumBackedCase` support `getName()`, `getValue()`, `getAttributes()`, and `getDeclaringClass()`, and `ReflectionEnumBackedCase` also supports `getBackingValue()`. The enum-case reflectors expose the untyped `hasType()` / `getType()` defaults. Broader APIs such as object parameter defaults beyond that limited literal constructor-argument slice, broader internal-function metadata beyond supported first-class-callable builtin signatures, and runtime-only/dynamically typed object-expression `new ReflectionParameter(...)` construction outside eval fragments are not yet available. `ReflectionClassConstant::getValue()` returns the reflected class-constant value, or the enum-case object when the reflected constant is an enum case. An explicit `mixed` class-constant hint is retained as a declared type.
-- `getDeclaringClass()` (methods, properties, class constants, enum cases, parameters) and `ReflectionParameter::getClass()` build a new, complete `ReflectionClass` on every call, as PHP does: two calls return distinct objects, and the returned reflector lists its own methods, properties and constants. This holds for reflectors created in compiled code and inside `eval()` fragments alike. As in PHP, the declaring class of an enum member (a case, a constant or a method) and the class of an enum-typed parameter are reflected as a `ReflectionEnum`; the enum-case getters are typed `ReflectionEnum`, so `isBacked()` and `getBackingType()` can be called on their result directly. A `ReflectionClass` built inside `eval()` and used from compiled code answers `getMethod()`, `getProperty()`, `getDefaultProperties()` and typed iteration over `getMethods()`, `getProperties()` and `getParameters()` like one built in compiled code.
+- `ReflectionClass` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `getAttributes()`, `isFinal()`, `isAbstract()`, `isInterface()`, `isTrait()`, `isEnum()`, `isReadOnly()`, `isAnonymous()`, `isInstantiable()`, `isCloneable()`, `isIterable()`, `isIterateable()`, `isInternal()`, `isUserDefined()`, `getModifiers()`, `hasMethod()`, `hasProperty()`, `hasConstant()`, `getConstant()`, `getConstants()`, `getDefaultProperties()`, `getReflectionConstant()`, `getReflectionConstants()`, `implementsInterface()`, `isSubclassOf()`, `isInstance()`, `getInterfaceNames()`, `getInterfaces()`, `getTraitNames()`, `getTraits()`, `getTraitAliases()`, `getMethods()`, `getConstructor()`, `getParentClass()`, `getProperties()`, `newInstance()`, `newInstanceArgs()`, and `newInstanceWithoutConstructor()`. Its constructor accepts class-name strings and object arguments; object arguments reflect the runtime class of eval-created or generated/AOT objects. It also exposes PHP-compatible `ReflectionClass::IS_IMPLICIT_ABSTRACT`, `ReflectionClass::IS_FINAL`, `ReflectionClass::IS_EXPLICIT_ABSTRACT`, and `ReflectionClass::IS_READONLY` constants. `ReflectionClass::implementsInterface()` returns the metadata predicate for known interface names and throws PHP-compatible `ReflectionException` messages when the argument is missing or names a non-interface class-like symbol. `ReflectionClass::isSubclassOf()` returns the metadata predicate for known class/interface targets, excludes the reflected symbol itself, returns `false` for trait and enum targets, and throws PHP-compatible `ReflectionException` messages for missing names. `ReflectionClass::isInstance()` checks the provided object against the reflected class/interface/enum metadata and returns `false` for trait targets. `ReflectionClass::getDefaultProperties()` returns supported materialized property defaults, including static and instance properties, omits typed properties without an initializer, and reports implicit `null` for untyped concrete properties without an explicit initializer. `ReflectionClass::newInstance()` constructs eval-declared and bridge-supported generated/AOT reflected classes with public constructors and forwards positional, named, unpacked, and defaulted constructor arguments through eval's call binding. `ReflectionClass::newInstanceArgs()` constructs those reflected classes from indexed or string-keyed argument arrays, including arrays built at eval runtime; string keys become named constructor arguments. When the receiver is an inline `new ReflectionClass(Known::class)` expression, named arguments, static string-keyed unpacking, and constructor defaults are normalized through the reflected constructor signature. `ReflectionClass::newInstanceWithoutConstructor()` allocates concrete non-enum reflected classes with supported property defaults while skipping `__construct()`; specialized internal classes with runtime-owned storage still require dedicated support. Dynamic unpacking and named-argument forwarding from a `ReflectionClass` object held only in runtime storage still require richer runtime constructor binding. `ReflectionFunction` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `getClosureUsedVariables()`, `invoke()`, `invokeArgs()`, and `isDisabled()` for statically known user functions and supported first-class-callable builtins. AOT invocation supports reflected user functions with declared or inferred/untyped parameter contracts, plus supported callable builtins. Inside eval fragments, registered generated/AOT free-function defaults are reflected through `ReflectionParameter` metadata. `ReflectionMethod` construction accepts class-name strings and object arguments; object arguments resolve to the runtime class before method lookup. `ReflectionMethod` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `hasPrototype()`, `getPrototype()`, `getDeclaringClass()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isConstructor()`, `isDestructor()`, and `getModifiers()`. It also exposes PHP-compatible `ReflectionMethod::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, and `IS_ABSTRACT` constants. `ReflectionParameter` supports direct construction for statically known user function names or supported callable-builtin names (`"function"`), class/interface/trait method arrays (`[ClassLike::class, "method"]`), and statically typed object-expression method arrays (`[$object_expr, "method"]`) outside eval; those object expressions are still evaluated before reflection metadata is materialized. Inside eval fragments it can also resolve object-method arrays from evaluated runtime objects, including inline `new` expressions. It also supports `getName()`, `getPosition()`, `isOptional()`, `isVariadic()`, `isPassedByReference()`, `canBePassedByValue()`, `isPromoted()`, `hasType()`, `getType()` for simple named, union, and intersection parameter types, `allowsNull()`, `isArray()`, `isCallable()`, `getAttributes()` for function and method parameter attributes, `getDeclaringClass()`, `getDeclaringFunction()`, `isDefaultValueAvailable()`, `getDefaultValue()`, `isDefaultValueConstant()`, and `getDefaultValueConstantName()` for supported scalar/null/class-constant/default-array metadata and object defaults with up to eight supported scalar/null constructor arguments from literals or constants, including omitted constructor defaults. `ReflectionNamedType` supports `getName()`, `allowsNull()`, and `isBuiltin()`. `ReflectionUnionType` and `ReflectionIntersectionType` support `getTypes()` and `allowsNull()`. `ReflectionProperty` supports `getName()`, `getDeclaringClass()`, `getAttributes()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isReadOnly()`, `isPromoted()`, `isProtectedSet()`, `isPrivateSet()`, `getModifiers()`, `isDefault()`, `isDynamic()`, `isLazy()`, `skipLazyInitialization()`, `__toString()`, `hasHooks()`, `getHooks()`, `hasHook()`, `getHook()`, `hasType()`, `getType()`, `getSettableType()`, `hasDefaultValue()`, `getDefaultValue()` for supported property defaults, and `isInitialized()` for supported known property slots. It also exposes PHP-compatible `ReflectionProperty::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, `IS_ABSTRACT`, `IS_READONLY`, `IS_VIRTUAL`, `IS_PROTECTED_SET`, and `IS_PRIVATE_SET` constants. `ReflectionClassConstant` supports `getName()`, `getValue()`, `getAttributes()`, `getDeclaringClass()`, `isEnumCase()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isDeprecated()`, `hasType()`, `getType()` for retained named, nullable, union, and intersection declarations, and `getModifiers()`. It also exposes PHP-compatible `ReflectionClassConstant::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, and `IS_FINAL` constants. `ReflectionEnumUnitCase` and `ReflectionEnumBackedCase` support `getName()`, `getValue()`, `getAttributes()`, and `getDeclaringClass()`, and `ReflectionEnumBackedCase` also supports `getBackingValue()`. The enum-case reflectors expose the untyped `hasType()` / `getType()` defaults. Broader APIs such as object parameter defaults beyond that limited literal constructor-argument slice, broader internal-function metadata beyond supported first-class-callable builtin signatures, and runtime-only/dynamically typed object-expression `new ReflectionParameter(...)` construction outside eval fragments are not yet available. `ReflectionClassConstant::getValue()` returns the reflected class-constant value, or the enum-case object when the reflected constant is an enum case. An explicit `mixed` class-constant hint is retained as a declared type.
 - `ReflectionObject` supports the inherited class-metadata methods for object arguments and materializes the same metadata through a `ReflectionObject` instance.
 - `ReflectionEnum` additionally supports backing metadata (`isBacked()`, `getBackingType()`); inside eval fragments it also supports enum-case lookup (`hasCase()`, `getCase()`, `getCases()`). Enum-case reflectors expose `getEnum()`.
 - `ReflectionNamedType`, `ReflectionUnionType`, and `ReflectionIntersectionType` also support `__toString()` for retained named, nullable, union, and intersection metadata.
-- The `__toString()` dumps omit PHP's `@@ <file> <line> - <line>` header line. Compiled method headers distinguish `overwrites`, `inherits` and `prototype`, and include the `deprecated` marker and registered module name for internal callables. Internal methods with tentative return types use `Tentative return`. Float defaults use 14 significant digits, scalar string values escape control and non-ASCII bytes, and `iterable` prints as `Traversable|array`. Eval-created reflectors retain their dump for casts both inside and after the eval fragment. Eval shares scalar and union formatting and the empty-body rule; its prototype and internal-origin metadata remain incomplete (#1117). Defaults containing operators outside the source-export subset use their resolved scalar, array or constructor-argument values without running the constructor. Named constructor arguments retain their written names and order in dumps while binding to the declared parameter slots for `getDefaultValue()`. Object defaults retain their written arguments, named arguments and literal array keys; strings exported from the AST preserve raw PHP bytes with the appropriate quote escapes. Evaluated array defaults compact list keys and apply last-wins, while null or fractional keys preserve the written array. String keys compare by PHP bytes across escape spellings, and constant references retained in the AST keep their names. Global and scoped array-valued constants can be printed in defaults, including constructor arguments, even when their value is unavailable to the existing default-value metadata APIs. Array-valued constants declared on the reflected class remain unsupported by its class metadata. Source spellings still differ when an internal constant is folded before reflection (for example `PHP_INT_MIN`, or an unqualified constant inside a namespace where PHP prints `N\\PHP_INT_MAX`), and a global class written `\\Foo::VALUE` prints without its leading backslash:
-
-```php
-<?php
-interface Shape { public function area(): float; }
-
-abstract class Base implements Shape {
-    abstract public function area(): float;
-    public function mixup(int|string $v, int &$out = 0, ...$rest): void {}
-    public function none() {}
-}
-
-echo (new ReflectionMethod('Base', 'area'));
-// Method [ <user, prototype Shape> abstract public method area ] {
-//
-//   - Parameters [0] {
-//   }
-//   - Return [ float ]
-// }
-
-echo (new ReflectionMethod('Base', 'none'));
-// Method [ <user> public method none ] {
-// }
-
-echo (new ReflectionMethod('Base', 'mixup'))->getParameters()[0];
-// Parameter #0 [ <required> string|int $v ]
-```
-
-- A union type prints in PHP's order, not the declared one. PHP renders a union from its type mask, which is fixed: class names first in the order they were written, then `static`, `callable`, `object`, `array`, `iterable`, `string`, `int`, `float`, `bool`, `false`, `true`, `null`. So `int|string` comes back as `string|int` while `int|float` stays put, measured on 8.5.10.
 - For object parameter defaults, that limited constructor-argument slice accepts supported scalar/null literals and class constants; omitted constructor defaults are expanded when they stay within the same subset.
 - `ReflectionProperty::hasHooks()`, `getHooks()`, `hasHook(PropertyHookType $type)`, and `getHook(PropertyHookType $type)` expose retained concrete generated/AOT property get/set hooks as string-keyed or single `ReflectionMethod` objects. `PropertyHookType::Get`, `PropertyHookType::Set`, `cases()`, `from()`, and `tryFrom()` are available for those hook APIs. `ReflectionProperty::getValue()` and `setValue()` are supported for instance-property reflectors with explicit positional or named object/value arguments, including private/protected properties, reflector objects held in variables, and entries returned from `ReflectionClass::getProperties()`. `ReflectionProperty::isInitialized()` is supported for inline or straight-line tracked instance/static property reflectors and checks the typed-property initialization sentinel without reading the value, including private/protected slots and initialized `null` values. Static-property value access is supported for inline `new ReflectionProperty(Known::class, "property")` receivers, inline `ReflectionClass::getProperty("property")` receivers, `ReflectionClass::getProperties()[N]` and `ReflectionClass::getProperties(<static modifier filter>)[N]` receivers with a known numeric index, and straight-line locals assigned from those forms with omitted/ignored object arguments, including private/protected static properties. Runtime-held static `ReflectionProperty` objects can read `getValue()` and `isInitialized()` from the materialized declaring-class static-property snapshot. Live refresh after reflector construction and dynamic static `setValue()` still require richer runtime metadata.
 - `ReflectionFunction::invoke()` and `invokeArgs()` are supported for inline or straight-line tracked generated/AOT reflectors with declared or inferred/untyped parameter contracts, and for supported callable-builtin reflectors. The lowered path supports function-name case-insensitivity, defaults, named arguments, inline static `invokeArgs()` argument arrays, and straight-line locals assigned from literal argument arrays; untyped parameters are forwarded through the boxed `Mixed` ABI used by EIR. Inside eval fragments, runtime-held generated/AOT function reflectors can also invoke registered generated functions through the native bridge with parameter names, supported defaults, named arguments, indexed or string-keyed runtime argument arrays, and reflected default metadata for supported parameter defaults. Runtime-only generated/AOT function invocation outside eval still requires richer runtime/typechecker support.
@@ -1939,16 +1635,13 @@ class Bound implements Limits {
 
 A single `const` may declare several constants, separated by commas — `const A = 1, B = 2;` — with the optional declared type and the visibility shared by the whole list and each name carrying its own required value.
 
-Class constants (PHP 7.1+ visibility, PHP 8.1+ `final`, PHP 8.3+ declared types) live on classes, interfaces, traits, and enums. Names are case-sensitive and may use PHP keywords other than the reserved `class` name; exact declaration and access spelling is preserved. Declared types are enforced on initializer values, and an overriding constant must preserve or narrow an inherited class/interface type. PHP-forbidden constant types (`void`, `never`, and `callable`) are rejected. Typed constants expose their declared named, nullable, union, or intersection metadata through `ReflectionClassConstant::hasType()` and `getType()`; untyped constants and enum cases continue to report `false` and `null`. Constant values (scalars, strings, and arrays, including mixed literals whose spreads renumber integer keys the way PHP does) are reflected through `ReflectionClass::getConstant()`, `getConstants()`, and `ReflectionClassConstant::getValue()`. Implicit keys after negative integer keys follow the selected PHP profile: they restart at `0` through PHP 8.2 and continue at the next integer from PHP 8.3 onward.
+Class constants (PHP 7.1+ visibility, PHP 8.1+ `final`, PHP 8.3+ declared types) live on classes, interfaces, traits, and enums. Names are case-sensitive and may use PHP keywords other than the reserved `class` name; exact declaration and access spelling is preserved. Declared types are enforced on initializer values, and an overriding constant must preserve or narrow an inherited class/interface type. PHP-forbidden constant types (`void`, `never`, and `callable`) are rejected. Typed constants expose their declared named, nullable, union, or intersection metadata through `ReflectionClassConstant::hasType()` and `getType()`; untyped constants and enum cases continue to report `false` and `null`.
 
 Constants are inherited from parents and implemented interfaces (transitively). At codegen time elephc inlines the constant's foldable value at every access site — there is no runtime lookup. Class constant expressions may reference other class constants through `ClassName::CONST`, `self::CONST`, or `parent::CONST`; `self::class` and `parent::class` are also accepted. `self::` and `parent::` are early-bound to the declaring class, matching PHP. `static::CONST` is rejected in class constant expressions because PHP does not allow late-static binding in compile-time constants. Attributes on class constants are accepted and retained for reflection.
 
 ## Limitations
-- A missing instance method on a `final` class is a compile-time `Undefined method` error, where PHP raises a runtime `Error`. A non-final class accepts the call and raises at run time.
-- A call to an instance method that the static ancestor does not declare, when descendants declare it only privately or protectedly, raises PHP's catchable `Error` naming one such descendant instead of the runtime class. A public descendant method, or a descendant `__call()`, still dispatches on the runtime class.
-- Runtime dispatch on a boxed or ancestor-typed receiver does not check visibility: when one class declares the method publicly and the runtime class declares it private or protected, or when the receiver is `mixed`, the hidden method runs where PHP raises `Error: Call to private method X::m() from global scope`.
 - `readonly static` properties are rejected to match PHP. Static properties in a `readonly class` are still mutable.
 - Backed property hooks may read and write their own backing slot.
-- `unset()` is supported on typed declared properties, including object-owned reference cells (the property becomes uninitialized and surviving aliases keep their detached value), untyped fixed properties selected by reachable removal paths (the slot carries an internal removed marker), and dynamic properties (`stdClass`, undeclared names on `#[AllowDynamicProperties]` classes, where the entry is removed). It is rejected on borrowed or untyped reference-property slots, packed fields, and dynamic names of a class that also declares `__unset()`. See "`unset()` limitations" above.
+- `unset()` is supported on typed declared properties (the slot becomes uninitialized), untyped fixed properties selected by reachable removal paths (the slot carries an internal removed marker), and dynamic properties (`stdClass`, undeclared names on `#[AllowDynamicProperties]` classes, where the entry is removed). It is rejected on by-reference properties, packed fields, and dynamic names of a class that also declares `__unset()`. See "`unset()` limitations" above.
 - Class constants must be literal-or-foldable expressions; cyclic constant references are not supported.
-- Class and function attribute names and supported literal args are exposed at runtime through `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, and the supported `ReflectionClass`/`ReflectionObject`/`ReflectionEnum`/`ReflectionFunction`/`ReflectionMethod`/`ReflectionProperty`/`ReflectionParameter`/`ReflectionClassConstant`/`ReflectionEnumUnitCase`/`ReflectionEnumBackedCase::getAttributes()` APIs; function and method parameter names, counts, positions, optional/variadic/by-reference flags, declared-type presence, simple named, union, and intersection type metadata, function and method parameter attributes, supported scalar/null/class-constant/array/object parameter defaults, parameter declaring-class/function metadata, and reflected member/constant declaring-class metadata are exposed through the supported Reflection APIs. `#[\Override]`, `#[\Deprecated]`, and `#[\AllowDynamicProperties]` are enforced/diagnosed/honored at compile time and runtime; `#[\SensitiveParameter]` replaces backtrace arguments with `SensitiveParameterValue` wrappers in native code and eval. Core attribute targets and repeatability are validated, with `#[\DelayedTargetValidation]` deferring target errors to reflection construction. `#[\NoDiscard]` diagnoses discarded direct-call results; assigning a result to `$_` explicitly consumes it.
+- Class and function attribute names and supported literal args are exposed at runtime through `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, and the supported `ReflectionClass`/`ReflectionObject`/`ReflectionEnum`/`ReflectionFunction`/`ReflectionMethod`/`ReflectionProperty`/`ReflectionParameter`/`ReflectionClassConstant`/`ReflectionEnumUnitCase`/`ReflectionEnumBackedCase::getAttributes()` APIs; function and method parameter names, counts, positions, optional/variadic/by-reference flags, declared-type presence, simple named, union, and intersection type metadata, function and method parameter attributes, supported scalar/null/class-constant/array/object parameter defaults, parameter declaring-class/function metadata, and reflected member/constant declaring-class metadata are exposed through the supported Reflection APIs. `#[\Override]`, `#[\Deprecated]`, and `#[\AllowDynamicProperties]` are enforced/diagnosed/honored at compile time and runtime; `#[\SensitiveParameter]` is parsed but not yet propagated to stack traces.

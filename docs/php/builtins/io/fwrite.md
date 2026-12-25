@@ -1,6 +1,8 @@
 ---
 title: "fwrite()"
 description: "Binary-safe file write."
+sidebar:
+  order: 332
 ---
 
 ## fwrite()
@@ -19,9 +21,8 @@ Binary-safe file write.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/fwrite.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/fwrite.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

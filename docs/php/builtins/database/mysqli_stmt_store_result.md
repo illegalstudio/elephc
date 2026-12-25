@@ -1,6 +1,8 @@
 ---
 title: "mysqli_stmt_store_result()"
 description: "Buffers a prepared statement's whole result on the client."
+sidebar:
+  order: 177
 ---
 
 ## mysqli_stmt_store_result()
@@ -18,9 +20,8 @@ Buffers a prepared statement's whole result on the client.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

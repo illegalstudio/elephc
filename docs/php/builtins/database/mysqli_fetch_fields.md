@@ -1,6 +1,8 @@
 ---
 title: "mysqli_fetch_fields()"
 description: "Returns metadata for every column of a result."
+sidebar:
+  order: 121
 ---
 
 ## mysqli_fetch_fields()
@@ -18,9 +20,8 @@ Returns metadata for every column of a result.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

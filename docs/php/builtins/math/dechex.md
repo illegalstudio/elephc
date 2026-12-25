@@ -1,6 +1,8 @@
 ---
 title: "dechex()"
 description: "Converts an integer to its hexadecimal string representation."
+sidebar:
+  order: 572
 ---
 
 ## dechex()
@@ -18,9 +20,8 @@ Converts an integer to its hexadecimal string representation.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

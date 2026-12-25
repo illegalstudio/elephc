@@ -10,27 +10,6 @@
 use super::super::*;
 use super::support::*;
 
-/// Portable Core constants preserve literal types and special lookup in standalone eval.
-#[test]
-fn execute_program_core_constants_preserve_literal_types() {
-    let program = parse_fragment(br#"
-$constants = get_defined_constants(true);
-echo PHP_FLOAT_DIG, ":", PHP_OUTPUT_HANDLER_STDFLAGS, ":", UPLOAD_ERR_EXTENSION, ":";
-echo constant("tRuE") === true ? "true:" : "bad:";
-echo constant("False") === false ? "false:" : "bad:";
-echo constant("null") === null ? "null:" : "bad:";
-echo defined("true") && defined("FALSE") && defined("Null") ? "defined:" : "bad:";
-echo $constants["Core"]["PHP_DEBUG"] === false ? "bool:" : "bad:";
-echo array_key_exists("NULL", $constants["Core"]) ? "present" : "bad";
-return $constants["Core"]["NULL"];
-"#).expect("parse Core constants");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute Core constants");
-    assert_eq!(values.output, "15:112:8:true:false:null:defined:bool:present");
-    assert_eq!(values.get(result), FakeValue::Null);
-}
-
 /// Flat inventories allocate only their returned hash, never an abandoned user-category hash.
 #[test]
 fn execute_program_flat_constant_inventory_has_no_unused_category() {
@@ -54,21 +33,6 @@ fn execute_program_flat_constant_inventory_has_no_unused_category() {
             .expect("flat inventory includes user constants").1;
         assert_eq!(values.get(user), FakeValue::Int(42));
     }
-}
-
-/// Eval-defined namespaced constants keep their declared spelling in inventories.
-#[test]
-fn execute_program_namespaced_constant_inventory_keeps_declared_spelling() {
-    let program = parse_fragment(br#"
-define('App\FLAG', 42);
-$flat = get_defined_constants();
-$categorized = get_defined_constants(true);
-echo $flat['App\FLAG'], ':', $categorized['user']['App\FLAG'];
-"#).expect("parse namespaced constant inventory");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    execute_program(&program, &mut scope, &mut values).expect("execute namespaced constant");
-    assert_eq!(values.output, "42:42");
 }
 
 /// Thin eval agrees with the native bridge on null masks and restoring an empty stack.
@@ -461,7 +425,9 @@ echo $vars["local"] . ":" . $callbackVars["local"] . ":";
 echo $arrayCallbackVars["local"] . ":" . $constants["user"]["LOCAL_CONSTANT"] . ":";
 echo $constants["Core"]["PHP_INT_SIZE"] . ":";
 echo $constants["Core"]["PHP_FLOAT_MAX"] > 1.0 ? "float:" : "bad-float:";
-echo $constants["Core"]["PHP_MAXPATHLEN"] > 0 ? "paths:" : "bad-paths:";
+echo isset($constants["Core"]["PHP_MAXPATHLEN"])
+    || isset($constants["Core"]["PATH_SEPARATOR"])
+    ? "extra:" : "catalog:";
 echo in_array("local_function", $functions["user"]) ? "function:" : "bad:";
 echo count($functions["internal"]) === count($includeDisabled["internal"])
     && count($functions["user"]) === count($includeDisabled["user"])
@@ -495,7 +461,7 @@ return get_extension_funcs("missing");"#,
 
     assert_eq!(
         values.output,
-        "7:7:7:9:8:float:paths:function:flag:62:1:2:3:files"
+        "7:7:7:9:8:float:catalog:function:flag:62:1:2:3:files"
     );
     assert_eq!(values.get(result), FakeValue::Bool(false));
 }

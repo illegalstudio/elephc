@@ -1,6 +1,8 @@
 ---
 title: "pcntl_wait() - internals"
 description: "Compiler internals for pcntl_wait(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 668
 ---
 
 ## `pcntl_wait()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for pcntl_wait(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/pcntl_wait.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/pcntl_wait.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for pcntl_wait(): lowering path, type checks, a
 ## Signature summary
 
 ```php
-function pcntl_wait(mixed &$status, int $flags = 0, mixed &$resource_usage = []): int
+function pcntl_wait(mixed $status, int $flags = 0, mixed $resource_usage = []): int
 ```
 
 ## What the type checker enforces

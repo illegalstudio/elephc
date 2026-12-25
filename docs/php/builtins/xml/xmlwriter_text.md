@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_text()"
 description: "Writes escaped text content."
+sidebar:
+  order: 1056
 ---
 
 ## xmlwriter_text()
@@ -19,9 +21,8 @@ Writes escaped text content.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_text.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_text.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

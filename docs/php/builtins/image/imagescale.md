@@ -1,6 +1,8 @@
 ---
 title: "imagescale()"
 description: "Returns a copy of an image scaled to a new size."
+sidebar:
+  order: 527
 ---
 
 ## imagescale()
@@ -21,9 +23,8 @@ Returns a copy of an image scaled to a new size.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

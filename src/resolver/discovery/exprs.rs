@@ -42,12 +42,6 @@ pub(super) fn discover_expr(
     output: &mut DiscoveryOutput,
 ) -> Result<(), CompileError> {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
-            }
-        },
-        ExprKind::Reference(inner) => discover_expr(inner, base_dir, loaded_paths, include_chain, state, output)?,
         // A value-position include hoists the included file's declarations just like a
         // statement-position include does.
         ExprKind::IncludeValue { path, once, required } => {
@@ -119,7 +113,6 @@ pub(super) fn discover_expr(
         | ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. } => {
             discover_exprs(args, base_dir, loaded_paths, include_chain, state, output)?;
         }
@@ -282,7 +275,6 @@ fn discover_instanceof_target(
 ) -> Result<(), CompileError> {
     match target {
         InstanceOfTarget::Name(_) => Ok(()),
-        InstanceOfTarget::Generic(_) => Ok(()),
         InstanceOfTarget::Expr(expr) => {
             discover_expr(expr, base_dir, loaded_paths, include_chain, state, output)
         }

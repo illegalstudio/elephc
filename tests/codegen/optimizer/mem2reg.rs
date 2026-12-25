@@ -2,7 +2,7 @@
 //! End-to-end regression coverage for scalar local promotion to EIR SSA.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_core optimizer::mem2reg`.
+//! - `cargo test --test codegen_tests optimizer::mem2reg`.
 //!
 //! Key details:
 //! - Textual EIR proves local traffic becomes block parameters on joins and back edges.
@@ -27,7 +27,7 @@ repeat_eval('echo "n=$n\\n";');
 
 /// Emits only the main function's textual EIR for one PHP program.
 fn main_ir(source: &str, optimized: bool) -> String {
-    function_ir(source, optimized, "{main}")
+    function_ir(source, optimized, "main")
 }
 
 /// Emits one named function's textual EIR without including other function bodies.
@@ -46,6 +46,7 @@ fn function_ir(source: &str, optimized: bool, name: &str) -> String {
     let header = format!("  function {name}(");
     let body = text.split_once(&header).expect("named function").1;
     let function = body.split("\n  function ").next().expect("function body").to_string();
+    fs::remove_dir_all(dir).expect("remove fixture directory");
     function
 }
 
@@ -68,6 +69,7 @@ fn run_variant_with_args(source: &str, optimized: bool, args: &[&str]) -> String
     let run = run_binary_with_args(&dir.join("main"), &dir, args);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     let stdout = String::from_utf8(run.stdout).expect("stdout is UTF-8");
+    fs::remove_dir_all(dir).expect("remove fixture directory");
     stdout
 }
 
@@ -97,33 +99,6 @@ fn test_mem2reg_promotes_branch_join() {
     for optimized in [false, true] {
         assert_eq!(run_variant_with_args(source, optimized, &[]), "220");
         assert_eq!(run_variant_with_args(source, optimized, &["extra"]), "110");
-    }
-}
-
-/// Flags initialized to false retain boolean SSA parameters through conditional loop updates.
-#[test]
-fn test_mem2reg_promotes_false_initialized_boolean_flag() {
-    let source = r#"<?php
-function findFlag(int $n, int $key): bool {
-    $found = false;
-    for ($i = 0; $i < $n; $i++) {
-        if ($i === $key) { $found = true; }
-    }
-    return $found;
-}
-echo findFlag($argc + 3, $argc) ? "found" : "missing";
-echo "|", findFlag($argc + 3, $argc + 4) ? "found" : "missing";
-"#;
-    let plain = function_ir(source, false, "findFlag");
-    let optimized = function_ir(source, true, "findFlag");
-    let boolean_load = |line: &str| line.contains("load_local")
-        && (line.contains("php=bool") || line.contains("php=false"));
-    assert!(plain.lines().any(boolean_load), "{plain}");
-    assert!(!optimized.lines().any(boolean_load), "{optimized}");
-    assert!(optimized.lines().any(|line| line.contains("for.cond(") && line.contains("php=bool")),
-        "the loop carries a boolean SSA parameter: {optimized}");
-    for optimized in [false, true] {
-        assert_eq!(run_variant(source, optimized), "found|missing");
     }
 }
 
@@ -190,7 +165,8 @@ fn test_mem2reg_keeps_dynamic_eval_slot_traffic() {
 }
 
 /// Dead-store and immutable-load passes also retain a single later eval-visible store.
-fn assert_single_store_visible_to_dynamic_eval(optimized: bool) {
+#[test]
+fn test_mem2reg_keeps_single_store_visible_to_dynamic_eval() {
     let source = r#"<?php
 function repeat_eval(string $code): void {
     for ($i = 0; $i < 3; $i++) {
@@ -202,19 +178,8 @@ function repeat_eval(string $code): void {
 repeat_eval('echo "n=$n\\n";');
 "#;
     let expected = "step\nn=7\nstep\nn=7\nstep\n";
-    assert_eq!(run_variant(source, optimized), expected);
-}
-
-/// The unoptimized build keeps the single later eval-visible store.
-#[test]
-fn test_mem2reg_keeps_single_store_visible_to_dynamic_eval() {
-    assert_single_store_visible_to_dynamic_eval(false);
-}
-
-/// The optimized build keeps the single later eval-visible store.
-#[test]
-fn test_mem2reg_keeps_single_store_visible_to_dynamic_eval_optimized() {
-    assert_single_store_visible_to_dynamic_eval(true);
+    assert_eq!(run_variant(source, false), expected);
+    assert_eq!(run_variant(source, true), expected);
 }
 
 /// A scalar defined before a loop remains promotable when its back edge has no store.

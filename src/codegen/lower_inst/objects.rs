@@ -31,7 +31,7 @@ use crate::ir::{
 use crate::codegen_support::dynamic_new::known_dynamic_new_builtin_class_names;
 use crate::names::{label_fragment, method_symbol, php_symbol_key};
 use crate::parser::ast::Visibility;
-use crate::types::{ClassInfo, InterfaceInfo, PhpType, ScalarWidth};
+use crate::types::{ClassInfo, InterfaceInfo, PhpType};
 
 use super::super::context::FunctionContext;
 use super::{
@@ -70,14 +70,7 @@ pub(super) struct PropertySlot {
     offset: usize,
     is_declared: bool,
     is_packed: bool,
-    /// Storage width of a packed field declared with a C width name (`i32`, `u8`, `f32`), whose
-    /// `php_type` is the `int` or `float` it reads as; `None` for 8-byte fields.
-    width: Option<ScalarWidth>,
     is_reference: bool,
-    /// Argument diagnostic prefix when this temporary slot models an inherited setter.
-    abstract_setter_type_error_prefix: Option<String>,
-    /// Original declared type when an internal validator always materializes a boxed candidate.
-    reference_declaration: Option<PhpType>,
 }
 
 /// Declared-property candidate reachable from a `Mixed` object receiver.
@@ -122,21 +115,6 @@ struct PropertyDefault {
     is_reference: bool,
 }
 
-/// Strategy used to initialize a newly allocated object's physical property slots.
-enum PropertyInitialization {
-    /// Copy backend-supported literal defaults directly into their slots.
-    Inline(Vec<PropertyDefault>),
-    /// Run the EIR initializer so constant expressions retain their runtime branch semantics.
-    Thunk { class_id: u64 },
-}
-
-impl PropertyInitialization {
-    /// Returns whether initialization requires calling the class's EIR thunk.
-    fn uses_thunk(&self) -> bool {
-        matches!(self, Self::Thunk { .. })
-    }
-}
-
 /// Concrete class that a dynamic factory can instantiate in this EIR module.
 struct DynamicNewCandidate {
     class_name: String,
@@ -145,7 +123,7 @@ struct DynamicNewCandidate {
     allow_dynamic_properties: bool,
     uninitialized_marker_offsets: Vec<usize>,
     owned_reference_property_offsets: Vec<(usize, PhpType, bool)>,
-    property_initialization: PropertyInitialization,
+    property_defaults: Vec<PropertyDefault>,
     constructor_impl: Option<ConstructorCallTarget>,
 }
 
@@ -163,41 +141,19 @@ struct ConstructorCallTarget {
     padding_thunk: Option<String>,
 }
 
-impl ConstructorCallTarget {
-    /// Returns the site arguments this constructor's frame actually receives.
-    ///
-    /// A non-variadic constructor called through `new $class(...)` with MORE arguments than it
-    /// declares takes only the declared prefix, as in PHP: the surplus operands were already
-    /// evaluated in source order and the IR releases them after the dynamic `new`. Every other
-    /// shape materializes exactly one operand per parameter type, so the slice is unchanged.
-    fn declared_args<'a>(&self, constructor_args: &'a [ValueId]) -> &'a [ValueId] {
-        constructor_args
-            .get(..self.param_types.len())
-            .unwrap_or(constructor_args)
-    }
-}
-
 
 mod fixed_new;
 mod clone_and_spl;
 mod iterator_iterator;
 pub(in crate::codegen::lower_inst) mod throwable_new;
 mod fiber_dynamic_entry;
-mod constructorless_refusals;
 mod dynamic_mixed_candidates;
 mod dynamic_factory;
-mod reflection_constructor;
-// The one stderr-and-exit sequence for the whole lowering tree. Every caller names it rather than
-// open-coding the platform split, so `Emitter::syscall`'s macOS-to-Linux mapping has a single site.
-pub(super) use dynamic_factory::emit_fatal_message;
 mod dynamic_pdo;
-mod dynamic_class_flags;
 mod property_defaults;
 mod known_property_reads;
 mod mixed_property_reads;
-mod runtime_magic_reads;
 mod dynamic_property_read_entry;
-mod unset_property_reads;
 mod dynamic_property_read_resolution;
 mod runtime_property_writes;
 mod named_property_writes;
@@ -208,18 +164,11 @@ mod property_resolution;
 mod property_compatibility;
 mod property_loads;
 mod property_fetch_for_write;
-mod property_element_writes;
-mod property_hash_fetch_for_write;
 mod property_stores;
-mod property_hook_writes;
 mod property_store_values;
 mod typed_property_guards;
 mod instanceof_helpers;
-pub(in crate::codegen::lower_inst) use instanceof_helpers::{classify_named_target, emit_match_call};
 mod mixed_property_type_guard;
-pub(super) use mixed_property_type_guard::lower_reference_property_coercion;
-mod extern_fields;
-pub(super) use mixed_property_type_guard::emit_string_into_int_diagnostics;
 
 #[allow(unused_imports)]
 use fixed_new::*;
@@ -237,15 +186,12 @@ use dynamic_mixed_candidates::*;
 use dynamic_factory::*;
 #[allow(unused_imports)]
 pub(in crate::codegen::lower_inst) use dynamic_pdo::*;
-pub(in crate::codegen::lower_inst) use dynamic_class_flags::*;
 #[allow(unused_imports)]
 use property_defaults::*;
 #[allow(unused_imports)]
 use known_property_reads::*;
 #[allow(unused_imports)]
 use mixed_property_reads::*;
-#[allow(unused_imports)]
-use runtime_magic_reads::*;
 #[allow(unused_imports)]
 use dynamic_property_read_entry::*;
 #[allow(unused_imports)]
@@ -254,24 +200,20 @@ use dynamic_property_read_resolution::*;
 use runtime_property_writes::*;
 #[allow(unused_imports)]
 use named_property_writes::*;
-pub(super) use named_property_writes::materialize_dynamic_property_mixed_value;
 #[allow(unused_imports)]
 use instanceof_entry::*;
 #[allow(unused_imports)]
 use allocation_clone::*;
-pub(super) use allocation_clone::emit_object_allocation;
 #[allow(unused_imports)]
 use interface_layout::*;
 #[allow(unused_imports)]
 use property_resolution::*;
 #[allow(unused_imports)]
 use property_compatibility::*;
-pub(super) use property_compatibility::object_type_is_a;
 #[allow(unused_imports)]
 use property_loads::*;
 #[allow(unused_imports)]
 use property_stores::*;
-use property_hook_writes::*;
 #[allow(unused_imports)]
 use property_store_values::*;
 #[allow(unused_imports)]
@@ -280,40 +222,26 @@ use typed_property_guards::*;
 use instanceof_helpers::*;
 #[allow(unused_imports)]
 use mixed_property_type_guard::*;
-use extern_fields::*;
 
 pub(super) use dynamic_property_read_entry::{lower_dynamic_prop_get, lower_nullsafe_prop_get};
 pub(super) use fiber_dynamic_entry::{
     lower_dynamic_object_new, lower_dynamic_object_new_mixed,
     lower_dynamic_object_new_without_constructor_mixed,
 };
-pub(super) use fixed_new::lower_object_new;
-pub(in crate::codegen) use reflection::emit_pending_reflection_class_builders;
-pub(in crate::codegen) use reflection::reflection_declared_method_name;
-pub(super) use instanceof_entry::{
-    is_closure_class_name, lower_closure_class_check, lower_instanceof, lower_instanceof_dynamic,
-    lower_mixed_is_a_literal_target,
-};
+pub(super) use fixed_new::{lower_object_new, lower_object_new_reserved, lower_object_handle_reserve};
+pub(super) use instanceof_entry::{lower_instanceof, lower_instanceof_dynamic};
 pub(super) use known_property_reads::{
-    lower_bind_property_ref_cell, lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked,
-    lower_prop_get, lower_prop_initialized,
+    lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked, lower_prop_get,
+    lower_prop_initialized,
 };
 pub(super) use property_fetch_for_write::lower_prop_get_for_write;
-pub(super) use property_element_writes::{in_place_property_container, InPlacePropertyContainer};
-pub(super) use property_hash_fetch_for_write::{lower_property_hash_contains, lower_property_hash_fetch_for_write, lower_property_hash_read};
-pub(super) use mixed_property_type_guard::{BOOL_TAG, OBJECT_TAG};
-pub(in crate::codegen) use mixed_property_type_guard::RUNTIME_TAGS;
-pub(super) use property_store_values::{
-    emit_mixed_iterable_for_property_store, lower_packed_field_mixed_to_int,
-    release_adopted_mixed_source,
-};
+pub(super) use property_store_values::{lower_packed_field_mixed_to_int, release_adopted_mixed_source};
 pub(super) use property_resolution::{
     emit_boxed_null, emit_nullable_receiver_object_payload, nullable_object_receiver_class,
     raw_value_php_type,
 };
 pub(super) use runtime_property_writes::{
-    emit_pgsql_scoped_property_store, lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
-    lower_reference_argument_type_error,
+    lower_dynamic_prop_set, lower_dynamic_prop_unset_runtime, lower_prop_set, lower_prop_unset,
 };
 pub(super) use clone_and_spl::lower_object_clone_shallow;
 
@@ -408,24 +336,23 @@ fn lower_dynamic_prop_unset(
 }
 
 /// Names the reason a resolved fixed property slot cannot represent PHP's "removed"
+/// Names the reason a resolved fixed property slot cannot represent PHP's "removed"
 /// state, or `None` when the uninitialized marker is a faithful encoding for it.
 ///
 /// Used only for the diagnostic text; the ordering matters because a slot can be both
 /// undeclared and by-reference, and the by-reference storage is the more specific
 /// obstacle to report.
-fn unset_unsupported_slot_reason(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Option<&'static str> {
+///
+/// The two distinct layouts are packed class fields and by-reference cells. Everything else —
+/// a typed slot's uninitialized-error state, and an untyped property's "removed" state, whether
+/// or not its default narrowed the slot to a concrete type — is the same two-word uninitialized
+/// marker, so the removal is faithful for all of them.
+fn unset_unsupported_slot_reason(slot: &PropertySlot) -> Option<&'static str> {
     if slot.is_packed {
         return Some("packed class field");
     }
-    let owned_reference = ctx.module.class_infos.get(&slot.class_name)
-        .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
     if slot.is_reference {
-        // An owned reference slot detaches through the reference-cell runtime even when the
-        // declaration is untyped; the untyped-slot marker check below does not apply to it.
-        return (!owned_reference).then_some("by-reference property");
-    }
-    if !slot.is_declared && !slot_supports_untyped_unset_marker(slot) {
-        return Some("untyped property slot");
+        return Some("by-reference property");
     }
     None
 }

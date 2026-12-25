@@ -36,9 +36,6 @@ mod shift;
 mod unshift;
 pub(in crate::codegen::lower_inst::builtins) mod values;
 mod basic;
-mod keyed_kernels;
-mod type_check;
-mod push;
 mod boxed_map_callback;
 mod boxed_merge;
 mod boxed_membership;
@@ -46,8 +43,6 @@ mod boxed_aggregate;
 mod boxed_reduce;
 mod boxed_predicates;
 mod boxed_set_comparator;
-mod http_query;
-mod key_case;
 mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
@@ -57,7 +52,6 @@ mod map_dispatch;
 mod map_results;
 mod reduce_sets;
 mod misc_dispatch;
-mod mixed_array_argument_guard;
 mod callback_builtins;
 mod multisort;
 mod sort_dispatch;
@@ -94,19 +88,12 @@ use in_array_cases::*;
 use in_array_coercions::*;
 use in_array_strings::*;
 
-pub(crate) use keyed_kernels::{
-    lower_array_filter_count_mod, lower_array_map_sum_add, lower_array_map_sum_add_int,
-    lower_array_map_sum_add_int_cached, lower_array_map_sum_add_safe,
-    lower_array_map_sum_probe_int,
-};
-pub(crate) use type_check::lower_array_element_type_check;
 pub(crate) use basic::{
-    lower_call_user_func_builtin_escape, lower_array_sum, lower_array_product,
+    lower_call_user_func_builtin_escape, lower_array_sum, lower_array_product, lower_array_push,
     lower_array_chunk, lower_array_pad, lower_array_fill, lower_array_fill_keys,
     lower_array_combine, lower_array_column, lower_array_flip, lower_array_reverse,
     lower_array_unique,
 };
-pub(crate) use push::lower_array_push;
 pub(crate) use filter::{
     lower_array_filter,
 };
@@ -119,24 +106,15 @@ pub(crate) use reduce_sets::{
     lower_array_splice,
 };
 pub(crate) use boxed_reduce::lower_array_reduce;
-pub(crate) use boxed_predicates::{
-    lower_array_all, lower_array_any, lower_array_find, lower_array_find_key,
-};
-pub(crate) use http_query::lower_http_build_query;
-pub(crate) use boxed_membership::store_borrowed_cell;
-pub(crate) use mixed_array_argument_guard::emit_mixed_array_argument_guard;
-pub(crate) use key_case::lower_array_change_key_case;
-pub(crate) use boxed_set_comparator::{
-    lower_array_keyed_comparator_set, lower_array_udiff, lower_array_uintersect,
-};
+pub(crate) use boxed_predicates::{lower_array_find, lower_array_any, lower_array_all};
+pub(crate) use boxed_set_comparator::{lower_array_udiff, lower_array_uintersect};
 pub(crate) use misc_dispatch::{
-    lower_array_values, lower_array_keys, lower_range,
+    lower_array_values, lower_array_keys, lower_array_rand, lower_range,
     lower_array_pop, lower_array_shift, lower_array_unshift, lower_sort,
     lower_rsort, lower_asort, lower_arsort, lower_ksort,
     lower_krsort, lower_natsort, lower_natcasesort, lower_shuffle,
     lower_usort, lower_uksort, lower_uasort, lower_array_key_exists,
-    lower_array_is_list, lower_array_key_first, lower_array_key_last, lower_array_first,
-    lower_array_last, lower_array_replace,
+    lower_array_is_list, lower_array_key_first, lower_array_key_last, lower_array_replace,
     lower_array_replace_recursive, lower_array_diff_assoc, lower_array_intersect_assoc, lower_array_merge_recursive,
 };
 pub(crate) use callback_builtins::{
@@ -358,7 +336,7 @@ fn emit_splice_replacement_insert(
         abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         abi::emit_call_label(ctx.emitter, "__rt_heap_free");
     }
-    receiver.store_back_after_growth(ctx, array, receiver_ty)?;
+    receiver.store_back(ctx, array, receiver_ty)?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
@@ -590,13 +568,6 @@ fn lower_hash_link_sort_with_flags(
     let array = expect_operand(inst, 0)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     if !hash_sort_source_is_published_mixed_cell(ctx, array)? {
-        // A miss-read receiver holds the in-band null-container sentinel; PHP raises a TypeError
-        // for it rather than relinking a null table.
-        boxed_mutation::require_non_null_hash_receiver(
-            ctx,
-            array,
-            helper.trim_start_matches("__rt_hash_"),
-        )?;
         receiver.require_writable("hash link sort")?;
         receiver.prepare_consuming_storeback(ctx, array)?;
         ensure_unique_hash_sort_source(ctx, array)?;
@@ -629,7 +600,7 @@ fn lower_hash_link_sort_with_flags(
 }
 
 /// Reports whether `value` is the hash already made unique and installed by a Mixed-cell helper.
-pub(super) fn hash_sort_source_is_published_mixed_cell(
+fn hash_sort_source_is_published_mixed_cell(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<bool> {
@@ -1032,6 +1003,7 @@ fn lower_array_search_loose(
         ArraySearchCase::Empty => box_array_search_miss(ctx),
         ArraySearchCase::Scalar => lower_array_search_scalar(ctx, needle, array)?,
         ArraySearchCase::String => lower_array_search_string(ctx, needle, array)?,
+        ArraySearchCase::Object => lower_array_search_object(ctx, needle, array)?,
     }
     Ok(())
 }

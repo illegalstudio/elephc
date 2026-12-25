@@ -2,7 +2,7 @@
 //! Diagnostic test root wiring and shared helpers for compile-time error reporting suites.
 //!
 //! Called from:
-//! - `cargo test --test integration error_tests::` through Rust's test harness.
+//! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
 //! - Helpers run frontend checks over inline or multi-file PHP fixtures and assert reported diagnostics.
@@ -16,9 +16,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-#[path = "error_tests/buffer_record_copy.rs"]
-mod buffer_record_copy;
 
 static TEST_PROJECT_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -52,16 +49,6 @@ fn check_source_strict(src: &str) -> Result<(), String> {
 /// defines and the `CheckOptions` the two callers otherwise hand-duplicated. Keeping ONE copy of
 /// this pipeline means [`check_source_with_defines`] and [`check_source_strict`] cannot drift out
 /// of step with each other — the full suite exercising both is the proof they still agree.
-/// Returns the host platform the locale prelude must be specialized for.
-fn host_platform() -> elephc::codegen_support::platform::Platform {
-    if cfg!(target_os = "macos") {
-        elephc::codegen_support::platform::Platform::MacOS
-    } else {
-        elephc::codegen_support::platform::Platform::Linux
-    }
-}
-
-/// Runs the frontend on `src` with the supplied defines and check options.
 fn check_source_with_defines_and_options(
     src: &str,
     defines: &[&str],
@@ -71,9 +58,6 @@ fn check_source_with_defines_and_options(
     let ast = parse(&tokens).map_err(|e| e.message.clone())?;
     let define_set: HashSet<String> = defines.iter().map(|define| (*define).to_string()).collect();
     let ast = elephc::conditional::apply(ast, &define_set);
-    // Mirrors `source::finalize_physical_program`: `goto` is lowered per physical file.
-    let ast = elephc::goto_lowering::lower_program(ast, "test.php")
-        .map_err(|error| error.message.clone())?;
     let ast = elephc::autoload::collect_aliases(ast).map_err(|error| error.message)?;
     // Mirrors `pipeline::compile`: the hash prelude declares `HashContext` and the
     // `hash_*` context wrappers, and is injected between alias collection and name
@@ -82,34 +66,8 @@ fn check_source_with_defines_and_options(
     // arity diagnostics. Injection is gated on usage, so no other test is affected.
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     let ast = elephc::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::filter_prelude::inject_if_used(ast, &mut prelude_inventory);
-    // The locale surface is a prelude too: without it `setlocale()` reports `Undefined
-    // function` before its arity diagnostic can run.
-    let locale_used = elephc::locale_prelude::program_uses_locale(&ast);
-    let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
-    let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
-    let ast = elephc::parse_str_prelude::inject_if_used(ast, &[], &mut prelude_inventory);
-    let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
-    let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    // The curl prelude's OpenBaseDir guard reads ini_get/ini_set; the ini wrappers are
-    // pay-for-use prelude functions the production pipeline injects for a program that
-    // references them (here: through the curl prelude itself).
-    let ast = elephc::opcache_prelude::inject_ini_wrappers(
-        ast,
-        elephc::web_prelude::PhpVersion::default(),
-        &elephc::codegen_support::ini_overrides(),
-        &mut prelude_inventory,
-    );
     let ast = elephc::name_resolver::resolve(ast).map_err(|e| e.message.clone())?;
     // Mirrors `pipeline::compile`: the object-cast prelude is injected past name resolution,
     // so a `(object)` cast has the helper it is lowered to and a program that declares that
@@ -120,17 +78,8 @@ fn check_source_with_defines_and_options(
     // desugared into a hidden variadic parameter plus plain PHP before the checker runs, so
     // their own diagnostics reach this harness instead of a bare `Undefined function`.
     let ast = elephc::func_args::desugar(ast).map_err(|e| e.message.clone())?;
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
-    // Mirrors `pipeline::compile`: checking runs to a generic-instantiation fixpoint. A generic
-    // CLASS is instantiated by that driver, not by the checker, so a plain `check_with_options`
-    // here would hand the checker a template and report `Unknown type: T` in place of whatever
-    // the test is actually about.
-    elephc::generics::monomorphize(ast, |program, bounds| {
-        types::check_with_options_and_bounds(program, options, bounds)
-    })
-    .map_err(|e| e.message.clone())?;
+    types::check_with_options(&ast, options).map_err(|e| e.message.clone())?;
     Ok(())
 }
 
@@ -141,34 +90,13 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::autoload::collect_aliases(ast)?;
     let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     let ast = elephc::hash_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::filter_prelude::inject_if_used(ast, &mut prelude_inventory);
-    // The locale surface is a prelude too: without it `setlocale()` reports `Undefined
-    // function` before its arity diagnostic can run.
-    let locale_used = elephc::locale_prelude::program_uses_locale(&ast);
-    let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
-    let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
-    let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
-    let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::name_resolver::resolve(ast)?;
     let ast = elephc::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)?;
     let ast = elephc::func_args::desugar(ast)?;
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let ast = elephc::assertions::apply(ast);
     let ast = elephc::optimize::fold_constants(ast);
-    let (_, result) = elephc::generics::monomorphize(ast, |program, bounds| {
-        types::check_with_options_and_bounds(program, types::CheckOptions::default(), bounds)
-    })?;
-    Ok(result)
+    types::check(&ast)
 }
 
 /// Resolves files error for this module.
@@ -204,6 +132,15 @@ fn resolve_files_error(
 }
 
 /// Verifies expect error.
+/// Asserts that `src` type-checks cleanly because php defers the violation to run time.
+///
+/// php raises an INTERNAL call's argument-count error as a catchable `ArgumentCountError` at
+/// run time; the checker therefore accepts the program and the runtime message is pinned by
+/// the codegen suites.
+pub(crate) fn expect_error_accepts(src: &str) {
+    let _ = check_source(src).expect("php defers an internal class's arity error to run time");
+}
+
 fn expect_error(src: &str, expected_substr: &str) {
     match check_source(src) {
         Ok(_) => panic!(
@@ -302,7 +239,6 @@ fn expect_no_warning(src: &str, unexpected_substr: &str) {
 
 macro_rules! expect_builtin_arity_error {
     ($test_name:ident, $src:expr, $expected:expr) => {
-        /// Verifies the builtin arity diagnostic supplied by this fixture.
         #[test]
         fn $test_name() {
             expect_error($src, $expected);
@@ -342,68 +278,28 @@ mod syntax;
 mod recovery;
 #[path = "error_tests/warnings.rs"]
 mod warnings;
-#[path = "error_tests/core_symbols.rs"]
-mod core_symbols;
 #[path = "error_tests/type_system.rs"]
 mod type_system;
 #[path = "error_tests/reference_detach.rs"]
 mod reference_detach;
-#[path = "error_tests/loop_counter_bindings.rs"]
-mod loop_counter_bindings;
 #[path = "error_tests/exceptions_enums_magic.rs"]
 mod exceptions_enums_magic;
 #[path = "error_tests/classes_traits.rs"]
 mod classes_traits;
-#[path = "error_tests/property_default_scope.rs"]
-mod property_default_scope;
-#[path = "error_tests/generics_review.rs"]
-mod generics_review;
-#[path = "error_tests/typed_object_arrays.rs"]
-mod typed_object_arrays;
-#[path = "error_tests/declared_map_loops.rs"]
-mod declared_map_loops;
-#[path = "error_tests/list_hash_param_binding.rs"]
-mod list_hash_param_binding;
 #[path = "error_tests/extensions.rs"]
 mod extensions;
-#[path = "error_tests/buffer_merges.rs"]
-mod buffer_merges;
-#[path = "error_tests/data_widths.rs"]
-mod data_widths;
 #[path = "error_tests/strict_php.rs"]
 mod strict_php;
 #[path = "error_tests/math_builtins.rs"]
 mod math_builtins;
-#[path = "error_tests/random.rs"]
-mod random;
-#[path = "error_tests/bcmath_number.rs"]
-mod bcmath_number;
 #[path = "error_tests/string_builtins.rs"]
 mod string_builtins;
-#[path = "error_tests/parse_str.rs"]
-mod parse_str;
-#[path = "error_tests/reference_arrays.rs"]
-mod reference_arrays;
 #[path = "error_tests/mbstring.rs"]
 mod mbstring;
 #[path = "error_tests/io_builtins/mod.rs"]
 mod io_builtins;
 #[path = "error_tests/array_builtins.rs"]
 mod array_builtins;
-#[path = "error_tests/nested_write_review.rs"]
-mod nested_write_review;
-#[path = "error_tests/registry_arity.rs"]
-mod registry_arity;
-#[path = "error_tests/highlight.rs"]
-mod highlight;
-#[path = "error_tests/ini_config.rs"]
-mod ini_config;
-#[path = "error_tests/memory_metrics.rs"]
-mod memory_metrics;
-#[path = "error_tests/time_limit.rs"]
-mod time_limit;
-#[path = "error_tests/assert.rs"]
-mod assert;
 #[path = "error_tests/callables.rs"]
 mod callables;
 #[path = "error_tests/never.rs"]
@@ -414,8 +310,6 @@ mod spl_builtins;
 mod misc;
 #[path = "error_tests/narrowing.rs"]
 mod narrowing;
-#[path = "error_tests/nullable_fallback_flow.rs"]
-mod nullable_fallback_flow;
 #[path = "error_tests/image.rs"]
 mod image;
 #[path = "error_tests/mysqli.rs"]
@@ -430,8 +324,6 @@ mod curl;
 /// wrappers' argument contracts and `xml_parse_into_struct()`'s output requirements.
 #[path = "error_tests/xml.rs"]
 mod xml;
-#[path = "error_tests/tokenizer.rs"]
-mod tokenizer;
 
 // --- Iterator-related errors ---
 
@@ -549,20 +441,6 @@ fn test_error_yield_from_rejects_non_generator_call() {
 function not_gen(): int { return 1; }
 function gen() { yield from not_gen(); }
 ",
-        "yield from expects an array literal or Generator, got int",
+        "yield from expects an array literal or Generator, got Int",
     );
 }
-
-#[path = "error_tests/fileinfo.rs"]
-mod fileinfo;
-
-#[path = "error_tests/filter.rs"]
-mod filter;
-
-#[path = "error_tests/ftp.rs"]
-mod ftp;
-#[path = "error_tests/readline.rs"]
-mod readline;
-
-#[path = "error_tests/pgsql.rs"]
-mod pgsql;

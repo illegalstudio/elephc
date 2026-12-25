@@ -106,13 +106,6 @@ pub fn emit_load_symbol_to_local_slot(
 /// addressing on x86_64.  The symbol must be defined in the current module's
 /// data section.
 pub fn emit_symbol_address(emitter: &mut Emitter, dest: &str, symbol: &str) {
-    emitter.row_capture_enter();
-    emit_symbol_address_uncaptured(emitter, dest, symbol);
-    emitter.row_capture_value(dest, Some(symbol), 0);
-}
-
-/// Body of [`emit_symbol_address`] without the inventory row-capture bookkeeping.
-fn emit_symbol_address_uncaptured(emitter: &mut Emitter, dest: &str, symbol: &str) {
     if emitter.pic_data_refs {
         emit_extern_symbol_address(emitter, dest, symbol);
         return;
@@ -198,13 +191,6 @@ pub fn emit_store_reg_to_extern_symbol(
 /// destination register itself, and float destinations borrow r11 behind a
 /// push/pop so call sites never see an extra clobbered register.
 pub fn emit_load_symbol_to_reg(emitter: &mut Emitter, reg: &str, symbol: &str, byte_offset: usize) {
-    emitter.row_capture_enter();
-    emit_load_symbol_to_reg_uncaptured(emitter, reg, symbol, byte_offset);
-    emitter.row_capture_symbol_load(reg, symbol, byte_offset);
-}
-
-/// Body of [`emit_load_symbol_to_reg`] without the inventory row-capture bookkeeping.
-fn emit_load_symbol_to_reg_uncaptured(emitter: &mut Emitter, reg: &str, symbol: &str, byte_offset: usize) {
     if emitter.pic_data_refs {
         match emitter.target.arch {
             Arch::AArch64 => {
@@ -534,11 +520,24 @@ pub fn emit_store_result_to_symbol(
                 }
             }
         } else if ty.is_refcounted() {
-            let result = int_result_reg(emitter);
-            emit_push_reg(emitter, result);
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction("str x0, [sp, #-16]!");                 // preserve the incoming heap pointer while decreffing the previous symbol payload
+                }
+                Arch::X86_64 => {
+                    emitter.instruction(&format!("push {}", int_result_reg(emitter))); // preserve the incoming heap pointer while decreffing the previous symbol payload
+                }
+            }
             emit_load_symbol_to_reg(emitter, int_result_reg(emitter), symbol, 0);
             emit_decref_if_refcounted(emitter, &ty);
-            emit_pop_reg(emitter, result);
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction("ldr x0, [sp], #16");                   // restore the incoming heap pointer after decreffing the previous payload
+                }
+                Arch::X86_64 => {
+                    emitter.instruction(&format!("pop {}", int_result_reg(emitter))); // restore the incoming heap pointer after decreffing the previous payload
+                }
+            }
         }
     }
 

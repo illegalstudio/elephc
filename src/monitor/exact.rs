@@ -275,8 +275,6 @@ pub(crate) fn parse_instrument_dump(text: &str) -> crate::call_graph::CallGraph 
     let mut nodes: Vec<GraphNode> = Vec::new();
     let mut raw_edges: Vec<(String, String, u64, u64)> = Vec::new();
     let mut queries: Vec<(String, u64)> = Vec::new();
-    let mut query_callers: std::collections::BTreeMap<String, Vec<crate::call_graph::QueryCaller>> =
-        std::collections::BTreeMap::new();
     let mut trace: Option<crate::call_graph::TraceContext> = None;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("elephc-instr-trace: ") {
@@ -298,27 +296,12 @@ pub(crate) fn parse_instrument_dump(text: &str) -> crate::call_graph::CallGraph 
                     "" | "-" => String::new(),
                     encoded => decode_field(encoded),
                 },
-                status: field("status=").parse::<u16>().ok(),
             });
         } else if let Some(rest) = line.strip_prefix("elephc-instr-query: ") {
             // "<count> <sql text on one line>"
             if let Some((count, sql)) = rest.split_once(' ') {
                 if let Ok(count) = count.parse::<u64>() {
                     queries.push((sql.to_string(), count));
-                }
-            }
-        } else if let Some(rest) = line.strip_prefix("elephc-instr-query-from: ") {
-            // "<executions>\t<path:line or ->\t<function>", for the query line above.
-            let mut fields = rest.splitn(3, '\t');
-            if let (Some(n), Some(location), Some(function), Some((sql, _))) =
-                (fields.next(), fields.next(), fields.next(), queries.last())
-            {
-                if let Ok(executions) = n.parse::<u64>() {
-                    query_callers.entry(sql.clone()).or_default().push(crate::call_graph::QueryCaller {
-                        function: function.to_string(),
-                        location: if location == "-" { String::new() } else { location.to_string() },
-                        executions,
-                    });
                 }
             }
         } else if let Some(rest) = line.strip_prefix("elephc-instr-edge: ") {
@@ -407,46 +390,13 @@ pub(crate) fn parse_instrument_dump(text: &str) -> crate::call_graph::CallGraph 
             })
         })
         .collect();
-    point_callers_at_declarations(&mut query_callers);
     CallGraph {
         nodes,
         edges,
         total,
         queries,
-        query_callers,
         lines: None,
         trace,
-    }
-}
-
-/// Moves each query caller's `path:line` from the first line of its body, which
-/// is what the compiler knows, to the line its function is declared on: the
-/// innermost declaration in that file that holds the line. A file that cannot
-/// be read keeps the line it has.
-fn point_callers_at_declarations(
-    callers: &mut std::collections::BTreeMap<String, Vec<crate::call_graph::QueryCaller>>,
-) {
-    let mut ranges_by_file: std::collections::HashMap<String, Vec<super::DeclRange>> =
-        std::collections::HashMap::new();
-    for caller in callers.values_mut().flatten() {
-        let Some((path, line)) = caller.location.rsplit_once(':') else {
-            continue;
-        };
-        let Ok(line) = line.parse::<u32>() else {
-            continue;
-        };
-        let ranges = ranges_by_file.entry(path.to_string()).or_insert_with(|| {
-            std::fs::read_to_string(path)
-                .map(|text| php_decl_ranges(&text))
-                .unwrap_or_default()
-        });
-        if let Some(range) = ranges
-            .iter()
-            .filter(|r| r.start <= line && line <= r.end)
-            .min_by_key(|r| r.end - r.start)
-        {
-            caller.location = format!("{path}:{}", range.start);
-        }
     }
 }
 
@@ -462,25 +412,19 @@ pub(crate) fn attach_exact_source(graph: &mut crate::call_graph::CallGraph, targ
         return;
     };
     let root_ns = graph.nodes.iter().map(|n| n.inclusive).max().unwrap_or(1).max(1);
-    let mut measured: HashMap<std::borrow::Cow<'_, str>, (u128, u128, u64)> = HashMap::new();
-    for node in &graph.nodes {
-        let Some(name) = generic_template_profile_name(&node.name) else { continue; };
-        let totals = measured.entry(name).or_insert((0, 0, 0));
-        totals.0 += u128::from(node.exclusive);
-        totals.1 += u128::from(node.inclusive);
-        totals.2 = totals.2.saturating_add(node.call_count.unwrap_or(0));
-    }
+    let measured: HashMap<&str, &crate::call_graph::GraphNode> =
+        graph.nodes.iter().map(|n| (n.name.as_str(), n)).collect();
     let funcs: Vec<crate::call_graph::SourceFunc> = php_decl_ranges(&text)
         .into_iter()
         .filter_map(|range| {
-            let &(exclusive, inclusive, calls) = measured.get(range.name.as_str())?;
+            let node = measured.get(range.name.as_str())?;
             Some(crate::call_graph::SourceFunc {
                 name: range.name,
                 start: range.start,
                 end: range.end,
-                self_pct: 100.0 * exclusive as f64 / root_ns as f64,
-                incl_pct: 100.0 * inclusive as f64 / root_ns as f64,
-                calls,
+                self_pct: 100.0 * node.exclusive as f64 / root_ns as f64,
+                incl_pct: 100.0 * node.inclusive as f64 / root_ns as f64,
+                calls: node.call_count.unwrap_or(0),
             })
         })
         .collect();
@@ -626,53 +570,6 @@ pub(crate) fn instrument_table(graph: &crate::call_graph::CallGraph) -> String {
     out
 }
 
-/// Matches source declarations to sampled symbols, which fold only method names.
-pub(crate) fn same_sampled_declaration(source: &str, symbol: &str) -> bool {
-    match (source.rsplit_once("::"), symbol.rsplit_once("::")) {
-        (Some((source_class, source_method)), Some((symbol_class, symbol_method))) => {
-            let Some(symbol_class) = generic_template_segment(symbol_class) else { return false; };
-            let Some(symbol_method) = generic_template_segment(symbol_method) else { return false; };
-            source_class == symbol_class && source_method.eq_ignore_ascii_case(symbol_method)
-        }
-        (None, None) => generic_template_segment(symbol).is_some_and(|name| source == name),
-        _ => false,
-    }
-}
-
-/// Builds exact-profile declaration keys without allocating for plain or free-function names.
-fn generic_template_profile_name(symbol: &str) -> Option<std::borrow::Cow<'_, str>> {
-    let Some((class, method)) = symbol.rsplit_once("::") else {
-        return generic_template_segment(symbol).map(std::borrow::Cow::Borrowed);
-    };
-    let class_template = generic_template_segment(class)?;
-    let method_template = generic_template_segment(method)?;
-    Some(if class == class_template && method == method_template {
-        std::borrow::Cow::Borrowed(symbol)
-    } else { std::borrow::Cow::Owned(format!("{class_template}::{method_template}")) })
-}
-
-/// Removes one nonempty, balanced trailing generic argument list without accepting partial names.
-fn generic_template_segment(symbol: &str) -> Option<&str> {
-    let Some(start) = symbol.find('<') else {
-        return (!symbol.contains('>')).then_some(symbol);
-    };
-    if start == 0 || symbol.get(start + 1..symbol.len().checked_sub(1)?)?.trim().is_empty() {
-        return None;
-    }
-    let mut depth = 0usize;
-    for (index, ch) in symbol[start..].char_indices() {
-        match ch {
-            '<' => depth += 1,
-            '>' => {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 && start + index + 1 != symbol.len() { return None; }
-            }
-            _ => {}
-        }
-    }
-    (depth == 0).then_some(&symbol[..start])
-}
-
 /// Rewrites sample stacks so a PHP frame sampled on a line owned by ANOTHER
 /// function's declaration range grows a virtual `(inlined)` child frame — the
 /// call boundary the inliner erased, recovered from the source span it kept.
@@ -722,7 +619,7 @@ pub(crate) fn inject_inlined_frames(
                 .iter()
                 .find(|range| range.start <= *line && *line <= range.end)
             {
-                if !same_sampled_declaration(&owner.name, &own_name) {
+                if owner.name != own_name {
                     rewritten.push(Frame {
                         symbol: format!("inlined:{}", owner.name),
                         address: None,

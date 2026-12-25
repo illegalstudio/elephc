@@ -1,14 +1,16 @@
 ---
 title: "_gmagick_pixel_from_int() - internals"
 description: "Compiler internals for _gmagick_pixel_from_int(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1171
 ---
 
 ## `_gmagick_pixel_from_int()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_gmagick_pixel_from_int`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:10193](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L10193) (`_gmagick_pixel_from_int`)
 - **Function symbol**: `_gmagick_pixel_from_int()`
 
 

@@ -1,6 +1,8 @@
 ---
 title: "session_register_shutdown()"
 description: "Registers session_write_close() as a shutdown function."
+sidebar:
+  order: 994
 ---
 
 ## session_register_shutdown()
@@ -17,9 +19,8 @@ Registers session_write_close() as a shutdown function.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,6 +1,8 @@
 ---
 title: "openssl_decrypt()"
-description: "Decrypts data with a cipher from the OpenSSL 3.6.4 default-provider catalog."
+description: "Decrypts data with a supported AES cipher."
+sidebar:
+  order: 897
 ---
 
 ## openssl_decrypt()
@@ -9,7 +11,7 @@ description: "Decrypts data with a cipher from the OpenSSL 3.6.4 default-provide
 function openssl_decrypt(string $data, string $cipher_algo, string $passphrase, int $options = 0, string $iv = '', mixed $tag = null, string $aad = ''): mixed
 ```
 
-Decrypts data with a cipher from the OpenSSL 3.6.4 default-provider catalog.
+Decrypts data with a supported AES cipher.
 
 **Parameters**:
 - `$data` (`string`)
@@ -24,9 +26,8 @@ Decrypts data with a cipher from the OpenSSL 3.6.4 default-provider catalog.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/openssl_decrypt.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/openssl_decrypt.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

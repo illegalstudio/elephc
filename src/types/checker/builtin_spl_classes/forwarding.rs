@@ -116,7 +116,10 @@ fn spl_iterator_iterator_methods() -> Vec<ClassMethod> {
         method_with_body(
             "__construct",
             vec![
-                param("iterator", named_type("Traversable")),
+                // Typed `mixed` like php's runtime contract: the checker defers a non-
+                // Traversable argument to a runtime TypeError, so the body must accept a
+                // statically-mixed value and assume the Iterator through the intrinsic.
+                param("iterator", mixed_type()),
                 param_default(
                     "class",
                     TypeExpr::Nullable(Box::new(TypeExpr::Str)),
@@ -125,6 +128,12 @@ fn spl_iterator_iterator_methods() -> Vec<ClassMethod> {
             ],
             Some(TypeExpr::Void),
             iterator_iterator_construct_body(),
+        ),
+        method_with_body(
+            "__elephcAssumeIterator",
+            vec![param("iterator", mixed_type())],
+            Some(named_type("Iterator")),
+            return_body(var_expr("iterator")),
         ),
         method_with_body("current", Vec::new(), Some(mixed_type()), inner_return_body("current")),
         method_with_body("key", Vec::new(), Some(mixed_type()), inner_return_body("key")),
@@ -136,6 +145,28 @@ fn spl_iterator_iterator_methods() -> Vec<ClassMethod> {
             Vec::new(),
             Some(TypeExpr::Nullable(Box::new(named_type("Iterator")))),
             return_body(inner_expr()),
+        ),
+        // php's IteratorIterator forwards unknown method calls to the inner iterator via __call.
+        method_with_body(
+            "__elephcInnerAsMixed",
+            Vec::new(),
+            Some(mixed_type()),
+            return_body(inner_expr()),
+        ),
+        method_with_body(
+            "__call",
+            vec![param("name", TypeExpr::Str), param("args", array_type())],
+            Some(mixed_type()),
+            vec![
+                typed_assign_stmt("innerMixed", mixed_type(), inner_expr()),
+                return_stmt(function_call(
+                    "call_user_func_array",
+                    vec![
+                        expr(crate::parser::ast::ExprKind::ArrayLiteral(vec![var_expr("innerMixed"), var_expr("name")])),
+                        var_expr("args"),
+                    ],
+                )),
+            ],
         ),
     ]
 }
@@ -194,7 +225,15 @@ fn spl_infinite_iterator_methods() -> Vec<ClassMethod> {
 
 /// Builds the synthetic method body for iterator iterator construct.
 pub(super) fn iterator_iterator_construct_body() -> Vec<Stmt> {
-    vec![property_assign_stmt(this_expr(), "inner", var_expr("iterator"))]
+    vec![property_assign_stmt(
+        this_expr(),
+        "inner",
+        method_call(
+            this_expr(),
+            "__elephcAssumeIterator",
+            vec![var_expr("iterator")],
+        ),
+    )]
 }
 
 /// Builds the AST expression for inner.
@@ -244,6 +283,28 @@ fn limit_bound_expr() -> Expr {
 /// Builds the synthetic method body for limit iterator construct.
 fn limit_iterator_construct_body() -> Vec<Stmt> {
     vec![
+        // php validates the window bounds before storing any state: a negative offset
+        // and a limit below -1 (which alone means "no limit") both raise ValueError.
+        if_stmt(
+            binary_expr(var_expr("offset"), BinOp::Lt, int_expr(0)),
+            vec![throw_stmt(new_object_expr(
+                "ValueError",
+                vec![string_expr(
+                    "LimitIterator::__construct(): Argument #2 ($offset) must be greater than or equal to 0",
+                )],
+            ))],
+            None,
+        ),
+        if_stmt(
+            binary_expr(var_expr("limit"), BinOp::Lt, int_expr(-1)),
+            vec![throw_stmt(new_object_expr(
+                "ValueError",
+                vec![string_expr(
+                    "LimitIterator::__construct(): Argument #3 ($limit) must be greater than or equal to -1",
+                )],
+            ))],
+            None,
+        ),
         property_assign_stmt(this_expr(), "inner", var_expr("iterator")),
         property_assign_stmt(this_expr(), "offset", var_expr("offset")),
         property_assign_stmt(this_expr(), "limit", var_expr("limit")),
@@ -303,6 +364,64 @@ fn limit_valid_body() -> Vec<Stmt> {
 /// Builds the synthetic method body for limit seek.
 fn limit_seek_body() -> Vec<Stmt> {
     vec![
+        // php's LimitIterator::seek rejects positions below the offset or past offset+count
+        // with an OutOfBoundsException (spl_limit_it_seek in php-src).
+        if_stmt(
+            binary_expr(var_expr("offset"), BinOp::Lt, limit_offset_expr()),
+            vec![throw_stmt(new_object_expr(
+                "OutOfBoundsException",
+                vec![binary_expr(
+                    binary_expr(
+                        binary_expr(
+                            string_expr("Cannot seek to "),
+                            BinOp::Concat,
+                            var_expr("offset"),
+                        ),
+                        BinOp::Concat,
+                        string_expr(" which is below the offset "),
+                    ),
+                    BinOp::Concat,
+                    limit_offset_expr(),
+                )],
+            ))],
+            None,
+        ),
+        if_stmt(
+            binary_expr(
+                binary_expr(
+                    binary_expr(var_expr("offset"), BinOp::Sub, limit_offset_expr()),
+                    BinOp::GtEq,
+                    limit_bound_expr(),
+                ),
+                BinOp::And,
+                binary_expr(limit_bound_expr(), BinOp::NotEq, int_expr(-1)),
+            ),
+            vec![throw_stmt(new_object_expr(
+                "OutOfBoundsException",
+                vec![binary_expr(
+                    binary_expr(
+                        binary_expr(
+                            binary_expr(
+                                string_expr("Cannot seek to "),
+                                BinOp::Concat,
+                                var_expr("offset"),
+                            ),
+                            BinOp::Concat,
+                            string_expr(" which is behind offset "),
+                        ),
+                        BinOp::Concat,
+                        limit_offset_expr(),
+                    ),
+                    BinOp::Concat,
+                    binary_expr(
+                        binary_expr(string_expr(" plus count "), BinOp::Concat, limit_bound_expr()),
+                        BinOp::Concat,
+                        string_expr(""),
+                    ),
+                )],
+            ))],
+            None,
+        ),
         expr_stmt(method_call(this_expr(), "rewind", Vec::new())),
         while_stmt(
             binary_expr(limit_position_expr(), BinOp::Lt, var_expr("offset")),

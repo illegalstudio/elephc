@@ -1,6 +1,8 @@
 ---
 title: "array_unshift() - internals"
 description: "Compiler internals for array_unshift(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 44
 ---
 
 ## `array_unshift()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_unshift(): lowering path, type checks
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_unshift.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_unshift.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for array_unshift(): lowering path, type checks
 ## Signature summary
 
 ```php
-function array_unshift(array &$array, ...$values): int
+function array_unshift(array $array, ...$values): int
 ```
 
 ## What the type checker enforces

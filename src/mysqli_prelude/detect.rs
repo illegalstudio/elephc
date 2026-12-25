@@ -1,8 +1,7 @@
 //! Purpose:
 //! Decides whether a parsed program references the mysqli surface — one of the
 //! mysqli classes (`mysqli`, `mysqli_stmt`, `mysqli_result`,
-//! `mysqli_sql_exception`, `mysqli_driver`, `mysqli_warning`) or a `mysqli_*`
-//! procedural function — so the mysqli
+//! `mysqli_sql_exception`) or a `mysqli_*` procedural function — so the mysqli
 //! prelude is injected only for mysqli-using programs.
 //!
 //! Called from:
@@ -20,7 +19,7 @@
 //!   hints, trait uses, `use` imports). The prefix is `mysqli_`, NOT `mysql`:
 //!   the ancient `mysql_query` API must not inject this prelude.
 //! - A bare global `MYSQLI_*` constant reference is a trigger too (the prelude
-//!   declares ~110 of them, so a program whose only mention is a constant must
+//!   declares ~50 of them, so a program whose only mention is a constant must
 //!   still get them — see `name_is_mysqli_constant`).
 //! - Capability probes (`class_exists('mysqli')`, `function_exists('mysqli_…')`,
 //!   `defined('MYSQLI_…')`, `extension_loaded('mysqli')`) are string literals and
@@ -61,8 +60,6 @@ fn name_is_mysqli_class(name: &Name) -> bool {
             || segment.eq_ignore_ascii_case("mysqli_stmt")
             || segment.eq_ignore_ascii_case("mysqli_result")
             || segment.eq_ignore_ascii_case("mysqli_sql_exception")
-            || segment.eq_ignore_ascii_case("mysqli_driver")
-            || segment.eq_ignore_ascii_case("mysqli_warning")
     })
 }
 
@@ -101,7 +98,6 @@ fn receiver_refs_mysqli(receiver: &StaticReceiver) -> bool {
 fn instanceof_target_refs_mysqli(target: &InstanceOfTarget) -> bool {
     match target {
         InstanceOfTarget::Name(name) => name_is_mysqli_class(name),
-        InstanceOfTarget::Generic(class_type) => type_refs_mysqli(class_type),
         InstanceOfTarget::Expr(expr) => expr_refs_mysqli(expr),
     }
 }
@@ -129,20 +125,11 @@ fn type_refs_mysqli(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Void
         | TypeExpr::Never
         | TypeExpr::Iterable => false,
-        TypeExpr::Ptr(target) => target.as_ref().is_some_and(|name| name_is_mysqli_class(&crate::names::pointer_target_leaf_name(name))),
+        TypeExpr::Ptr(target) => target.as_ref().is_some_and(name_is_mysqli_class),
         TypeExpr::Array(inner) | TypeExpr::Buffer(inner) | TypeExpr::Nullable(inner) => {
             type_refs_mysqli(inner)
         }
-        TypeExpr::AssocArray { key, value } => type_refs_mysqli(key) || type_refs_mysqli(value),
-        // A declared signature can name one of these classes, and a program
-        // that mentions it only through a callback still needs the prelude.
-        TypeExpr::CallableSig { params, ret } => {
-            params.iter().any(type_refs_mysqli) || type_refs_mysqli(ret)
-        }
         TypeExpr::Named(name) => name_is_mysqli_class(name),
-        TypeExpr::GenericClass { name, args } => {
-            name_is_mysqli_class(name) || args.iter().any(type_refs_mysqli)
-        }
         TypeExpr::Union(members) | TypeExpr::Intersection(members) => {
             members.iter().any(type_refs_mysqli)
         }
@@ -216,8 +203,6 @@ fn packed_field_refs_mysqli(field: &PackedField) -> bool {
 /// silently bypass detection.
 fn expr_refs_mysqli(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_mysqli),
-        ExprKind::Reference(inner) => expr_refs_mysqli(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -238,7 +223,7 @@ fn expr_refs_mysqli(expr: &Expr) -> bool {
         | ExprKind::MagicConstant(_) => false,
 
         // A bare global `MYSQLI_*` constant is a mysqli reference: the prelude
-        // declares ~110 of them, and a program whose only mention is e.g.
+        // declares ~50 of them, and a program whose only mention is e.g.
         // `['mode' => MYSQLI_ASSOC]` would otherwise fail with "undefined
         // constant" — the failure the exhaustive walk exists to prevent. PDO
         // has no such gap because its constants are class constants reached
@@ -332,9 +317,6 @@ fn expr_refs_mysqli(expr: &Expr) -> bool {
         ExprKind::NewObject { class_name, args } => {
             name_is_mysqli_class(class_name) || args.iter().any(expr_refs_mysqli)
         }
-        ExprKind::NewGeneric { class_type, args } => {
-            type_refs_mysqli(class_type) || args.iter().any(expr_refs_mysqli)
-        }
         ExprKind::NewDynamic { name_expr, args } => {
             expr_refs_mysqli(name_expr) || args.iter().any(expr_refs_mysqli)
         }
@@ -399,8 +381,6 @@ fn stmt_refs_mysqli(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

@@ -1,6 +1,8 @@
 ---
 title: "timezone_offset_get()"
 description: "Returns a timezone's UTC offset in seconds at the given date."
+sidebar:
+  order: 249
 ---
 
 ## timezone_offset_get()
@@ -19,9 +21,8 @@ Returns a timezone's UTC offset in seconds at the given date.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 
