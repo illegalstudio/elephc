@@ -650,9 +650,14 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".globl _class_reflection_public_cast_flags\n_class_reflection_public_cast_flags:\n");
     if let Some(max_class_id) = max_class_id {
         for class_id in 0..=max_class_id {
-            let flag = class_name_by_id
-                .get(&class_id)
-                .is_some_and(|class_name| REFLECTION_CLASS_NAMES.contains(&class_name.as_str()));
+            // Builtin Reflection classes, and internal prelude classes whose private storage the
+            // contract hides (the DOM nodes' `__elephc_handle`): PHP's objects expose none of it.
+            let flag = class_name_by_id.get(&class_id).is_some_and(|class_name| {
+                REFLECTION_CLASS_NAMES.contains(&class_name.as_str())
+                    || classes.get(*class_name).is_some_and(|info| info.is_internal)
+                        && elephc_builtin_contract::lookup_class(class_name)
+                            .is_some_and(|class| !class.hidden_properties.is_empty())
+            });
             out.push_str(&format!("    .quad {}\n", u8::from(flag)));
         }
     }
@@ -4073,6 +4078,15 @@ fn source_instance_method_entry(
 
 /// Returns whether `class_info` wraps a hosted extension object: every such wrapper, and
 /// every subclass of one, implements the prelude's marker interface.
+/// Whether an internal prelude class inherits the hidden dump method
+/// (`crate::php_ext::prelude::DEBUG_INFO_METHOD`) from an internal declaration.
+fn has_internal_debug_hook(class_info: &ClassInfo, classes: &HashMap<String, ClassInfo>) -> bool {
+    class_info
+        .method_impl_classes
+        .get(&php_symbol_key(crate::php_ext::prelude::DEBUG_INFO_METHOD))
+        .is_some_and(|owner| classes.get(owner).is_some_and(|info| info.is_internal))
+}
+
 fn is_hosted_extension_class(class_info: &ClassInfo) -> bool {
     class_info.interfaces.iter().any(|interface| {
         interface.trim_start_matches('\\').eq_ignore_ascii_case(crate::php_ext::prelude::OBJECT_INTERFACE)
@@ -4116,7 +4130,10 @@ fn runtime_debug_info_entry(
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<(String, bool), String> {
     let none = Ok(("0".to_string(), false));
-    let hosted = is_hosted_extension_class(class_info);
+    // A hosted extension wrapper, or an internal prelude class (the DOM nodes) that declares the
+    // hidden debug method: PHP's internal classes project their dump through an engine handler,
+    // never a user-callable `__debugInfo()`.
+    let hosted = is_hosted_extension_class(class_info) || has_internal_debug_hook(class_info, classes);
     // A hosted wrapper dumps through its protected engine-table method, not a user-callable
     // `__debugInfo()` (PHP's internal classes have none), unless a program subclass declares its
     // own `__debugInfo()`, which PHP then calls.
@@ -4150,6 +4167,7 @@ fn runtime_debug_info_entry(
             && !is_hosted_extension_class(owner)
             && !is_intl_runtime_debug_info_class(impl_class)
             && !is_ffi_cdata_class(impl_class)
+            && !has_internal_debug_hook(owner, classes)
     }) {
         return none;
     }

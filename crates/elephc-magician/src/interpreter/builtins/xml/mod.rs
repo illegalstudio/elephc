@@ -26,6 +26,15 @@
 use super::super::*;
 
 mod dispatch;
+mod dom_import_simplexml;
+mod dom_import_simplexml_namespaced;
+mod libxml_clear_errors;
+mod libxml_get_errors;
+mod libxml_get_external_entity_loader;
+mod libxml_get_last_error;
+mod libxml_set_external_entity_loader;
+mod libxml_set_streams_context;
+mod libxml_use_internal_errors;
 mod simplexml_import_dom;
 mod simplexml_load_file;
 mod simplexml_load_string;

@@ -69,6 +69,7 @@ KNOWN_VALUE_DIVERGENCES = {
     "PCRE_VERSION": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
     "PCRE_VERSION_MAJOR": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
     "PCRE_VERSION_MINOR": "names the managed PCRE2 package elephc links (10.47) rather than the baseline build's PCRE2",
+    "LIBXML_VERSION": "the managed libxml2 2.15.3 elephc links (21503) rather than the baseline build's libxml2",
 }
 
 # php-src PHP-8.5/ext/pcntl/pcntl.stub.php guards these even on Linux builds.

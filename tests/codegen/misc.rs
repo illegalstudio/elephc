@@ -9,6 +9,24 @@
 
 use crate::support::*;
 
+/// An untyped method returning another call's object (static, instance, or through a local)
+/// can be passed to a typed parameter from top-level code: the initial top-level pass sees the
+/// method's provisional `int` return, and only the final, post-inference pass may report.
+#[test]
+fn test_untyped_method_returning_call_result_satisfies_typed_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+class A {}
+class F { public static function make(): A { return new A(); } public function inst(): ?A { return new A(); } }
+class B { public function viaStatic() { return F::make(); } public function viaInstance() { return (new F())->inst(); } public function viaLocal() { $a = F::make(); return $a; } }
+function takes(A $a): void { echo get_class($a), "|"; }
+$b = new B();
+takes($b->viaStatic()); $v = $b->viaInstance(); if ($v !== null) { takes($v); } takes($b->viaLocal());
+"#,
+    );
+    assert_eq!(out, "A|A|A|");
+}
+
 /// Compiles a program whose source begins with a UTF-8 BOM (U+FEFF) before `<?php` and
 /// verifies it builds and runs end-to-end, matching editors that emit BOM-prefixed UTF-8.
 #[test]
@@ -1202,4 +1220,41 @@ restore_error_handler();
         assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
         assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
     }
+}
+
+/// A ternary whose branches read properties through a `mixed` receiver keeps the read values:
+/// the merge temporary is boxed `mixed`, not the syntactic `int` that turned an object branch
+/// into an integer, inside and outside loops. Output is `php -n`'s.
+#[test]
+fn test_ternary_of_mixed_receiver_property_reads_keeps_objects() {
+    let out = compile_and_run(
+        r#"<?php
+class K { public mixed $p = null; }
+function src(): mixed { $k = new K(); $k->p = new K(); return $k; }
+function plain(bool $c): string {
+    $w = src();
+    $v = $c ? $w->p : $w->p;
+    return gettype($v);
+}
+function looped(bool $c): string {
+    $v = src();
+    while ($c) {
+        $v = $c ? $v->p : $v->p;
+        $c = false;
+    }
+    return gettype($v);
+}
+function mixed_with_int(bool $c): string {
+    $w = src();
+    $v = null;
+    while ($c) {
+        $v = $c ? $w->p : 1;
+        $c = false;
+    }
+    return gettype($v);
+}
+echo plain(false), "|", looped(true), "|", looped(false), "|", mixed_with_int(true), "\n";
+"#,
+    );
+    assert_eq!(out, "object|object|object|object\n");
 }
