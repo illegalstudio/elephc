@@ -17,13 +17,14 @@
 //!   comparison: a hash entry stores its value under its own tag, so its payload word is not a
 //!   `Mixed` cell the comparator could read. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
-//!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
-//!   compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers can clobber
-//!   `r13`-`r15`, so the entry passes the slot address to the engine as a fourth argument, and
-//!   the engine and the comparison keep it in their own frames. The user-sort entries' reliance
-//!   on `r13` for the capture environment is a known pre-existing issue shared with `uasort()`
-//!   and `usort()`, to be fixed separately.
-//!   Being frame-local, the slots follow their sort across nested sorts and fiber switches.
+//!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`, and keeps the
+//!   comparator and its capture environment in `x19` and `x20`.
+//! - On x86_64, compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers
+//!   can clobber `r13`-`r15`. The entry therefore keeps the box slots, the comparator and the
+//!   environment in one block of its frame and passes the block's address to the engine as a
+//!   fourth argument. The engine and the comparison keep that address in their own frames, and
+//!   every comparator call reloads from the block.
+//! - Being frame-local, the slots follow their sort across nested sorts and fiber switches.
 
 mod aarch64;
 mod x86_64;
@@ -141,23 +142,31 @@ const USER_BUFFER: usize = 16;
 const USER_PREVIOUS: usize = 24;
 /// Frame offset of the exception a comparator threw.
 const USER_PENDING: usize = 32;
-/// Frame offset of the caller's value of the comparator register.
-const USER_SAVED_CALLBACK: usize = 40;
-/// Frame offset of the caller's value of the capture-environment register.
-const USER_SAVED_ENVIRONMENT: usize = 48;
+/// Frame offset of the comparator on x86_64, or of the caller's `x19` on AArch64.
+const USER_CALLBACK: usize = 48;
+/// Frame offset of the capture environment on x86_64, or of the caller's `x20` on AArch64.
+const USER_ENVIRONMENT: usize = 40;
 /// Frame offsets of a boxed sort's two in-flight operand boxes, left then right. The left slot
 /// is the lower address: the box register holds its address and the right box sits 8 bytes above.
 const USER_BOXES: [usize; 2] = [64, 56];
+/// Frame offset of the block x86_64 comparisons read: left box, right box, comparator and capture
+/// environment, in four ascending words.
+const USER_BLOCK: usize = USER_BOXES[0];
+const _: () = assert!(
+    USER_BOXES[1] == USER_BLOCK - 8
+        && USER_CALLBACK == USER_BLOCK - 16
+        && USER_ENVIRONMENT == USER_BLOCK - 24
+);
 /// Frame offset of the caller's value of the box register.
 const USER_SAVED_BOX_REG: usize = 72;
 
 /// Emits a user-sort entry that runs the shared engine under an exception boundary.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
-/// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
-/// `x19`/`x20`) across every comparison and are restored before returning. A boxed entry
-/// also points `x21` at its in-flight box slots on AArch64, and passes their address as the
-/// engine's fourth argument on x86_64. The entry allocates
+/// environment. On AArch64 the comparator and environment live in the callee-saved `x19`/`x20`
+/// across every comparison and are restored before returning, and a boxed entry points `x21` at
+/// its in-flight box slots. On x86_64 the entry stores all of them in its frame and passes the
+/// address of that block (`USER_BLOCK`) as the engine's fourth argument. The entry allocates
 /// one order word per live entry and passes it to the engine in the third argument. If the
 /// comparator throws, the boundary frees that buffer, chains any exception that was already
 /// active, and rethrows; the table keeps the links of its last completed pass.
@@ -166,12 +175,11 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     let table = abi::int_arg_reg_name(emitter.target, 0);
     let mode_reg = abi::int_arg_reg_name(emitter.target, 1);
     let buffer = abi::int_arg_reg_name(emitter.target, 2);
-    let (callback_reg, environment_reg, older) = match emitter.target.arch {
-        Arch::X86_64 => ("r12", "r13", "rdi"),
-        Arch::AArch64 => ("x19", "x20", "x1"),
+    let older = match emitter.target.arch {
+        Arch::X86_64 => "rdi",
+        Arch::AArch64 => "x1",
     };
-    let box_reg = boxed_operands_reg(emitter);
-    let boxes_arg = abi::int_arg_reg_name(emitter.target, 3);
+    let kept = kept_comparator_regs(emitter);
     let caught = format!("{label}_caught");
     emitter.blank();
     emitter.comment(&format!("--- runtime: {label} ({description}) ---"));
@@ -193,15 +201,17 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
         }
     }
     abi::emit_frame_prologue(emitter, USER_FRAME);
-    abi::store_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::store_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
+    // The caller's values of the kept registers on AArch64, the comparator itself on x86_64.
+    let (callback, environment) = kept.map_or(("rsi", "rdx"), |regs| (regs.callback, regs.environment));
+    abi::store_at_offset(emitter, callback, USER_CALLBACK);
+    abi::store_at_offset(emitter, environment, USER_ENVIRONMENT);
     abi::store_at_offset(emitter, table, USER_TABLE);
     let boxed = mode & MODE_USER_BOXED != 0;
     if boxed {
         // The comparison records its in-flight operand boxes in this frame, through the box register.
-        if let Some(box_reg) = box_reg {
-            abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
-            abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
+        if let Some(regs) = kept {
+            abi::store_at_offset(emitter, regs.boxes, USER_SAVED_BOX_REG);
+            abi::emit_frame_slot_address(emitter, regs.boxes, USER_BOXES[0]);
         }
         abi::emit_load_int_immediate(emitter, result, 0);
         for slot in USER_BOXES {
@@ -211,8 +221,6 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     match emitter.target.arch {
         Arch::X86_64 => {
-            emitter.instruction("mov r12, rsi");                                // r12 = user comparator, live across every comparison
-            emitter.instruction("mov r13, rdx");                                // r13 = optional capture environment, or zero
             emitter.instruction("mov rdi, QWORD PTR [rdi]");                    // one order word per live entry
             emitter.instruction("add rdi, 1");                                  // plus one so an empty table still gets a buffer
             emitter.instruction("shl rdi, 3");                                  // convert the word count to bytes
@@ -248,21 +256,18 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::load_at_offset(emitter, table, USER_TABLE);
     abi::emit_load_int_immediate(emitter, mode_reg, mode);
     abi::load_at_offset(emitter, buffer, USER_BUFFER);
-    if boxed && box_reg.is_none() {
-        // No register survives the comparator here: hand the engine the box slots' address.
-        abi::emit_frame_slot_address(emitter, boxes_arg, USER_BOXES[0]);
+    if kept.is_none() {
+        // No register survives the comparator here: hand the engine the block's address.
+        let block = abi::int_arg_reg_name(emitter.target, 3);
+        abi::emit_frame_slot_address(emitter, block, USER_BLOCK);
     }
     abi::emit_call_label(emitter, "__rt_hash_sort_links");
     abi::load_at_offset(emitter, result, USER_PREVIOUS);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     restore_user_boundary(emitter);
-    if let (true, Some(box_reg)) = (boxed, box_reg) {
-        abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
-    }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
-    abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
+    restore_kept_comparator_regs(emitter, boxed);
     abi::emit_frame_restore(emitter, USER_FRAME);
     emitter.label(&format!("{label}_empty"));
     abi::emit_return(emitter);
@@ -277,9 +282,6 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
             abi::load_at_offset(emitter, result, slot);
             abi::emit_call_label(emitter, "__rt_decref_mixed");
         }
-        if let Some(box_reg) = box_reg {
-            abi::load_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
-        }
     }
     abi::load_at_offset(emitter, table, USER_BUFFER);
     emitter.bl_c("free");
@@ -289,23 +291,45 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::load_at_offset(emitter, result, USER_PENDING);
     abi::emit_store_reg_to_symbol(emitter, result, "_exc_value", 0);
     restore_user_boundary(emitter);
-    abi::load_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
-    abi::load_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
+    restore_kept_comparator_regs(emitter, boxed);
     abi::emit_frame_restore(emitter, USER_FRAME);
     abi::emit_jump(emitter, "__rt_throw_current");
 }
 
-/// Returns the callee-saved register through which a boxed comparison reaches its entry's
-/// in-flight box slots, if the target has one that survives compiled PHP code.
+/// Callee-saved registers that hold a sort's comparator state across every comparison.
+#[derive(Clone, Copy)]
+struct KeptComparatorRegs {
+    /// The comparator's address.
+    callback: &'static str,
+    /// The capture environment, or zero.
+    environment: &'static str,
+    /// The address of the in-flight operand boxes, in a boxed sort.
+    boxes: &'static str,
+}
+
+/// Returns the registers that survive a comparator, if the target has enough of them.
 ///
-/// AArch64 uses `x21`: callee-saved, so it survives the comparator, and saved per context by
-/// fiber switches. On x86_64, compiled frames restore only `rbx` and `r12` (the comparator), and
-/// compiled code and runtime helpers can clobber `r13`-`r15`, so there the slot address travels
-/// as the engine's fourth argument instead.
-fn boxed_operands_reg(emitter: &Emitter) -> Option<&'static str> {
+/// AArch64 uses `x19`-`x21`: callee-saved, and saved per context by fiber switches. On x86_64,
+/// compiled code and runtime helpers can clobber `r13`-`r15`, so the state stays in the entry's
+/// frame and each comparison reads it through the block address the engine passes along.
+fn kept_comparator_regs(emitter: &Emitter) -> Option<KeptComparatorRegs> {
     match emitter.target.arch {
         Arch::X86_64 => None,
-        Arch::AArch64 => Some("x21"),
+        Arch::AArch64 => {
+            Some(KeptComparatorRegs { callback: "x19", environment: "x20", boxes: "x21" })
+        }
+    }
+}
+
+/// Gives the caller back the registers a user-sort entry kept its comparator state in.
+fn restore_kept_comparator_regs(emitter: &mut Emitter, boxed: bool) {
+    let Some(regs) = kept_comparator_regs(emitter) else {
+        return;
+    };
+    abi::load_at_offset(emitter, regs.callback, USER_CALLBACK);
+    abi::load_at_offset(emitter, regs.environment, USER_ENVIRONMENT);
+    if boxed {
+        abi::load_at_offset(emitter, regs.boxes, USER_SAVED_BOX_REG);
     }
 }
 
@@ -386,6 +410,47 @@ mod tests {
                 let rethrow = line_of(unwind, &format!("{jump} __rt_throw_current"), &what);
                 assert!(free < chain && chain < rethrow, "{what}: free before chaining and rethrowing");
             }
+        }
+    }
+
+    /// On x86_64, compiled code and runtime helpers can clobber `r13`-`r15`. The user sorts keep
+    /// the comparator and its captures in the entry's frame, hand the block's address down as the
+    /// fourth argument, and load both from it for every call, so no register has to survive one.
+    #[test]
+    fn x86_64_user_sorts_reload_the_comparator_for_every_call() {
+        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
+        emit_hash_sort(&mut emitter);
+        let asm = emitter.output();
+        for label in [
+            "__rt_hash_uasort",
+            "__rt_hash_uasort_boxed",
+            "__rt_hash_uksort",
+            "__rt_hash_uksort_boxed",
+        ] {
+            let entry = section(&asm, &format!("{label}:\n"));
+            let comparator = line_of(&entry, &format!("mov QWORD PTR [rbp - {USER_CALLBACK}], rsi"), label);
+            let captures = line_of(&entry, &format!("mov QWORD PTR [rbp - {USER_ENVIRONMENT}], rdx"), label);
+            let block = line_of(&entry, &format!("lea rcx, [rbp - {USER_BLOCK}]"), label);
+            let sort = line_of(&entry, "call __rt_hash_sort_links", label);
+            assert!(comparator < block && captures < block && block < sort, "{label}");
+        }
+        let lines: Vec<_> = asm.lines().map(str::trim).collect();
+        let calls: Vec<_> = (0..lines.len())
+            .filter(|&index| lines[index].starts_with("call QWORD PTR [rcx + 16]"))
+            .collect();
+        assert_eq!(calls.len(), 2, "the raw and the boxed comparison each call the comparator");
+        for call in calls {
+            assert!(
+                lines[call - 4..call].contains(&"mov rdx, QWORD PTR [rcx + 24]"),
+                "each call passes the captures it just loaded"
+            );
+        }
+        for register in ["r12", "r13", "r14", "r15"] {
+            assert!(
+                !lines.iter().any(|line| line.contains(&format!("call {register}"))
+                    || line.contains(&format!("test {register}"))),
+                "{register} must not hold comparator state"
+            );
         }
     }
 }

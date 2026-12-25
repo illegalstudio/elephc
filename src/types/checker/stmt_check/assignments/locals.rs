@@ -393,6 +393,13 @@ fn check_assign_value_type(
             } else {
                 checker.boxed_parameter_locals.remove(name);
             }
+            let mixed_keyed_source = matches!(&value.kind, ExprKind::Variable(source)
+                if checker.mixed_keyed_lists.contains(source));
+            if mixed_keyed_source {
+                checker.mixed_keyed_lists.insert(name.to_string());
+            } else {
+                checker.mixed_keyed_lists.remove(name);
+            }
         }
         // Whatever the environment holds for `name` from here on was put there by this store,
         // so a guard that narrowed the name no longer speaks for it. `merge_local_assignment_type`

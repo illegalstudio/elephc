@@ -1087,6 +1087,7 @@ impl Checker {
         let saved_promotable_array_candidates =
             std::mem::replace(&mut self.promotable_array_candidates, candidates);
         let saved_key_sort_alias_sites = self.install_key_sort_alias_sites(body);
+        let saved_mixed_keyed_lists = std::mem::take(&mut self.mixed_keyed_lists);
         self.activate_promotable_params(&pre_bound_own_storage);
         let (sites, dependents) = super::super::numeric_regions::find(body, &pre_bound_own_storage);
         self.numeric_region_sites = sites;
@@ -1107,6 +1108,7 @@ impl Checker {
 
         self.promotable_array_candidates = saved_promotable_array_candidates;
         self.key_sort_alias_sites = saved_key_sort_alias_sites;
+        self.mixed_keyed_lists = saved_mixed_keyed_lists;
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.active_globals = saved_globals;

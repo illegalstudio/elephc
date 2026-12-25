@@ -20,7 +20,9 @@
 //!   has always accepted `Mixed`. The backend unboxes and dispatches on the runtime tag,
 //!   raising PHP's `TypeError` when the box does not hold an array.
 //! - EIR resolves key storage from its actual operand after reference/call coercions.
-//!   Boxed receivers and promotable Mixed-element arrays need boxed int-or-string keys.
+//!   Boxed receivers and promotable Mixed-element arrays need boxed int-or-string keys. Where
+//!   `check` found that an int-keyed hash may hold string keys, lowering views the operand as
+//!   mixed-keyed (`array_builtin_args::view_mixed_keyed_operand`).
 //! - Arity (exactly 1 argument) is validated by the registry's `check_arity` before
 //!   the hook fires; the inline arity check from the legacy arm is not reproduced here.
 
@@ -29,6 +31,7 @@ use crate::builtins::semantics::{
     runtime_fn_semantics, BuiltinResultType, BuiltinSemanticInput, BuiltinSemantics,
 };
 use crate::errors::CompileError;
+use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
@@ -90,6 +93,15 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         // int-key sentinel as a string length instead (issue #1072). An `Array<Int>` hash needs
         // no widening: reindexing an int-keyed hash still yields int keys.
         PhpType::AssocArray { key, .. } if matches!(*key, PhpType::Str) => {
+            Ok(PhpType::Array(Box::new(PhpType::Mixed)))
+        }
+        // A sort types a promoted list's keys `int`, but a list written under a key that may be a
+        // string can have been a hash with string keys all along.
+        PhpType::AssocArray { value, .. }
+            if value.codegen_repr() == PhpType::Mixed
+                && matches!(&cx.args[0].kind, ExprKind::Variable(name)
+                    if cx.checker.mixed_keyed_lists.contains(name)) =>
+        {
             Ok(PhpType::Array(Box::new(PhpType::Mixed)))
         }
         PhpType::AssocArray { key, .. } => Ok(PhpType::Array(key)),

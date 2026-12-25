@@ -861,6 +861,10 @@ pub(crate) struct Checker {
     /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
     /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
     pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The current body's locals typed as a boxed list but written under a key that may be a
+    /// string, so their storage may be a hash with string keys at run time. A sort then types
+    /// their keys `int`, which `array_keys()` must not rely on.
+    pub mixed_keyed_lists: HashSet<String>,
     /// The current body's key-sort receivers whose alias set is known exactly.
     pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
