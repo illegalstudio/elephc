@@ -473,6 +473,11 @@ fn emit_static_throwable_owner(
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
         }
     }
+    // An unknown line stays without a trace here: the throw records it.
+    if creation_line != 0 {
+        let span = ctx.current_source_span();
+        super::objects::throwable_new::emit_capture_at_span_file(ctx, span);
+    }
 }
 
 /// Publishes an active exact profile when no catch handler is active, then falls through to the

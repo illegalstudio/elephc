@@ -28,6 +28,7 @@ eval_builtin! {
 
 use super::super::super::*;
 use super::*;
+use crate::stream_resources::{php_process_stream, PhpProcessStream};
 use crate::stream_wrappers;
 
 /// php-src's `ValueError` for a negative `file_get_contents()` `$length`.
@@ -103,7 +104,11 @@ fn eval_file_get_contents_windowed_result(
     if let Some(result) = eval_user_wrapper_file_get_contents_result(&path, context, values)? {
         return eval_file_get_contents_window_cell(result, range, values);
     }
-    match eval_read_path_or_wrapper_bytes(&path) {
+    if let Some(target) = php_process_stream(&path) {
+        return eval_file_get_contents_process_stream(target, range, values);
+    }
+    let read = eval_read_path_or_wrapper_bytes(&path);
+    match read {
         Ok(bytes) => match eval_file_get_contents_window_bytes(&bytes, range) {
             Some(window) => values.string_bytes_value(window),
             None => {
@@ -114,6 +119,38 @@ fn eval_file_get_contents_windowed_result(
                 values.bool_value(false)
             }
         },
+        Err(_) => {
+            values.warning("Warning: file_get_contents(): Failed to open stream\n")?;
+            values.bool_value(false)
+        }
+    }
+}
+
+/// Reads a process stream's window: seeks to a non-zero offset first, then reads no further
+/// than asked, since a pipe's writer may stay open.
+fn eval_file_get_contents_process_stream(
+    target: PhpProcessStream,
+    range: EvalFileReadRange,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if range.offset != 0 {
+        if let Err(error) = target.seek(range.offset) {
+            if error.raw_os_error() == Some(libc::ESPIPE) {
+                values.warning("Warning: file_get_contents(): Stream does not support seeking\n")?;
+            }
+            values.warning(&format!(
+                "Warning: file_get_contents(): Failed to seek to position {} in the stream\n",
+                range.offset
+            ))?;
+            return values.bool_value(false);
+        }
+    }
+    match target.read(range.length.map(|length| length as u64)) {
+        Ok((bytes, charge)) => {
+            // The string built below is charged by the heap it lives in.
+            drop(charge);
+            values.string_bytes_value(&bytes)
+        }
         Err(_) => {
             values.warning("Warning: file_get_contents(): Failed to open stream\n")?;
             values.bool_value(false)
@@ -228,6 +265,9 @@ fn eval_file_get_contents_negative_length_error<T>(
 pub(in crate::interpreter) fn eval_read_path_or_wrapper_bytes(
     path: &str,
 ) -> Result<Vec<u8>, ()> {
+    if let Some(target) = php_process_stream(path) {
+        return target.read(None).map(|(bytes, _charge)| bytes).map_err(|_| ());
+    }
     if stream_wrappers::is_data_stream(path) {
         return stream_wrappers::decode_data_uri(path).ok_or(());
     }

@@ -61,7 +61,7 @@ pub(in crate::interpreter) fn eval_inherited_abstract_setter_write(
     } else { EvalParameterType::new(variants, parameter_type.allows_null()) };
     context.push_class_scope(owner.clone());
     let bound = eval_method_parameter_value_or_throw(
-        &format!("{owner}::${property_name}::set"),
+        format!("{owner}::${property_name}::set").as_str(),
         1,
         Some("value"),
         &parameter_type,

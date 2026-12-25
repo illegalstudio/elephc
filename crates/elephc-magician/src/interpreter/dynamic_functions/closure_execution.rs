@@ -77,8 +77,9 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // hide the caller's class and late-static scopes until this activation returns.
     context.push_class_scope(String::new());
     context.push_called_class_scope(String::new());
+    let declaration = function_declaration(function);
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        function.name(),
+        EvalCallee::declared(function.name(), declaration),
         function.name(),
         function.params(),
         function.parameter_types(),
@@ -146,15 +147,18 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            function.name(),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                function.name(),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
     drop(site);
@@ -388,6 +392,17 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
+/// Returns where a function or closure is declared, for the errors of its refused arguments.
+fn function_declaration(function: &EvalFunction) -> EvalCalleeDeclaration<'static> {
+    EvalCalleeDeclaration {
+        file: function.source_file(),
+        line: function.source_location().map_or(1, |location| location.start_line()),
+        class: None,
+        object: None,
+        is_static: false,
+    }
+}
+
 /// Enters the body of a function or closure: the file that declared it and its first line.
 fn function_site(function: &EvalFunction) -> SiteGuard {
     let line = function.source_location().map_or(1, |location| location.start_line());
@@ -438,8 +453,15 @@ fn eval_closure_with_optional_binding(
     // Each copy of a trait method creates its own closure op_array in php-src, so the
     // closure's default cache is keyed by the class whose code created it as well.
     let default_site = closure.default_site();
+    let display_name = eval_closure_display_name(function, context);
+    let declaration = EvalCalleeDeclaration {
+        class: binding.as_ref().map(|binding| binding.class_scope.as_str()),
+        object: binding.as_ref().and_then(|binding| binding.this_object),
+        is_static: binding.as_ref().is_some_and(|binding| binding.this_object.is_none()),
+        ..function_declaration(function)
+    };
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        &eval_closure_display_name(function, context),
+        EvalCallee::declared(&display_name, declaration),
         &default_site,
         function.params(),
         function.parameter_types(),
@@ -532,15 +554,18 @@ fn eval_closure_with_optional_binding(
         | (_, Err(status), _, _)
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &eval_closure_display_name(function, context),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                &eval_closure_display_name(function, context),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
     drop(site);

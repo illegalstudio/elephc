@@ -1218,6 +1218,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // that writes nothing at all before throwing, where the output still begins with "\n".
     out.push_str(".globl _uncaught_exc_prefix\n_uncaught_exc_prefix:\n    .ascii \"\\nFatal error: Uncaught \"\n");
     out.push_str(".globl _uncaught_exc_sep\n_uncaught_exc_sep:\n    .ascii \": \"\n");
+    out.push_str(&crate::codegen_support::runtime::exceptions::uncaught_called_in_data());
     out.push_str(".globl _uncaught_exc_in\n_uncaught_exc_in:\n    .ascii \" in \"\n");
     out.push_str(".globl _uncaught_exc_colon\n_uncaught_exc_colon:\n    .ascii \":\"\n");
     out.push_str(".globl _uncaught_exc_nl\n_uncaught_exc_nl:\n    .ascii \"\\n\"\n");
@@ -1257,6 +1258,8 @@ pub(crate) fn emit_runtime_data_fixed(
     ] {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
+    // Delimits the file name recorded with the trace of a Throwable from outside the main script.
+    out.push_str(".globl _throwable_file_mark\n_throwable_file_mark:\n    .byte 0\n");
     // Printed only when `__rt_exception_matches` walks into the "metadata never emitted"
     // sentinel, which no correct build should reach — see that helper for why it aborts there
     // instead of answering "no match".

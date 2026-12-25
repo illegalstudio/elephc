@@ -64,7 +64,7 @@ pub(in crate::interpreter) fn eval_fscanf_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let Some(line) = context
         .stream_resources_mut()
         .read_line(id, usize::MAX, None, true, true)

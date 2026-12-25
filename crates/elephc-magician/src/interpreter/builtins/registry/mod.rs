@@ -23,20 +23,26 @@ use elephc_builtin_contract::{
 use super::super::*;
 use super::spec::{EvalArea, EvalBuiltinBinding, EvalBuiltinSpec};
 
+mod argument_types;
+mod argument_values;
 mod arity;
 mod binding;
 mod callable;
 mod callable_validation;
+mod checked_arguments;
 mod dispatch;
 mod dynamic_mutation;
 mod names;
 mod owned_arguments;
 mod signature;
 
+pub(in crate::interpreter) use argument_types::*;
+pub(in crate::interpreter) use argument_values::*;
 pub(in crate::interpreter) use arity::*;
 pub(in crate::interpreter) use binding::*;
 pub(in crate::interpreter) use callable::*;
 pub(in crate::interpreter) use callable_validation::*;
+pub(in crate::interpreter) use checked_arguments::*;
 pub(in crate::interpreter) use dispatch::*;
 pub(in crate::interpreter) use dynamic_mutation::*;
 pub(in crate::interpreter) use names::*;
@@ -353,6 +359,25 @@ pub(in crate::interpreter) fn eval_declared_builtin_values_call_from_scope(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
+    let checked = eval_check_builtin_argument_types(spec, evaluated_args, lexical_scope, context, values)?;
+    let Some(checked) = checked else {
+        eval_check_builtin_argument_values(spec.name, evaluated_args, context, values)?;
+        return eval_checked_builtin_call(spec, evaluated_args, lexical_scope, context, values);
+    };
+    let result = eval_check_builtin_argument_values(spec.name, &checked.arguments, context, values)
+        .and_then(|()| eval_checked_builtin_call(spec, &checked.arguments, lexical_scope, context, values))
+        .and_then(|result| result.ok_or(EvalStatus::UnsupportedConstruct));
+    finish_eval_argument_values(result, checked.owned, context, values).map(Some)
+}
+
+/// Runs one builtin implementation on arguments whose types PHP accepts.
+fn eval_checked_builtin_call(
+    spec: &'static EvalBuiltinSpec,
+    evaluated_args: &[RuntimeCellHandle],
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if let Some(refusal) = eval_refuse_path_nul(spec, evaluated_args, context, values)? {
         return Ok(Some(refusal));
     }

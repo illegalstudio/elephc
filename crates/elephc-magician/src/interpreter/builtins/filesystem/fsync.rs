@@ -61,7 +61,7 @@ pub(in crate::interpreter) fn eval_stream_sync_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let ok = match name {
         "fsync" => context.stream_resources_mut().sync_all(id),
         "fdatasync" => context.stream_resources_mut().sync_data(id),

@@ -430,7 +430,7 @@ fn compound_value(
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some(op) = op else { return Ok(assigned); };
-    let current = eval_array_get_result(array, index, context, values)?;
+    let current = eval_array_read_result(array, index, context, values)?;
     let current = if current.is_borrowed() { values.retain(current)? } else { current };
     operands.push(current);
     let result = eval_binary_result(op, current, assigned, context, values)?;

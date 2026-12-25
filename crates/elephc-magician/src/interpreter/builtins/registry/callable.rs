@@ -106,7 +106,7 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
     let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         if !values.is_array_like(arg_array)? {
-            return Err(EvalStatus::RuntimeFatal);
+            return eval_throw_call_array_type_error(function_name, arg_array, context, values);
         }
         with_eval_array_call_arguments(arg_array, context, values, |evaluated_args, context, values| {
             if let EvaluatedCallable::Named { name, .. } = &callback {
@@ -137,6 +137,18 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
             })
         })
     })
+}
+
+/// Refuses an `$args` value that is not an array, as `function_name`'s own parameter check does.
+pub(in crate::interpreter) fn eval_throw_call_array_type_error<T>(
+    function_name: &str,
+    arguments: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let given = eval_given_type_name(arguments, context, values)?;
+    let message = format!("{function_name}(): Argument #2 ($args) must be of type array, {given} given");
+    eval_throw_type_error(&message, context, values)
 }
 
 /// Dispatches `call_user_func` with optional lexical scope for special class receivers.

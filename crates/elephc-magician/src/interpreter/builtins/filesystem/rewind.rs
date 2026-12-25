@@ -59,7 +59,7 @@ pub(in crate::interpreter) fn eval_rewind_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     if let Some(seek_ok) = eval_user_wrapper_fseek_result(id, 0, 0, context, values)? {
         return values.bool_value(seek_ok);
     }

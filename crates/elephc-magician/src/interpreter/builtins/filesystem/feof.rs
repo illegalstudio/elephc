@@ -59,7 +59,7 @@ pub(in crate::interpreter) fn eval_feof_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     if let Some(result) = eval_user_wrapper_feof_result(id, context, values)? {
         return Ok(result);
     }

@@ -42,6 +42,10 @@ pub struct ElephcEvalContext {
     pub(super) native_catalog_deferrals: u16,
     /// Sticky fallback after one fragment can retain or invoke indirect scope state.
     pub(super) scope_sync_requires_full: bool,
+    /// The next expression evaluated is the operand of a probe (`isset`, `empty`, `??`).
+    pub(super) quiet_read: bool,
+    /// The last postfix chain node evaluated was skipped by a `?->` short circuit.
+    pub(super) chain_stopped: bool,
     pub(super) classes: HashMap<String, EvalClass>,
     pub(super) class_aliases: HashMap<String, EvalClassAlias>,
     pub(super) declared_class_names: SharedNative<Vec<String>>,
@@ -127,6 +131,8 @@ pub struct ElephcEvalContext {
     pub(super) global_scope: Option<*mut ElephcEvalScope>,
     pub(super) function_stack: Vec<String>,
     pub(super) function_args_stack: Vec<EvalBacktraceFrame>,
+    /// Set while the engine, not PHP code, is entering a callable (an `array_map()` callback).
+    pub(super) engine_call: bool,
     pub(super) eval_backtrace_boundaries: Vec<(usize, EvalBacktraceFrame)>,
     pub(super) class_stack: Vec<String>,
     pub(super) called_class_stack: Vec<String>,
@@ -162,6 +168,8 @@ impl ElephcEvalContext {
             native_catalog_registration_failed: false,
             native_catalog_deferrals: 0,
             scope_sync_requires_full: false,
+            quiet_read: false,
+            chain_stopped: false,
             classes: HashMap::new(),
             class_aliases: HashMap::new(),
             declared_class_names: SharedNative::default(),
@@ -239,6 +247,7 @@ impl ElephcEvalContext {
             global_scope: None,
             function_stack: Vec::new(),
             function_args_stack: Vec::new(),
+            engine_call: false,
             eval_backtrace_boundaries: Vec::new(),
             class_stack: Vec::new(),
             called_class_stack: Vec::new(),
@@ -270,6 +279,8 @@ impl ElephcEvalContext {
             native_catalog_registration_failed: false,
             native_catalog_deferrals: 0,
             scope_sync_requires_full: false,
+            quiet_read: false,
+            chain_stopped: false,
             classes: HashMap::new(),
             class_aliases: HashMap::new(),
             declared_class_names: SharedNative::default(),
@@ -347,6 +358,7 @@ impl ElephcEvalContext {
             global_scope: None,
             function_stack: Vec::new(),
             function_args_stack: Vec::new(),
+            engine_call: false,
             eval_backtrace_boundaries: Vec::new(),
             class_stack: Vec::new(),
             called_class_stack: Vec::new(),

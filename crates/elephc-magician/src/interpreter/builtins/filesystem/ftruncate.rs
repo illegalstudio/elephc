@@ -61,7 +61,7 @@ pub(in crate::interpreter) fn eval_ftruncate_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let size = eval_int_value(size, values)?;
     let Ok(size) = u64::try_from(size) else {
         return values.bool_value(false);

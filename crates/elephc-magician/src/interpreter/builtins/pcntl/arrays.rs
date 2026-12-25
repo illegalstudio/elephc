@@ -125,7 +125,10 @@ fn eval_pcntl_numeric_string_to_int(
             .parse::<f64>()
             .map_err(|_| EvalStatus::RuntimeFatal)?;
         let integer = float as i64;
-        if float.is_finite() && float.trunc() != float {
+        if float.is_finite()
+            && float.trunc() != float
+            && crate::eval_php_profile::eval_reports_conversion_deprecations()
+        {
             values.warning(&format!(
                 "Deprecated: Implicit conversion from float-string \"{}\" to int loses precision\n",
                 String::from_utf8_lossy(bytes)

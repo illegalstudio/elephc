@@ -33,7 +33,7 @@ echo readdir($dh) === "." ? "rewind" : "bad"; echo ":";
 call_user_func("rewinddir", $dh);
 echo call_user_func("readdir", $dh) === "." ? "callread" : "bad"; echo ":";
 call_user_func("closedir", $dh);
-echo readdir($dh) === false ? "closed" : "bad"; echo ":";
+try {{ readdir($dh); echo "bad"; }} catch (TypeError $e) {{ echo "closed"; }} echo ":";
 $call = call_user_func_array("opendir", ["directory" => "{dir}"]);
 echo call_user_func("readdir", $call) === "." ? "callopen" : "bad"; echo ":";
 closedir($call);

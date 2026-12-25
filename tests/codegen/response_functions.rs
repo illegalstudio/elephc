@@ -267,8 +267,8 @@ fn test_eval_strict_setcookie_errors_name_the_public_function() {
 $code = $argc > 0 ? 'declare(strict_types=1); foreach (["setcookie", "setrawcookie"] as $call) { try { $call(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; } }' : '';
 eval($code);
 "#);
-    assert_eq!(out.matches("function setcookie(), 0 passed").count(), 1, "{out}");
-    assert_eq!(out.matches("function setrawcookie(), 0 passed").count(), 1, "{out}");
+    assert_eq!(out.matches("setcookie() expects at least 1 argument, 0 given").count(), 1, "{out}");
+    assert_eq!(out.matches("setrawcookie() expects at least 1 argument, 0 given").count(), 1, "{out}");
     assert!(!out.contains("__elephc"), "{out}");
 }
 

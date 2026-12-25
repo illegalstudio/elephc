@@ -407,7 +407,7 @@ fn format_user_error(
     let (call_file, call_line) = context.diagnostic_site();
     let file = file.unwrap_or(&call_file);
     let line = line.map_or(call_line, |line| line as i64);
-    format!("{category}: {message} in {file} on line {line}\n")
+    format!("\n{category}: {message} in {file} on line {line}\n")
 }
 
 /// Invokes the active handler and returns whether it suppressed the default diagnostic.

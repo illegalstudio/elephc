@@ -134,6 +134,7 @@ fn bind_evaluated_native_function_args_with_mode(
                 arg.value,
                 arg.ref_target,
                 by_ref_mode,
+                context,
                 values,
             )?;
         } else if next_positional < bound_args.len() {
@@ -145,6 +146,7 @@ fn bind_evaluated_native_function_args_with_mode(
                 arg.value,
                 arg.ref_target,
                 by_ref_mode,
+                context,
                 values,
             )?;
         } else {
@@ -157,7 +159,7 @@ fn bind_evaluated_native_function_args_with_mode(
         }
     }
 
-    let surplus_refusal = (native_function_is_runtime_builtin(function) && !surplus_args.is_empty())
+    let surplus_refusal = (function.is_internal() && !surplus_args.is_empty())
         .then(|| {
             eval_internal_arity_refusal(
                 function.name(),
@@ -167,12 +169,14 @@ fn bind_evaluated_native_function_args_with_mode(
             )
         })
         .flatten();
-    if let Some(message) = native_missing_argument_message(function, &bound_args, named_call, passed)
-        .or(surplus_refusal)
-    {
+    let hole = native_missing_argument(function, &bound_args);
+    if hole.is_some() || surplus_refusal.is_some() {
         release_partial_native_bindings(&mut bound_args, context, values);
         release_native_bound_arg_owners(surplus_args, context, values);
-        return eval_throw_argument_count_error(&message, context, values);
+        if let Some(hole) = hole {
+            return throw_native_missing_argument(function, hole, named_call, passed, context, values);
+        }
+        return eval_throw_argument_count_error(&surplus_refusal.unwrap_or_default(), context, values);
     }
     let supplied = supplied_regular_len(&bound_args);
     // Regulars may only shrink when nothing follows them in the container.
@@ -299,7 +303,7 @@ fn bind_evaluated_native_variadic_function_args(
                         .iter()
                         .any(|(bound_name, _)| *bound_name == name)
                     {
-                        return Err(EvalStatus::RuntimeFatal);
+                        return eval_throw_overwritten_argument(&name, context, values);
                     }
                     // A tail entry binds the variadic parameter, so a by-reference variadic
                     // claims the caller's writeback target for this entry exactly as a
@@ -309,6 +313,7 @@ fn bind_evaluated_native_variadic_function_args(
                         Some(variadic_index),
                         arg.ref_target,
                         by_ref_mode,
+                        context,
                         values,
                     )?;
                     named_variadic_args.push((
@@ -329,6 +334,7 @@ fn bind_evaluated_native_variadic_function_args(
                     arg.value,
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?;
             } else if next_positional < variadic_index {
@@ -340,6 +346,7 @@ fn bind_evaluated_native_variadic_function_args(
                     arg.value,
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?;
             } else {
@@ -351,6 +358,7 @@ fn bind_evaluated_native_variadic_function_args(
                     Some(variadic_index),
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?;
                 variadic_args.push(BoundMethodArg {
@@ -374,7 +382,7 @@ fn bind_evaluated_native_variadic_function_args(
     }
 
     // `required_param_count()` already stops at the variadic slot for a variadic signature.
-    if let Some(message) = native_missing_argument_message(function, &regular_args, named_call, passed) {
+    if let Some(hole) = native_missing_argument(function, &regular_args) {
         release_partial_native_bindings(&mut regular_args, context, values);
         release_native_bound_arg_owners(variadic_args, context, values);
         release_native_bound_arg_owners(
@@ -382,7 +390,7 @@ fn bind_evaluated_native_variadic_function_args(
             context,
             values,
         );
-        return eval_throw_argument_count_error(&message, context, values);
+        return throw_native_missing_argument(function, hole, named_call, passed, context, values);
     }
     // Regulars may only shrink when no POSITIONAL tail follows them: a positional tail argument
     // occupies the container slot right after the regulars, so each one must be materialized to
@@ -438,43 +446,42 @@ fn bind_evaluated_native_variadic_function_args(
 /// Returns whether a registered native function is a builtin's compiled runtime routine.
 ///
 /// Such a function follows PHP's internal-function rules for arity wording, `null` scalar
-/// arguments and contract deprecations. Prelude-declared internal functions keep the rules
-/// of the PHP declaration that implements them.
+/// arguments and contract deprecations. Prelude-declared internal functions follow the first
+/// two as well, but raise their own deprecations.
 fn native_function_is_runtime_builtin(function: &NativeFunction) -> bool {
     function.is_internal() && eval_runtime_bridge_builtin_name(function.name())
 }
 
-/// Words PHP's `ArgumentCountError` when a required native parameter is still unbound.
+/// Returns the first required native parameter a call leaves unbound.
+fn native_missing_argument(function: &NativeFunction, bound_args: &[Option<BoundMethodArg>]) -> Option<usize> {
+    bound_args.iter().take(function.required_param_count()).position(Option::is_none)
+}
+
+/// Throws PHP's `ArgumentCountError` for the required native parameter at `hole`.
 ///
-/// Returns `None` when every required slot is bound. The name is the lowercase one the
-/// function was registered under, which is how the compiled program keys it; PHP prints the
-/// declared spelling.
-fn native_missing_argument_message(
+/// The name is the lowercase one the function was registered under, which is how the compiled
+/// program keys it; PHP prints the declared spelling.
+fn throw_native_missing_argument<T>(
     function: &NativeFunction,
-    bound_args: &[Option<BoundMethodArg>],
+    hole: usize,
     named_call: bool,
     passed: usize,
-) -> Option<String> {
-    let required = function.required_param_count();
-    let hole = bound_args.iter().take(required).position(Option::is_none)?;
-    let param = function.param_names().get(hole).map_or("", String::as_str);
-    // A builtin counts arguments the way PHP's parameter parser words it.
-    if native_function_is_runtime_builtin(function) && !named_call {
-        let max = function
-            .source_variadic_index()
-            .is_none()
-            .then(|| function.visible_regular_param_count());
-        if let Some(message) = eval_internal_arity_refusal(function.name(), required, max, passed) {
-            return Some(message);
-        }
-    }
-    Some(missing_argument_message(
-        function.name(),
-        named_call.then_some((hole, param)),
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let parameter = function.param_names().get(hole).map_or("", String::as_str);
+    let regular = function.visible_regular_param_count();
+    let engine = take_engine_call(context);
+    eval_throw_missing_native_argument(
+        EvalCallee::native_function(function).called_by_engine(engine),
+        named_call.then_some((hole, parameter)),
         passed,
-        required,
-        function.visible_regular_param_count(),
-    ))
+        function.required_param_count(),
+        regular,
+        function.source_variadic_index().is_none().then_some(regular),
+        context,
+        values,
+    )
 }
 
 /// Materializes omitted parameters and reclaims earlier defaults if a later default fails.
@@ -533,6 +540,7 @@ fn apply_native_function_arg_types(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
+    let engine = take_engine_call(context);
     for (position, bound_arg) in bound_args.iter_mut().enumerate() {
         let param_index = if variadic_index.is_some_and(|index| position >= index) {
             variadic_index.ok_or(EvalStatus::RuntimeFatal)?
@@ -558,7 +566,18 @@ fn apply_native_function_arg_types(
         } else {
             function.param_names().get(param_index).map(String::as_str)
         };
-        if native_function_is_runtime_builtin(function) {
+        // `strict_types` callers get no `null` coercion from the cookie functions. Their strict
+        // wrapper takes `mixed` and refuses the value itself.
+        if function.is_internal()
+            && !param_type.variants().contains(&EvalParameterTypeVariant::Mixed) && context.strict_types() && is_cookie_function(function.name())
+            && values.is_null(original)?
+        {
+            return eval_throw_argument_type_error(
+                EvalCallee::native_function(function), position + 1, parameter, param_type, original,
+                context, values,
+            );
+        }
+        if function.is_internal() {
             if let Some(coerced) = eval_internal_null_argument(
                 function.name(), position + 1, parameter, param_type, original, context, values,
             )? {
@@ -568,7 +587,7 @@ fn apply_native_function_arg_types(
             }
         }
         bound_arg.value = eval_method_parameter_value_or_throw(
-            function.name(),
+            EvalCallee::native_function(function).called_by_engine(engine),
             position + 1,
             parameter,
             param_type,
@@ -608,16 +627,17 @@ fn bind_native_function_named_arg(
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let Some(param_index) = native_function_named_param_index(function, variadic_index, name) else {
-        return Err(EvalStatus::RuntimeFatal);
+        return eval_throw_unknown_named_argument(name, context, values);
     };
     if bound_args[param_index].is_some() {
-        return Err(EvalStatus::RuntimeFatal);
+        return eval_throw_overwritten_argument(name, context, values);
     }
     let ref_target =
-        native_function_parameter_ref_target(function, Some(param_index), ref_target, by_ref_mode, values)?;
+        native_function_parameter_ref_target(function, Some(param_index), ref_target, by_ref_mode, context, values)?;
     bound_args[param_index] = Some(BoundMethodArg {
         value,
         ref_target,
@@ -635,6 +655,7 @@ fn bind_native_function_positional_arg(
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let param_index = *next_positional;
@@ -645,7 +666,7 @@ fn bind_native_function_positional_arg(
         return Err(EvalStatus::RuntimeFatal);
     }
     let ref_target =
-        native_function_parameter_ref_target(function, Some(param_index), ref_target, by_ref_mode, values)?;
+        native_function_parameter_ref_target(function, Some(param_index), ref_target, by_ref_mode, context, values)?;
     bound_args[param_index] = Some(BoundMethodArg {
         value,
         ref_target,
@@ -661,6 +682,7 @@ fn native_function_parameter_ref_target(
     param_index: Option<usize>,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
     let Some(param_index) = param_index else {
@@ -673,7 +695,10 @@ fn native_function_parameter_ref_target(
         return Ok(Some(ref_target));
     }
     match by_ref_mode {
-        EvalByRefBindingMode::RequireTarget => Err(EvalStatus::RuntimeFatal),
+        EvalByRefBindingMode::RequireTarget => {
+            let parameter = function.param_names().get(param_index).map(String::as_str);
+            eval_throw_unreferenceable_argument(function.name(), param_index + 1, parameter, context, values)
+        }
         EvalByRefBindingMode::WarnByValue { callable_name } => {
             let param_name = native_function_param_warning_name(function, param_index);
             values.warning(&format!(

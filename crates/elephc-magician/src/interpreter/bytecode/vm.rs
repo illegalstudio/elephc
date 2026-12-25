@@ -24,7 +24,7 @@ use crate::eval_ir::{CompiledBody, CompiledModule, EvalCastType, EvalFunction, O
 use crate::interpreter::{
     copy_scope_value, eval_binary_result, eval_cast_value, eval_call, eval_expr_language_construct_name,
     eval_inc_dec_value, eval_output_value, finish_eval_argument_values, release_function_args,
-    eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
+    eval_pcntl_maybe_dispatch, eval_release_value, eval_truthy, eval_unary_value,
     assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl, RuntimeValueOps,
     warn_eval_discarded_function_call,
 };
@@ -239,7 +239,7 @@ fn step(
         }
         Op::Unary(op) => {
             let value = pop(&mut vm.stack)?;
-            let result = with_runtime_owners(&value, || eval_unary_value(op, value, values));
+            let result = with_runtime_owners(&value, || eval_unary_value(op, value, context, values));
             vm.stack.push(finish_eval_argument_values(result, [value], context, values)?);
         }
         Op::CastInt | Op::CastFloat | Op::CastString | Op::CastBool => {
@@ -257,7 +257,7 @@ fn step(
         Op::Jump(target) => set_ip(vm, target)?,
         Op::JumpIfFalse(target) => {
             let condition = pop(&mut vm.stack)?;
-            let truthy = match values.truthy(condition) {
+            let truthy = match eval_truthy(condition, context, values) {
                 Ok(truthy) => truthy,
                 Err(status) => {
                     let _ = eval_release_value(context, values, condition);

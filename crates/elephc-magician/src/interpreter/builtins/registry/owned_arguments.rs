@@ -169,6 +169,7 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
                 ).and_then(|result| promote_borrowed_result(result, values))
             });
         }
+        eval_check_builtin_argument_names(name, &evaluated, context, values)?;
         ordered = bind_builtin_arguments(name, evaluated.clone(), values, Some(&mut owners))?;
         if callback {
             adapt_callback_references(

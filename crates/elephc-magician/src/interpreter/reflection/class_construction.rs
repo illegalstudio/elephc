@@ -394,7 +394,7 @@ pub(in crate::interpreter) fn eval_reflection_aot_class_public_instantiation_err
 }
 
 /// Builds PHP's non-instantiable class-like message from ReflectionClass flags.
-pub(super) fn eval_reflection_non_instantiable_error_message(class_name: &str, flags: u64) -> Option<String> {
+pub(in crate::interpreter) fn eval_reflection_non_instantiable_error_message(class_name: &str, flags: u64) -> Option<String> {
     let class_name = class_name.trim_start_matches('\\');
     if flags & EVAL_REFLECTION_CLASS_FLAG_ABSTRACT != 0 {
         return Some(format!("Cannot instantiate abstract class {}", class_name));

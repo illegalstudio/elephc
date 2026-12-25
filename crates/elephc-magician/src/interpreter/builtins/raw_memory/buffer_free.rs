@@ -27,8 +27,10 @@ pub(in crate::interpreter) fn eval_builtin_buffer_free(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if let [EvalExpr::LoadVar(variable)] = args {
-        return eval_buffer_free_direct_variable(variable, context, scope, values);
+    if let [buffer] = args {
+        if let EvalExpr::LoadVar(variable) = unlocated_arg(buffer) {
+            return eval_buffer_free_direct_variable(variable, context, scope, values);
+        }
     }
     let [buffer] = args else {
         return Err(EvalStatus::RuntimeFatal);

@@ -59,7 +59,7 @@ pub(in crate::interpreter) fn eval_fclose_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     if let Some(result) = eval_user_wrapper_fclose_result(id, context, values)? {
         if values.truthy(result)? { values.resource_closed(stream)?; }
         return Ok(result);

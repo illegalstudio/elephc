@@ -23,10 +23,10 @@ pub(in crate::interpreter) struct BoundEvalFunctionArgs {
 
 /// Binds one eval-declared callable while retaining PHP's actual-argument frame.
 ///
-/// `callee` is the PHP-visible name (`f`, `A::m`, a closure name) that a missing-argument
-/// `ArgumentCountError` reports.
+/// `callee` names the callable (`f`, `A::m`, a closure name) and its declaration, which the
+/// error of a refused argument reports.
 pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
-    callee: &str,
+    callee: EvalCallee<'_>,
     default_site: &str,
     params: &[String],
     parameter_types: &[Option<EvalParameterType>],
@@ -38,6 +38,8 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<BoundEvalFunctionArgs, EvalStatus> {
+    let passed = evaluated_args.iter().map(|arg| arg.value.borrowed()).collect::<Vec<_>>();
+    let callee = callee.called_by_engine(take_engine_call(context)).passing(&passed);
     let source_variadic_index = parameter_is_variadic
         .iter()
         .position(|is_variadic| *is_variadic);
@@ -47,6 +49,8 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
         &regular_params,
         source_variadic_index.is_some(),
         &evaluated_args,
+        context,
+        values,
     )?;
 
     // Surplus arguments are activation metadata, never synthetic PHP parameters.
@@ -135,6 +139,8 @@ fn eval_actual_argument_shape(
     regular_params: &[String],
     has_source_variadic: bool,
     evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
 ) -> Result<(usize, usize), EvalStatus> {
     let mut next_positional = 0usize;
     let mut highest_regular = 0usize;
@@ -144,7 +150,7 @@ fn eval_actual_argument_shape(
             if let Some(position) = regular_params.iter().position(|param| param == name) {
                 highest_regular = highest_regular.max(position + 1);
             } else if !has_source_variadic {
-                return Err(EvalStatus::RuntimeFatal);
+                return eval_throw_unknown_named_argument(name, context, values);
             }
             continue;
         }
@@ -160,7 +166,7 @@ fn eval_actual_argument_shape(
 
 /// Binds evaluated method arguments using a selected by-reference target policy.
 pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
-    callee: &str,
+    callee: EvalCallee<'_>,
     default_site: &str,
     params: &[String],
     parameter_types: &[Option<EvalParameterType>],
@@ -210,6 +216,7 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
         for arg in evaluated_args {
             if let Some(name) = arg.name {
                 bind_dynamic_named_method_arg(
+                    callee.name(),
                     params,
                     parameter_is_by_ref,
                     variadic_index,
@@ -221,10 +228,12 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                     arg.ref_target,
                     by_ref_mode,
                     &mut variadic_named_args,
+                    context,
                     values,
                 )?;
             } else {
                 bind_dynamic_positional_method_arg(
+                    callee.name(),
                     params,
                     &mut bound_args,
                     &mut staged_variadic,
@@ -235,6 +244,7 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
                     arg.value,
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?;
             }
@@ -246,14 +256,15 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
             }
             if value.is_none() {
                 if position < required_count {
-                    let message = missing_argument_message(
+                    return eval_throw_missing_argument(
                         callee,
                         named_call.then(|| (position, params[position].as_str())),
                         passed,
                         required_count,
                         variadic_index.unwrap_or(params.len()),
+                        context,
+                        values,
                     );
-                    return eval_throw_argument_count_error(&message, context, values);
                 }
                 let Some(Some(default)) = parameter_defaults.get(position) else {
                     return Err(EvalStatus::RuntimeFatal);
@@ -299,27 +310,6 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
     bound_args.into_iter().collect::<Option<Vec<_>>>().ok_or(EvalStatus::RuntimeFatal)
 }
 
-/// Words PHP's `ArgumentCountError` for a user callable missing a required argument.
-///
-/// A named call names the first unbound slot (`f(): Argument #1 ($a) not passed`); a positional
-/// call reports the counts. PHP's positional message also says where the call was made
-/// (`0 passed in <file> on line <n> and exactly 1 expected`), but eval tracks no line for a
-/// running statement, so this uses the form PHP itself prints when no userland caller frame
-/// exists (`0 passed and exactly 1 expected`, as for an `array_map` callback).
-pub(super) fn missing_argument_message(
-    callee: &str,
-    named_hole: Option<(usize, &str)>,
-    passed: usize,
-    required: usize,
-    regular: usize,
-) -> String {
-    if let Some((position, param)) = named_hole {
-        return format!("{callee}(): Argument #{} (${param}) not passed", position + 1);
-    }
-    let kind = if required == regular { "exactly" } else { "at least" };
-    format!("Too few arguments to function {callee}(), {passed} passed and {kind} {required} expected")
-}
-
 /// Returns the minimum argument count for a PHP method signature.
 fn method_required_param_count(
     param_count: usize,
@@ -353,6 +343,7 @@ fn evaluated_args_contain_named_variadic_values(
 
 /// Binds one positional method argument to a fixed parameter or variadic array.
 fn bind_dynamic_positional_method_arg(
+    callee: &str,
     params: &[String],
     bound_args: &mut [Option<BoundMethodArg>],
     staged: &mut Vec<(usize, EvaluatedCallArg)>,
@@ -363,6 +354,7 @@ fn bind_dynamic_positional_method_arg(
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if variadic_index.is_some_and(|index| *next_positional >= index) {
@@ -378,12 +370,14 @@ fn bind_dynamic_positional_method_arg(
             .checked_add(1)
             .ok_or(EvalStatus::RuntimeFatal)?;
         let ref_target = method_parameter_ref_target(
+            callee,
             params,
             parameter_is_by_ref,
             variadic_index,
             argument_number,
             ref_target,
             by_ref_mode,
+            context,
             values,
         )?;
         *next_variadic_index = following_index;
@@ -401,12 +395,14 @@ fn bind_dynamic_positional_method_arg(
         return Err(EvalStatus::RuntimeFatal);
     }
     let ref_target = method_parameter_ref_target(
+        callee,
         params,
         parameter_is_by_ref,
         Some(param_index),
         param_index + 1,
         ref_target,
         by_ref_mode,
+        context,
         values,
     )?;
     bound_args[param_index] = Some(BoundMethodArg {
@@ -420,6 +416,7 @@ fn bind_dynamic_positional_method_arg(
 
 /// Binds one named method argument to a fixed parameter or variadic array.
 fn bind_dynamic_named_method_arg(
+    callee: &str,
     params: &[String],
     parameter_is_by_ref: &[bool],
     variadic_index: Option<usize>,
@@ -431,19 +428,22 @@ fn bind_dynamic_named_method_arg(
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     variadic_named_args: &mut std::collections::HashSet<String>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if let Some(param_index) = regular_method_param_index(params, variadic_index, name) {
         if bound_args[param_index].is_some() {
-            return Err(EvalStatus::RuntimeFatal);
+            return eval_throw_overwritten_argument(name, context, values);
         }
         let ref_target = method_parameter_ref_target(
+            callee,
             params,
             parameter_is_by_ref,
             Some(param_index),
             param_index + 1,
             ref_target,
             by_ref_mode,
+            context,
             values,
         )?;
         bound_args[param_index] = Some(BoundMethodArg {
@@ -453,19 +453,24 @@ fn bind_dynamic_named_method_arg(
         });
         return Ok(());
     }
-    if variadic_index.is_none() || !variadic_named_args.insert(name.to_string()) {
-        return Err(EvalStatus::RuntimeFatal);
+    if variadic_index.is_none() {
+        return eval_throw_unknown_named_argument(name, context, values);
+    }
+    if !variadic_named_args.insert(name.to_string()) {
+        return eval_throw_overwritten_argument(name, context, values);
     }
     let argument_number = variadic_index
         .and_then(|index| usize::try_from(next_variadic_index).ok().and_then(|tail| index.checked_add(tail)))
         .and_then(|index| index.checked_add(1)).ok_or(EvalStatus::RuntimeFatal)?;
     let ref_target = method_parameter_ref_target(
+        callee,
         params,
         parameter_is_by_ref,
         variadic_index,
         argument_number,
         ref_target,
         by_ref_mode,
+        context,
         values,
     )?;
     staged.push((argument_number, EvaluatedCallArg { evaluation_owner: None, name: Some(name.to_string()), value, ref_target }));
@@ -474,12 +479,14 @@ fn bind_dynamic_named_method_arg(
 
 /// Returns the caller writeback target required by a by-reference method parameter.
 fn method_parameter_ref_target(
+    callee: &str,
     params: &[String],
     parameter_is_by_ref: &[bool],
     param_index: Option<usize>,
     argument_number: usize,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
     let Some(param_index) = param_index else {
@@ -496,7 +503,9 @@ fn method_parameter_ref_target(
         return Ok(Some(ref_target));
     }
     match by_ref_mode {
-        EvalByRefBindingMode::RequireTarget => Err(EvalStatus::RuntimeFatal),
+        EvalByRefBindingMode::RequireTarget => eval_throw_unreferenceable_argument(
+            callee, argument_number, params.get(param_index).map(String::as_str), context, values,
+        ),
         EvalByRefBindingMode::WarnByValue { callable_name } => {
             let param_name = params
                 .get(param_index)
@@ -534,7 +543,7 @@ pub(in crate::interpreter) fn method_scope_parameter_ref_flags(
 
 /// Validates staged caller borrows after fixed parameters, then inserts each tail exactly once.
 fn bind_dynamic_variadic_args(
-    callee: &str,
+    callee: EvalCallee<'_>,
     parameter_types: &[Option<EvalParameterType>],
     variadic_index: Option<usize>,
     staged: Vec<(usize, EvaluatedCallArg)>,
@@ -617,8 +626,8 @@ pub(in crate::interpreter) fn eval_method_parameter_value(
 ///
 /// `callee`, `number`, and `parameter` describe the source call so PHP code can catch the
 /// thrown `TypeError` with the same message php-src builds at a call boundary.
-pub(in crate::interpreter) fn eval_method_parameter_value_or_throw(
-    callee: &str,
+pub(in crate::interpreter) fn eval_method_parameter_value_or_throw<'a>(
+    callee: impl Into<EvalCallee<'a>>,
     number: usize,
     parameter: Option<&str>,
     param_type: &EvalParameterType,
@@ -629,7 +638,7 @@ pub(in crate::interpreter) fn eval_method_parameter_value_or_throw(
     eval_method_parameter_value_with_error(
         param_type,
         value,
-        Some((callee, number, parameter)),
+        Some((callee.into(), number, parameter)),
         context,
         values,
     )
@@ -639,20 +648,19 @@ pub(in crate::interpreter) fn eval_method_parameter_value_or_throw(
 fn eval_method_parameter_value_with_error(
     param_type: &EvalParameterType,
     value: RuntimeCellHandle,
-    error: Option<(&str, usize, Option<&str>)>,
+    error: Option<(EvalCallee<'_>, usize, Option<&str>)>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if eval_method_parameter_type_accepts_exact(param_type, value, context, values)? {
         return Ok(value);
     }
+    let specialized = context.current_function().is_some_and(|name| name.contains('<'));
     if param_type.is_intersection() {
-        if context.current_function().is_some_and(|name| name.contains('<')) {
+        if specialized {
             return eval_throw_type_error("Value does not satisfy the specialized intersection type", context, values);
         }
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    if context.strict_types() {
+    } else if context.strict_types() {
         // PHP's strict mode accepts only exact types plus the int-to-float widening. Every
         // other scalar conversion (`"42"` to `int`, `true` to `int`, ...) is a type error.
         if values.type_tag(value)? == EVAL_TAG_INT
@@ -663,31 +671,25 @@ fn eval_method_parameter_value_with_error(
         {
             return values.cast_float(value);
         }
-        if let Some((callee, number, parameter)) = error {
-            return eval_throw_argument_type_error(
-                callee,
-                number,
-                parameter,
-                param_type,
-                value,
-                context,
-                values,
-            );
-        }
     } else {
-        for variant in param_type.variants() {
-            if let Some(coerced) =
-                eval_method_parameter_scalar_coercion(variant, value, context, values)?
-            {
-                return Ok(coerced);
-            }
+        let site = error.as_ref().and_then(|(callee, _, _)| callee.enter_declaration());
+        let converted = eval_weak_scalar_conversion(param_type.variants(), value, context, values)?;
+        drop(site);
+        if let Some(converted) = converted {
+            return Ok(converted);
         }
     }
-    if param_type.variants().iter().any(|ty| matches!(ty, EvalParameterTypeVariant::Generic(_)))
-        || context.current_function().is_some_and(|name| name.contains('<')) {
+    if specialized
+        || param_type.variants().iter().any(|ty| matches!(ty, EvalParameterTypeVariant::Generic(_)))
+    {
         return eval_throw_type_error(&format!("Value does not satisfy {}", crate::eval_ir::generic_type(param_type)), context, values);
     }
-    Err(EvalStatus::RuntimeFatal)
+    match error {
+        Some((callee, number, parameter)) => eval_throw_argument_type_error(
+            callee, number, parameter, param_type, value, context, values,
+        ),
+        None => Err(EvalStatus::RuntimeFatal),
+    }
 }
 
 /// Returns whether a value satisfies one eval parameter type without scalar coercion.

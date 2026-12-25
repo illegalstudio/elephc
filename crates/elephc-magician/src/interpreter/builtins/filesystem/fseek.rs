@@ -67,7 +67,7 @@ pub(in crate::interpreter) fn eval_fseek_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let offset = eval_int_value(offset, values)?;
     let whence = match whence {
         Some(whence) => eval_int_value(whence, values)?,

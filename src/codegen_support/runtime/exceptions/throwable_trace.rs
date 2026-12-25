@@ -13,6 +13,8 @@
 //!   and no layout table can see: `0` = not captured, `1` = captured with only `#0 {main}`,
 //!   anything else = `(cell - _heap_buf) >> 3` of an owned boxed string. The largest supported
 //!   heap is 1 GiB, so the offset always fits. `__rt_object_free_deep` releases the cell.
+//! - A Throwable created outside the main script also names its file there: the cell's text is
+//!   then `NUL file NUL trace`, while a plain trace always starts with `#`.
 //! - Text is collected through the `print_r` capture buffer, whose state, the concat cursor, the
 //!   fatal route and the collector suppression are saved and restored: a Throwable can be created
 //!   in the middle of a concatenation, a `print_r(..., true)` or a deep release.
@@ -41,10 +43,12 @@ const STATE: [(&str, usize); 7] = [
     ("_rt_fatal_route", 80),
     ("_gc_release_suppressed", 88),
 ];
+/// Frame slots of the borrowed file name and its length; a zero length means the main script.
+const FILE: (usize, usize) = (96, 104);
 /// First frame slot of the callee-saved register area.
-const SAVED_REGISTERS: usize = 96;
+const SAVED_REGISTERS: usize = 112;
 /// Frame size covering every slot above on both architectures.
-const FRAME: usize = 256;
+const FRAME: usize = 272;
 
 /// Byte length of `"#0 {main}"`, the trace of a Throwable created outside every function.
 const MAIN_TRACE_LEN: i64 = 9;
@@ -54,8 +58,10 @@ const MAIN_TRACE_LEN: i64 = 9;
 pub fn emit_throwable_trace(emitter: &mut Emitter) {
     emit_word_address(emitter);
     emit_trace_cell(emitter);
+    emit_capture_thrown(emitter);
     emit_capture(emitter);
     emit_trace_borrowed(emitter);
+    emit_file_borrowed(emitter);
     emit_trace_owned(emitter);
     emit_trace_release(emitter);
     emit_to_string(emitter);
@@ -203,18 +209,81 @@ fn emit_trace_cell(emitter: &mut Emitter) {
     abi::emit_return(emitter);
 }
 
-/// Emits `__rt_throwable_capture_trace`: renders the live PHP frames into the Throwable once.
+/// Returns the registers that pass a file name to `__rt_throwable_capture_trace_at`.
+pub(crate) fn capture_file_regs(emitter: &Emitter) -> (&'static str, &'static str) {
+    match emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    }
+}
+
+/// Emits `__rt_throwable_capture_thrown`: capture the trace of the Throwable being thrown.
+///
+/// Every `new` captures its own trace, so a Throwable that still lacks one here was built by the
+/// runtime. A line in it was read from the published call site, whose file belongs to it too;
+/// without a line the origin is unknown and the file stays the main script.
+fn emit_capture_thrown(emitter: &mut Emitter) {
+    let (file, file_length) = capture_file_regs(emitter);
+    emitter.blank();
+    emitter.comment("--- runtime: throwable_capture_thrown ---");
+    emitter.label_global("__rt_throwable_capture_thrown");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("stp x29, x30, [sp, #-32]!");                   // keep the caller's linkage across the metadata lookup
+            emitter.instruction("str x0, [sp, #16]");                           // and the thrown value
+            abi::emit_call_label(emitter, "__rt_throwable_word_address");
+            emitter.instruction("cbz x0, __rt_throwable_capture_thrown_word");  // a value without metadata has no line
+            emitter.instruction("ldr w0, [x0]");                                // the low half of the word is the creation line
+            emitter.label("__rt_throwable_capture_thrown_word");
+            emitter.instruction("mov x3, x0");                                  // keep the line while the thrown value returns to its register
+            emitter.instruction("ldr x0, [sp, #16]");                           // the capture takes the thrown value
+            emitter.instruction("ldp x29, x30, [sp], #32");                     // the capture returns straight to the caller
+            emitter.instruction("cbz x3, __rt_throwable_capture_thrown_unknown"); // no call site stamped this Throwable
+        }
+        Arch::X86_64 => {
+            emitter.instruction("push rax");                                    // keep the thrown value across the metadata lookup
+            abi::emit_call_label(emitter, "__rt_throwable_word_address");
+            emitter.instruction("test rax, rax");                               // does the value carry metadata?
+            emitter.instruction("jz __rt_throwable_capture_thrown_word");       // a value without metadata has no line
+            emitter.instruction("mov eax, DWORD PTR [rax]");                    // the low half of the word is the creation line
+            emitter.label("__rt_throwable_capture_thrown_word");
+            emitter.instruction("mov r10, rax");                                // keep the line while the thrown value returns to its register
+            emitter.instruction("pop rax");                                     // the capture takes the thrown value
+            emitter.instruction("test r10, r10");                               // did a call site stamp this Throwable?
+            emitter.instruction("jz __rt_throwable_capture_thrown_unknown");    // no: its origin stays unknown
+        }
+    }
+    abi::emit_load_symbol_to_reg(emitter, file, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(emitter, file_length, "_php_diagnostic_file_len", 0);
+    abi::emit_jump(emitter, "__rt_throwable_capture_trace_at");
+    emitter.label("__rt_throwable_capture_thrown_unknown");
+    abi::emit_jump(emitter, "__rt_throwable_capture_trace");
+}
+
+/// Emits `__rt_throwable_capture_trace` and `__rt_throwable_capture_trace_at`: render the live
+/// PHP frames into the Throwable once.
 ///
 /// The Throwable arrives and returns in the integer result register, borrowed; every
 /// callee-saved register survives. A second call, null, and a value without metadata are no-ops.
+/// The `_at` entry also takes the borrowed name of the file that created the Throwable, in
+/// `capture_file_regs()`; the plain entry stands for the main script.
 fn emit_capture(emitter: &mut Emitter) {
     let result = abi::int_result_reg(emitter);
     let arm = emitter.target.arch == Arch::AArch64;
     emitter.blank();
     emitter.comment("--- runtime: throwable_capture_trace ---");
+    let (file, file_length) = capture_file_regs(emitter);
     emitter.label_global("__rt_throwable_capture_trace");
+    abi::emit_load_int_immediate(emitter, file_length, 0);
+    // Runtime helpers are linked one by one, so an entry never falls through into the next.
+    abi::emit_jump(emitter, "__rt_throwable_capture_trace_at");
+    emitter.blank();
+    emitter.comment("--- runtime: throwable_capture_trace_at ---");
+    emitter.label_global("__rt_throwable_capture_trace_at");
     abi::emit_frame_prologue(emitter, FRAME);
     abi::store_at_offset(emitter, result, OBJECT);
+    abi::store_at_offset(emitter, file, FILE.0);
+    abi::store_at_offset(emitter, file_length, FILE.1);
 
     // -- skip values that cannot carry a trace or already do --
     abi::emit_call_label(emitter, "__rt_throwable_word_address");
@@ -238,23 +307,49 @@ fn emit_capture(emitter: &mut Emitter) {
         emitter.instruction("mov QWORD PTR [rax], r10");                        // which needs no allocation at all
     }
 
+    // -- the main script is every Throwable's default file --
+    let (published, main) = if arm { ("x10", "x11") } else { ("r10", "r11") };
+    abi::load_at_offset(emitter, published, FILE.0);
+    abi::emit_symbol_address(emitter, main, "_script_source_file");
+    emitter.instruction(&format!("cmp {published}, {main}"));                   // did a call site publish the main script?
+    emitter.instruction(if arm {
+        "b.ne __rt_throwable_capture_file_known"
+    } else {
+        "jne __rt_throwable_capture_file_known"
+    });                                                                         // any other file is recorded with the trace
+    abi::emit_load_int_immediate(emitter, published, 0);
+    abi::store_at_offset(emitter, published, FILE.1);
+    emitter.label("__rt_throwable_capture_file_known");
+
     // -- render the synthetic builtin frame and every live activation --
     for (index, register) in callee_saved(emitter).iter().enumerate() {
         abi::store_at_offset(emitter, register, SAVED_REGISTERS + index * 8);
     }
     begin_capture(emitter);
+
+    // -- a file other than the main script goes first, between two NUL bytes --
+    abi::load_at_offset(emitter, result, FILE.1);
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_throwable_capture_frames");
+    write_symbol(emitter, "_throwable_file_mark", 1);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), FILE.0);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), FILE.1);
+    abi::emit_call_label(emitter, "__rt_stdout_write");
+    write_symbol(emitter, "_throwable_file_mark", 1);
+    emitter.label("__rt_throwable_capture_frames");
     abi::load_at_offset(emitter, result, OBJECT);
     abi::emit_call_label(emitter, "__rt_uncaught_write_internal_frame");
     abi::emit_call_label(emitter, "__rt_uncaught_write_trace");
+    abi::store_at_offset(emitter, result, TEXT.0);
     if arm {
-        emitter.instruction("cbz x0, __rt_throwable_capture_restore");          // no function frame is live: keep the shared trace
+        abi::load_at_offset(emitter, "x9", FILE.1);
+        emitter.instruction("orr x0, x0, x9");                                  // is there a function frame or a file to record?
     } else {
-        emitter.instruction("test rax, rax");                                   // did any function frame print?
-        emitter.instruction("jz __rt_throwable_capture_restore");               // no function frame is live: keep the shared trace
+        abi::load_at_offset(emitter, "r10", FILE.1);
+        emitter.instruction("or rax, r10");                                     // is there a function frame or a file to record?
     }
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_throwable_capture_restore"); // neither: keep the shared trace
 
     // -- close the trace with its `#<n> {main}` line --
-    abi::store_at_offset(emitter, result, TEXT.0);
     write_symbol(emitter, "_uncaught_exc_hash", 1);
     abi::load_at_offset(emitter, result, TEXT.0);
     abi::emit_call_label(emitter, "__rt_itoa");
@@ -266,26 +361,8 @@ fn emit_capture(emitter: &mut Emitter) {
     let (pointer, length) = abi::string_result_regs(emitter);
     abi::load_at_offset(emitter, pointer, TEXT.0);
     abi::load_at_offset(emitter, length, TEXT.1);
-    emit_box_current_owned_value_as_mixed(emitter, &PhpType::Str);
-    if arm {
-        abi::emit_symbol_address(emitter, "x9", "_heap_buf");
-        emitter.instruction("sub x0, x0, x9");                                  // heap offset of the trace cell
-        emitter.instruction("lsr x0, x0, #3");                                  // cells are at least eight-byte aligned
-        abi::load_at_offset(emitter, "x10", WORD);
-        emitter.instruction("ldr x9, [x10]");                                   // reload the creation line and scanned flag
-        emitter.instruction("bfi x9, x0, #32, #31");                            // replace only the trace reference
-        emitter.instruction("str x9, [x10]");                                   // the Throwable now owns its trace
-        emitter.instruction("b __rt_throwable_capture_registers");              // the capture state is already restored
-    } else {
-        abi::emit_symbol_address(emitter, "r10", "_heap_buf");
-        emitter.instruction("sub rax, r10");                                    // heap offset of the trace cell
-        emitter.instruction("shr rax, 3");                                      // cells are at least eight-byte aligned
-        emitter.instruction("shl rax, 32");                                     // position it above the creation line
-        abi::load_at_offset(emitter, "r11", WORD);
-        emitter.instruction("btr QWORD PTR [r11], 32");                         // clear the provisional `#0 {main}` reference
-        emitter.instruction("or QWORD PTR [r11], rax");                         // the Throwable now owns its trace
-        emitter.instruction("jmp __rt_throwable_capture_registers");            // the capture state is already restored
-    }
+    emit_publish_trace(emitter);
+    abi::emit_jump(emitter, "__rt_throwable_capture_registers"); // the capture state is already restored
     // Nothing was written, so there is no buffer to detach: finishing the capture would only
     // allocate an empty string with no owner.
     emitter.label("__rt_throwable_capture_restore");
@@ -297,6 +374,81 @@ fn emit_capture(emitter: &mut Emitter) {
     emitter.label("__rt_throwable_capture_done");
     abi::load_at_offset(emitter, result, OBJECT);
     abi::emit_frame_restore(emitter, FRAME);
+    abi::emit_return(emitter);
+}
+
+/// Boxes the owned string in the string result registers and makes it the trace of the Throwable
+/// whose metadata address is in the `WORD` slot, which must hold no owned cell.
+fn emit_publish_trace(emitter: &mut Emitter) {
+    emit_box_current_owned_value_as_mixed(emitter, &PhpType::Str);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x9", "_heap_buf");
+            emitter.instruction("sub x0, x0, x9");                              // heap offset of the trace cell
+            emitter.instruction("lsr x0, x0, #3");                              // cells are at least eight-byte aligned
+            abi::load_at_offset(emitter, "x10", WORD);
+            emitter.instruction("ldr x9, [x10]");                               // reload the creation line and scanned flag
+            emitter.instruction("bfi x9, x0, #32, #31");                        // replace only the trace reference
+            emitter.instruction("str x9, [x10]");                               // the Throwable now owns its trace
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "r10", "_heap_buf");
+            emitter.instruction("sub rax, r10");                                // heap offset of the trace cell
+            emitter.instruction("shr rax, 3");                                  // cells are at least eight-byte aligned
+            emitter.instruction("shl rax, 32");                                 // position it above the creation line
+            abi::load_at_offset(emitter, "r11", WORD);
+            emitter.instruction("btr QWORD PTR [r11], 32");                     // clear the provisional `#0 {main}` reference
+            emitter.instruction("or QWORD PTR [r11], rax");                     // the Throwable now owns its trace
+        }
+    }
+}
+
+/// Emits `__rt_throwable_adopt_site`: gives a Throwable without a creation line the line and the
+/// complete trace text of the interpreted code that raised it.
+///
+/// The Throwable arrives borrowed in the integer result register, with its line and the borrowed
+/// text (`NUL file NUL trace`) in the first three integer argument registers after it: `x1`-`x3`
+/// or `rdi`, `rsi`, `rdx`. A trace recorded earlier is released.
+pub(crate) fn emit_adopt_site(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    let (line, text, length) = match emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2", "x3"),
+        Arch::X86_64 => ("rdi", "rsi", "rdx"),
+    };
+    emitter.blank();
+    emitter.comment("--- runtime: throwable_adopt_site ---");
+    emitter.label_global("__rt_throwable_adopt_site");
+    abi::emit_frame_prologue(emitter, 64);
+    abi::store_at_offset(emitter, result, OBJECT);
+    abi::store_at_offset(emitter, text, TEXT.0);
+    abi::store_at_offset(emitter, length, TEXT.1);
+    abi::store_at_offset(emitter, line, 40);
+    abi::emit_call_label(emitter, "__rt_throwable_word_address");
+    abi::store_at_offset(emitter, result, WORD);
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_throwable_adopt_site_done");
+    abi::load_at_offset(emitter, result, OBJECT);
+    abi::emit_call_label(emitter, "__rt_throwable_release_trace");
+    let (pointer, string_length) = abi::string_result_regs(emitter);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::load_at_offset(emitter, "x9", WORD);
+            abi::load_at_offset(emitter, "x10", 40);
+            emitter.instruction("mov w10, w10");                                // keep the 32 bits the word reserves for the line
+            emitter.instruction("str x10, [x9]");                               // record the line; the released trace is gone
+        }
+        Arch::X86_64 => {
+            abi::load_at_offset(emitter, "r10", WORD);
+            abi::load_at_offset(emitter, "r11", 40);
+            emitter.instruction("mov r11d, r11d");                              // keep the 32 bits the word reserves for the line
+            emitter.instruction("mov QWORD PTR [r10], r11");                    // record the line; the released trace is gone
+        }
+    }
+    abi::load_at_offset(emitter, pointer, TEXT.0);
+    abi::load_at_offset(emitter, string_length, TEXT.1);
+    abi::emit_call_label(emitter, "__rt_str_persist");
+    emit_publish_trace(emitter);
+    emitter.label("__rt_throwable_adopt_site_done");
+    abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);
 }
 
@@ -334,11 +486,78 @@ fn emit_trace_borrowed(emitter: &mut Emitter) {
     abi::emit_reg_move(emitter, scratch, abi::int_result_reg(emitter));
     abi::emit_load_from_address(emitter, pointer, scratch, 8);
     abi::emit_load_from_address(emitter, length, scratch, 16);
+    // -- step over the file name of a Throwable created outside the main script --
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldrb w10, [x1]");                              // a plain trace starts with `#`
+            emitter.instruction("cbnz w10, __rt_throwable_trace_ready");        // no file name precedes this trace
+            emitter.label("__rt_throwable_trace_skip_file");
+            emitter.instruction("ldrb w10, [x1, #1]!");                         // next byte of the file name
+            emitter.instruction("sub x2, x2, #1");                              // which is not part of the trace
+            emitter.instruction("cbnz w10, __rt_throwable_trace_skip_file");    // until the closing NUL
+            emitter.instruction("add x1, x1, #1");                              // the trace starts after that NUL
+            emitter.instruction("sub x2, x2, #1");                              // and excludes it
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp BYTE PTR [rax], 0");                       // a plain trace starts with `#`
+            emitter.instruction("jne __rt_throwable_trace_ready");              // no file name precedes this trace
+            emitter.label("__rt_throwable_trace_skip_file");
+            emitter.instruction("add rax, 1");                                  // next byte of the file name
+            emitter.instruction("sub rdx, 1");                                  // which is not part of the trace
+            emitter.instruction("cmp BYTE PTR [rax], 0");                       // is it the closing NUL?
+            emitter.instruction("jne __rt_throwable_trace_skip_file");          // continue through the file name
+            emitter.instruction("add rax, 1");                                  // the trace starts after that NUL
+            emitter.instruction("sub rdx, 1");                                  // and excludes it
+        }
+    }
     abi::emit_jump(emitter, "__rt_throwable_trace_ready");
     emitter.label("__rt_throwable_trace_main");
     abi::emit_symbol_address(emitter, pointer, "_throwable_main_trace");
     abi::emit_load_int_immediate(emitter, length, MAIN_TRACE_LEN);
     emitter.label("__rt_throwable_trace_ready");
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
+}
+
+/// Emits `__rt_throwable_file_borrowed`: Throwable in the integer result register, the name of
+/// the file that created it in the string result registers, owned by the Throwable or static.
+fn emit_file_borrowed(emitter: &mut Emitter) {
+    let (pointer, length) = abi::string_result_regs(emitter);
+    emitter.blank();
+    emitter.comment("--- runtime: throwable_file_borrowed ---");
+    emitter.label_global("__rt_throwable_file_borrowed");
+    abi::emit_frame_prologue(emitter, 16);
+    abi::emit_call_label(emitter, "__rt_throwable_trace_cell");
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_throwable_file_main");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x1, [x0, #8]");                            // borrow the recorded text
+            emitter.instruction("ldrb w9, [x1], #1");                           // a file name follows a leading NUL
+            emitter.instruction("cbnz w9, __rt_throwable_file_main");           // a plain trace belongs to the main script
+            emitter.instruction("mov x2, #0");                                  // measure the name
+            emitter.label("__rt_throwable_file_scan");
+            emitter.instruction("ldrb w9, [x1, x2]");                           // next byte of the name
+            emitter.instruction("cbz w9, __rt_throwable_file_ready");           // the closing NUL ends it
+            emitter.instruction("add x2, x2, #1");                              // count the byte
+            emitter.instruction("b __rt_throwable_file_scan");                  // continue through the name
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // borrow the recorded text
+            emitter.instruction("cmp BYTE PTR [rax], 0");                       // a file name follows a leading NUL
+            emitter.instruction("jne __rt_throwable_file_main");                // a plain trace belongs to the main script
+            emitter.instruction("add rax, 1");                                  // the name starts after that NUL
+            emitter.instruction("xor edx, edx");                                // measure the name
+            emitter.label("__rt_throwable_file_scan");
+            emitter.instruction("cmp BYTE PTR [rax + rdx], 0");                 // the closing NUL ends it
+            emitter.instruction("je __rt_throwable_file_ready");                // the name is complete
+            emitter.instruction("add rdx, 1");                                  // count the byte
+            emitter.instruction("jmp __rt_throwable_file_scan");                // continue through the name
+        }
+    }
+    emitter.label("__rt_throwable_file_main");
+    abi::emit_symbol_address(emitter, pointer, "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, length, "_script_source_file_len", 0);
+    emitter.label("__rt_throwable_file_ready");
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
 }
@@ -431,8 +650,11 @@ mod tests {
                 for symbol in [
                     "__rt_throwable_word_address",
                     "__rt_throwable_trace_cell",
+                    "__rt_throwable_capture_thrown",
                     "__rt_throwable_capture_trace",
+                    "__rt_throwable_capture_trace_at",
                     "__rt_throwable_trace_borrowed",
+                    "__rt_throwable_file_borrowed",
                     "__rt_throwable_get_trace_string",
                     "__rt_throwable_release_trace",
                     "__rt_throwable_to_string",
@@ -469,7 +691,7 @@ mod tests {
     fn capture_preserves_every_callee_saved_register() {
         for name in TARGETS {
             let assembly = render(name, false);
-            let capture = body(&assembly, "__rt_throwable_capture_trace");
+            let capture = body(&assembly, "__rt_throwable_capture_trace_at");
             let emitter = Emitter::new(Target::parse(name).unwrap());
             for (index, register) in callee_saved(&emitter).iter().enumerate() {
                 let slot = SAVED_REGISTERS + index * 8;
@@ -496,7 +718,7 @@ mod tests {
     fn capture_state_is_parked_and_restored() {
         for name in TARGETS {
             let assembly = render(name, false);
-            for symbol in ["__rt_throwable_capture_trace", "__rt_throwable_to_string"] {
+            for symbol in ["__rt_throwable_capture_trace_at", "__rt_throwable_to_string"] {
                 let helper = body(&assembly, symbol);
                 let finish = helper.rfind("__rt_pr_finish").unwrap();
                 for (state, _) in STATE {

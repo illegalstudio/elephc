@@ -18,13 +18,13 @@ fn execute_program_dispatches_spl_autoload_builtins() {
         br#"echo spl_autoload_extensions() === ".inc,.php" ? "default" : "bad"; echo ":";
 echo spl_autoload_extensions(".php,.inc") === ".php,.inc" ? "set" : "bad"; echo ":";
 echo spl_autoload_extensions(null) === ".php,.inc" ? "read" : "bad"; echo ":";
-echo spl_autoload_register("missing_loader") ? "register" : "bad"; echo ":";
-echo spl_autoload_unregister("missing_loader") ? "unregister" : "bad"; echo ":";
+echo spl_autoload_register("strlen") ? "register" : "bad"; echo ":";
+echo spl_autoload_unregister("strlen") ? "unregister" : "bad"; echo ":";
 $funcs = spl_autoload_functions();
 echo is_array($funcs) && count($funcs) === 0 ? "functions" : "bad"; echo ":";
 echo spl_autoload("MissingClass") === null ? "autoload" : "bad"; echo ":";
 echo spl_autoload_call("MissingClass") === null ? "call" : "bad"; echo ":";
-echo call_user_func("spl_autoload_register", "missing_loader") ? "callregister" : "bad"; echo ":";
+echo call_user_func("spl_autoload_register", "strlen") ? "callregister" : "bad"; echo ":";
 $named = call_user_func_array("spl_autoload_extensions", ["file_extensions" => ".class.php"]);
 echo $named === ".class.php" ? "namedext" : "bad"; echo ":";
 echo function_exists("spl_autoload"); echo function_exists("spl_autoload_call");

@@ -11,18 +11,22 @@
 
 mod argument_owners;
 mod argument_modes;
+mod argument_refusals;
 mod closure_execution;
 mod function_binding;
 mod function_staging;
 mod method_binding;
 mod native_execution;
+mod spread_operand;
 pub(in crate::interpreter) mod builtin_arguments;
 
 use super::*;
 
 pub(in crate::interpreter) use argument_owners::eval_owned_call_arg_values;
 use argument_owners::eval_call_argument_receiver;
+pub(in crate::interpreter) use spread_operand::eval_spread_traversable;
 pub(in crate::interpreter) use argument_modes::*;
+pub(in crate::interpreter) use argument_refusals::*;
 pub(in crate::interpreter) use closure_execution::*;
 pub(in crate::interpreter) use function_binding::*;
 pub(in crate::interpreter) use function_staging::{
@@ -70,14 +74,20 @@ fn evaluate_call_arguments(
             if saw_named {
                 return Err(EvalStatus::RuntimeFatal);
             }
-            let spread = if let Some(owners) = owners.as_deref_mut() {
+            let mut spread = if let Some(owners) = owners.as_deref_mut() {
                 let spread = eval_owned_expr(arg.value(), context, caller_scope, values)?;
                 owners.push(spread);
                 spread
             } else { eval_expr(arg.value(), context, caller_scope, values)? };
             observe(arg.value(), spread);
-            if !values.is_array_like(spread)? {
-                return Err(EvalStatus::RuntimeFatal);
+            if let Some(elements) = eval_spread_traversable(spread, context, values)? {
+                if let Some(owners) = owners.as_deref_mut() {
+                    // The elements replace the operand among the values released below.
+                    let index = owners.iter().position(|value| *value == spread).expect("captured spread owner");
+                    owners[index] = elements;
+                    eval_release_value(context, values, spread)?;
+                }
+                spread = elements;
             }
             if let Some(owners) = owners.as_deref_mut() {
                 if let Some(contract) = contract.filter(|contract| contract.params.iter().any(|param| param.by_ref)) {
@@ -286,7 +296,8 @@ fn eval_property_call_arg_value(
                 return Ok(reference);
             }
         }
-        eval_property_get_result(object, &property, context, values)
+        let result = eval_property_get_result(object, &property, context, values)?;
+        eval_warn_missing_property(object, &property, result, context, values)
     })();
     let value = match selected {
         Ok(value) => value,
@@ -340,7 +351,7 @@ fn eval_nested_array_element_call_arg_value(
                 Some(value) => value,
                 None => eval_array_get_result(array, index, context, values)?,
             }
-        } else { eval_array_get_result(array, index, context, values)? };
+        } else { eval_array_read_result(array, index, context, values)? };
         let value = promote_borrowed_result(value, values)?;
         let tag = match values.type_tag(array) {
             Ok(tag) => tag,

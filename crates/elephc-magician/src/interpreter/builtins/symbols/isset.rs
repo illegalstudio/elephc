@@ -89,7 +89,10 @@ pub(in crate::interpreter) fn eval_isset_arg(
         });
     }
     if let EvalExpr::DynamicPropertyGet { object, property } = arg {
+        let receiver = object;
         return with_eval_probe_operand(object, context, scope, values, |object, context, scope, values| {
+            // A short-circuited chain never computes the property name.
+            if chain_stopped(receiver, context) { return Ok(false); }
             let property = eval_dynamic_member_name(property, context, scope, values)?;
             eval_property_isset_result(object, &property, context, values)
         });
@@ -135,20 +138,26 @@ pub(in crate::interpreter) fn eval_isset_arg(
     }
     if let EvalExpr::ArrayGet { array, index } = arg {
         let mut exists = false;
-        with_eval_void_operands(&[array.as_ref(), index.as_ref()], context, scope, values,
-            |args, context, _, values| {
-                let array = args[0].borrowed();
-                let index = args[1].borrowed();
-                if values.type_tag(array)? == EVAL_TAG_OBJECT {
-                    exists = eval_array_access_isset_result(array, index, context, values)?;
-                } else {
-                    let value = values.array_get(array, index)?;
-                    let answer = values.is_null(value).map(|null| !null);
-                    let released = eval_release_value(context, values, value);
-                    exists = answer?;
-                    released?;
-                }
-                Ok(())
+        context.request_quiet_read();
+        with_eval_void_operands(&[array.as_ref()], context, scope, values,
+            |receivers, context, scope, values| {
+                // A short-circuited chain never computes the offset.
+                if chain_stopped(array, context) { return Ok(()); }
+                let receiver = receivers[0].borrowed();
+                with_eval_void_operands(&[index.as_ref()], context, scope, values,
+                    |args, context, _, values| {
+                        let index = args[0].borrowed();
+                        if values.type_tag(receiver)? == EVAL_TAG_OBJECT {
+                            exists = eval_array_access_isset_result(receiver, index, context, values)?;
+                        } else {
+                            let value = values.array_get(receiver, index)?;
+                            let answer = values.is_null(value).map(|null| !null);
+                            let released = eval_release_value(context, values, value);
+                            exists = answer?;
+                            released?;
+                        }
+                        Ok(())
+                    })
             })?;
         return Ok(exists);
     }

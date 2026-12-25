@@ -79,15 +79,17 @@ pub(in crate::interpreter) fn eval_internal_null_argument(
         [EvalParameterTypeVariant::Bool] => "bool",
         _ => return Ok(None),
     };
-    let parameter = parameter.map(|name| format!(" (${name})")).unwrap_or_default();
-    eval_dispatch_php_error(
-        &format!(
-            "{callee}(): Passing null to parameter #{number}{parameter} of type {label} is deprecated"
-        ),
-        E_DEPRECATED,
-        context,
-        values,
-    )?;
+    if crate::eval_php_profile::eval_reports_conversion_deprecations() {
+        let parameter = parameter.map(|name| format!(" (${name})")).unwrap_or_default();
+        eval_dispatch_php_error(
+            &format!(
+                "{callee}(): Passing null to parameter #{number}{parameter} of type {label} is deprecated"
+            ),
+            E_DEPRECATED,
+            context,
+            values,
+        )?;
+    }
     match label {
         "string" => values.cast_string(value),
         "int" => values.cast_int(value),

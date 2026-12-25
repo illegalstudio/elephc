@@ -1,6 +1,6 @@
 //! Purpose:
 //! Reads and publishes the PHP source position that runtime diagnostics report.
-//! The generated runtime keeps it in three process globals; interpreted code moves them.
+//! The generated runtime keeps it in process globals; interpreted code moves them.
 //!
 //! Called from:
 //! - Eval, include and dynamic-callable entry, which publish a file and its first line.
@@ -14,6 +14,7 @@
 //!   names are interned for the life of the process.
 //! - Unit tests have no generated runtime, so they keep the position in a thread local.
 
+use elephc_memory_contract::Charge;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -29,6 +30,9 @@ mod slots {
         /// Line named by the next runtime diagnostic.
         #[link_name = "\u{1}_php_diagnostic_line"]
         static mut DIAGNOSTIC_LINE: i64;
+        /// Call line the next compiled PHP frame records for its backtrace and its warnings.
+        #[link_name = "\u{1}_php_backtrace_next_line"]
+        static mut BACKTRACE_NEXT_LINE: i64;
     }
 
     /// Loads the three runtime slots.
@@ -46,10 +50,13 @@ mod slots {
         }
     }
 
-    /// Stores the line half of the runtime slots.
+    /// Stores the line half of the runtime slots, for this frame and for one it may call.
     #[inline]
     pub(super) fn store_line(line: i64) {
-        unsafe { DIAGNOSTIC_LINE = line }
+        unsafe {
+            DIAGNOSTIC_LINE = line;
+            BACKTRACE_NEXT_LINE = line;
+        }
     }
 }
 
@@ -159,7 +166,9 @@ pub(crate) fn set_line(line: i64) -> i64 {
 
 /// Returns a file name that lives as long as the process, or `None` for an empty name.
 ///
-/// A program evaluates a bounded set of call sites and files, so each name is kept once.
+/// The runtime keeps the pointer, so each name is kept once and stays charged against
+/// `memory_limit`: nested `eval()` builds names from the running line, so PHP code decides how
+/// many there are.
 pub(crate) fn intern(file: &str) -> Option<&'static str> {
     static FILES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
     if file.is_empty() {
@@ -170,6 +179,8 @@ pub(crate) fn intern(file: &str) -> Option<&'static str> {
     if let Some(known) = files.get(file) {
         return Some(known);
     }
+    // The charge is never released, like the name it accounts for.
+    std::mem::forget(Charge::new(file.len() + std::mem::size_of::<&str>())?);
     let name: &'static str = Box::leak(file.to_owned().into_boxed_str());
     files.insert(name);
     Some(name)
@@ -215,5 +226,20 @@ mod tests {
         let second = intern(&String::from("/app/shared.php")).unwrap();
         assert!(std::ptr::eq(first, second));
         assert_eq!(intern(""), None);
+    }
+
+    /// A new name is charged once, and one over `memory_limit` is not kept.
+    #[test]
+    fn interned_names_are_charged() {
+        use elephc_memory_contract::fake;
+        fake::reset();
+        intern("/app/charged.php").unwrap();
+        let charged = fake::live();
+        assert!(charged >= "/app/charged.php".len() as u64);
+        intern("/app/charged.php").unwrap();
+        assert_eq!(fake::live(), charged);
+        fake::set_limit(charged);
+        assert_eq!(intern("/app/refused.php"), None);
+        fake::reset();
     }
 }

@@ -73,13 +73,13 @@ pub(in crate::interpreter) fn eval_fputcsv_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let controls = super::csv::eval_csv_controls("fputcsv", 3, separator, enclosure, escape, context, values)?;
     let eol = match eol {
         Some(eol) => values.string_bytes(eol)?,
         None => b"\n".to_vec(),
     };
     let output = super::csv::eval_format_csv_record(fields, controls, &eol, values)?;
-    let outcome = context.stream_resources_mut().write_reporting_errno(id, &output);
+    let outcome = eval_write_stream_bytes(id, &output, context, values)?;
     eval_stream_write_outcome("fputcsv", id, output.len(), outcome, None, context, values)
 }

@@ -169,7 +169,13 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
         EVAL_TAG_OBJECT => {
             execute_foreach_object_stmt(array, key_name, value_name, body, context, scope, values)
         }
-        _ => Err(EvalStatus::RuntimeFatal),
+        _ => {
+            let given = eval_given_type_name(array, context, values)?;
+            values.warning(&format!(
+                "Warning: foreach() argument must be of type array|object, {given} given\n"
+            ))?;
+            Ok(EvalControl::None)
+        }
     })();
     let released = eval_release_value(context, values, array);
     match (result, released) {

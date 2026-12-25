@@ -18,7 +18,7 @@ use elephc_chopper::syntax::{
 
 use crate::eval_ir::{EvalClass, EvalClassConstant, EvalClassMethod, EvalClassProperty, EvalParameterTypeVariant, EvalSourceLocation, EvalStmt, EvalTraitAdaptation, EvalVisibility};
 
-use super::{Scope, attributes::lower_attributes, lower_branch, lower_expression, ordinary_class_name, signatures::{RelativeTypes, lower_signature, lower_type_in_scope}};
+use super::{Scope, attributes::lower_attributes, lower_branch, lower_expression, ordinary_class_name, signatures::{RelativeTypes, lower_signature, lower_type_in_scope, method_return_type}};
 
 /// Converts a concrete class containing ordinary properties and methods.
 pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
@@ -269,7 +269,7 @@ fn lower_method_body(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalClass
         method.variadic,
         method.variadic_by_ref,
         method.variadic_type,
-        method.return_type,
+        method_return_type(&method.name, method.return_type),
         true,
     )?;
     let body = lower_branch(scope, method.body)?;

@@ -12,6 +12,10 @@ use super::*;
 impl EvalStreamResources {
     /// Opens a local path using PHP's common `fopen()` mode strings.
     pub(crate) fn open_path(&mut self, path: &str, mode: &str) -> Option<i64> {
+        if let Some(target) = php_process_stream(path) {
+            // The descriptor is already open, so PHP does not check the mode.
+            return self.open_process_stream(target, path, mode);
+        }
         let mode = EvalOpenMode::parse(mode)?;
         if stream_wrappers::is_php_memory_stream(path) {
             return self.open_ephemeral_stream(path, &mode, &[], None, false);

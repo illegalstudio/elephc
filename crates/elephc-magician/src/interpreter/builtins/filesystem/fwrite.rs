@@ -61,11 +61,11 @@ pub(in crate::interpreter) fn eval_fwrite_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let data = values.string_bytes(data)?;
     if let Some(result) = eval_user_wrapper_fwrite_result(id, &data, context, values)? {
         return Ok(result);
     }
-    let outcome = context.stream_resources_mut().write_reporting_errno(id, &data);
+    let outcome = eval_write_stream_bytes(id, &data, context, values)?;
     eval_stream_write_outcome("fwrite", id, data.len(), outcome, None, context, values)
 }

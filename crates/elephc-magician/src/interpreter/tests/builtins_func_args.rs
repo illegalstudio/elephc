@@ -74,7 +74,7 @@ return 1;"#,
 
     assert_eq!(
         values.output,
-        "negative|range|func_get_args() must be called from a function context"
+        "negative|range|func_get_args() cannot be called from the global scope"
     );
     assert_eq!(values.get(result), FakeValue::Int(1));
 }

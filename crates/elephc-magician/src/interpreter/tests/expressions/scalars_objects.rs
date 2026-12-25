@@ -364,7 +364,7 @@ fn execute_program_rejects_runtime_constructor_by_ref_temporary_arg() {
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("literal cannot satisfy a constructor by-reference parameter");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies runtime/AOT constructor fallback writes coerced by-reference args back.

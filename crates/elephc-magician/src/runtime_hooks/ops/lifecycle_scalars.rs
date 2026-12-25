@@ -175,10 +175,8 @@ macro_rules! impl_lifecycle_scalar_ops {
         };
         // A handler written in PHP publishes its own position.
         let _site = crate::diagnostic_site::SiteGuard::new();
-        unsafe {
-            __elephc_eval_warning(message.as_ptr(), message.len() as u64);
-        }
-        Ok(())
+        let status = unsafe { __elephc_eval_warning(message.as_ptr(), message.len() as u64) };
+        self.handle_native_cleanup_status(status)
     }
 
     /// Emits one PHP warning reported at an explicit line inside the scanned source.
@@ -188,10 +186,12 @@ macro_rules! impl_lifecycle_scalar_ops {
             terminated = format!("{message}\n");
             &terminated
         };
-        unsafe {
-            __elephc_eval_warning_at(message.as_ptr(), message.len() as u64, line as u64);
-        }
-        Ok(())
+        // A throwing handler leaves before the native entry restores the published line.
+        let _site = crate::diagnostic_site::SiteGuard::new();
+        let status = unsafe {
+            __elephc_eval_warning_at(message.as_ptr(), message.len() as u64, line as u64)
+        };
+        self.handle_native_cleanup_status(status)
     }
 
     /// Emits one unsuppressible PHP fatal through the generated runtime and terminates.

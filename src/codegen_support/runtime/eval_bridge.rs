@@ -34,6 +34,7 @@ pub(crate) fn emit_eval_bridge_runtime(emitter: &mut Emitter, features: RuntimeF
     scope_release::emit(emitter);
     owner_frames::emit(emitter);
     register_rows::emit(emitter);
+    host_streams::emit(emitter);
 }
 
 /// Emits self-contained value wrappers shared by native eval fragments and Magician.
@@ -52,6 +53,7 @@ pub(crate) fn emit_eval_value_runtime(emitter: &mut Emitter, features: RuntimeFe
     backtrace::emit_backtrace_entry_wrapper(emitter);
     lifecycle::emit(emitter);
     output::emit(emitter);
+    warnings::emit(emitter);
     debug::emit(emitter);
     array_next_index::emit(emitter);
     native_reference_cells::emit(emitter);
@@ -134,6 +136,9 @@ mod x86_64_clone;
 mod clone_rejections;
 mod runtime_builtin_dispatch;
 mod response_headers;
+mod throwable_site;
+mod host_streams;
+mod warnings;
 mod serialization;
 mod memory;
 mod resources;
@@ -205,6 +210,7 @@ fn emit_aarch64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     memory::emit_boundaries(emitter);
     serialization::emit_boundaries(emitter);
     response_headers::emit_boundaries(emitter);
+    throwable_site::emit(emitter);
 }
 
 /// Emits Linux x86_64 C-ABI wrappers around the internal mixed value helpers.
@@ -221,6 +227,7 @@ fn emit_x86_64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     memory::emit_boundaries(emitter);
     serialization::emit_boundaries(emitter);
     response_headers::emit_boundaries(emitter);
+    throwable_site::emit(emitter);
 }
 
 /// Emits a global label with platform C-symbol mangling.

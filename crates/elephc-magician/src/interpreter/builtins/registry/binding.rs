@@ -79,6 +79,7 @@ fn eval_bound_builtin_call_from_scope(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     for argument in &mut arguments { argument.value = argument.value.borrowed(); }
+    eval_check_builtin_argument_names(name, &arguments, context, values)?;
     let bound = bind_evaluated_builtin_args(name, arguments, values)?;
     let result = eval_builtin_with_values_from_scope(name, &bound, lexical_scope, context, values)
         .and_then(|result| result.ok_or(EvalStatus::UnsupportedConstruct));

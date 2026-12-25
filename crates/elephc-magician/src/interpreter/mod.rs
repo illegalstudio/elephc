@@ -79,7 +79,7 @@ use constants::*;
 pub(crate) use bytecode::with_executable_cache_key;
 pub use control::EvalOutcome;
 use control::{
-    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot, EvalArraySpliceDirectArgs,
+    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot,
     EvalByRefBindingMode, EvalControl, EvalPredefinedConstant, EvalSprintfSpec,
     EvaluatedCallArg, EvaluatedCallable,
 };
@@ -120,6 +120,15 @@ use std::net::ToSocketAddrs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Renders the stack trace of a Throwable that interpreted code is creating.
+#[cfg(not(test))]
+pub(crate) fn throwable_trace_text(
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> String {
+    builtins::eval_throwable_trace_text(context, values)
+}
 
 /// Executes an EvalIR program and returns the eval result cell.
 pub fn execute_program(

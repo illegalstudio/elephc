@@ -98,7 +98,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     // Errors the runtime synthesizes were not built by a `new`: record their trace while the
     // throwing frames are still live. Anything already traced, null or private is left alone.
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_throwable_capture_trace");                     // record the frames of a runtime-synthesized error
+    emitter.instruction("bl __rt_throwable_capture_thrown");                    // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "x19", "_exc_handler_top", 0);
     abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
     emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
@@ -143,7 +143,7 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
     emit_instr_throw_hook(emitter);
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_throwable_capture_trace");                   // record the frames of a runtime-synthesized error
+    emitter.instruction("call __rt_throwable_capture_thrown");                  // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "r12", "_exc_handler_top", 0);
     abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
     emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?

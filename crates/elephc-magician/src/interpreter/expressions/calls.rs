@@ -33,6 +33,15 @@ pub(in crate::interpreter) fn positional_call_arg_exprs(
     Ok(args.iter().map(|arg| arg.value().clone()).collect())
 }
 
+/// Returns an argument expression without its source-line wrappers, for callers that
+/// recognize it by its shape.
+pub(in crate::interpreter) fn unlocated_arg(expr: &EvalExpr) -> &EvalExpr {
+    match expr {
+        EvalExpr::AtLine { value, .. } => unlocated_arg(value),
+        other => other,
+    }
+}
+
 /// Returns positional argument expressions that evaluate at their own source lines.
 ///
 /// A by-reference argument stays bare: the builtin recognizes the variable or element it
@@ -323,6 +332,13 @@ pub(in crate::interpreter) fn eval_dynamic_call_with_callback(
                 eval_invokable_object_call_result(callback, arguments, context, values)
             });
         }
+    }
+    if !matches!(
+        values.type_tag(callback)?,
+        EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE | EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC
+    ) {
+        let given = eval_given_type_name(callback, context, values)?;
+        return eval_throw_error(&format!("Value of type {given} is not callable"), context, values);
     }
     let callback = eval_callable(callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {

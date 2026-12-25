@@ -17,6 +17,7 @@
 //!   computes the same move over PHP's temporary copy and leaves the source alone.
 
 use super::super::super::*;
+use super::mutation::*;
 
 /// Returns the addressable internal pointer position for one array cell, if any.
 pub(in crate::interpreter) fn eval_array_pointer_position(
@@ -56,18 +57,8 @@ pub(in crate::interpreter) fn eval_array_pointer_move(
         let result = values.bool_value(false)?;
         return Ok((EvalArrayCursor::Invalid, result));
     };
-    let value = eval_array_pointer_value(array, moved, values)?;
+    let value = super::entries::eval_array_value_at(array, moved, values)?;
     Ok((EvalArrayCursor::Position(moved), value))
-}
-
-/// Reads the array value stored at one internal pointer position.
-fn eval_array_pointer_value(
-    array: RuntimeCellHandle,
-    position: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
 }
 
 /// Evaluates direct by-reference internal pointer calls and stores the moved cursor.
@@ -78,14 +69,12 @@ pub(in crate::interpreter) fn eval_array_pointer_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [arg] = args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    let (array, _target) =
-        super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?;
-    let (cursor, result) = eval_array_pointer_move(name, array, context, values)?;
-    context.set_array_cursor(array, cursor);
-    Ok(result)
+    with_eval_array_mutator_arguments(name, args, context, scope, values, |arguments, context, _, values| {
+        let EvalArrayMutatorArguments { array, .. } = arguments;
+        let (cursor, result) = eval_array_pointer_move(name, array, context, values)?;
+        context.set_array_cursor(array, cursor);
+        Ok(result)
+    })
 }
 
 /// Evaluates by-value callable internal pointer calls without moving the source cursor.

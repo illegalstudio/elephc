@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "array_push",
@@ -76,16 +77,13 @@ pub(in crate::interpreter) fn eval_array_push_indexed_replacement(
     let len = values.array_len(array)?;
     let mut result = values.array_new(len.saturating_add(inserted.len()))?;
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let target_key =
-            values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-        result = values.array_set(result, target_key, value)?;
+        let index = i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
     }
     for (offset, value) in inserted.iter().copied().enumerate() {
         let position = len.checked_add(offset).ok_or(EvalStatus::RuntimeFatal)?;
-        let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-        result = values.array_set(result, key, value)?;
+        let index = i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?;
+        result = super::entries::eval_array_set_index(result, index, value, values)?;
     }
     Ok(result)
 }
@@ -104,13 +102,13 @@ pub(in crate::interpreter) fn eval_array_push_assoc_replacement(
         if values.type_tag(key)? == EVAL_TAG_INT {
             next_key = next_key.max(eval_int_value(key, values)?.saturating_add(1));
         }
-        let value = values.array_get(array, key)?;
-        result = values.array_set(result, key, value)?;
+        values.release(key)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(None), values)?;
     }
     for value in inserted.iter().copied() {
-        let key = values.int(next_key)?;
+        let index = next_key;
         next_key = next_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, key, value)?;
+        result = super::entries::eval_array_set_index(result, index, value, values)?;
     }
     Ok(result)
 }
@@ -125,16 +123,14 @@ pub(in crate::interpreter) fn eval_array_unshift_indexed_replacement(
     let mut result = values.array_new(len.saturating_add(inserted.len()))?;
     let mut target = 0_i64;
     for value in inserted.iter().copied() {
-        let key = values.int(target)?;
+        let index = target;
         target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, key, value)?;
+        result = super::entries::eval_array_set_index(result, index, value, values)?;
     }
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let key = values.int(target)?;
+        let index = target;
         target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
     }
     Ok(result)
 }
@@ -153,25 +149,19 @@ pub(in crate::interpreter) fn eval_array_unshift_assoc_replacement(
     let mut result = values.assoc_new(len.saturating_add(inserted.len()))?;
     let mut next_int_key = 0_i64;
     for value in inserted.iter().copied() {
-        let key = values.int(next_int_key)?;
-        next_int_key = next_int_key
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, key, value)?;
+        let index = next_int_key;
+        next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+        result = super::entries::eval_array_set_index(result, index, value, values)?;
     }
     for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |tag| {
+            if tag != EVAL_TAG_INT {
+                return Ok(None);
+            }
+            let index = next_int_key;
+            next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            Ok(Some(index))
+        }, values)?;
     }
     Ok(result)
 }
@@ -183,8 +173,7 @@ pub(in crate::interpreter) fn eval_array_keys_are_int(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     for position in 0..len {
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        if !super::entries::eval_array_key_is_int(array, position, values)? {
             return Ok(false);
         }
     }
@@ -199,17 +188,13 @@ pub(in crate::interpreter) fn eval_array_push_unshift_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if args.len() < 2 || !eval_call_args_are_plain_positional(args) {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(&args[0], context, scope, values)?;
-    let mut inserted = Vec::with_capacity(args.len() - 1);
-    for arg in &args[1..] {
-        inserted.push(eval_located_arg(arg, context, scope, values)?);
-    }
+    with_eval_array_mutator_arguments(name, args, context, scope, values, |arguments, context, _, values| {
+        let EvalArrayMutatorArguments { array, target, rest, .. } = arguments;
+        let inserted = rest.into_iter().flatten().collect::<Vec<_>>();
 
-    let replacement = eval_array_push_unshift_replacement(name, array, &inserted, values)?;
-    let result = eval_array_push_unshift_count_result(array, inserted.len(), values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+        let replacement = eval_array_push_unshift_replacement(name, array, &inserted, values)?;
+        let result = eval_array_push_unshift_count_result(array, inserted.len(), values)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })
 }

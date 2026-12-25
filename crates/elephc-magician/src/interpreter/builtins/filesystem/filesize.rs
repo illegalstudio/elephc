@@ -79,6 +79,10 @@ pub(in crate::interpreter) fn eval_filesize_result(
             None => values.bool_value(false),
         };
     }
+    // PHP cannot stat a process stream, and asking its size must not consume it.
+    if crate::stream_resources::php_process_stream(&path).is_some() {
+        return values.bool_value(false);
+    }
     if let Ok(bytes) = super::file_get_contents::eval_read_path_or_wrapper_bytes(&path) {
         return values.int(i64::try_from(bytes.len()).map_err(|_| EvalStatus::RuntimeFatal)?);
     }

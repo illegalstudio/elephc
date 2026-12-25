@@ -112,7 +112,7 @@ fn execute_program_static_runtime_method_hook_rejects_by_ref_temporary_arg() {
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("literal cannot satisfy a static by-reference method parameter");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies callable-array AOT method dispatch preserves by-reference writeback.

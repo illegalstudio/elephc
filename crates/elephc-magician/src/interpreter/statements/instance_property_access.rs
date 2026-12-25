@@ -208,6 +208,56 @@ pub(super) fn eval_property_read_result(
     )
 }
 
+/// Returns the object's class when nothing can answer a read of `property`: no declaration, no
+/// dynamic property and no `__get()`.
+///
+/// Internal classes that take no dynamic properties compute theirs, so they never count, and
+/// neither does SimpleXML, where a missing property is a missing child element.
+pub(in crate::interpreter) fn eval_undefined_property_class(
+    object: RuntimeCellHandle,
+    property: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<String>, EvalStatus> {
+    if eval_foreach_object_is_a(object, "SimpleXMLElement", context, values)? {
+        return Ok(None);
+    }
+    let identity = values.object_identity(object)?;
+    let evaluated = context.dynamic_object_class(identity).map(|class| class.name().to_string());
+    let class_name = match evaluated {
+        Some(class_name) => {
+            if eval_dynamic_property_for_access(&class_name, property, context).is_some()
+                || context.class_method(&class_name, "__get").is_some()
+                || context.dynamic_property_alias(identity, property).is_some()
+                || eval_dynamic_class_native_property_metadata(&class_name, property, context, values)?.is_some()
+            {
+                return Ok(None);
+            }
+            if let Some(parent) = context.class_native_parent_name(&class_name) {
+                if values.reflection_method_flags(&parent, "__get")?.is_some()
+                    || elephc_builtin_contract::internal_class_forbids_dynamic_properties(&parent)
+                {
+                    return Ok(None);
+                }
+            }
+            class_name
+        }
+        None => {
+            let class_name = eval_runtime_object_class_name(object, values)?;
+            if elephc_builtin_contract::internal_class_forbids_dynamic_properties(&class_name)
+                || eval_native_instance_property_metadata_for_access(
+                    &class_name, &class_name, property, context, values,
+                )?.is_some()
+                || values.reflection_method_flags(&class_name, "__get")?.is_some()
+            {
+                return Ok(None);
+            }
+            class_name
+        }
+    };
+    Ok((!eval_object_public_property_exists(object, property, values)?).then_some(class_name))
+}
+
 /// Rejects null write receivers before a native property bridge can report a runtime fatal.
 pub(super) fn validate_property_write_receiver(
     object: RuntimeCellHandle, property: &str, verb: &str,
@@ -952,6 +1002,45 @@ pub(in crate::interpreter) fn eval_property_isset_result(
     }
     eval_magic_property_isset(object, &object_class_name, property_name, context, values)
         .map(|result| result.unwrap_or(false))
+}
+
+/// Reports whether a quiet fetch of `$object->property` reads it, as PHP's `BP_VAR_IS` does.
+///
+/// Unlike `isset()`, such a fetch reaches `__get()` without an `__isset()`, and it reads a
+/// declared property without probing its value first, so a get hook runs only once.
+pub(in crate::interpreter) fn eval_property_quiet_fetch_reads(
+    object: RuntimeCellHandle,
+    property_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    let class_name = values.object_identity(object).ok().and_then(|identity| {
+        context.dynamic_object_class(identity).map(|class| (identity, class.name().to_string()))
+    });
+    let Some((identity, class_name)) = class_name else {
+        return eval_property_isset_result(object, property_name, context, values);
+    };
+    if let Some((declaring_class, property)) =
+        eval_dynamic_property_for_access(&class_name, property_name, context)
+    {
+        if validate_eval_member_access(&declaring_class, property.visibility(), context).is_ok() {
+            let storage = eval_instance_property_storage_name(&declaring_class, &property);
+            return Ok(property.property_type().is_none()
+                || property.has_get_hook()
+                || context.dynamic_property_is_initialized(identity, &storage));
+        }
+    } else if eval_object_public_property_exists(object, property_name, values)? {
+        return Ok(true);
+    } else if eval_dynamic_class_native_property_metadata(&class_name, property_name, context, values)?
+        .is_some()
+    {
+        return eval_property_isset_result(object, property_name, context, values);
+    }
+    if eval_magic_property_isset(object, &class_name, property_name, context, values)? == Some(false) {
+        return Ok(false);
+    }
+    Ok(context.class_method(&class_name, "__get").is_some()
+        || values.reflection_method_flags(&class_name, "__get")?.is_some())
 }
 
 /// Retires an owned probe result while preserving borrowed property-reference cells.

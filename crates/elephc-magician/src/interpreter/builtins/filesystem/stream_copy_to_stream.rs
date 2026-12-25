@@ -73,8 +73,8 @@ pub(in crate::interpreter) fn eval_stream_copy_to_stream_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let from = eval_stream_resource_id(from, values)?;
-    let to = eval_stream_resource_id(to, values)?;
+    let from = eval_stream_resource_id(from, context, values)?;
+    let to = eval_stream_resource_id(to, context, values)?;
     let length = eval_optional_stream_length(length, values)?;
     let offset = eval_optional_stream_offset(offset, values)?;
     if let Some(result) =
@@ -82,11 +82,11 @@ pub(in crate::interpreter) fn eval_stream_copy_to_stream_result(
     {
         return Ok(result);
     }
-    match context
-        .stream_resources_mut()
-        .copy_to_stream(from, to, length, offset)
-    {
-        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
-        None => values.bool_value(false),
+    let Some(bytes) = context.stream_resources_mut().get_contents(from, length, offset) else {
+        return values.bool_value(false);
+    };
+    match eval_write_stream_bytes(to, &bytes, context, values)? {
+        Some(Ok(written)) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
+        _ => values.bool_value(false),
     }
 }

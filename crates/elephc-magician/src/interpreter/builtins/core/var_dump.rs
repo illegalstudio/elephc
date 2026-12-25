@@ -162,7 +162,14 @@ fn eval_var_dump_append_scalar(
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(label);
     output.extend_from_slice(b"(");
-    output.extend_from_slice(&values.string_bytes(value)?);
+    // PHP dumps a float without coercing it to a string, so a `NAN` raises no warning.
+    if values.type_tag(value)? == EVAL_TAG_FLOAT
+        && f64::from_bits(values.raw_value_word(value)?).is_nan()
+    {
+        output.extend_from_slice(b"NAN");
+    } else {
+        output.extend_from_slice(&values.string_bytes(value)?);
+    }
     output.extend_from_slice(b")\n");
     Ok(())
 }

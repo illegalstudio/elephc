@@ -14,6 +14,26 @@ use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
 
 impl ElephcEvalContext {
+    /// Asks the next expression evaluated to report no missing variable, key or property.
+    pub(crate) fn request_quiet_read(&mut self) {
+        self.quiet_read = true;
+    }
+
+    /// Consumes the pending request, so it reaches exactly one expression.
+    pub(crate) fn take_quiet_read(&mut self) -> bool {
+        std::mem::take(&mut self.quiet_read)
+    }
+
+    /// Records whether the postfix chain node just evaluated was skipped.
+    pub(crate) fn set_chain_stopped(&mut self, stopped: bool) {
+        self.chain_stopped = stopped;
+    }
+
+    /// Returns whether the last postfix chain node evaluated was skipped.
+    pub(crate) const fn chain_stopped(&self) -> bool {
+        self.chain_stopped
+    }
+
     /// Returns whether an earlier complex fragment requires full scope synchronization.
     pub(crate) const fn eval_scope_sync_requires_full(&self) -> bool {
         self.scope_sync_requires_full
@@ -480,6 +500,11 @@ impl ElephcEvalContext {
             object,
             call_type,
         ));
+    }
+
+    /// Marks the next callable entry as made by the engine and returns the previous mark.
+    pub(crate) fn set_engine_call(&mut self, engine: bool) -> bool {
+        std::mem::replace(&mut self.engine_call, engine)
     }
 
     /// Pops activation metadata and transfers its retained snapshot cells for release.

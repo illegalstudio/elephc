@@ -17,6 +17,9 @@ use crate::value::RuntimeCell;
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    /// Shares the state of a descriptor the compiled program owns: `action` 0 clears and 1 sets
+    /// its end-of-file flag, 2 answers its state bits and 3 forgets it before a close.
+    pub(super) fn __elephc_eval_host_stream(descriptor: i64, action: u64) -> u64;
     /// Casts one borrowed Mixed value to a fresh boxed PHP array.
     pub(super) fn __elephc_eval_value_cast_array(value: *mut RuntimeCell) -> *mut RuntimeCell;
     /// Shares find (0), push (1), and saved-depth restore (2) with the native debug walk.
@@ -423,6 +426,15 @@ unsafe extern "C" {
         name_ptr: *const u8,
         name_len: u64,
     ) -> *mut RuntimeCell;
+    /// Returns whether the borrowed cell is a Throwable whose creation line or trace is unknown.
+    pub(super) fn __elephc_eval_throwable_lacks_site(cell: *mut RuntimeCell) -> u64;
+    /// Gives such a Throwable its line and the text `NUL file NUL trace`, which is copied.
+    pub(super) fn __elephc_eval_throwable_adopt_site(
+        cell: *mut RuntimeCell,
+        line: i64,
+        text: *const u8,
+        length: u64,
+    );
     /// Runs the native constructor with prepared arguments and an explicit calling scope.
     pub(super) fn __elephc_eval_value_construct_object(
         object: *mut RuntimeCell,
@@ -524,9 +536,12 @@ unsafe extern "C" {
     /// Returns the PHP object handle (`spl_object_id`) for object-tagged eval values.
     pub(super) fn __elephc_eval_value_object_handle(value: *mut RuntimeCell) -> u64;
     /// Emits the supplied warning bytes through the native diagnostic path.
-    pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64);
+    /// Returns 2 when a user error handler threw; the Throwable is then pending.
+    #[link_name = "__elephc_eval_warning_v2"]
+    pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64) -> u64;
     /// Emits warning bytes through the native diagnostic path at the supplied source line.
-    pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64);
+    #[link_name = "__elephc_eval_warning_at_v2"]
+    pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64) -> u64;
     /// Emits a fatal diagnostic and terminates through the native runtime path.
     pub(super) fn __elephc_eval_fatal(message_ptr: *const u8, message_len: u64);
     /// Mirrors Magician's signal-dispatch region into the generated runtime Fiber guard.

@@ -677,16 +677,17 @@ impl<'a> FunctionContext<'a> {
         self.current_inst_promoted_ref_cells.clear();
     }
 
-    /// Returns the script file and source line of the instruction being lowered, when both are
+    /// Returns the source span of the instruction being lowered.
+    pub(super) fn current_source_span(&self) -> Option<crate::span::Span> {
+        self.current_inst.and_then(|inst| self.function.instruction(inst)).and_then(|inst| inst.span)
+    }
+
+    /// Returns the source file and line of the instruction being lowered, when both are
     /// known: where php locates an error an internal call raises.
     pub(super) fn current_source_location(&self) -> Option<(String, u32)> {
-        let line = self
-            .current_inst
-            .and_then(|inst| self.function.instruction(inst))
-            .and_then(|inst| inst.span)
-            .map(|span| span.line)
-            .filter(|line| *line > 0)?;
-        Some((self.module.source_path.clone()?, line))
+        let span = self.current_source_span().filter(|span| span.line > 0)?;
+        let file = self.module.source_paths.get(&span.source_id()).or(self.module.source_path.as_ref())?;
+        Some((file.clone(), span.line))
     }
 
     /// Returns the frame flag that records whether this slot currently stores a cell pointer.

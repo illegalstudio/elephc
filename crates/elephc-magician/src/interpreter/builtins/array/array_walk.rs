@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "array_walk",
@@ -33,63 +34,11 @@ pub(in crate::interpreter) fn eval_builtin_array_walk_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, array_target, callback) =
-        eval_array_walk_direct_args(args, context, scope, values)?;
-    eval_array_walk_ref_result_from_scope(array, array_target, callback, Some(scope), context, values)
-}
-
-/// Evaluates and binds direct `array_walk()` arguments in PHP source order.
-fn eval_array_walk_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, RuntimeCellHandle), EvalStatus> {
-    let mut array_target = None;
-    let mut callback = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "callback",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array_target.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array_target = Some(super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?);
-            }
-            "callback" => {
-                if callback.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                callback = Some(eval_located_arg(arg, context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, array_target) = array_target.ok_or(EvalStatus::RuntimeFatal)?;
-    let callback = callback.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, array_target, callback))
+    with_eval_array_mutator_arguments("array_walk", args, context, scope, values, |arguments, context, scope, values| {
+        let EvalArrayMutatorArguments { array, target, rest, .. } = arguments;
+        let callback = rest.first().copied().flatten().ok_or(EvalStatus::RuntimeFatal)?;
+        eval_array_walk_ref_result_from_scope(array, target, callback, Some(scope), context, values)
+    })
 }
 
 /// Walks one writable eval array by invoking a callable with element ref targets.
@@ -137,7 +86,10 @@ fn eval_array_walk_ref_result_from_scope(
                     ref_target: None,
                 },
             ];
-            let _ = eval_evaluated_callable_with_call_array_args(&callback, args, context, values)?;
+            let returned = eval_evaluated_callable_with_call_array_args(&callback, args, context, values);
+            let released = values.release(key).and(values.release(value));
+            release_expr_result(returned?, context, values)?;
+            released?;
         }
         values.bool_value(true)
     })
@@ -167,7 +119,10 @@ fn eval_array_walk_result_from_scope(
         for position in 0..len {
             let key = values.array_iter_key(array, position)?;
             let value = values.array_get(array, key)?;
-            let _ = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values)?;
+            let returned = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values);
+            let released = values.release(key).and(values.release(value));
+            release_expr_result(returned?, context, values)?;
+            released?;
         }
         values.bool_value(true)
     })
