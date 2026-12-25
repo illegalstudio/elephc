@@ -36,6 +36,10 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(elephc_pcntl::elephc_posix_getpgrp())?
         }
+        "posix_getuid" => {
+            eval_posix_no_args(args)?;
+            values.int(elephc_pcntl::elephc_posix_getuid())?
+        }
         "posix_getpid" => {
             eval_posix_no_args(args)?;
             values.int(i64::from(std::process::id()))?

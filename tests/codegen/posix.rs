@@ -1,6 +1,6 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
+//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_getuid`, `posix_get_last_error`,
 //! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
 //!
 //! Called from:
@@ -171,6 +171,21 @@ fn test_posix_geteuid_and_getpgrp_report_process_identity() {
         pcntl_waitpid($child, $status);"#,
     );
     assert_eq!(out, "euid|pgrp|leader");
+}
+
+/// Reads the real user id through native and eval calls without resetting ext/posix errno.
+#[test]
+fn test_posix_getuid_reports_real_user_id() {
+    let out = compile_and_run(
+        r#"<?php
+        $real_uid = (int) trim(shell_exec('id -ru'));
+        posix_kill(2147483647, 0);
+        echo \PoSiX_GeTuId() === $real_uid ? 'real' : 'wrong';
+        echo '|', eval('return posix_getuid();') === $real_uid ? 'eval' : 'wrong';
+        echo '|', function_exists('posix_getuid') && call_user_func('posix_getuid') === $real_uid ? 'callable' : 'missing';
+        echo '|', posix_get_last_error();"#,
+    );
+    assert_eq!(out, "real|eval|callable|3");
 }
 
 /// Reads the process id through direct, case-insensitive and eval calls, including after fork.
