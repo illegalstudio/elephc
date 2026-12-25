@@ -233,6 +233,7 @@ fn extern_trampoline_wrapper_view(
         capture_types: Vec::new(),
         descriptor_prefix_types: Vec::new(),
         descriptor_return_type: Some(trampoline.return_type.clone()),
+        direct_return_type: None,
         invocation_scope_class_id: -1,
     }
 }
@@ -636,6 +637,7 @@ mod tests {
             capture_types: Vec::new(),
             descriptor_prefix_types: Vec::new(),
             descriptor_return_type: Some(PhpType::Bool),
+            direct_return_type: None,
             invocation_scope_class_id: 17,
         };
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {

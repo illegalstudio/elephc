@@ -202,6 +202,9 @@ pub(super) fn check_array_assign(
                 },
             );
         } else if index_is_foreach_key || matches!(idx_ty, PhpType::Mixed) {
+            if normalized_idx_ty != PhpType::Int {
+                checker.mixed_keyed_lists.insert(array.to_string());
+            }
             env.insert(
                 array.to_string(),
                 PhpType::Array(Box::new(PhpType::Mixed)),

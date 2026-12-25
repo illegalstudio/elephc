@@ -751,6 +751,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
+    // _user_sort_bool_reported: whether the running usort()-family call already raised PHP's
+    // deprecation for a comparator that returns bool. Every such call clears it.
+    out.push_str(&comm_directive("_user_sort_bool_reported", 8, target));
     // display_errors display-copy mode read by __rt_diag_write: 0 off, 1 the output layer,
     // 2 stderr. The main prologue installs the compiled mode before any startup diagnostic
     // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier

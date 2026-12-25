@@ -341,10 +341,13 @@ pub(super) fn lower_user_sort_static_callback(
     let sort_helper = if !preserving_hash {
         user_sort_runtime_label(&elem_ty)
     } else if name == "uksort" && elem_ty == PhpType::Mixed {
-        // Mixed keys are integers and strings side by side: the runtime boxes each one.
+        // The runtime boxes each key by its own kind, integer or string.
         "__rt_hash_uksort_boxed"
     } else if name == "uksort" {
         "__rt_hash_uksort"
+    } else if elem_ty == PhpType::Mixed {
+        // Mixed entries store each value under its own tag: the runtime boxes each one.
+        "__rt_hash_uasort_boxed"
     } else {
         "__rt_hash_uasort"
     };
@@ -364,7 +367,10 @@ pub(super) fn lower_user_sort_static_callback(
     let retain_owed = receiver.store_back_value_before_callback(ctx, array)?;
     let callback_ty = ctx.value_php_type(callback)?.codegen_repr();
     let callback_owner = format!("{} callback", name);
-    if callback_ty == PhpType::Callable && static_callback_operand_is_recoverable(ctx, callback) {
+    if callback_ty == PhpType::Callable
+        && static_callback_operand_is_recoverable(ctx, callback)
+        && !method_comparator_needs_descriptor(ctx, callback, &callback_owner, &callback_arg_types)?
+    {
         let callback_binding = static_sort_callback_binding(
             ctx,
             callback,
@@ -379,6 +385,8 @@ pub(super) fn lower_user_sort_static_callback(
             sort_helper,
             retain_owed,
             preserving_hash,
+            name,
+            &callback_arg_types,
         );
     }
     match callback_ty {
@@ -387,12 +395,19 @@ pub(super) fn lower_user_sort_static_callback(
                 ctx,
                 callback,
                 callback_arg_types.to_vec(),
-                PhpType::Int,
+                PhpType::Mixed,
                 |ctx, wrapper_label, env_bytes| {
+                    let comparator = comparator_label_returning_order(
+                        ctx,
+                        wrapper_label,
+                        &PhpType::Mixed,
+                        name,
+                        &callback_arg_types,
+                    )?;
                     emit_user_sort_invocation(
                         ctx,
                         array,
-                        wrapper_label,
+                        &comparator,
                         env_bytes,
                         sort_helper,
                         preserving_hash,
@@ -414,14 +429,21 @@ pub(super) fn lower_user_sort_static_callback(
                 callback,
                 Some(&PhpType::Array(Box::new(callback_arg_types[0].clone()))),
                 callback_arg_types.to_vec(),
-                PhpType::Int,
+                PhpType::Mixed,
                 super::super::instruction_strict_php_profile(inst),
                 name,
                 |ctx, wrapper_label, env_bytes| {
+                    let comparator = comparator_label_returning_order(
+                        ctx,
+                        wrapper_label,
+                        &PhpType::Mixed,
+                        name,
+                        &callback_arg_types,
+                    )?;
                     emit_user_sort_invocation(
                         ctx,
                         array,
-                        wrapper_label,
+                        &comparator,
                         env_bytes,
                         sort_helper,
                         preserving_hash,
@@ -453,7 +475,30 @@ pub(super) fn lower_user_sort_static_callback(
         sort_helper,
         retain_owed,
         preserving_hash,
+        name,
+        &callback_arg_types,
     )
+}
+
+/// Reports whether a method comparator has to go through its callable descriptor.
+///
+/// The static method wrappers forward integer and string operands only. A descriptor converts any
+/// operand to the method's declared parameter types, boxed ones included.
+fn method_comparator_needs_descriptor(
+    ctx: &FunctionContext<'_>,
+    callback: ValueId,
+    owner: &str,
+    visible_arg_types: &[PhpType],
+) -> Result<bool> {
+    if visible_arg_types.iter().all(|ty| {
+        matches!(
+            ty.codegen_repr(),
+            PhpType::Int | PhpType::Bool | PhpType::Str | PhpType::Void | PhpType::Never
+        )
+    }) {
+        return Ok(false);
+    }
+    Ok(static_callback_name_operand(ctx, callback, owner)?.name.contains("::"))
 }
 
 /// Reports whether `uasort` or `uksort` should relink a hash instead of permuting packed slots.
@@ -473,10 +518,12 @@ fn hash_preserving_user_sort(
 
 /// Returns the type the user comparator receives for a hash-preserving sort.
 ///
-/// `uksort` compares integer keys raw, or `mixed` keys (integers and strings side by side) as
-/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads.
-/// Statically string keys and string values stay unsupported: the comparator ABI for those is
-/// two registers per operand.
+/// `uksort` compares integer keys raw. String and `mixed` keys go through
+/// `__rt_hash_uksort_boxed`, which boxes each key by the kind its entry stores. So do integer
+/// keys over `mixed` values: storage typed that way may have been written under a key whose kind
+/// was only known at run time. `uasort` compares 8-byte value payloads raw, or `mixed` values as
+/// boxed cells through `__rt_hash_uasort_boxed`.
+/// String values stay unsupported: the raw comparator ABI for those is two registers per operand.
 fn hash_user_sort_compared_type(
     ctx: &FunctionContext<'_>,
     array: ValueId,
@@ -488,7 +535,10 @@ fn hash_user_sort_compared_type(
         )));
     };
     let compared = if name == "uksort" {
-        key.codegen_repr()
+        match (key.codegen_repr(), value.codegen_repr()) {
+            (PhpType::Str, _) | (PhpType::Int, PhpType::Mixed) => PhpType::Mixed,
+            (key, _) => key,
+        }
     } else {
         value.codegen_repr()
     };
@@ -522,6 +572,7 @@ fn emit_user_sort_invocation(
     preserving_hash: bool,
     retain_owed: bool,
 ) -> Result<()> {
+    emit_reset_bool_comparator_report(ctx);
     let callback_reg = abi::int_arg_reg_name(ctx.emitter.target, if preserving_hash { 1 } else { 0 });
     let array_reg = abi::int_arg_reg_name(ctx.emitter.target, if preserving_hash { 0 } else { 1 });
     let env_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
@@ -555,8 +606,16 @@ pub(super) fn lower_user_sort_with_static_callback_binding(
     sort_helper: &str,
     retain_owed: bool,
     preserving_hash: bool,
+    name: &str,
+    visible_arg_types: &[PhpType],
 ) -> Result<()> {
-    let callback_label = sort_callback_label_returning_int(ctx, &callback_binding)?;
+    let callback_label = comparator_label_returning_order(
+        ctx,
+        &callback_binding.label,
+        &callback_binding.return_ty,
+        name,
+        visible_arg_types,
+    )?;
     let env_bytes = reserve_static_callback_env(ctx, callback_binding.env_source)?;
     emit_user_sort_invocation(
         ctx,
@@ -576,86 +635,6 @@ pub(super) fn lower_user_sort_with_static_callback_binding(
         1,
     );
     store_if_result(ctx, inst)
-}
-
-/// Returns a callback label whose runtime ABI produces an integer comparison result.
-pub(super) fn sort_callback_label_returning_int(
-    ctx: &mut FunctionContext<'_>,
-    callback_binding: &StaticSortCallbackBinding,
-) -> Result<String> {
-    match callback_binding.return_ty.codegen_repr() {
-        PhpType::Int | PhpType::Bool => Ok(callback_binding.label.clone()),
-        PhpType::Mixed | PhpType::Union(_) => {
-            Ok(emit_sort_callback_mixed_return_int_adapter(ctx, &callback_binding.label))
-        }
-        other => Err(CodegenIrError::unsupported(format!(
-            "user sort callback return PHP type {:?}",
-            other
-        ))),
-    }
-}
-
-/// Emits a sort callback adapter that casts an owned Mixed return value to int.
-pub(super) fn emit_sort_callback_mixed_return_int_adapter(
-    ctx: &mut FunctionContext<'_>,
-    inner_label: &str,
-) -> String {
-    let wrapper_label = ctx.next_label("sort_callback_mixed_return_int");
-    let done_label = ctx.next_label("sort_callback_after_mixed_return_int");
-    abi::emit_jump(ctx.emitter, &done_label);
-    ctx.emitter.label(&wrapper_label);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #16");                         // reserve wrapper spill space for the runtime sort return address
-            ctx.emitter.instruction("str x30, [sp, #8]");                       // preserve the runtime sort return address across nested callback work
-            abi::emit_call_label(ctx.emitter, inner_label);
-            emit_owned_mixed_result_cast_to_int(ctx);
-            ctx.emitter.instruction("ldr x30, [sp, #8]");                       // restore the runtime sort return address after result coercion
-            ctx.emitter.instruction("add sp, sp, #16");                         // release wrapper spill space before returning to the sort helper
-            ctx.emitter.instruction("ret");                                     // return the integer comparator result to the sort helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("push rbp");                                // preserve the runtime sort frame pointer across nested callback work
-            ctx.emitter.instruction("mov rbp, rsp");                            // establish an aligned frame for nested runtime calls
-            abi::emit_call_label(ctx.emitter, inner_label);
-            emit_owned_mixed_result_cast_to_int(ctx);
-            ctx.emitter.instruction("pop rbp");                                 // restore the runtime sort frame pointer before returning
-            ctx.emitter.instruction("ret");                                     // return the integer comparator result to the sort helper
-        }
-    }
-    ctx.emitter.label(&done_label);
-    wrapper_label
-}
-
-/// Casts the current owned Mixed result to int and releases the consumed Mixed cell.
-pub(super) fn emit_owned_mixed_result_cast_to_int(ctx: &mut FunctionContext<'_>) {
-    move_sort_callback_int_result_to_first_arg(ctx);
-    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_push_reg(ctx.emitter, arg_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the coerced integer above the saved Mixed pointer
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the coerced integer above the saved Mixed pointer
-        }
-    }
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-}
-
-/// Moves the integer result register into the first argument register when required.
-pub(super) fn move_sort_callback_int_result_to_first_arg(ctx: &mut FunctionContext<'_>) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    if result_reg == arg_reg {
-        return;
-    }
-    ctx.emitter.instruction(&format!("mov {}, {}", arg_reg, result_reg));       // move the callback result into the runtime cast argument register
 }
 
 /// Calls the key-sort helper for array-like values.

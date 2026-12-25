@@ -175,13 +175,14 @@ pub(super) fn lower_builtin_call_args(
     let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
     let normalized =
-        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
+        declared_callable_callbacks_as_descriptors(ctx, name, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
+    let operands = view_mixed_keyed_operand(ctx, &canonical, args, operands);
     let def = crate::builtins::registry::lookup(&canonical);
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
     // Chunks that keep their keys read them from the hash view below, not from the value list.
@@ -256,10 +257,12 @@ fn validate_array_chunk_element_layout(
 /// A declared callable is stored as the PHP value the caller passed (see
 /// `declared_callables`), while the builtin callback runtimes take a descriptor whose signature
 /// gives the callback result its static type. Normalizing at the call keeps that contract; the
-/// stored value itself is unchanged. Spreads are left alone, as in
-/// `builtin_string_callbacks_as_first_class`.
+/// stored value itself is unchanged. An `[$object, 'method']` or `['Class', 'method']`
+/// comparator takes the same route when the sort compares operands the static method wrappers
+/// cannot forward. Spreads are left alone, as in `builtin_string_callbacks_as_first_class`.
 fn declared_callable_callbacks_as_descriptors(
     ctx: &LoweringContext<'_, '_>,
+    name: &str,
     sig: Option<&FunctionSig>,
     args: &[Expr],
     callback_positions: &[usize],
@@ -275,6 +278,7 @@ fn declared_callable_callbacks_as_descriptors(
                     || ty.codegen_repr() == PhpType::Callable
             })
     };
+    let pair_needs_descriptor = user_sort_method_pair_needs_descriptor(ctx, name, sig, args);
     let mut changed = false;
     let rewritten = args
         .iter()
@@ -288,7 +292,8 @@ fn declared_callable_callbacks_as_descriptors(
                 _ => (Some(index), arg),
             };
             if !position.is_some_and(is_callable_param)
-                || !super::declared_callables::expr_is_declared_callable(ctx, value)
+                || !(super::declared_callables::expr_is_declared_callable(ctx, value)
+                    || pair_needs_descriptor && matches!(value.kind, ExprKind::ArrayLiteral(_)))
             {
                 return arg.clone();
             }
@@ -310,6 +315,95 @@ fn declared_callable_callbacks_as_descriptors(
         })
         .collect();
     changed.then_some(rewritten)
+}
+
+/// Reports whether a user sort hands its comparator operands a static method wrapper refuses.
+///
+/// Those wrappers forward integers, booleans and strings. Every other operand, boxed values
+/// included, needs a descriptor, which converts it to the method's declared parameter types.
+fn user_sort_method_pair_needs_descriptor(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> bool {
+    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    if !matches!(canonical.as_str(), "usort" | "uasort" | "uksort") {
+        return false;
+    }
+    let receiver = args.iter().enumerate().find_map(|(index, arg)| match &arg.kind {
+        ExprKind::NamedArg { name, value } => sig
+            .params
+            .first()
+            .is_some_and(|(param, _)| param.trim_start_matches('$') == name)
+            .then_some(value.as_ref()),
+        _ => (index == 0).then_some(arg),
+    });
+    let Some(ty) = receiver.and_then(|place| ref_place_args::static_place_type(ctx, place)) else {
+        return false;
+    };
+    let compared = match ty.codegen_repr() {
+        PhpType::Array(_) if canonical == "uksort" => PhpType::Int,
+        PhpType::Array(element) => element.codegen_repr(),
+        // `uksort()` compares every key boxed, except integer keys over unboxed values.
+        PhpType::AssocArray { key, value } if canonical == "uksort" => {
+            match (key.codegen_repr(), value.codegen_repr()) {
+                (PhpType::Int, value) if value != PhpType::Mixed => PhpType::Int,
+                _ => PhpType::Mixed,
+            }
+        }
+        PhpType::AssocArray { value, .. } => value.codegen_repr(),
+        _ => return false,
+    };
+    !matches!(compared, PhpType::Int | PhpType::Bool | PhpType::Str | PhpType::Void | PhpType::Never)
+}
+
+/// Gives `array_keys()` and `array_flip()` the operand type their run-time contents need.
+///
+/// - `array_keys()` of a hash typed with integer keys, where the checker answered boxed keys
+///   because the hash may hold strings: the operand is viewed as a mixed-keyed hash, whose keys
+///   are boxed by their stored kind. The local keeps its type.
+/// - `array_flip()` of a list of boxed values: the list is boxed, and the boxed lowering reads
+///   each value's kind.
+fn view_mixed_keyed_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    args: &[Expr],
+    mut operands: Vec<crate::ir::ValueId>,
+) -> Vec<crate::ir::ValueId> {
+    let Some(&operand) = operands.first() else {
+        return operands;
+    };
+    let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
+    let source = LoweredValue { value: operand, ir_type: ctx.builder.value_type(operand) };
+    match (canonical, ctx.builder.value_php_type(operand).codegen_repr()) {
+        ("array_keys", PhpType::AssocArray { key, value })
+            if key.codegen_repr() == PhpType::Int
+                && matches!(ctx.builtin_call_types.get(&span), Some(PhpType::Array(element))
+                    if element.codegen_repr() == PhpType::Mixed) =>
+        {
+            let view = PhpType::AssocArray { key: Box::new(PhpType::Mixed), value };
+            operands[0] = ctx
+                .builder
+                .emit_with_effects(
+                    Op::Borrow,
+                    vec![operand],
+                    None,
+                    source.ir_type,
+                    view,
+                    Ownership::Borrowed,
+                    Op::Borrow.default_effects(),
+                    Some(span),
+                )
+                .expect("a borrowed hash view produces a value");
+        }
+        ("array_flip", PhpType::Array(element)) if element.codegen_repr() == PhpType::Mixed => {
+            let boxed = coerce_value_for_temp(ctx, source, &PhpType::Mixed, span);
+            operands[0] = root_evaluated_call_argument(ctx, boxed, span).value;
+        }
+        _ => {}
+    }
+    operands
 }
 
 /// Boxes the source of `array_map($callback, $hash)` when the hash's values are not `int`,
