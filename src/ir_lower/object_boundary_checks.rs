@@ -21,6 +21,7 @@
 
 use crate::ir::{Immediate, IrHeapKind, IrType, Op, PhpTypePredicate, Terminator};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
+use crate::ir_lower::expr::late_bound_param_checks::ReceiverCheck;
 use crate::parser::ast::{BinOp, Expr, ExprKind};
 use crate::span::Span;
 use crate::types::object_boundary::ObjectBoundary;
@@ -46,6 +47,123 @@ pub(crate) fn guard_runtime_object_value(
     }
     let initialized = ctx.initialized_slots_snapshot();
     let accepted = ctx.builder.create_named_block("object.boundary.runtime.accepted", vec![]);
+    branch_on_boundary(ctx, value, boundary, accepted, span);
+    throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+    value
+}
+
+/// [`guard_runtime_object_value`] for a method the receiver's class selects at run time.
+///
+/// A value `boundary` refuses is checked against the first entry of `checks` whose class
+/// `is_receiver` recognizes, which then throws with its own prefix or lets the value through,
+/// either because it accepts any value or because its accept set has no test. When none matches, the refusal names `prefix`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn guard_runtime_value_by_receiver(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    boundary: &ObjectBoundary,
+    prefix: &str,
+    suffix: &str,
+    release_on_reject: bool,
+    span: Span,
+    checks: &[(String, ReceiverCheck)],
+    is_receiver: &mut dyn FnMut(&mut LoweringContext<'_, '_>, &str) -> LoweredValue,
+) -> LoweredValue {
+    if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
+        return value;
+    }
+    let initialized = ctx.initialized_slots_snapshot();
+    let accepted = ctx.builder.create_named_block("object.boundary.runtime.accepted", vec![]);
+    branch_on_boundary(ctx, value, boundary, accepted, span);
+    for (class, check) in checks {
+        let matches = is_receiver(ctx, class);
+        let selected = ctx.builder.create_named_block("object.boundary.receiver.selected", vec![]);
+        let next = ctx.builder.create_named_block("object.boundary.receiver.next", vec![]);
+        ctx.builder.terminate(Terminator::CondBr { cond: matches.value,
+            then_target: selected, then_args: vec![], else_target: next, else_args: vec![] });
+        ctx.builder.position_at_end(selected);
+        match check {
+            ReceiverCheck::AcceptsAny | ReceiverCheck::Unmodelled => ctx.builder.terminate(Terminator::Br { target: accepted, args: vec![] }),
+            ReceiverCheck::IterableSlot(boundary, own) => {
+                let outside = ctx.builder.create_named_block("object.boundary.slot.outside", vec![]);
+                reject_closure_payload(ctx, value, outside, span);
+                branch_on_boundary(ctx, value, boundary, accepted, span);
+                if let Some(own) = own {
+                    let refused = ctx.builder.create_named_block("object.boundary.slot.refused", vec![]);
+                    let null_or_object = ObjectBoundary {
+                        classes: vec![String::new()], nullable: true, array: false,
+                    };
+                    branch_on_boundary(ctx, value, &null_or_object, refused, span);
+                    ctx.builder.terminate(Terminator::Br { target: outside, args: vec![] });
+                    ctx.builder.position_at_end(refused);
+                    throw_object_boundary_error(
+                        ctx, value, Expr::string_lit(own), suffix, release_on_reject, span,
+                    );
+                } else {
+                    ctx.builder.terminate(Terminator::Br { target: outside, args: vec![] });
+                }
+                ctx.builder.position_at_end(outside);
+                throw_object_boundary_error(
+                    ctx, value, Expr::string_lit(prefix), suffix, release_on_reject, span,
+                );
+            }
+            ReceiverCheck::Checked(boundary, prefix) => {
+                branch_on_boundary(ctx, value, boundary, accepted, span);
+                throw_object_boundary_error(
+                    ctx, value, Expr::string_lit(prefix), suffix, release_on_reject, span,
+                );
+            }
+        }
+        ctx.builder.position_at_end(next);
+    }
+    throw_object_boundary_error(ctx, value, Expr::string_lit(prefix), suffix, release_on_reject, span);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+    value
+}
+
+/// Throws `TypeError("<prefix><runtime type><suffix>")` unless boxed `value` is callable.
+///
+/// It precedes a conversion to a descriptor, which ends the program on any other value.
+/// `release_on_reject` follows [`guard_runtime_object_value`].
+pub(crate) fn guard_callable_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    prefix: Expr,
+    suffix: &str,
+    release_on_reject: bool,
+    span: Span,
+) -> LoweredValue {
+    if !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)) {
+        return value;
+    }
+    let initialized = ctx.initialized_slots_snapshot();
+    let probe = crate::ir::RuntimeFnId::IsCallable;
+    let callable = ctx.emit_value(Op::RuntimeCall, vec![value.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(probe))),
+        PhpType::Bool, probe.effects(), Some(span));
+    let accepted = ctx.builder.create_named_block("object.boundary.callable.accepted", vec![]);
+    let rejected = ctx.builder.create_named_block("object.boundary.callable.rejected", vec![]);
+    ctx.builder.terminate(Terminator::CondBr { cond: callable.value,
+        then_target: accepted, then_args: vec![], else_target: rejected, else_args: vec![] });
+    ctx.builder.position_at_end(rejected);
+    throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
+    value
+}
+
+/// Branches to `accepted` when boxed `value` satisfies `boundary`, leaving the builder
+/// positioned on the refusing edge.
+fn branch_on_boundary(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    boundary: &ObjectBoundary,
+    accepted: crate::ir::BlockId,
+    span: Span,
+) {
     let rejected = ctx.builder.create_named_block("object.boundary.runtime.rejected", vec![]);
     if raw_object_storage(boundary) {
         reject_closure_payload(ctx, value, rejected, span);
@@ -88,10 +206,6 @@ pub(crate) fn guard_runtime_object_value(
     }
     ctx.builder.terminate(Terminator::Br { target: rejected, args: vec![] });
     ctx.builder.position_at_end(rejected);
-    throw_object_boundary_error(ctx, value, prefix, suffix, release_on_reject, span);
-    ctx.builder.position_at_end(accepted);
-    ctx.restore_initialized_slots(initialized);
-    value
 }
 
 /// Returns whether the boundary is a bare, non-nullable `object`, whose declared storage is a

@@ -532,9 +532,9 @@ fn is_callable_array_return_type(return_type: &PhpType) -> bool {
 }
 
 /// Computes the callable signature metadata for matching callable.
-fn matching_callable_sig(return_sigs: &[FunctionSig]) -> Option<FunctionSig> {
-    let first = return_sigs.first()?.clone();
-    if return_sigs.iter().all(|sig| sig == &first) {
+fn matching_callable_sig(return_sigs: &[Option<FunctionSig>]) -> Option<FunctionSig> {
+    let first = return_sigs.first()?.clone()?;
+    if return_sigs.iter().all(|sig| sig.as_ref() == Some(&first)) {
         Some(callable_return_codegen_sig(first))
     } else {
         None

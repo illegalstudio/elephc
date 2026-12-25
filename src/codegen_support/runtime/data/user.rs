@@ -5476,6 +5476,7 @@ mod tests {
             static_property_declaring_classes: HashMap::new(),
             static_property_visibilities: HashMap::new(),
             declared_static_properties: HashSet::new(),
+            closure_static_properties: HashSet::new(),
             final_static_properties: HashSet::new(),
             method_decls: Vec::new(),
             methods: HashMap::new(),

@@ -690,8 +690,8 @@ impl Checker {
         method_key: &str,
         is_static: bool,
         return_type: &PhpType,
-        callable_return_sigs: &[FunctionSig],
-        callable_array_return_sigs: &[FunctionSig],
+        callable_return_sigs: &[Option<FunctionSig>],
+        callable_array_return_sigs: &[Option<FunctionSig>],
     ) {
         let callable_sig = return_type.is_callable_like()
             .then(|| matching_callable_sig(callable_return_sigs))
@@ -735,9 +735,9 @@ fn is_callable_array_return_type(return_type: &PhpType) -> bool {
 }
 
 /// Returns one callable signature only when every return path has the same contract.
-fn matching_callable_sig(return_sigs: &[FunctionSig]) -> Option<FunctionSig> {
-    let first = return_sigs.first()?.clone();
-    if return_sigs.iter().all(|sig| sig == &first) {
+fn matching_callable_sig(return_sigs: &[Option<FunctionSig>]) -> Option<FunctionSig> {
+    let first = return_sigs.first()?.clone()?;
+    if return_sigs.iter().all(|sig| sig.as_ref() == Some(&first)) {
         Some(callable_return_codegen_sig(first))
     } else {
         None

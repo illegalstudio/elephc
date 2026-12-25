@@ -474,3 +474,27 @@ echo 5 |> $a |> $b;
     );
     assert_eq!(out, "11");
 }
+
+/// The result of piping into a callable known only at run time keeps its runtime type, for a call
+/// result, a variable and a closure variable inside a loop.
+#[test]
+fn test_pipe_to_a_callable_without_a_known_signature_is_mixed() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function p(callable $c): callable { return $c; }
+$s = fn(string $s): string => "<$s>";
+echo "b" |> p($s), "|";
+$f = p($s); echo "c" |> $f, "|";
+foreach (["a", "b"] as $i) { echo $i |> $s, "|"; }
+echo 2.5 |> p(fn(float $x): float => $x * 2), "|", gettype("b" |> p($s)), "|", ("b" |> p($s)) . "z", "|", (7 |> p(fn(int $x): int => $x + 1)) + 1, "|";
+echo "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"<b>|<c>|<a>|<b>|5|string|<b>z|9|
+"#,
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

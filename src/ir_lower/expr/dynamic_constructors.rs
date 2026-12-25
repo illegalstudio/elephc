@@ -363,7 +363,7 @@ fn class_has_reflection_owner_ancestor(ctx: &LoweringContext<'_, '_>, class_name
 }
 
 /// Returns true when a positional argument the checker recorded as runtime-typed binds a
-/// declared non-nullable scalar parameter of `sig`.
+/// declared non-nullable scalar parameter of `sig`, or an `array` or `Closure` one.
 ///
 /// PHP checks that argument against the constructor of the class selected at run time. The
 /// generic dynamic-new opcode binds it with a lenient cast, so such a class is constructed
@@ -378,7 +378,9 @@ pub(super) fn dynamic_new_args_need_scalar_guard(
         .enumerate()
         .any(|(index, arg)| {
             ctx.scalar_guard_arg_sites.contains(&arg.span)
-                && super::scalar_param_guards::plain_scalar_guard_param(sig, index).is_some()
+                && (super::scalar_param_guards::plain_scalar_guard_param(sig, index).is_some()
+                    || crate::types::object_boundary::signature_param_boundary(sig, index)
+                        .is_some_and(|boundary| boundary.recorded_per_argument()))
         })
 }
 

@@ -329,12 +329,15 @@ fn test_nullable_fallback_flow_r46_guarded_array_mutations() {
     check_source("<?php function mutate(array &$a): void {} function run(?array $a): array { if ($a === null) return []; mutate($a); return $a; }").unwrap();
 }
 
-/// Arbitrary reference writes still erase an array guard when they can replace its value.
+/// Arbitrary reference writes still erase an array guard when they can replace its value. The
+/// interface parameter observes the erased proof statically; an `array` return of the same local
+/// throws at run time (`codegen::types::mixed_container_boundaries`).
 #[test]
 fn test_nullable_fallback_flow_r46_array_reference_invalidations() {
+    let source = |effect: &str| format!("<?php interface Sink {{ public function put(array $a): void; }} function replaceValue(mixed &$a): void {{ $a = null; }} function run(?array $a, Sink $s): void {{ if ($a === null) return; sort($a); {effect} $s->put($a); }}");
+    check_source(&source("")).expect("an unwritten guarded array keeps its proof");
     for effect in ["settype($a, 'string');", "replaceValue($a);"] {
-        let source = format!("<?php function replaceValue(mixed &$a): void {{ $a = null; }} function run(?array $a): array {{ if ($a === null) return []; sort($a); {effect} return $a; }}");
-        expect_error(&source, "return type expects array");
+        expect_error(&source(effect), "parameter $a expects array, got mixed");
     }
 }
 

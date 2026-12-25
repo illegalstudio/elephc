@@ -213,3 +213,16 @@ function wrapCallback(callable $method): Closure {
 }
 $wrappedDouble = wrapCallback($double);
 echo "Wrapped double(21): ", $wrappedDouble(21), "\n";
+
+// Only a closure passes a `Closure` type: a callable name in an untyped value is
+// refused at run time.
+function runHook(Closure $hook): string {
+    return $hook("ready");
+}
+foreach ([strtoupper(...), "strtoupper"] as $hook) {
+    try {
+        echo "Hook: ", runHook($hook), "\n";
+    } catch (TypeError $e) {
+        echo explode(", called in", $e->getMessage())[0], "\n";
+    }
+}

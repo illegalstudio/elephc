@@ -64,6 +64,7 @@ mod string_concat;
 mod comparisons;
 mod unary_logic;
 mod branch_conditions;
+pub(crate) mod late_bound_param_checks;
 mod lazy_branches;
 mod pipe;
 mod assignments;
@@ -229,7 +230,8 @@ use array_builtin_args::*;
 use weak_string_unions::*;
 use builtin_special_args::*;
 use call_arg_coercion::*;
-pub(crate) use call_arg_coercion::coerce_scalar_arg_to_param_storage;
+pub(crate) use call_arg_coercion::{coerce_scalar_arg_to_param_storage, unbox_callable_param_storage};
+pub(crate) use declared_callables::normalize_declared_callable;
 pub(crate) use constants::{
     constant_deprecations_suppressed, emit_constant_deprecation,
     emit_constant_deprecation_with_line, emit_mt_rand_php_deprecation,

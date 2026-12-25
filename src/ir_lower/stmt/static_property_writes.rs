@@ -68,6 +68,7 @@ pub(super) fn lower_static_property_assign(
         raise_deferred_default_error(ctx, receiver, &[source], span);
         return;
     }
+    let source = guard_static_closure_store(ctx, receiver, property, source, span);
     let source = static_property_type(ctx, receiver, property)
         .map(|slot_ty| {
             let source = ctx.retype_packed_address_for_pointer_sink(source, &slot_ty, Some(span));

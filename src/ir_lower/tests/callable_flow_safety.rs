@@ -6,8 +6,10 @@
 //! - `cargo test` through the AST-to-EIR unit test module.
 //!
 //! Key details:
-//! - Fixtures declare `Closure` parameters, which keep the descriptor ABI these tests pin; a
-//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
+//! - Fixtures declare `Closure` or `callable(): int` parameters, which keep the descriptor ABI
+//!   these tests pin; a declared `callable` keeps the PHP value it receives instead
+//!   (`PhpType::DeclaredCallable`). A callable array needs the signature form: PHP refuses it
+//!   at a `Closure` parameter.
 //! - A checker-approved `Callable` parameter operand must already be a descriptor in EIR.
 //! - Descriptor invocations may walk Traversable spreads without direct-call specialization.
 //! - Container cleanup reaches user code only when its stored values can own objects or closures.
@@ -95,7 +97,7 @@ fn matching_branch_callable_arrays_lower_to_descriptors_on_every_target() {
 
     let source = r#"<?php
 class JoinedCallableTarget { public static function hit(): int { return 7; } }
-function consumeJoinedCallable(Closure $callback): int { return $callback(); }
+function consumeJoinedCallable(callable(): int $callback): int { return $callback(); }
 function invokeJoinedCallable(int $choice): int {
     if ($choice > 0) {
         $callback = [JoinedCallableTarget::class, 'hit'];
@@ -152,7 +154,7 @@ fn preexisting_instance_callable_survives_an_untouched_join_on_every_target() {
 
     let source = r#"<?php
 class PrejoinedCallableTarget { public function hit(): int { return 7; } }
-function consumePrejoinedCallable(Closure $callback): int { return $callback(); }
+function consumePrejoinedCallable(callable(): int $callback): int { return $callback(); }
 function invokePrejoinedCallable(int $choice): int {
     $callback = [new PrejoinedCallableTarget(), 'hit'];
     if ($choice > 0) { $marker = 1; } else { $marker = 2; }
@@ -262,7 +264,7 @@ fn tracked_instance_callable_array_crosses_resolved_function_boundary_on_every_t
 
     let source = r#"<?php
 class ResolvedArrayTarget { public function hit(): int { return 11; } }
-function consumeResolvedArray(Closure $callback): int { return $callback(); }
+function consumeResolvedArray(callable(): int $callback): int { return $callback(); }
 function invokeResolvedArray(): int {
     $callback = [new ResolvedArrayTarget(), 'hit'];
     return consumeResolvedArray($callback);
