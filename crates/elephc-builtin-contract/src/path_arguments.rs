@@ -104,6 +104,7 @@ const PATH_ARGUMENTS: &[PathArguments] = &[
     entry("chgrp", THROW_ARG_0),
     entry("chmod", THROW_ARG_0),
     entry("chown", THROW_ARG_0),
+    entry("chroot", THROW_ARG_0),
     entry("clearstatcache", THROW_ARG_1),
     entry("copy", THROW_ARGS_0_1),
     entry("disk_free_space", THROW_ARG_0),

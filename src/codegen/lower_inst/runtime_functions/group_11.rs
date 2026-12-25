@@ -166,6 +166,15 @@ pub(super) fn lower(
         RuntimeFnId::TimeSleepUntil => Some({
             crate::codegen::lower_inst::builtins::time_sleep::lower_time_sleep_until(ctx, inst)
         }),
+        RuntimeFnId::Chroot => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_chroot(ctx, inst)
+        }),
+        RuntimeFnId::CliSetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_set_process_title(ctx, inst)
+        }),
+        RuntimeFnId::CliGetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_get_process_title(ctx, inst)
+        }),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),
