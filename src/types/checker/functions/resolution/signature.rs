@@ -309,10 +309,11 @@ impl Checker {
             )?;
             if !all_return_infos.is_empty() {
                 for return_info in &all_return_infos {
+                    let returned = self.checked_return_type(&declared_ret, return_info);
                     self.require_compatible_return_hint(
                         type_ann,
                         &declared_ret,
-                        &return_info.ty,
+                        returned,
                         return_info.has_value,
                         decl.span,
                         &format!("Function '{}' return type", name),

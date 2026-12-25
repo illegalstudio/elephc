@@ -24,6 +24,15 @@ pub(super) fn coerce_to_return_type(
     source: Option<Span>,
 ) -> LoweredValue {
     let return_php_type = ctx.return_php_type.clone();
+    // The caller calls the elements of a returned list of closures without unboxing them, and
+    // reads an empty descriptor as `null`.
+    if matches!(return_php_type.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Callable) {
+        ctx.require_raw_value(value.value);
+    } else if !ctx.return_type_is_declared
+        && matches!(return_php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+    {
+        ctx.raw_returned_values.push(value.value);
+    }
     let value = ctx.retype_packed_address_for_pointer_sink(value, &return_php_type, span);
     crate::ir_lower::object_boundaries::guard_return(ctx, value, span);
     guard_declared_callable_return_value(ctx, value, span.unwrap_or_else(Span::dummy));

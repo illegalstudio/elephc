@@ -820,8 +820,9 @@ fn collect_type_guarded_block(
 ///
 /// `isset($x)`, `!==` and a leading `!` are the checker's SELF-NEGATING guards: their branch sees
 /// the COMPLEMENT, which for a concrete type is that type unchanged, so the checker really does
-/// reject an incompatible store there and the mark is right. `is_object` is not a narrowing
-/// predicate the checker supports at all. All four are correctly absent.
+/// reject an incompatible store there and the mark is right. `is_object` and a bare
+/// truthy `$x` select members of a union only, and a name this scan can mark is never a union, so
+/// its view stays unchanged too. All five are correctly absent.
 ///
 /// The type is returned because the caller has to ask whether the guard's target ACCEPTS what the
 /// guarded branch assigns: `is_string($a)` followed by `$a = "x"` is accepted and is not evidence,

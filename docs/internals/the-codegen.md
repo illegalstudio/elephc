@@ -329,6 +329,24 @@ an integer is never identical to a float, integers compare exactly and floats
 use IEEE equality. Unknown tags, calls, references
 and escaping pointers keep ordinary heap-backed operations.
 
+The same function handles a local that is read where some path has not assigned
+it. Zeroed concrete storage is a real value (`""` may be a null pointer), but the
+slot must keep its type: by-reference callees, aliases and copies were checked
+against it. `src/ir_lower/unassigned_reads.rs` computes definite assignment on the
+first lowering's CFG, entering each handler with the state at its
+`try_push_handler`, and names the reads that can come first. The body is lowered
+again with a hidden boolean flag per local, which the builder updates whenever an
+instruction assigns or unsets the slot, or hands its address to a call
+(`src/ir/assignment.rs`). Only the named reads test the flag and yield a boxed
+value or `null`. A scalar read is guarded only for a use that can tell `null` from
+zero, and a read copied into storage whose address escapes stays raw. The frame
+prologue clears only slots it must release, so `clear_unassigned_scalars` zeroes
+the remaining `int`, `float`, `bool` and raw pointer slots in the entry block. Raw
+pointer reads are never boxed: packed fields and extern calls need the address itself.
+Code that predicts a local's type before lowering it, such as the element type of
+an array literal, asks `LoweringContext::local_read_type`, which answers `mixed`
+for a guarded read.
+
 `examples/constant-rematerialization/main.php` demonstrates bounded sample
 accumulation with immediate masks, scaling, increments, and a fixed loop bound.
 

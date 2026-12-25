@@ -112,20 +112,27 @@ fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueI
     false
 }
 
+/// Lowers a body, then clears the scalar slots it can read before it assigns them.
+pub(crate) fn lower_body(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+    let assigned_on_entry = ctx.initialized_slots_snapshot();
+    lower_with_final_storage(ctx, body);
+    super::unassigned_reads::clear_unassigned_scalars(ctx, &assigned_on_entry);
+}
+
 /// Replays numeric loop reads and admitted closure calls against their final Mixed storage.
 ///
 /// The proof is sealed from the discovery pass, whose entry seeds are still the
 /// proven `I64`/`F64` types. Replaying must not re-seed those locals from the Mixed
 /// label it is about to force. Parameter and reference cases keep descriptor calls;
 /// by-value parameters can separately acquire Mixed frame storage through their prologue.
-pub(crate) fn lower_body(
+fn lower_with_final_storage(
     ctx: &mut LoweringContext<'_, '_>,
     body: &[Stmt],
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
     let checkpoint = ctx.snapshot();
-    lower_stmts(ctx, body);
+    super::unassigned_reads::lower_guarded(ctx, body, &checkpoint);
     let scalar_force = loop_carried(ctx);
     let sites = ctx.numeric_closure_sites.clone();
     let tracked = ctx.numeric_tracked_locals.clone();
@@ -237,11 +244,12 @@ fn replay(
             ctx.set_local_type(&name, PhpType::Mixed);
         }
     }
+    super::unassigned_reads::begin_lowering(ctx);
     lower_stmts(ctx, body);
 }
 
 /// Resolves a physical storage epoch even after unset removed its active name binding.
-fn binding(ctx: &LoweringContext<'_, '_>, slot: LocalSlotId) -> Option<(String, usize)> {
+pub(super) fn binding(ctx: &LoweringContext<'_, '_>, slot: LocalSlotId) -> Option<(String, usize)> {
     let local = ctx.builder.function().locals.get(slot.as_raw() as usize)?;
     let name = ctx.local_slots.iter().find(|(_, candidate)| **candidate == slot)
         .map(|(name, _)| name.as_str()).or_else(|| local.name.as_deref().map(|name| {
@@ -314,7 +322,7 @@ fn readonly_calls(ctx: &LoweringContext<'_, '_>) -> HashMap<InstId, HashSet<usiz
 }
 
 /// Lowers each statement in source order.
-fn lower_stmts(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+pub(super) fn lower_stmts(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
     for stmt in body {
         crate::ir_lower::stmt::lower_stmt(ctx, stmt);
     }

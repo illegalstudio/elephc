@@ -4,6 +4,7 @@
 //! Called from:
 //! - `crate::codegen::context::FunctionContext::current_load_reads_stored_null()`, on behalf of
 //!   `crate::codegen::lower_inst::local_loads::lower_load_local()`.
+//! - `crate::ir_lower::unassigned_reads`, which leaves such a read unguarded.
 //!
 //! Key details:
 //! - A pointer slot (object, array, hash, callable, iterable) keeps its storage when `null` is
@@ -37,11 +38,26 @@ enum SlotEffect {
     Clobbers,
 }
 
+/// Returns whether a load reads pointer storage that can hold a zero pointer through a `null` view.
+pub(crate) fn pointer_slot_read_as_null(source_ty: &PhpType, result_ty: &PhpType) -> bool {
+    result_ty.codegen_repr() == PhpType::Void
+        && matches!(
+            source_ty.codegen_repr(),
+            PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+                | PhpType::Object(_)
+                | PhpType::Callable
+                | PhpType::Iterable
+                | PhpType::Packed(_)
+                | PhpType::Buffer(_)
+        )
+}
+
 /// Returns whether `slot` holds `null` on every path reaching instruction `load`.
 ///
 /// `slot_may_hold_ref_cell` is the caller's representation fact for the slot; a slot that may be
 /// a reference cell on any path is never proven, because writes through its alias do not name it.
-pub(super) fn null_store_reaches_load(
+pub(crate) fn null_store_reaches_load(
     function: &Function,
     load: InstId,
     slot: LocalSlotId,

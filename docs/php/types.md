@@ -279,6 +279,21 @@ echo size("text");                     // -1
 
 Inside an `if` (or `if`/`elseif`*/`else` chain) guarded by a type predicate on a variable, that variable is narrowed to the tested type within the matching branch(es), so it can be used as that type without an explicit cast. `is_int()`, `is_float()`, `is_string()`, and `is_bool()` (and their aliases) narrow to the matching scalar, and `$x instanceof SomeClass` narrows to that class — including calling its methods. Each subsequent `elseif`, and the `else` branch, see the complement of all previous guards. The statements *after* the whole construct also see the complement when the chain is exhaustive by divergence — there is no `else` and *every* clause body always diverges (`return`, `throw`, `exit()`, `die()`, or a call to a `: never` function) — because reaching them means every guard was false. A leading `!` flips the then/else branches.
 
+`is_object()` splits a union the same way: `array|object $d` reads as its object members where the guard holds and as `array` in the `else`. A `callable` member stays on both sides, since a closure is an object while a function name or a callable array is not, and a `mixed` value stays `mixed`. A local with a reference alias or a by-reference capture is not narrowed by `is_object()`.
+
+A bare local, or an assignment to one, is a guard on its truthiness. The true side drops `null` and `false`; the false side keeps the whole type, because `""`, `"0"`, `0`, `0.0` and `[]` are falsy too. As with `is_object()`, a local another reference can rewrite is not narrowed. A local that a later `&&` operand assigns is readable in the guarded code at the type the assignment left:
+
+```php
+function linkOf(string $path): string {
+    if (is_link($path) && $target = readlink($path)) {   // string|false
+        return $target;                                   // string
+    }
+    return $path;
+}
+```
+
+A narrower type also narrows everything derived from it, so the facts from truthiness, `is_object()`, several alternatives of a `mixed` value and a finished `do`-`while` or `for` loop are used only in a function that does not type-check without them. A copy such as `$copy = $target` keeps the type from before the guard unless the function needs the narrower one, so `$copy = false` may follow.
+
 ```php
 function describe($x): string {        // $x may be int or a Point across call sites
     if (is_int($x)) {
@@ -319,17 +334,30 @@ A `null` default keeps a scalar result nullable: `$x = $n ?? null` over `?int $n
 
 A nullable local must also be bound on every path reaching its use before its read can exclude null. For example, `if ($choose) { $value = $parameter; $value ??= 5; }` establishes an integer inside that branch, but the following read or closure capture remains nullable because the branch may be skipped. Joins account for loop entry, switch alternatives and exception paths, including an exception before the first assignment. A completed assignment in `finally` can establish the binding for the continuation. These presence checks preserve the existing handling of raw scalar locals and do not enable strict undefined-variable diagnostics globally.
 
+A local that no executed path assigned reads as `null`, whatever type its assignments have: `isset()`, `??`, `=== null` and `gettype()` agree with PHP after a skipped `if`, an unmatched `switch`, a loop that never ran, a skipped `&&` operand or a caught exception. An assigned `""`, `[]`, `0.0` or `false` stays set. Passing the local by reference in the guarded code does not change this. One limit remains, for reads where PHP warns about an undefined variable. A function without a declared return type infers it from the assigned type, so `if ($c) { $t = "x"; } return $t;` returns `""` when `$c` is false.
+
 Existing locals assigned inside nullsafe arguments or dynamic member names keep the skipped and evaluated alternatives in following reads. The assignment runs only when the receiver is non-null.
 
 An `instanceof` check against a second interface grants that interface inside the guarded branch. After the branch, the receiver keeps its original interface contract unless an assignment changes it. A receiver whose concrete subclass is already known keeps that subclass when probing a parent class or an implemented interface.
 
-When a compound guard leaves several alternatives for an original `mixed` value, the read remains `mixed`. For example, `is_int($value) || is_string($value)` preserves existing weak conversions at parameters, returns and properties, including values copied into locals or captured by closures. The same applies to nullable alternatives and objects implementing `Stringable`. A single scalar guard still narrows: `is_float($value)` requires an explicit `(int)` cast at an integer parameter because a float conversion can lose precision. Declared union contracts and by-reference storage rules are unchanged. See [Parameter type coercion](#parameter-type-coercion).
+When a compound guard leaves several alternatives for an original `mixed` value, the read remains `mixed`. For example, `is_int($value) || is_string($value)` preserves existing weak conversions at parameters, returns and properties, including values copied into locals or captured by closures. The same applies to nullable alternatives and objects implementing `Stringable`. When every alternative is an array or an object of a class that is not `Stringable`, a declared return type accepts the value as their union: `return $v instanceof Node || is_array($v) ? $v : null;` satisfies `array|Node|null`. Calls, member accesses and copies still read it as `mixed`. A single scalar guard still narrows: `is_float($value)` requires an explicit `(int)` cast at an integer parameter because a float conversion can lose precision. Declared union contracts and by-reference storage rules are unchanged. See [Parameter type coercion](#parameter-type-coercion).
 
 A narrowed read keeps the variable's original storage representation. A nullable or union scalar cannot be passed to a concrete scalar parameter by reference when that parameter requires raw scalar storage. Declare the reference parameter nullable or `mixed` to match the variable's storage. Coalescing does not establish a persistent non-null fact for reference-aliased, global or static bindings. Inside a loop, a retained non-null fact must also hold on later iterations: a nullable write on a continuing path restores the nullable view at loop entry. Writes followed by `break` or `return` affect their exit path without changing a reachable guard complement in the loop body.
 
 After a nullable integer receives a non-null fallback, ordinary reads and by-value closure captures use the integer value while reference calls keep the nullable storage. A complete `if ($value === null) { $value = 40; }` fallback also establishes an integer read. A partial assignment or a later reference call does not retain that proof. Integer reads require a stable, definitely bound local: reference aliases and incoming reference parameters keep their nullable representation so writes through another alias remain visible. A by-value capture without that proof preserves the actual value, including null. A declared `int` return checks that snapshot when the closure is invoked. An `unset` on a continuing loop path also removes the proof for reads on later iterations; a fallback inside the body can establish it again.
 
 An incoming `?int &$value` reference keeps the caller's tagged integer/null storage. A guarded `++` or `--` works while its result fits in an integer; overflow raises an explicit runtime storage error. PHP would promote that result to float, which this reference representation cannot hold. Use `mixed &$value` when an update must support float promotion.
+
+A loop that ends only when its condition fails keeps what the false condition proves, for `while`, `do`-`while` and `for`:
+
+```php
+do {
+    $line = next_line();      // string|null
+} while ($line === null);
+echo strlen($line);           // string
+```
+
+A `break` or `goto` out of the loop, an always-true condition, or a reference alias of the variable removes that proof.
 
 Narrowing is not tracked across a reassignment of the variable inside the branch. The assignment itself is checked against the variable's own type, the one it had before the guard, so the standard fallback idiom compiles even though the narrowed view and the assigned value have nothing in common:
 
@@ -342,6 +370,8 @@ echo count($files);
 ```
 
 The same applies on the `else` side (`if ($files !== false) { … } else { $files = []; }`) and inside a `while` whose condition narrows. A value the variable's own type cannot hold either — `$files = new stdClass()` above — is still rejected, because re-binding a local to an unrelated type is only allowed in straight-line code; see [Local retyping](#local-retyping). Once the branch has assigned the variable once, later assignments in the same branch are checked against what that first one stored.
+
+A local holding a known array layout (`$i = (array) $object;`) may take a value declared `array` in a branch or a loop; it then reads as `array`.
 
 Storing a non-null member of a union-typed variable narrows its reads to that member until the next store or join, while the union stays its storage, so the usual normalisation forms compile:
 
@@ -364,7 +394,7 @@ function wrap(int|string|array $value): array {
 }
 ```
 
-Inside a union, `iterable` counts as `array|Traversable` for these guards: `is_array` keeps the array half and leaves `Traversable`, and a failed `instanceof Traversable` leaves the array half. So `if ($files instanceof Traversable) { $files = iterator_to_array($files, false); } elseif (!is_array($files)) { $files = [$files]; }` leaves a `string|iterable $files` an array. A failed `instanceof` of a narrower class such as `ArrayIterator` leaves the whole `iterable`, because another `Traversable` object can still be there.
+Inside a union, `iterable` counts as `array|Traversable` for these guards: `is_array` keeps the array half and leaves `Traversable`, `is_object` does the reverse, and a failed `instanceof Traversable` leaves the array half. So `if ($files instanceof Traversable) { $files = iterator_to_array($files, false); } elseif (!is_array($files)) { $files = [$files]; }` leaves a `string|iterable $files` an array. A failed `instanceof` of a narrower class such as `ArrayIterator` leaves the whole `iterable`, because another `Traversable` object can still be there.
 
 The same join carries a lazily initialized nullable local through the rest of its chain: after `if ($layout === null) { $layout = new Layout(); } elseif ($resize) { $layout->resize(); }`, `$layout` is a `Layout`, because the `elseif` and the fall-through both start from the null guard's complement.
 

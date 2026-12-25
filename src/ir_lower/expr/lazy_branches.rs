@@ -20,16 +20,26 @@ pub(super) fn lower_null_coalesce(
     // The left operand of `??` is a PHP null probe: an undeclared root answers the default
     // without an Undefined variable warning.
     ctx.begin_quiet_undefined_reads(value_expr);
-    let value = lower_null_coalesce_value(ctx, value_expr);
+    let flagged = coalesce_flag(ctx, value_expr, default);
+    let value = match flagged {
+        Some((name, _)) => lower_assigned_local_value(ctx, name, value_expr.span),
+        None => lower_null_coalesce_value(ctx, value_expr),
+    };
     ctx.end_quiet_undefined_reads();
-    let is_null = ctx.emit_value(
-        Op::IsNull,
-        vec![value.value],
-        None,
-        PhpType::Bool,
-        Op::IsNull.default_effects(),
-        Some(expr.span),
-    );
+    let is_null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
+        Op::IsNull.default_effects(), Some(expr.span));
+    let is_null = match flagged {
+        Some((_, flag)) => {
+            let assigned = load_assigned_flag(ctx, flag, expr.span);
+            let zero = crate::ir_lower::stmt::emit_const_bool(ctx, false, Some(expr.span));
+            let unassigned = ctx.emit_value(Op::ICmp, vec![assigned.value, zero.value],
+                Some(Immediate::CmpPredicate(CmpPredicate::Eq)), PhpType::Bool,
+                Op::ICmp.default_effects(), Some(expr.span));
+            ctx.emit_value(Op::IBitOr, vec![unassigned.value, is_null.value], None, PhpType::Bool,
+                Op::IBitOr.default_effects(), Some(expr.span))
+        }
+        None => is_null,
+    };
     // An all-null user call on the value side merges as the checker types it, as `?:` does
     // (`null_only_call_merge_type`), when the lowered value is that call's `array<mixed>` storage;
     // it is converted into the temp. A value loaded back through a slot that keeps its own type
@@ -244,6 +254,21 @@ pub(super) fn null_coalesce_result_type(
     default: &Expr,
 ) -> PhpType {
     null_coalesce_merge_type(ctx, ctx.builder.value_php_type(value), default)
+}
+
+/// Returns the local and flag of a guarded `$local ?? default` that can test the flag itself.
+///
+/// That keeps the local's own type in the result, so `$t = $t ?? "x"` stores what the slot
+/// holds. A `null` default has no value of that type and takes the boxed read instead.
+fn coalesce_flag<'e>(
+    ctx: &mut LoweringContext<'_, '_>, value: &'e Expr, default: &Expr,
+) -> Option<(&'e String, crate::ir::LocalSlotId)> {
+    let ExprKind::Variable(name) = &value.kind else { return None };
+    if matches!(default.kind, ExprKind::Null) {
+        return None;
+    }
+    ctx.unboxed_guard_reads.insert((name.clone(), value.span));
+    ctx.guarded_read_flag(name, value.span).map(|flag| (name, flag))
 }
 
 /// Merges the type of the value side of `??` with the materialized type of its default.

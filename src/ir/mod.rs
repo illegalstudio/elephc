@@ -9,6 +9,7 @@
 //! - Block parameters replace SSA phi nodes; ownership is explicit; effects
 //!   are immutable metadata assigned when instructions are built.
 
+mod assignment;
 mod block;
 mod runtime_fn;
 mod builder;
@@ -30,6 +31,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use assignment::{AssignmentTracker, SlotEffect};
 pub use block::{BasicBlock, BlockId, SwitchCase, Terminator};
 pub use runtime_fn::{
     ResourceCleanupKind, RuntimeFnBackendMapping, RuntimeFnDescriptor, RuntimeFnId,

@@ -13,8 +13,62 @@
 
 use super::*;
 
-/// Loads physical storage, then projects a proven integer or boxes an uncertain snapshot.
+/// Reads a local's PHP value, answering `null` where no path to the read assigned it.
+///
+/// The slot keeps the representation every other access agreed on, so only this read is boxed.
 pub(super) fn lower_local_value(
+    ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span,
+) -> LoweredValue {
+    let Some(flag) = ctx.guarded_read_flag(name, span) else {
+        return lower_assigned_local_value(ctx, name, span);
+    };
+    let temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let assigned = load_assigned_flag(ctx, flag, span);
+    let value_block = ctx.builder.create_named_block("local.assigned", Vec::new());
+    let null_block = ctx.builder.create_named_block("local.unassigned", Vec::new());
+    let merge = ctx.builder.create_named_block("local.value", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: assigned.value,
+        then_target: value_block, then_args: Vec::new(),
+        else_target: null_block, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(value_block);
+    // The path lowered last may have unset the local; an assigned slot still holds its own type.
+    let unset = ctx.local_types.get(name)
+        .filter(|ty| matches!(ty.codegen_repr(), PhpType::Void | PhpType::Never)).cloned();
+    if unset.is_some() {
+        let storage = ctx.builder.local_php_type(ctx.local_slots[name]);
+        ctx.local_types.insert(name.to_string(), storage);
+    }
+    let value = lower_assigned_local_value(ctx, name, span);
+    if let Some(unset) = unset { ctx.local_types.insert(name.to_string(), unset); }
+    let boxed = coerce_value_for_temp(ctx, value, &PhpType::Mixed, span);
+    // A slot that widens to Mixed later hands this load a detached copy, which the box does not
+    // take over.
+    if boxed.value != value.value && ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, span);
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(null_block);
+    let null = ctx.emit_value(Op::ConstNull, Vec::new(), None, PhpType::Void,
+        Op::ConstNull.default_effects(), Some(span));
+    store_value_into_temp(ctx, &temp, PhpType::Mixed, null, span);
+    branch_to(ctx, merge);
+    ctx.builder.position_at_end(merge);
+    take_owned_temp(ctx, &temp, span)
+}
+
+/// Loads the hidden flag that says whether a local has been assigned.
+pub(super) fn load_assigned_flag(
+    ctx: &mut LoweringContext<'_, '_>, flag: crate::ir::LocalSlotId, span: Span,
+) -> LoweredValue {
+    ctx.emit_value(Op::LoadLocal, Vec::new(), Some(Immediate::LocalSlot(flag)), PhpType::Bool,
+        Op::LoadLocal.default_effects(), Some(span))
+}
+
+/// Loads physical storage, then projects a proven integer or boxes an uncertain snapshot.
+pub(super) fn lower_assigned_local_value(
     ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span,
 ) -> LoweredValue {
     // A branch-local view must not reinterpret a two-word frame slot as a raw scalar.
@@ -29,6 +83,9 @@ pub(super) fn lower_local_value(
     let previous = physical.as_ref().and_then(|physical|
         ctx.local_types.insert(name.to_string(), physical.clone()));
     let value = ctx.load_local(name, Some(span));
+    if !entry_initialized_local(ctx, name) {
+        ctx.record_local_value_read(name, value.value, span);
+    }
     if physical.is_some() {
         if let Some(previous) = previous { ctx.local_types.insert(name.to_string(), previous); }
         else { ctx.local_types.remove(name); }
@@ -90,6 +147,14 @@ pub(super) fn projected_local_value_type(
     // `lower_local_value`), so literal storage is predicted from that type as well.
     let physical = ctx.local_load_php_type(name)?;
     element_values::projected_local_element_type(ctx, name, span, &physical)
+}
+
+/// Returns the type literal and merge planning must expect from `lower_local_value`.
+pub(super) fn value_read_type(ctx: &LoweringContext<'_, '_>, name: &str, span: Span) -> Option<PhpType> {
+    if ctx.guarded_read_flag(name, span).is_some() {
+        return Some(PhpType::Mixed);
+    }
+    projected_local_value_type(ctx, name, span).or_else(|| ctx.local_types.get(name).cloned())
 }
 
 /// Loads a reference argument's actual local slot without projecting its value view.

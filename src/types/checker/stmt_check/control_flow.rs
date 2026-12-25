@@ -896,7 +896,8 @@ impl Checker {
                 let loop_event_marker = self.loop_event_log.len();
                 stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
                 let flow = self.snapshot_loop_flow(env);
-                self.begin_loop_flow(flow, false, !crate::termination::expr_is_truthy_literal(condition));
+                let can_exit = !crate::termination::expr_is_truthy_literal(condition);
+                self.begin_loop_flow(flow, false, can_exit);
                 self.merge_loop_pre_scan_events(loop_event_marker);
                 let mut errors = self.check_loop_body(body, env);
                 let backedge = self.loop_backedge_env();
@@ -907,7 +908,12 @@ impl Checker {
                 self.record_loop_tail_end(&tail_env, backedge.is_some());
                 if backedge.is_some() { *env = tail_env; }
                 let frame = self.pop_loop_flow();
+                let exits_on_condition = can_exit && backedge.is_some() && !frame.has_breaks()
+                    && self.uses_optional_guard_facts();
                 self.publish_loop_flow(frame, env);
+                if exits_on_condition {
+                    self.keep_loop_exit_complement(condition, env)?;
+                }
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 if errors.is_empty() {
@@ -1326,7 +1332,13 @@ impl Checker {
         self.record_loop_tail_end(&tail_env, backedge.is_some());
         if backedge.is_some() { *env = tail_env; }
         let frame = self.pop_loop_flow();
+        let exits_on_condition = can_exit && !frame.has_breaks() && self.uses_optional_guard_facts();
         self.publish_loop_flow(frame, env);
+        // The joined types cover the entry and every value the update or a `continue` path
+        // hands to the condition, which is always the last thing the loop evaluates.
+        if let Some(condition) = condition.filter(|_| exits_on_condition) {
+            self.keep_loop_exit_complement(condition, env)?;
+        }
         if errors.is_empty() { Ok(()) } else { Err(CompileError::from_many(errors)) }
     }
 
@@ -1349,7 +1361,8 @@ impl Checker {
     /// Keeps the facts a false loop condition proves for the code after the loop.
     ///
     /// Called when the condition is the only way out: the last thing such a loop does is to
-    /// evaluate it to false, so `while (!is_array($v)) { ... }` leaves `$v` an array. The local
+    /// evaluate it to false, so `while (!is_array($v)) { ... }` leaves `$v` an array, and so do
+    /// the `do`-`while` and `for` forms. The local
     /// keeps its storage, as it does after an `if` whose branches all diverge. A local left
     /// holding only the sentinel the loop waited for (`!== false`, `!== null`) keeps its
     /// declared type: no later read gains from knowing that. So does a local that code behind a
@@ -1364,6 +1377,7 @@ impl Checker {
             if Self::narrowed_place_key_is_property(&guard.var)
                 || matches!(guard.else_ty, PhpType::Void | PhpType::False)
                 || !self.local_binding_is_unaliased(&guard.var)
+                || env.get(&guard.var) == Some(&guard.else_ty)
             {
                 continue;
             }

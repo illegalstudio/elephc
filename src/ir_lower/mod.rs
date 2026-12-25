@@ -55,6 +55,7 @@ mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
 mod throwable_to_string;
+mod unassigned_reads;
 mod validation_context;
 mod core_methods;
 

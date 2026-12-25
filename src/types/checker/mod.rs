@@ -34,6 +34,7 @@ mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
 mod generic_bounds;
+mod guard_facts;
 mod generic_method;
 mod generic_new;
 mod generic_variance;
@@ -838,6 +839,31 @@ pub(crate) struct Checker {
     /// typed parameters here made them permanently monomorphic and rejected that valid PHP
     /// with `cannot reassign $v from float to string`.
     pub typed_local_names: HashMap<String, PhpType>,
+    /// Locals first bound by a later operand of a boolean chain (`$a && $t = f()`). The binding
+    /// exists so the guarded body can read it; a store that cannot merge with it starts over, as
+    /// it does for an unbound local. The permission ends with the first ordinary store and never
+    /// covers a value stored since.
+    pub operand_bound_locals: HashMap<String, OperandBinding>,
+    /// The union an `||` guard proved for a `mixed` local, by name. While the environment holds
+    /// that union, ordinary reads still answer `mixed`, which keeps the run-time checks a union
+    /// has no equivalent for. Only `guard_alternative_reads` see the union.
+    pub guard_alternative_views: HashMap<String, PhpType>,
+    /// Variable reads whose value a declared return type refuses as `mixed`, and which are being
+    /// inferred again under their guard's alternatives.
+    pub guard_alternative_reads: HashSet<Span>,
+    /// The type of a `mixed` return under its guards' alternatives, keyed as `flow_typed_returns`.
+    pub guard_alternative_returns: HashMap<usize, (Span, PhpType)>,
+    /// Which optional guard facts each body of this pass may use. See `guard_facts`.
+    pub(crate) guard_fact_levels: guard_facts::GuardFactLevels,
+    /// The bodies this pass refused, which the driver may check again with more guard facts.
+    pub(crate) refused_bodies: guard_facts::RefusedBodies,
+    /// Number of refusals recorded so far, so that a refused statement does not blame the body
+    /// around it for an error reported deeper.
+    pub(crate) refusals: usize,
+    /// The types an optional fact gave a guarded local, each with the type it had before.
+    pub(crate) guard_view_inputs: HashMap<String, Vec<(PhpType, PhpType)>>,
+    /// Whether this pass withheld an optional guard fact, or gave a copy its wider type.
+    pub(crate) saw_optional_guard: bool,
     /// The `unset()` ARGUMENTS whose local binding the checker killed, as span -> the SET of local
     /// NAMES killed there. EIR lowering consults these to abandon the old frame slot instead of
     /// null-storing into it. The name is half the key: a `Span` has no file identity and include
@@ -1069,6 +1095,9 @@ pub(crate) struct SavedLocalBindingScope {
     parameters: HashSet<String>,
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
+    operand_bound: HashMap<String, OperandBinding>,
+    guard_alternatives: HashMap<String, PhpType>,
+    guard_view_inputs: HashMap<String, Vec<(PhpType, PhpType)>>,
     mixed_storage: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
@@ -1112,6 +1141,17 @@ pub struct NarrowedLocalOrigin {
     /// `$a = 1; if (is_string($a)) { if (is_float($a)) { $a = 1.5; } $a = 2; }` compiled while
     /// the same two stores written flat did not (raised in review on #509).
     pub stored_in_region: bool,
+}
+
+/// A local that a later operand of a boolean chain bound for the first time.
+#[derive(Clone)]
+pub(crate) struct OperandBinding {
+    /// Type the environment took after the chain, where the operand may have been skipped.
+    published: PhpType,
+    /// Type the operand itself left, for the guards that only see it evaluated.
+    bound: PhpType,
+    /// Position of that operand.
+    operand: Span,
 }
 
 /// A storage contract retained independently of a local's current read type.
@@ -1300,6 +1340,20 @@ impl Checker {
             parameters: std::mem::take(&mut self.local_parameter_names),
             boxed_parameters: std::mem::take(&mut self.boxed_parameter_locals),
             typed: std::mem::take(&mut self.typed_local_names),
+            operand_bound: std::mem::take(&mut self.operand_bound_locals),
+            // A closure captures the enclosing locals with their narrowed types, so it inherits
+            // what marks those types as alternatives.
+            guard_alternatives: if self.closure_depth > 0 {
+                self.guard_alternative_views.clone()
+            } else {
+                std::mem::take(&mut self.guard_alternative_views)
+            },
+            // Same rule: another body, or another walk of this one, has its own locals and types.
+            guard_view_inputs: if self.closure_depth > 0 {
+                self.guard_view_inputs.clone()
+            } else {
+                std::mem::take(&mut self.guard_view_inputs)
+            },
             // The mixed-storage marking describes ONE frame: a name boxed in the caller says
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
@@ -1314,6 +1368,7 @@ impl Checker {
         };
         self.local_conditional_depth = 0;
         self.local_parameter_names = param_names.iter().cloned().collect();
+        self.guard_alternative_views.retain(|name, _| !self.local_parameter_names.contains(name));
         self.definitely_bound_locals = param_names.iter().cloned().collect();
         self.local_binding_depth = param_names.into_iter().map(|name| (name, 0)).collect();
         self.typed_local_names = HashMap::new();
@@ -1351,6 +1406,9 @@ impl Checker {
         self.local_parameter_names = saved.parameters;
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
+        self.operand_bound_locals = saved.operand_bound;
+        self.guard_alternative_views = saved.guard_alternatives;
+        self.guard_view_inputs = saved.guard_view_inputs;
         self.mixed_storage_locals = saved.mixed_storage;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
@@ -1502,6 +1560,8 @@ impl Checker {
     pub(crate) fn clear_local_binding_metadata(&mut self, name: &str) {
         self.record_loop_binding_end(name);
         self.guarded_union_types.remove(name);
+        self.operand_bound_locals.remove(name);
+        self.guard_alternative_views.remove(name);
         self.pending_ref_capture_invalidations.remove(name);
         self.boxed_parameter_locals.remove(name);
         self.array_push_capture_sites.remove(name);

@@ -403,6 +403,8 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         return storage;
     }
     match &expr.kind {
+        // A guarded read yields a boxed value that may be `null` (`lower_local_value`).
+        ExprKind::Variable(name) if ctx.guarded_read_flag(name, expr.span).is_some() => PhpType::Mixed,
         ExprKind::Variable(name) => {
             let storage = local_values::projected_local_value_type(ctx, name, expr.span)
                 .unwrap_or_else(|| ctx.local_type(name));
@@ -442,7 +444,9 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
             short_ternary_merge_result_type(ctx, value, default)
         }
         ExprKind::NullCoalesce { value, default } => {
-            null_coalesce_merge_type(ctx, null_coalesce_value_type_for_merge(ctx, value), default)
+            null_coalesce_merge_type(
+                ctx, null_coalesce_value_type_for_merge(ctx, value, default), default,
+            )
         }
         ExprKind::Assignment {
             value,
@@ -581,10 +585,15 @@ pub(super) fn assignment_result_expr<'e>(
 /// A local keeps its declared PHP type here: `?int` stays `int|null`, so stripping the null
 /// leaves `int`, the same answer `null_coalesce_result_type` reads from the lowered load. The
 /// codegen representation (`TaggedScalar`) would hide the int behind the nullable carrier.
-fn null_coalesce_value_type_for_merge(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
+fn null_coalesce_value_type_for_merge(
+    ctx: &LoweringContext<'_, '_>, value: &Expr, default: &Expr,
+) -> PhpType {
     match &value.kind {
+        // Only a `null` default takes the boxed read; see `coalesce_flag`.
+        ExprKind::Variable(name) if matches!(default.kind, ExprKind::Null)
+            && ctx.guarded_read_flag(name, value.span).is_some() => PhpType::Mixed,
         // A boxed local read as a container element produces its checked scalar (see
-        // `local_values::lower_local_value`), so the merge is planned from that scalar too.
+        // `local_values::lower_assigned_local_value`), so the merge is planned from that too.
         ExprKind::Variable(name) => ctx
             .local_load_php_type(name)
             .and_then(|physical| {

@@ -53,6 +53,12 @@ pub(super) fn store_static_property(
     if crate::ir_lower::property_default_errors::for_receiver(ctx, receiver, span).is_some() {
         return;
     }
+    if let Some(slot) = static_property_type(ctx, receiver, property) {
+        let declared = static_receiver_class_name(ctx, receiver)
+            .and_then(|class| ctx.classes.get(class.as_str()))
+            .is_some_and(|class| class.declared_static_properties.contains(property));
+        ctx.require_raw_property_value(value, &slot, declared);
+    }
     let name = format!("{}::{}", receiver_name(receiver), property);
     let data = ctx.intern_string(&name);
     let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value], span);

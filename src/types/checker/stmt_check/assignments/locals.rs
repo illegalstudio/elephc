@@ -117,7 +117,14 @@ pub(super) fn check_assign(
     // A promotable `array<int>` stored into a candidate local stays raw, and the local is then
     // promotable itself: its element ops dispatch on the heap kind the value may already have.
     let promotes = checker.prepare_promotable_assignment(name, value, env);
-    check_assign_value_type(checker, name, value, span, env, stmt_form)?;
+    // `$t = $t` keeps what the guard proved: only another local starts from the wider type.
+    let widened = match &value.kind {
+        ExprKind::Variable(source) if source == name => Vec::new(),
+        _ => checker.widen_copied_views(value, env),
+    };
+    let checked = check_assign_value_type(checker, name, value, span, env, stmt_form);
+    checker.restore_copied_views(widened, env);
+    checked?;
     // `$total += $n` arrives here as `$total = $total + $n`: an overflow throws when `$total`
     // is a declared `int`.
     let declared = checker.typed_local_names.get(name).cloned();
@@ -420,6 +427,12 @@ pub(super) fn check_ref_assign(
     checker.invalidate_local_flow_narrowing(target, env);
     if let ExprKind::Variable(source_name) = &source.kind {
         checker.invalidate_local_flow_narrowing(source_name, env);
+        // Both names share the storage the condition operand bound, at the type it bound.
+        if checker.operand_binding_is_current(source_name, env) {
+            if let Some(binding) = checker.operand_bound_locals.remove(source_name) {
+                env.insert(source_name.clone(), binding.bound);
+            }
+        }
     }
     if crate::names::append_update_alias_kind(target).is_some() {
         if let ExprKind::ArrayAccess { array, .. } = &source.kind {
@@ -1516,6 +1529,27 @@ fn merge_local_assignment_type(
                 env.insert(name.to_string(), ty.clone());
                 return Ok(());
             }
+            // The operand that bound the name may not have run, and no declaration or earlier
+            // statement fixed its type: `if ($a && $t = f()) { $t = (int) $t; }`. An alias or a
+            // by-reference capture still addresses the storage at the old type.
+            if checker.operand_binding_is_current(name, env)
+                && checker.local_binding_is_unaliased(name)
+            {
+                begin_binding_after_operand(checker, name, ty, env);
+                return Ok(());
+            }
+            // A local holding one array layout takes a value of the declared type `array`, whose
+            // layout is only known at run time: the local becomes such an array itself.
+            if ty.is_php_array()
+                && matches!(existing, PhpType::Array(_) | PhpType::AssocArray { .. })
+                && checker.type_contains_values(ty, existing)
+                && checker.local_flow_read_is_stable(name)
+                && !checker.local_parameter_names.contains(name)
+                && !checker.typed_local_names.contains_key(name)
+            {
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
             return Err(CompileError::new(
                 span,
                 &format!(
@@ -1525,6 +1559,21 @@ fn merge_local_assignment_type(
             ));
         }
         if let Some(merged_ty) = merged_ty {
+            if checker.operand_binding_is_current(name, env) && checker.local_binding_is_unaliased(name) {
+                begin_binding_after_operand(checker, name, ty, env);
+                return Ok(());
+            }
+            if let Some(storage) = checker.operand_storage_refusing(name, ty, env) {
+                return Err(CompileError::new(
+                    span,
+                    &format!("Type error: cannot reassign ${name} from {storage} to {ty}"),
+                ));
+            }
+            // A shared binding published as `mixed` keeps its record, so that later stores are
+            // checked against the storage too.
+            if *existing != PhpType::Mixed {
+                checker.operand_bound_locals.remove(name);
+            }
             // A storage-only re-bind (see `splits_numeric_binding`), at the eligibility the
             // retype above uses. Nothing typing-visible changes: the environment still takes the
             // merged type and no warning is filed, so the decision is only which frame slot the
@@ -1607,6 +1656,7 @@ fn merge_local_assignment_type(
         // A fresh binding: remember the conditional depth it was created at, so a later
         // depth-0 `unset`/retype knows whether the store that created it definitely ran.
         checker.regex_output_locals.remove(name);
+        checker.operand_bound_locals.remove(name);
         checker
             .local_binding_depth
             .insert(name.to_string(), checker.local_conditional_depth);
@@ -1615,6 +1665,16 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), ty.clone());
     }
     Ok(())
+}
+
+/// Starts a local's first ordinary binding over what only a boolean operand had bound.
+///
+/// The store that follows `if ($a && $t = f()) { ... }` is the first one that surely runs, so the
+/// local takes its type and its conditional depth, as it does when nothing bound it before.
+fn begin_binding_after_operand(checker: &mut Checker, name: &str, ty: &PhpType, env: &mut TypeEnv) {
+    checker.operand_bound_locals.remove(name);
+    checker.local_binding_depth.insert(name.to_string(), checker.local_conditional_depth);
+    env.insert(name.to_string(), ty.clone());
 }
 
 /// Files `span` as a boxed store site of the regex output `name`.

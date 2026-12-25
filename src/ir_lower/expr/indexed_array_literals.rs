@@ -1086,9 +1086,7 @@ fn array_literal_element_type_for_ir_unboxed(
             scoped_constant_value_type_for_ir(ctx, receiver, name, item)
         }
         ExprKind::Variable(name) => ir_array_storage_type(
-            local_values::projected_local_value_type(ctx, name, item.span).or_else(|| ctx.local_types
-                .get(name)
-                .cloned())
+            local_values::value_read_type(ctx, name, item.span)
                 .unwrap_or_else(|| infer_expr_type_syntactic(item)),
         ),
         ExprKind::FunctionCall { name, .. } => {

@@ -273,6 +273,7 @@ pub(super) fn lower_closure_with_context(
             }
             let captured = if by_ref { ctx.load_local(capture, Some(expr.span)) }
                 else { lower_local_value(ctx, capture, expr.span) };
+            if !by_ref { ctx.require_raw_value(captured.value); }
             let php_type = php_type_override
                 .unwrap_or_else(|| ctx.builder.value_php_type(captured.value));
             (captured, php_type)

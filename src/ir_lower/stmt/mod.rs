@@ -111,6 +111,7 @@ pub(crate) use property_array_writes::{
     guard_property_dimension_fetch, PropertyDimensionFetchMode, with_dimension_incdec_value,
 };
 use metadata_control::*;
+pub(in crate::ir_lower) use metadata_control::emit_const_bool;
 use return_coercions::*;
 use static_property_helpers::*;
 
