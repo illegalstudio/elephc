@@ -446,6 +446,7 @@ mod tests {
             "posix_errno",
             "posix_get_last_error",
             "posix_geteuid",
+            "posix_getgid",
             "posix_getpgrp",
             "posix_isatty",
             "posix_kill",

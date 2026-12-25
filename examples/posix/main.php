@@ -9,6 +9,7 @@ echo $interactive
     : "stdout is not a terminal: plain output\n";
 
 echo 'Effective user id: ' . posix_geteuid() . "\n";
+echo 'Real group id: ' . posix_getgid() . "\n";
 echo 'Process group id: ' . posix_getpgrp() . "\n";
 echo 'Process id: ' . posix_getpid() . "\n";
 
