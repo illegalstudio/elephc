@@ -93,11 +93,13 @@ pub(crate) enum FdTable {
     StreamOrigin,
     /// Filtered read-ahead block per fd (libc memory; see `runtime::io::read_ahead`).
     ReadAhead,
+    /// `fopen()` mode string as passed (at most 15 bytes, NUL-padded), 16 bytes per fd.
+    StreamMode,
 }
 
 impl FdTable {
     /// Every table, in descriptor emission order.
-    pub(crate) const ALL: [FdTable; 17] = [
+    pub(crate) const ALL: [FdTable; 18] = [
         FdTable::EofFlags,
         FdTable::PopenFiles,
         FdTable::DirHandles,
@@ -115,6 +117,7 @@ impl FdTable {
         FdTable::PhpWrapperFds,
         FdTable::StreamOrigin,
         FdTable::ReadAhead,
+        FdTable::StreamMode,
     ];
 
     /// Returns the descriptor symbol of this table.
@@ -137,6 +140,7 @@ impl FdTable {
             FdTable::PhpWrapperFds => "_php_wrapper_fds",
             FdTable::StreamOrigin => "_stream_origin",
             FdTable::ReadAhead => "_stream_read_ahead",
+            FdTable::StreamMode => "_stream_mode",
         }
     }
 
@@ -149,7 +153,7 @@ impl FdTable {
             | FdTable::IconvWriteOptions
             | FdTable::PhpWrapperFds
             | FdTable::StreamOrigin => 0,
-            FdTable::ConnectHost | FdTable::UserFilterInstances => 4,
+            FdTable::ConnectHost | FdTable::UserFilterInstances | FdTable::StreamMode => 4,
             _ => 3,
         }
     }
@@ -160,11 +164,11 @@ impl FdTable {
     /// this capacity never call `realloc`. `_php_wrapper_fds` is written at every entry of a
     /// `--emit phpext` module, which resets its data per request: a heap block would be dropped
     /// (leaked) each request, while the inline block is reset with the rest of the data.
-    /// `_stream_origin` keeps the same inline block, so php://memory/temp streams opened by an
-    /// extension request below fd 256 never allocate either.
+    /// `_stream_origin` and `_stream_mode` keep the same inline capacity, so the streams an
+    /// extension request opens below fd 256 record their origin and mode without allocating.
     pub(crate) fn inline_capacity(self) -> u64 {
         match self {
-            FdTable::PhpWrapperFds | FdTable::StreamOrigin => 256,
+            FdTable::PhpWrapperFds | FdTable::StreamOrigin | FdTable::StreamMode => 256,
             _ => 0,
         }
     }
@@ -231,6 +235,72 @@ pub(crate) fn emit_fd_slot_address(emitter: &mut Emitter, table: FdTable, fd: &s
             emitter.instruction(&format!("cmp {fd}, QWORD PTR [{dest} + {DESC_CAP}]")); // is the fd inside the allocated block (unsigned)?
             emitter.instruction(&format!("lea {dest}, [{dest} + {DESC_ZERO}]"));      // address of the descriptor's zero entry
             emitter.instruction(&format!("cmovb {dest}, {scratch}"));           // in range: real entry; otherwise the zero entry
+        }
+    }
+}
+
+/// Per-descriptor state a raw `close()` must retire so a reused fd number starts clean:
+/// attached read/write filter ids, EOF flag, chunk size, the recorded `fopen()` mode, and the
+/// `php://` wrapper (non-greedy read) marker.
+///
+/// Clearing a filter id only stops the next descriptor from running that filter; the raw
+/// close paths that use this list never ran a filter's flush or `onClose()` to begin with.
+pub(crate) const CLOSE_RETIRED_TABLES: [FdTable; 6] = [
+    FdTable::ReadFilters,
+    FdTable::WriteFilters,
+    FdTable::EofFlags,
+    FdTable::ChunkSize,
+    FdTable::StreamMode,
+    FdTable::PhpWrapperFds,
+];
+
+/// Zeroes the whole entry of each table in `tables` for the fd in `fd`, never growing.
+///
+/// Entries past a table's capacity resolve to its zero entry, where the store is harmless.
+/// `fd`, `base` and `scratch` must be distinct 64-bit general registers; `fd` is preserved,
+/// `base`/`scratch` and the flags are clobbered.
+pub(crate) fn emit_clear_fd_slots(emitter: &mut Emitter, tables: &[FdTable], fd: &str, base: &str, scratch: &str) {
+    for &table in tables {
+        emit_fd_slot_address(emitter, table, fd, base, scratch);
+        let bytes = 1usize << table.shift();
+        match emitter.target.arch {
+            Arch::AArch64 => match bytes {
+                1 => emitter.instruction(&format!("strb wzr, [{base}]")),       // retire this descriptor's one-byte entry
+                8 => emitter.instruction(&format!("str xzr, [{base}]")),        // retire this descriptor's eight-byte entry
+                _ => emitter.instruction(&format!("stp xzr, xzr, [{base}]")),   // retire this descriptor's sixteen-byte entry
+            },
+            Arch::X86_64 => match bytes {
+                1 => emitter.instruction(&format!("mov BYTE PTR [{base}], 0")), // retire this descriptor's one-byte entry
+                8 => emitter.instruction(&format!("mov QWORD PTR [{base}], 0")), // retire this descriptor's eight-byte entry
+                _ => {
+                    emitter.instruction(&format!("mov QWORD PTR [{base}], 0")); // retire the low half of this descriptor's entry
+                    emitter.instruction(&format!("mov QWORD PTR [{base} + 8], 0")); // retire the high half of this descriptor's entry
+                }
+            },
+        }
+    }
+}
+
+/// Records a fixed `stream_get_meta_data()` mode (at most 8 bytes) for the fd in `fd`.
+///
+/// For streams PHP reports with a fixed mode whatever was asked (`tmpfile()` = `r+b`;
+/// `php://memory`/`php://temp` use the `StreamOrigin` stamp instead). Grows the `StreamMode` table; a negative (failed)
+/// fd lands in the write sink. `fd` is preserved; `dest`/`scratch` and the flags are clobbered.
+pub(crate) fn emit_record_fd_mode_literal(emitter: &mut Emitter, mode: &str, fd: &str, dest: &str, scratch: &str) {
+    assert!(!mode.is_empty() && mode.len() <= 8, "fixed stream modes fit in one quad");
+    let mut value: u64 = 0;
+    for (index, byte) in mode.bytes().enumerate() {
+        value |= u64::from(byte) << (index * 8);
+    }
+    emit_fd_slot_grow_address(emitter, FdTable::StreamMode, fd, dest);
+    abi::emit_load_int_immediate(emitter, scratch, value as i64);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("stp {scratch}, xzr, [{dest}]"));      // store the NUL-padded mode bytes into this fd's entry
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov QWORD PTR [{dest}], {scratch}")); // store the mode bytes into this fd's entry
+            emitter.instruction(&format!("mov QWORD PTR [{dest} + 8], 0"));     // NUL-pad the rest of the entry
         }
     }
 }
@@ -646,6 +716,17 @@ mod tests {
             emit_fd_table_data(&mut out, target);
             assert!(out.contains("_php_wrapper_fds:\n    .quad _php_wrapper_fds+40\n    .quad 256\n    .quad 0\n    .quad 0\n    .quad 1\n    .zero 256\n"), "{out}");
             assert!(out.contains("_eof_flags:\n    .quad 0\n    .quad 0\n"), "{out}");
+        }
+    }
+
+    /// `_stream_mode` starts on an inline block of 256 sixteen-byte entries, so recording a mode
+    /// never allocates a block that a phpext request reset would drop.
+    #[test]
+    fn stream_mode_table_starts_on_its_inline_block() {
+        for target in [Target::new(Platform::MacOS, Arch::AArch64), Target::new(Platform::Linux, Arch::X86_64)] {
+            let mut out = String::new();
+            emit_fd_table_data(&mut out, target);
+            assert!(out.contains("_stream_mode:\n    .quad _stream_mode+40\n    .quad 256\n    .quad 0\n    .quad 0\n    .quad 16\n    .zero 4096\n"), "{out}");
         }
     }
 }
