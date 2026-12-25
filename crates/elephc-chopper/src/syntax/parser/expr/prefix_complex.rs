@@ -29,109 +29,143 @@ use crate::syntax::span::Span;
 use super::calls::parse_first_class_callable_parens;
 use super::{list_keyword, parse_args, parse_args_in, parse_expr, ArgumentSyntax};
 
-/// Consumes a variable class-name chain for `new` (`$class[0]`, `$factory->make()`, `$c::$n`).
+/// Parses a dynamic class-name expression for `new` and its optional constructor arguments.
 ///
-/// Starting at the class-name variable, only postfix suffixes are consumed. Stopping before an
-/// assignment operator is what makes `new $a[0] = 1` a construction-shaped result that the
-/// outer `=` check rejects.
-fn parse_new_dynamic_chain(
+/// Handles `new $var`, `new $this->prop`, `new $var[expr]`, `new $var->prop[expr](args)`,
+/// `new $var::$prop()`, and chains thereof. The class-name chain accepts only `->`, `?->`,
+/// `[expr]`, and `::$var` suffixes; the constructor `(` always terminates the chain.
+///
+/// The base expression (variable or `$this`) must already be consumed by the caller; this
+/// function parses the postfix chain starting at `*pos` and then the optional constructor
+/// arguments, returning a `NewDynamic` node.
+fn parse_new_dynamic_class_expr(
     tokens: &[SpannedToken],
     pos: &mut usize,
+    base: Expr,
     span: Span,
-) -> Result<Vec<Expr>, CompileError> {
-    *pos += 1; // the class-name variable
+) -> Result<Expr, CompileError> {
+    let mut class_expr = base;
     loop {
-        let Some((token, metadata)) = tokens.get(*pos) else {
-            return Ok(Vec::new());
-        };
-        match token {
-            Token::LBracket => {
+        match tokens.get(*pos).map(|(t, _)| t) {
+            Some(Token::Arrow) | Some(Token::QuestionArrow) => {
+                let nullsafe = matches!(tokens[*pos].0, Token::QuestionArrow);
+                let arrow_span = tokens[*pos].1.span;
                 *pos += 1;
-                super::parse_expr(tokens, pos)?;
-                expect_token(tokens, pos, &Token::RBracket, "Expected ']' after new class name")?;
-            }
-            // The constructor call ends the class-name chain: a following `->p` is a write on
-            // the constructed object (`new $classes[0]()->p = 1` is valid PHP).
-            Token::LParen => {
-                *pos += 1;
-                return parse_args(tokens, pos, span);
-            }
-            Token::Arrow | Token::QuestionArrow => {
-                *pos += 1;
-                match tokens.get(*pos) {
-                    Some((Token::Variable(_), _)) => *pos += 1,
-                    Some((Token::LBrace, _)) => {
-                        *pos += 1;
-                        super::parse_expr(tokens, pos)?;
-                        expect_token(tokens, pos, &Token::RBrace, "Expected '}'")?;
-                    }
-                    Some((keyword, keyword_metadata))
-                        if crate::syntax::parser::keyword_name::bareword_name_from_token(
-                            keyword,
-                            keyword_metadata,
-                        )
-                        .is_some() =>
-                    {
-                        *pos += 1;
-                    }
-                    _ => {
-                        return Err(CompileError::new(
-                            span,
-                            "Expected property name after '->' in new class expression",
-                        ))
-                    }
+                if let Some((Token::LBrace, _)) = tokens.get(*pos) {
+                    *pos += 1;
+                    let property = parse_expr(tokens, pos)?;
+                    expect_token(tokens, pos, &Token::RBrace, "Expected '}'")?;
+                    class_expr = Expr::new(
+                        if nullsafe {
+                            ExprKind::NullsafeDynamicPropertyAccess {
+                                object: Box::new(class_expr),
+                                property: Box::new(property),
+                            }
+                        } else {
+                            ExprKind::DynamicPropertyAccess {
+                                object: Box::new(class_expr),
+                                property: Box::new(property),
+                            }
+                        },
+                        arrow_span,
+                    );
+                } else if let Some((Token::Variable(name), metadata)) = tokens.get(*pos) {
+                    let property = Expr::new(ExprKind::Variable(name.clone()), metadata.span);
+                    *pos += 1;
+                    class_expr = Expr::new(
+                        if nullsafe {
+                            ExprKind::NullsafeDynamicPropertyAccess {
+                                object: Box::new(class_expr),
+                                property: Box::new(property),
+                            }
+                        } else {
+                            ExprKind::DynamicPropertyAccess {
+                                object: Box::new(class_expr),
+                                property: Box::new(property),
+                            }
+                        },
+                        arrow_span,
+                    );
+                } else if let Some(name) = tokens
+                    .get(*pos)
+                    .and_then(|(t, m)| crate::syntax::parser::keyword_name::bareword_name_from_token(t, m))
+                {
+                    *pos += 1;
+                    class_expr = Expr::new(
+                        if nullsafe {
+                            ExprKind::NullsafePropertyAccess {
+                                object: Box::new(class_expr),
+                                property: name,
+                            }
+                        } else {
+                            ExprKind::PropertyAccess {
+                                object: Box::new(class_expr),
+                                property: name,
+                            }
+                        },
+                        arrow_span,
+                    );
+                } else {
+                    return Err(CompileError::new(
+                        arrow_span,
+                        "Expected property name after '->' in new class expression",
+                    ));
                 }
             }
-            Token::DoubleColon => {
+            Some(Token::LBracket) => {
+                let bracket_span = tokens[*pos].1.span;
+                *pos += 1;
+                let index = parse_expr(tokens, pos)?;
+                expect_token(tokens, pos, &Token::RBracket, "Expected ']' after new class name")?;
+                class_expr = Expr::new(
+                    ExprKind::ArrayAccess {
+                        array: Box::new(class_expr),
+                        index: Box::new(index),
+                    },
+                    bracket_span,
+                );
+            }
+            Some(Token::DoubleColon) => {
+                let dc_span = tokens[*pos].1.span;
                 *pos += 1;
                 // `new $class::$property` is the only form PHP accepts: a class-constant name
-                // (`new $a[0]::B()`) is a ParseError, `unexpected identifier "B", expecting
-                // variable or "$"`.
+                // (`new $a[0]::B()`) is a ParseError.
                 match tokens.get(*pos) {
-                    Some((Token::Variable(_), _)) => *pos += 1,
+                    Some((Token::Variable(name), _)) => {
+                        *pos += 1;
+                        class_expr = Expr::new(
+                            ExprKind::StaticPropertyAccess {
+                                receiver: StaticReceiver::Dynamic(Box::new(class_expr)),
+                                property: name.clone(),
+                            },
+                            dc_span,
+                        );
+                    }
                     _ => {
                         return Err(CompileError::new(
-                            tokens.get(*pos).map_or(span, |(_, metadata)| metadata.span),
+                            tokens.get(*pos).map_or(dc_span, |(_, metadata)| metadata.span),
                             "Expected static property after '::' in new class expression",
                         ))
                     }
                 }
             }
-            _ => {
-                let _ = metadata;
-                return Ok(Vec::new());
-            }
+            _ => break,
         }
     }
-}
-
-/// Consumes a dynamic `new` class-name suffix chain (`::$name`, indexes, constructor args).
-///
-/// TOKEN_PARSE only needs the grammar, and the consumed shape must stay a construction rather
-/// than a writable property, so `new A::$name = 1` is rejected at the `=`.
-fn parse_new_class_suffixes(
-    tokens: &[SpannedToken],
-    pos: &mut usize,
-    skip: usize,
-    span: Span,
-) -> Result<Vec<Expr>, CompileError> {
-    *pos += skip;
-    loop {
-        match tokens.get(*pos).map(|(token, _)| token) {
-            Some(Token::LBracket) => {
-                *pos += 1;
-                super::parse_expr(tokens, pos)?;
-                expect_token(tokens, pos, &Token::RBracket, "Expected ']' after new class name")?;
-            }
-            // The constructor call ends the class-name chain; later suffixes belong to the
-            // constructed object.
-            Some(Token::LParen) => {
-                *pos += 1;
-                return parse_args(tokens, pos, span);
-            }
-            _ => return Ok(Vec::new()),
-        }
-    }
+    let args = if matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::LParen)) {
+        *pos += 1;
+        parse_args(tokens, pos, span)?
+    } else {
+        Vec::new()
+    };
+    let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
+    Ok(Expr::new(
+        ExprKind::NewDynamic {
+            name_expr: Box::new(class_expr),
+            args,
+        },
+        span,
+    ))
 }
 
 /// Consumes a single leading `&` token if present, returning whether one was seen.
@@ -1391,20 +1425,35 @@ pub(super) fn parse_new_object(
         _ => None,
     };
     if let Some(receiver) = scoped_receiver {
-        if validation_only() && matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::DoubleColon))
+        if matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::DoubleColon))
             && matches!(tokens.get(*pos + 2).map(|(t, _)| t), Some(Token::Variable(_)))
         {
-            // `new self::$name`: the class name is a static property. Only index and
-            // constructor suffixes follow it, so a later `=` sees a construction, not a
-            // writable property.
-            let args = parse_new_class_suffixes(tokens, pos, 3, span)?;
-            return Ok(Expr::new(
-                ExprKind::NewDynamic {
-                    name_expr: Box::new(Expr::new(ExprKind::Null, span)),
-                    args,
+            // `new self::$name`: the class name is a static property read through the scoped
+            // receiver. Build the StaticPropertyAccess expression and parse suffixes.
+            let receiver_span = tokens[*pos].1.span;
+            *pos += 1; // consume `self`/`static`/`parent`
+            let dc_span = tokens[*pos].1.span;
+            *pos += 1; // consume `::`
+            let property_name = match tokens.get(*pos) {
+                Some((Token::Variable(name), _)) => {
+                    *pos += 1;
+                    name.clone()
+                }
+                _ => {
+                    return Err(CompileError::new(
+                        tokens.get(*pos).map_or(dc_span, |(_, m)| m.span),
+                        "Expected static property after '::' in new class expression",
+                    ))
+                }
+            };
+            let class_expr = Expr::new(
+                ExprKind::StaticPropertyAccess {
+                    receiver,
+                    property: property_name,
                 },
-                span,
-            ));
+                receiver_span,
+            );
+            return parse_new_dynamic_class_expr(tokens, pos, class_expr, span);
         }
         *pos += 1;
         if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
@@ -1423,51 +1472,43 @@ pub(super) fn parse_new_object(
         ));
     }
 
-    if validation_only() && matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::This))
+    // `new $this->prop(...)`, `new $this[expr](...)` — the class name is a property/array
+    // access chain rooted at `$this`.
+    if matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::This))
         && matches!(
             tokens.get(*pos + 1).map(|(t, _)| t),
             Some(Token::Arrow | Token::QuestionArrow | Token::LBracket | Token::DoubleColon)
         )
     {
-        // `new $this->_class(...)`: consume only the class-name chain, so a later `=` is
-        // checked against a construction rather than a writable element.
-        let args = parse_new_dynamic_chain(tokens, pos, span)?;
-        return Ok(Expr::new(
-            ExprKind::NewDynamic {
-                name_expr: Box::new(Expr::new(ExprKind::Null, span)),
-                args,
-            },
-            span,
-        ));
+        let this_span = tokens[*pos].1.span;
+        *pos += 1; // consume `$this`
+        let base = Expr::new(ExprKind::This, this_span);
+        return parse_new_dynamic_class_expr(tokens, pos, base, span);
     }
 
     // `new $variable(args)` — the class name is held in a variable; we'll
     // resolve it through the runtime class table at codegen time.
     if let Some((Token::Variable(name), _)) = tokens.get(*pos) {
         let var_name = name.clone();
-        if validation_only() && (matches!(
+        let var_span = tokens[*pos].1.span;
+        if matches!(
             tokens.get(*pos + 1).map(|(t, _)| t),
             Some(Token::Arrow | Token::QuestionArrow | Token::LBracket)
         ) || (matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::DoubleColon))
-            && matches!(tokens.get(*pos + 2).map(|(t, _)| t), Some(Token::Variable(_)))))
+            && matches!(tokens.get(*pos + 2).map(|(t, _)| t), Some(Token::Variable(_))))
         {
-            // `new $this->factory`, `new $classes[0]`, `new $class::$name` and their
-            // constructor calls: consume only the class-name chain, never a following `=`.
-            let args = parse_new_dynamic_chain(tokens, pos, span)?;
-            return Ok(Expr::new(
-                ExprKind::NewDynamic {
-                    name_expr: Box::new(Expr::new(ExprKind::Null, span)),
-                    args,
-                },
-                span,
-            ));
+            // `new $var->prop`, `new $classes[0]`, `new $class::$name` and their
+            // constructor calls: parse the full class-name chain as an expression.
+            *pos += 1; // consume the variable
+            let base = Expr::new(ExprKind::Variable(var_name), var_span);
+            return parse_new_dynamic_class_expr(tokens, pos, base, span);
         }
         *pos += 1;
         if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
-            reject_dynamic_new_class_reference(tokens, *pos)?;
+            reject_parenthesis_free_new_postfix(tokens, *pos)?;
             return Ok(Expr::new(
                 ExprKind::NewDynamic {
-                    name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), span)),
+                    name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), var_span)),
                     args: Vec::new(),
                 },
                 span,
@@ -1478,16 +1519,14 @@ pub(super) fn parse_new_object(
         let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
         return Ok(Expr::new(
             ExprKind::NewDynamic {
-                name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), span)),
+                name_expr: Box::new(Expr::new(ExprKind::Variable(var_name), var_span)),
                 args,
             },
             span,
         ));
     }
 
-    if (validation_only() || crate::syntax::parser::runtime_fragment())
-        && matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::LParen))
-    {
+    if matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::LParen)) {
         // `new (expr)` / `new (expr)(args)` — the group is the class-name expression and only
         // constructor parentheses may follow it.
         *pos += 1;
@@ -1531,18 +1570,34 @@ pub(super) fn parse_new_object(
     } else {
         crate::syntax::parser::stmt::parse_inherited_name_at(tokens, pos, span, &class_name)?
     };
-    if validation_only() && matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::DoubleColon))
+    if matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::DoubleColon))
         && matches!(tokens.get(*pos + 1).map(|(t, _)| t), Some(Token::Variable(_)))
     {
-        // `new A::$name(...)` class-name chains; `new A::B(...)` is not PHP grammar.
-        let args = parse_new_class_suffixes(tokens, pos, 2, span)?;
-        return Ok(Expr::new(
-            ExprKind::NewDynamic {
-                name_expr: Box::new(Expr::new(ExprKind::Null, span)),
-                args,
+        // `new A::$name(...)` — the class name is a static property read through the named
+        // class. Build the StaticPropertyAccess expression and parse suffixes.
+        let name_span = tokens[name_start].1.span;
+        let dc_span = tokens[*pos].1.span;
+        *pos += 1; // consume `::`
+        let property_name = match tokens.get(*pos) {
+            Some((Token::Variable(name), _)) => {
+                *pos += 1;
+                name.clone()
+            }
+            _ => {
+                return Err(CompileError::new(
+                    tokens.get(*pos).map_or(dc_span, |(_, m)| m.span),
+                    "Expected static property after '::' in new class expression",
+                ))
+            }
+        };
+        let class_expr = Expr::new(
+            ExprKind::StaticPropertyAccess {
+                receiver: StaticReceiver::Named(class_name.clone()),
+                property: property_name,
             },
-            span,
-        ));
+            name_span,
+        );
+        return parse_new_dynamic_class_expr(tokens, pos, class_expr, span);
     }
     if *pos >= tokens.len() || tokens[*pos].0 != Token::LParen {
         reject_parenthesis_free_new_postfix(tokens, *pos)?;
@@ -1598,22 +1653,6 @@ fn reject_parenthesis_free_new_postfix(
             return Err(CompileError::new(
                 token_span.span,
                 "Parentheses are required before accessing a parenthesis-free new expression",
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Rejects unsupported dynamic class-name references before they become object postfix access.
-fn reject_dynamic_new_class_reference(
-    tokens: &[SpannedToken],
-    pos: usize,
-) -> Result<(), CompileError> {
-    if let Some((token, token_span)) = tokens.get(pos) {
-        if is_new_without_parens_postfix(token) {
-            return Err(CompileError::new(
-                token_span.span,
-                "Dynamic class-name expressions after 'new' are not supported",
             ));
         }
     }

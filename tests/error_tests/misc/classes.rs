@@ -310,16 +310,16 @@ fn test_error_parenthesis_free_new_rejects_immediate_postfix_access() {
     );
 }
 
-/// Verifies unsupported dynamic class-name references after `new` fail instead of miscompiling.
+/// Verifies dynamic class-name expressions after `new` that are still invalid PHP fail.
+///
+/// `new $box->className` and `new $classes[0]` are now supported (parsed as `NewDynamic`).
+/// What remains invalid is a class-constant fetch used as a class name (`new $a::B()`),
+/// which PHP rejects with `unexpected identifier "B"`.
 #[test]
-fn test_error_dynamic_new_rejects_unsupported_class_name_references() {
+fn test_error_dynamic_new_rejects_class_constant_as_class_name() {
     expect_error(
-        "<?php class Box { public $className = \"stdClass\"; } $box = new Box(); $object = new $box->className;",
-        "Dynamic class-name expressions after 'new' are not supported",
-    );
-    expect_error(
-        "<?php $classes = [\"stdClass\"]; $object = new $classes[0];",
-        "Dynamic class-name expressions after 'new' are not supported",
+        "<?php $a = ['stdClass']; $object = new $a[0]::B();",
+        "Expected static property after '::' in new class expression",
     );
 }
 
