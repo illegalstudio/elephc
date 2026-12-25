@@ -58,6 +58,7 @@ pub(crate) fn lower(
         ),
         PcntlRuntime::GetPriority => lower_getpriority(ctx, inst),
         PcntlRuntime::GetQosClass => lower_getqos_class(ctx, inst),
+        PcntlRuntime::PosixGetCwd => super::posix::lower_getcwd(ctx, inst),
         PcntlRuntime::PosixGetEuid => {
             lower_zero_arg_int_bridge(ctx, inst, "posix_geteuid", "elephc_posix_geteuid")
         }

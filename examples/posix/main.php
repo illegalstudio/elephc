@@ -11,6 +11,12 @@ echo $interactive
 echo 'Effective user id: ' . posix_geteuid() . "\n";
 echo 'Process group id: ' . posix_getpgrp() . "\n";
 echo 'Process id: ' . posix_getpid() . "\n";
+$directory = posix_getcwd();
+if ($directory === false) {
+    echo 'Working directory unavailable: ' . posix_strerror(posix_get_last_error()) . "\n";
+} else {
+    echo 'Working directory: ' . $directory . "\n";
+}
 
 $worker = pcntl_fork();
 if ($worker === -1) {

@@ -88,6 +88,12 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_getcwd_wrong_args,
+    "<?php posix_getcwd(1);",
+    "posix_getcwd() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_getpid_wrong_args,
     "<?php posix_getpid(1);",
     "posix_getpid() takes no arguments"

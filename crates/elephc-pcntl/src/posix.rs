@@ -11,10 +11,17 @@
 //! - Status-returning entry points use `i64` so generated code can compare the full register.
 
 use crate::current_errno;
+use std::cell::RefCell;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 /// The errno recorded by the most recent failing ext/posix operation.
 static POSIX_LAST_ERROR: AtomicI32 = AtomicI32::new(0);
+
+thread_local! {
+    /// Per-thread path bytes borrowed by the caller until the next cwd query on this thread.
+    static POSIX_CWD_BYTES: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 /// Status returned by `elephc_posix_kill()` when the process id does not fit a C `pid_t`.
 pub const POSIX_KILL_PID_OUT_OF_RANGE: i64 = -1;
@@ -51,6 +58,31 @@ pub(crate) fn record_posix_errno() {
 #[no_mangle]
 pub extern "C" fn elephc_posix_get_last_error() -> i64 {
     i64::from(POSIX_LAST_ERROR.load(Ordering::Relaxed))
+}
+
+/// Returns the current directory as borrowed bytes and records POSIX errno on failure.
+///
+/// The result remains valid until the next call on this thread. Callers must copy it before
+/// retaining it as a PHP string. A successful call leaves the previous POSIX error unchanged.
+///
+/// # Safety
+/// `length` must point to writable `usize` storage.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_posix_getcwd(length: *mut usize) -> *const u8 {
+    let path = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(error) => {
+            record_posix_error(error.raw_os_error().unwrap_or(libc::EIO));
+            unsafe { *length = 0 };
+            return std::ptr::null();
+        }
+    };
+    POSIX_CWD_BYTES.with_borrow_mut(|bytes| {
+        bytes.clear();
+        bytes.extend_from_slice(path.as_os_str().as_bytes());
+        unsafe { *length = bytes.len() };
+        bytes.as_ptr()
+    })
 }
 
 /// Sends `signal` to `process_id` through `kill(2)`.
@@ -197,6 +229,20 @@ fn int_param_accepts(source: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::{elephc_pcntl_get_last_error, PROCESS_TEST_LOCK};
+
+    /// Returns the exact current-directory bytes without clearing a previous POSIX error.
+    #[test]
+    fn getcwd_returns_bytes_and_preserves_previous_error() {
+        let _guard = PROCESS_TEST_LOCK.lock().expect("process test lock poisoned");
+        record_posix_error(libc::EPERM);
+        let mut length = 0;
+        let pointer = unsafe { elephc_posix_getcwd(&mut length) };
+        assert!(!pointer.is_null());
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+        let expected = std::env::current_dir().expect("current directory");
+        assert_eq!(bytes, expected.as_os_str().as_bytes());
+        assert_eq!(elephc_posix_get_last_error(), i64::from(libc::EPERM));
+    }
 
     /// Records ESRCH for a missing process in the posix state while leaving PCNTL's untouched.
     #[test]

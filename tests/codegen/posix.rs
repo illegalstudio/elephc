@@ -1,6 +1,6 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
+//! `posix_kill`, `posix_isatty`, `posix_getcwd`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
 //! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
 //!
 //! Called from:
@@ -11,6 +11,62 @@
 //!   ENOTTY 25), and descriptors are regular files so results never depend on the test's tty.
 
 use crate::support::*;
+
+/// Returns the OS cwd after a directory change, including through Magician, without clearing errno.
+#[test]
+fn test_posix_getcwd_tracks_directory_and_preserves_error() {
+    let out = compile_and_run(
+        r#"<?php
+        $original = getcwd();
+        $directory = sys_get_temp_dir() . '/elephc-posix-getcwd-' . getmypid();
+        mkdir($directory);
+        chdir($directory);
+        posix_kill(2147483647, 0);
+        $path = \PoSiX_GeTcWd();
+        echo $path === $directory ? 'path' : 'wrong-path';
+        echo '|', eval('return posix_getcwd();') === $directory ? 'eval' : 'wrong-eval';
+        echo '|', posix_get_last_error();
+        chdir($original);
+        rmdir($directory);"#,
+    );
+    assert_eq!(out, "path|eval|3");
+}
+
+/// Reports a missing cwd as false and records ENOENT, the PHP ext/posix failure behavior.
+#[test]
+fn test_posix_getcwd_failure_records_errno() {
+    let out = compile_and_run(
+        r#"<?php
+        $original = getcwd();
+        $directory = sys_get_temp_dir() . '/elephc-posix-getcwd-missing-' . getmypid();
+        mkdir($directory);
+        chdir($directory);
+        rmdir($directory);
+        echo posix_getcwd() === false ? 'false' : 'path';
+        echo '|', posix_get_last_error();
+        chdir($original);"#,
+    );
+    assert_eq!(out, "false|2");
+}
+
+/// Repeatedly replaces the owned path result without leaving Mixed boxes or strings allocated.
+#[test]
+fn test_posix_getcwd_result_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+        for ($i = 0; $i < 32; $i++) {
+            $path = posix_getcwd();
+        }
+        echo is_string($path) && strlen($path) > 0 ? 'path' : 'missing';"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "path");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected a clean heap, got: {}",
+        out.stderr
+    );
+}
 
 /// Delivers SIGTERM to a forked child and observes it through the wait status.
 #[test]
