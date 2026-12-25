@@ -490,3 +490,182 @@ fn test_assignment_to_non_variable_still_rejected() {
     assert!(parse_fails("<?php $x = (1 + 2) = 3;"));
     assert!(parse_fails("<?php $x = foo() = 3;"));
 }
+
+/// Chained property reference assignment: `$a->x = $a->y = &$z;` parses the inner
+/// `= &` as a reference assignment expression, not a bitwise AND.
+#[test]
+fn test_parse_chained_property_reference_assignment() {
+    let stmts = parse_source("<?php $this->defaultChunkSize = $this->chunkSize = &$chunkSize;");
+    let StmtKind::PropertyAssign { value, .. } = &stmts[0].kind else {
+        panic!("expected PropertyAssign, got {:?}", stmts[0].kind);
+    };
+    // The outer value is the inner assignment expression.
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    // The inner assignment's value is a Reference wrapping the source variable.
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "chunkSize")),
+        "expected Reference(Variable(chunkSize)), got {:?}",
+        inner_value.kind
+    );
+}
+
+/// Chained plain-variable reference assignment: `$a = $b = &$c;` parses the inner
+/// `= &` as a reference assignment expression.
+#[test]
+fn test_parse_chained_variable_reference_assignment() {
+    let stmts = parse_source("<?php $a = $b = &$c;");
+    let StmtKind::Assign { name, value } = &stmts[0].kind else {
+        panic!("expected Assign, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(name, "a");
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "c")),
+        "expected Reference(Variable(c)), got {:?}",
+        inner_value.kind
+    );
+}
+
+/// Array-element reference assignment as the inner expression of a chained assignment.
+#[test]
+fn test_parse_chained_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $x = $arr['k'] = &$v;");
+    let StmtKind::Assign { value, .. } = &stmts[0].kind else {
+        panic!("expected Assign, got {:?}", stmts[0].kind);
+    };
+    let ExprKind::Assignment { value: inner_value, .. } = &value.kind else {
+        panic!("expected inner Assignment expression, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&inner_value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "v")),
+        "expected Reference(Variable(v)), got {:?}",
+        inner_value.kind
+    );
+}
+
+/// Nested array-element reference assignment desugars into a Synthetic group: one hidden
+/// `RefAssign` alias per intermediate dimension, then the leaf rebind through the existing
+/// plain-element reference writer (`ArrayAssign` carrying a `Reference` value).
+#[test]
+fn test_parse_nested_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $a['x']['y'] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 2, "expected alias bind + leaf rebind");
+    let StmtKind::RefAssign { target, source } = &group[0].kind else {
+        panic!("expected RefAssign alias bind, got {:?}", group[0].kind);
+    };
+    assert!(elephc::names::is_generated_local_name(target));
+    assert!(
+        matches!(&source.kind, ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "a")
+                && matches!(&index.kind, ExprKind::StringLiteral(key) if key == "x")),
+        "expected alias source $a['x'], got {:?}",
+        source.kind
+    );
+    let StmtKind::ArrayAssign { array, index, value } = &group[1].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[1].kind);
+    };
+    assert_eq!(array, target, "leaf write must go through the alias temp");
+    assert!(matches!(&index.kind, ExprKind::StringLiteral(key) if key == "y"));
+    assert!(
+        matches!(&value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(name) if name == "v")),
+        "expected Reference($v) leaf value, got {:?}",
+        value.kind
+    );
+}
+
+/// A three-dimension chain walks through two alias temps before the leaf rebind.
+#[test]
+fn test_parse_deep_nested_array_element_reference_assignment() {
+    let stmts = parse_source("<?php $a['x']['y']['z'] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 3, "expected two alias binds + leaf rebind");
+    let StmtKind::RefAssign { target: first, source: first_source } = &group[0].kind else {
+        panic!("expected first RefAssign, got {:?}", group[0].kind);
+    };
+    assert!(
+        matches!(&first_source.kind, ExprKind::ArrayAccess { array, .. }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "a"))
+    );
+    let StmtKind::RefAssign { target: second, source: second_source } = &group[1].kind else {
+        panic!("expected second RefAssign, got {:?}", group[1].kind);
+    };
+    assert!(
+        matches!(&second_source.kind, ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == first)
+                && matches!(&index.kind, ExprKind::StringLiteral(key) if key == "y")),
+        "second alias must bind through the first, got {:?}",
+        second_source.kind
+    );
+    let StmtKind::ArrayAssign { array, index, value } = &group[2].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[2].kind);
+    };
+    assert_eq!(array, second);
+    assert!(matches!(&index.kind, ExprKind::StringLiteral(key) if key == "z"));
+    assert!(matches!(&value.kind, ExprKind::Reference(_)));
+}
+
+/// Dynamic concatenated keys (the Symfony VarDumper Caster shape) keep their expressions
+/// intact in the desugared group, evaluated left to right ahead of the source.
+#[test]
+fn test_parse_nested_reference_assignment_with_dynamic_keys() {
+    let stmts = parse_source("<?php $a[$prefix.'use']['$'.$k] = &$v;");
+    let StmtKind::Synthetic(group) = &stmts[0].kind else {
+        panic!("expected Synthetic, got {:?}", stmts[0].kind);
+    };
+    assert_eq!(group.len(), 2);
+    let StmtKind::RefAssign { source, .. } = &group[0].kind else {
+        panic!("expected RefAssign alias bind, got {:?}", group[0].kind);
+    };
+    assert!(
+        matches!(&source.kind, ExprKind::ArrayAccess { index, .. }
+            if matches!(&index.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. })),
+        "outer key must keep its concatenation, got {:?}",
+        source.kind
+    );
+    let StmtKind::ArrayAssign { index, value, .. } = &group[1].kind else {
+        panic!("expected ArrayAssign leaf rebind, got {:?}", group[1].kind);
+    };
+    assert!(
+        matches!(&index.kind, ExprKind::BinaryOp { op: BinOp::Concat, .. }),
+        "leaf key must keep its concatenation, got {:?}",
+        index.kind
+    );
+    assert!(matches!(&value.kind, ExprKind::Reference(_)));
+}
+
+/// `self::$prop = &$this->other` parses to a StaticPropertyAssign whose value is a
+/// Reference wrapping a PropertyAccess, not just a bare Variable.
+#[test]
+fn test_parse_static_property_reference_assignment_from_property_access() {
+    let stmts = parse_source("<?php class C { public static mixed $a; public mixed $b; function f() { self::$a = &$this->b; } }");
+    let StmtKind::ClassDecl { methods, .. } = &stmts[0].kind else {
+        panic!("expected ClassDecl, got {:?}", stmts[0].kind);
+    };
+    let method = methods.iter().find(|m| m.name == "f").expect("method f not found");
+    let StmtKind::StaticPropertyAssign { receiver, property, value } = &method.body[0].kind else {
+        panic!("expected StaticPropertyAssign, got {:?}", method.body[0].kind);
+    };
+    assert!(matches!(receiver, StaticReceiver::Self_));
+    assert_eq!(property, "a");
+    let ExprKind::Reference(source) = &value.kind else {
+        panic!("expected Reference value, got {:?}", value.kind);
+    };
+    assert!(
+        matches!(&source.kind, ExprKind::PropertyAccess { property: p, .. } if p == "b"),
+        "expected PropertyAccess source, got {:?}",
+        source.kind
+    );
+}

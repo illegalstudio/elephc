@@ -13,6 +13,9 @@ use super::*;
 
 /// Lowers first-class callable creation.
 pub(super) fn lower_first_class_callable(ctx: &mut LoweringContext<'_, '_>, target: &CallableTarget, expr: &Expr) -> LoweredValue {
+    if let Some(value) = super::function_calls::lower_undefined_function_throw(ctx, expr) {
+        return value;
+    }
     lower_callable_descriptor(ctx, target, expr, Op::FirstClassCallableNew)
 }
 

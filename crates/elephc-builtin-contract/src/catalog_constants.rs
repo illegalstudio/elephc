@@ -1213,6 +1213,10 @@ pub(crate) static CONSTANTS: &[ConstantContract] = &[
     constant!("ZEND_DEBUG_BUILD", Core, ConstValue::Bool(false)),
     constant!("ZEND_THREAD_SAFE", Core, ConstValue::Bool(false)),
     constant!("ZEND_VM_KIND", Core, ConstValue::TargetDependent(ConstType::Str)),
+    // php-src ext/zlib/php_zlib.h: each encoding IS the zlib window-bits value it selects.
+    constant!("ZLIB_ENCODING_DEFLATE", Zlib, ConstValue::Int(15)),
+    constant!("ZLIB_ENCODING_GZIP", Zlib, ConstValue::Int(31)),
+    constant!("ZLIB_ENCODING_RAW", Zlib, ConstValue::Int(-15)),
     // -- ext/filter (php-src 8.5.10 ext/filter/filter_private.h) --
     constant!("INPUT_COOKIE", Filter, ConstValue::Int(2)),
     constant!("INPUT_ENV", Filter, ConstValue::Int(4)),

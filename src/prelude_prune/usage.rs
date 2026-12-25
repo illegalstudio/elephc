@@ -1602,6 +1602,12 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             usage.storage_variables.insert(name.clone());
         }
         ExprKind::ObjectClassName { object } => scan_expr(object, usage),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            scan_expr(value, usage);
+            for stmt in prelude {
+                scan_stmt(stmt, usage);
+            }
+        }
     }
 }
 

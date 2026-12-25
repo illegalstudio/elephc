@@ -272,6 +272,9 @@ fn expr_refs_zip(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_zip)
                 || prelude.iter().any(stmt_refs_zip)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_zip(value) || prelude.iter().any(stmt_refs_zip)
+        }
         ExprKind::FunctionCall { name, args } => {
             name_is_zip_function(name)
                 || name_lookup_refs_zip(name, args)

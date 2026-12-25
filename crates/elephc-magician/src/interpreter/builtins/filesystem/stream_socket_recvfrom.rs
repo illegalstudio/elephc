@@ -75,12 +75,7 @@ pub(in crate::interpreter) fn eval_builtin_stream_socket_recvfrom_call(
             context,
             values,
         )?;
-        super::fsockopen::eval_write_socket_output_ref_target(
-            address_target.as_ref(),
-            address,
-            context,
-            values,
-        )?;
+        eval_write_recvfrom_address(address_target.as_ref(), address, context, values)?;
         Ok(result)
     })
 }
@@ -106,4 +101,21 @@ pub(in crate::interpreter) fn eval_stream_socket_recvfrom_with_address_result(
     let address = context.stream_resources().socket_name(id, true);
     let result = super::fread::eval_fread_result(stream, length, context, values)?;
     Ok((result, address))
+}
+
+/// Writes `$address` like php: null when the socket reports no sender, else the address string.
+pub(in crate::interpreter) fn eval_write_recvfrom_address(
+    target: Option<&EvalReferenceTarget>,
+    address: Option<String>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let Some(target) = target else {
+        return Ok(());
+    };
+    let value = match address {
+        Some(address) => values.string(&address)?,
+        None => values.null()?,
+    };
+    eval_write_direct_ref_target(target, value, context, values, Some(ScopeCellOwnership::Owned))
 }

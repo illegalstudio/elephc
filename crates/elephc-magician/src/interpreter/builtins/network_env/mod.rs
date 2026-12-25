@@ -79,10 +79,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
-        "exec" => eval_builtin_exec(args, context, scope, values),
         "shell_exec" => eval_builtin_shell_exec(args, context, scope, values),
-        "system" => eval_builtin_system(args, context, scope, values),
-        "passthru" => eval_builtin_passthru(args, context, scope, values),
         "extension_loaded" => eval_builtin_extension_loaded(args, context, scope, values),
         "get_loaded_extensions" => {
             eval_builtin_get_loaded_extensions(args, context, scope, values)
@@ -190,7 +187,7 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             _ => Err(EvalStatus::RuntimeFatal),
         },
         "exec" => {
-            let [command] = evaluated_args else {
+            let [command, ..] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
             eval_exec_result(*command, values)
@@ -202,13 +199,13 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             eval_shell_exec_result(*command, values)
         }
         "system" => {
-            let [command] = evaluated_args else {
+            let [command, ..] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
             eval_system_result(*command, values)
         }
         "passthru" => {
-            let [command] = evaluated_args else {
+            let [command, ..] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
             eval_passthru_result(*command, values)

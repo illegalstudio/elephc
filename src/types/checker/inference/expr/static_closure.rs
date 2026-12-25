@@ -246,6 +246,7 @@ fn expr_uses_this(expr: &Expr, isset: IssetRule) -> bool {
         }
         // Parameter defaults are constant expressions, which cannot name `$this`.
         ExprKind::Closure { body, .. } => body_uses_this(body, isset),
+        ExprKind::ListDestructuring { value, .. } => in_expr(value),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

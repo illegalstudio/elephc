@@ -588,6 +588,41 @@ impl Checker {
         // class method: the closure may be bound to an object later. Track the
         // nesting so `infer_this_type` can allow it (as a runtime-dispatched
         // receiver) rather than rejecting it.
+        // Every parameter is a fresh binding, and the callable records are keyed by NAME alone:
+        // whichever body last bound a `$errorHandler` closure would otherwise describe this
+        // closure's `$errorHandler` too. revolt's `AbstractDriver::createErrorCallback()` builds
+        // `function (\Closure $errorHandler, \Throwable $exception) { $errorHandler($exception); }`
+        // and the one-argument call was refused against a two-argument closure some other body
+        // had bound to that name. Functions and methods isolate their parameters the same way;
+        // nothing records a call-site signature for a closure's own parameter, so the honest
+        // signature is the declared `callable(A): B` one, or none.
+        let isolated_param_callable_records: Vec<_> = params
+            .iter()
+            .map(|(name, type_ann, _, _)| (name, type_ann.as_ref()))
+            .chain(variadic.iter().map(|name| (name, None)))
+            .map(|(name, type_ann)| {
+                let saved = (
+                    name.clone(),
+                    self.callable_sigs.remove(name),
+                    self.closure_return_types.remove(name),
+                    self.first_class_callable_targets.remove(name),
+                    self.callable_array_targets.remove(name),
+                );
+                if let Some(sig) =
+                    type_ann.and_then(|t| self.declared_callable_signature(t, expr.span))
+                {
+                    self.closure_return_types.insert(name.clone(), sig.return_type.clone());
+                    self.callable_sigs.insert(name.clone(), sig);
+                }
+                saved
+            })
+            .collect();
+        let saved_callable_param_names = self.callable_param_names.clone();
+        for ((name, type_ann, _, _), (_, param_ty)) in params.iter().zip(closure_sig.params.iter()) {
+            if type_ann.is_some() && param_ty.is_callable_like() {
+                self.callable_param_names.insert(name.clone());
+            }
+        }
         self.closure_depth += 1;
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return =
@@ -643,6 +678,13 @@ impl Checker {
         self.current_by_ref_return = prev_by_ref_return;
         self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
+        self.callable_param_names = saved_callable_param_names;
+        for (name, sig, return_ty, first_class, array_target) in isolated_param_callable_records {
+            restore_name_record(&mut self.callable_sigs, &name, sig);
+            restore_name_record(&mut self.closure_return_types, &name, return_ty);
+            restore_name_record(&mut self.first_class_callable_targets, &name, first_class);
+            restore_name_record(&mut self.callable_array_targets, &name, array_target);
+        }
         body_result?;
         // A `use (&$cap)` capture is aliased, so a body write is observable outside. Record
         // every capture whose type the body widened so the enclosing scope can adopt it —
@@ -715,6 +757,21 @@ impl Checker {
                 return self.infer_runtime_callable_array_call(args, env);
             }
             if let Some(class_name) = self.invokable_class_for_type(&var_ty) {
+                // An interface (or abstract contract) that declares `__invoke` is called through
+                // virtual dispatch on the implementing object, like any other interface method.
+                if self
+                    .interfaces
+                    .get(&class_name)
+                    .is_some_and(|interface_info| interface_info.methods.contains_key("__invoke"))
+                {
+                    return self.infer_method_call_on_interface_type(
+                        &class_name,
+                        "__invoke",
+                        args,
+                        expr,
+                        env,
+                    );
+                }
                 if self
                     .classes
                     .get(&class_name)
@@ -919,6 +976,21 @@ impl Checker {
             }
         }
         if let Some(class_name) = self.invokable_class_for_type(&callee_ty) {
+            // An interface (or abstract contract) that declares `__invoke` is called through
+            // virtual dispatch on the implementing object, like any other interface method.
+            if self
+                .interfaces
+                .get(&class_name)
+                .is_some_and(|interface_info| interface_info.methods.contains_key("__invoke"))
+            {
+                return self.infer_method_call_on_interface_type(
+                    &class_name,
+                    "__invoke",
+                    args,
+                    expr,
+                    env,
+                );
+            }
             if self
                 .classes
                 .get(&class_name)
@@ -1937,4 +2009,16 @@ fn is_one_int_literal(expr: &Expr) -> bool {
 /// Returns `true` if `expr` is an empty array literal (`[]`).
 fn is_empty_indexed_array_literal(expr: &Expr) -> bool {
     matches!(&expr.kind, ExprKind::ArrayLiteral(elems) if elems.is_empty())
+}
+
+/// Puts back a name-keyed checker record saved before a scope that shadowed the name.
+fn restore_name_record<V>(map: &mut std::collections::HashMap<String, V>, name: &str, saved: Option<V>) {
+    match saved {
+        Some(value) => {
+            map.insert(name.to_string(), value);
+        }
+        None => {
+            map.remove(name);
+        }
+    }
 }

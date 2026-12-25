@@ -364,9 +364,16 @@ impl Checker {
                     &[],
                 )
                 .map(Some),
-            ExprKind::FirstClassCallable(target) => self
-                .resolve_first_class_callable_sig(target, expr.span, env)
-                .map(Some),
+            ExprKind::FirstClassCallable(target) => {
+                if let CallableTarget::Function(name) = target {
+                    // `nope(...)` over a missing function throws when evaluated; no signature.
+                    if self.accept_undefined_first_class_callable(name.as_str(), expr.span) {
+                        return Ok(None);
+                    }
+                }
+                self.resolve_first_class_callable_sig(target, expr.span, env)
+                    .map(Some)
+            }
             ExprKind::FunctionCall { name, .. } => {
                 let resolved_name = self
                     .canonical_function_name_folded(name.as_str())

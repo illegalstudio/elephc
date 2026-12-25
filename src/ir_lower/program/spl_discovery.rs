@@ -21,7 +21,17 @@ pub(super) fn lower_referenced_builtin_spl_methods(
         methods.sort();
         methods.dedup();
         methods.retain(|(class_name, method_key)| {
-            !class_method_already_lowered(module, class_name, method_key, false)
+            let is_static = check_result
+                .classes
+                .get(class_name)
+                .and_then(|class_info| {
+                    class_info
+                        .method_decls
+                        .iter()
+                        .find(|method| php_method_key(&method.name) == *method_key && method.has_body)
+                })
+                .is_some_and(|method| method.is_static);
+            !class_method_already_lowered(module, class_name, method_key, is_static)
                 && !runtime_intrinsic_method_has_wrapper(class_name, method_key, false)
         });
         if methods.is_empty() {

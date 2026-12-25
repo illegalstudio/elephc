@@ -880,6 +880,11 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
             value: value.map(|v| Box::new(fold_expr(*v))),
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(fold_expr(*inner))),
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp,
+            value: Box::new(fold_expr(*value)),
+            prelude,
+        },
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before optimizer passes")
         }

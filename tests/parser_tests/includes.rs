@@ -191,3 +191,142 @@ fn test_assign_require_parses_as_include_value() {
         other => panic!("Expected Assign, got {:?}", other),
     }
 }
+
+/// Recursively searches an expression tree for an `IncludeValue` node, returning its
+/// `(once, required)` flags. Used by tests that verify expression-position includes
+/// nested inside larger expressions (null-coalesce, ternary, call args, etc.).
+fn find_include_value(expr: &Expr) -> Option<(bool, bool)> {
+    match &expr.kind {
+        ExprKind::IncludeValue { once, required, .. } => Some((*once, *required)),
+        ExprKind::Closure { .. } => None,
+        ExprKind::NullCoalesce { value, default } => {
+            find_include_value(value).or_else(|| find_include_value(default))
+        }
+        ExprKind::BinaryOp { left, right, .. } => {
+            find_include_value(left).or_else(|| find_include_value(right))
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            find_include_value(condition)
+                .or_else(|| find_include_value(then_expr))
+                .or_else(|| find_include_value(else_expr))
+        }
+        ExprKind::ShortTernary { value, default } => {
+            find_include_value(value).or_else(|| find_include_value(default))
+        }
+        ExprKind::FunctionCall { args, .. }
+        | ExprKind::ArrayLiteral(args)
+        | ExprKind::NewObject { args, .. } => args.iter().find_map(find_include_value),
+        ExprKind::ExprCall { callee, args } => {
+            find_include_value(callee).or_else(|| args.iter().find_map(find_include_value))
+        }
+        ExprKind::Assignment { target, value, .. } => {
+            find_include_value(target).or_else(|| find_include_value(value))
+        }
+        ExprKind::Reference(inner)
+        | ExprKind::Negate(inner)
+        | ExprKind::Not(inner)
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::Clone(inner)
+        | ExprKind::ErrorSuppress(inner) => find_include_value(inner),
+        _ => None,
+    }
+}
+
+/// Verifies that `$x ??= require 'file.php';` parses — the Pratt parser must accept
+/// `require` as a prefix expression on the RHS of a null-coalescing assignment.
+/// The `IncludeValue` ends up as the `default` of the lowered `NullCoalesce` node.
+#[test]
+fn test_null_coalesce_assign_require_parses_as_include_value() {
+    let stmts = parse_source("<?php $x ??= require 'file.php';");
+    match &stmts[0].kind {
+        StmtKind::Assign { name, value } => {
+            assert_eq!(name, "x");
+            let (once, required) = find_include_value(value)
+                .expect("expected IncludeValue inside ??= RHS");
+            assert!(!once);
+            assert!(required);
+        }
+        other => panic!("Expected Assign, got {:?}", other),
+    }
+}
+
+/// Verifies that `self::$prop ??= require 'file.php';` parses — the exact shape from
+/// vendor/symfony/string/AbstractUnicodeString.php that previously failed with
+/// "Unexpected token: Require".
+#[test]
+fn test_static_property_null_coalesce_assign_require_parses() {
+    let stmts = parse_source(
+        "<?php class C { public static $table = null; } self::$table ??= require __DIR__.'/data.php';",
+    );
+    // The class declaration is the first statement; the assignment is the second.
+    assert!(stmts.len() >= 2, "expected class decl + assignment");
+    let assign = &stmts[stmts.len() - 1];
+    match &assign.kind {
+        StmtKind::StaticPropertyAssign { value, .. } => {
+            let (once, required) = find_include_value(value)
+                .expect("expected IncludeValue inside static property ??= RHS");
+            assert!(!once);
+            assert!(required);
+        }
+        StmtKind::ExprStmt(expr) => {
+            let (once, required) = find_include_value(expr)
+                .expect("expected IncludeValue inside static property ??= ExprStmt");
+            assert!(!once);
+            assert!(required);
+        }
+        other => panic!("Expected StaticPropertyAssign or ExprStmt, got {:?}", other),
+    }
+}
+
+/// Verifies that `$x = include 'file.php';` parses — plain `include` (not `require`)
+/// in expression position on a plain assignment RHS.
+#[test]
+fn test_assign_include_parses_as_include_value() {
+    let stmts = parse_source("<?php $x = include 'file.php';");
+    match &stmts[0].kind {
+        StmtKind::Assign { name, value } => {
+            assert_eq!(name, "x");
+            assert_eq!(assert_include_value(&value.kind), (false, false));
+        }
+        other => panic!("Expected Assign, got {:?}", other),
+    }
+}
+
+/// Verifies that `f(require 'file.php');` parses — `require` as a function argument.
+#[test]
+fn test_require_as_function_argument_parses() {
+    let stmts = parse_source("<?php f(require 'file.php');");
+    match &stmts[0].kind {
+        StmtKind::ExprStmt(expr) => {
+            let (once, required) = find_include_value(expr)
+                .expect("expected IncludeValue in function args");
+            assert!(!once);
+            assert!(required);
+        }
+        other => panic!("Expected ExprStmt, got {:?}", other),
+    }
+}
+
+/// Verifies that `$x ? require 'a.php' : include 'b.php';` parses — `require`/`include`
+/// in ternary branches.
+#[test]
+fn test_require_include_in_ternary_parses() {
+    let stmts = parse_source("<?php $x ? require 'a.php' : include 'b.php';");
+    match &stmts[0].kind {
+        StmtKind::ExprStmt(expr) => {
+            let found = find_include_value(expr)
+                .expect("expected IncludeValue in ternary");
+            // At least one branch must carry an IncludeValue; both do here.
+            assert!(found.1 || !found.0); // required=true or once=false — just verify it's there
+        }
+        other => panic!("Expected ExprStmt, got {:?}", other),
+    }
+}
+
+/// Verifies that `for ($x ??= require 'f.php'; …)` is still rejected — the for-clause
+/// include check must catch `IncludeValue` nested inside a null-coalesce expression,
+/// not just at the top level of an `Assign` value.
+#[test]
+fn test_for_clause_rejects_nested_include_value() {
+    assert!(parse_fails("<?php for ($x ??= require 'f.php'; $x; $x) {}"));
+}

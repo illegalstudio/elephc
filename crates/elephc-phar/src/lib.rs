@@ -28,6 +28,7 @@ mod model;
 mod native;
 mod native_manifest;
 mod signature;
+mod stat_api;
 mod streams;
 mod tar_manifest;
 mod tar_read;
@@ -61,6 +62,8 @@ use native_manifest::*;
 #[allow(unused_imports)]
 use signature::*;
 #[allow(unused_imports)]
+use stat_api::*;
+#[allow(unused_imports)]
 use streams::*;
 #[allow(unused_imports)]
 use tar_manifest::*;
@@ -77,10 +80,11 @@ use zip_write::*;
 
 pub use archive_api::{
     archive_is_valid, archive_validation_error, delete_entry_bytes, delete_url_bytes,
-    entry_names_bytes, extract_entry_bytes, extract_url_bytes, has_entry, put_entry_bytes,
-    put_url_bytes, set_archive_compression,
+    entry_names_bytes, extract_entry_bytes, extract_url_bytes, has_entry, hidden_entry_count,
+    put_entry_bytes, put_url_bytes, set_archive_compression,
 };
 pub use ffi_archive::*;
+pub use stat_api::{stat_url_fields, StatFields};
 pub use ffi_stream::*;
 pub use streams::php_write_entry_name;
 

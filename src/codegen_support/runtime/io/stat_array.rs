@@ -78,14 +78,14 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     // Helper that emits the body shared by the three entry points: assumes the
     // stat buffer is already populated, then fills the hash. Saves/restores
     // the hash pointer at [sp, #hash_slot].
-    let emit_build_hash = |emitter: &mut Emitter| {
+    let emit_build_hash = |emitter: &mut Emitter, entries: &[(i64, &str, i64, String)], hash_slot: usize| {
         // -- create hash table --
         emitter.instruction("mov x0, #32");                                     // capacity = 32 (room for 13 fields with low load factor)
         emitter.instruction("mov x1, #0");                                      // value type = Int
         emitter.instruction("bl __rt_hash_new");                                // returns hash pointer in x0
         emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));          // save hash pointer
 
-        for (idx, key_sym, key_len, load_instr) in &entries {
+        for (idx, key_sym, key_len, load_instr) in entries {
             // numeric key insertion
             emitter.instruction(&format!("ldr x0, [sp, #{}]", hash_slot));      // reload hash pointer
             emitter.instruction(&format!("mov x1, #{}", idx));                  // key_lo = numeric key value
@@ -125,7 +125,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     emitter.syscall(338);                                                       // stat(path, buf)
     emitter.instruction("cmp x0, #0");                                          // success?
     emitter.instruction("b.ne __rt_stat_array_fail");                           // failure → null hash pointer
-    emit_build_hash(emitter);
+    emit_build_hash(emitter, &entries, hash_slot);
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
     emitter.instruction("ret");                                                 // return hash in x0
@@ -148,7 +148,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     emitter.syscall(340);                                                       // lstat(path, buf)
     emitter.instruction("cmp x0, #0");                                          // success?
     emitter.instruction("b.ne __rt_lstat_array_fail");                          // failure → null hash pointer
-    emit_build_hash(emitter);
+    emit_build_hash(emitter, &entries, hash_slot);
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
     emitter.instruction("ret");                                                 // return hash in x0
@@ -172,7 +172,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     emitter.syscall(339);                                                       // fstat(fd, buf)
     emitter.instruction("cmp x0, #0");                                          // success?
     emitter.instruction("b.ne __rt_fstat_array_fail");                          // failure → null hash pointer
-    emit_build_hash(emitter);
+    emit_build_hash(emitter, &entries, hash_slot);
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame
     emitter.instruction("ret");                                                 // return hash in x0
@@ -180,6 +180,41 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // null hash pointer tells codegen to box PHP false
     emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", save_offset));      // restore frame pointer and return address (failure path)
     emitter.instruction(&format!("add sp, sp, #{}", frame_size));               // deallocate frame (failure path)
+    emitter.instruction("ret");                                                 // return the failure sentinel
+
+    // -------------- __rt_phar_stat_array (phar:// URLs through elephc-phar) --
+    // Input x0/x1 = URL pointer/length. The published `elephc_phar_stat` bridge fills thirteen
+    // 64-bit words (PHP's stat() order) at [sp, #0]; the same hash builder then turns them into
+    // the numeric+named array. Returns the hash in x0, or 0 when the bridge is not published or
+    // php's phar wrapper would fail the stat.
+    let phar_entries: Vec<(i64, &str, i64, String)> = entries
+        .iter()
+        .map(|(idx, key_sym, key_len, _)| (*idx, *key_sym, *key_len, format!("ldr x9, [sp, #{}]", idx * 8)))
+        .collect();
+    let phar_hash_slot = 13 * 8;
+    let phar_save = phar_hash_slot + 8;
+    let phar_frame = 128;
+    emitter.blank();
+    emitter.raw("    .p2align 2");                                              // ensure 4-byte alignment for the next runtime helper
+    emitter.comment("--- runtime: phar:// stat (associative array) ---");
+    emitter.label_global("__rt_phar_stat_array");
+    emitter.instruction(&format!("sub sp, sp, #{}", phar_frame));               // allocate the stat-word buffer, hash slot and frame record
+    emitter.instruction(&format!("stp x29, x30, [sp, #{}]", phar_save));        // save frame pointer and return address
+    emitter.instruction(&format!("add x29, sp, #{}", phar_save));               // establish new frame pointer
+    abi::emit_symbol_address(emitter, "x9", "_elephc_phar_stat_fn");
+    emitter.instruction("ldr x9, [x9]");                                        // load the optional elephc-phar stat bridge entry
+    emitter.instruction("cbz x9, __rt_phar_stat_array_fail");                   // bridge not published → treat as an unreadable archive
+    emitter.instruction("add x2, sp, #0");                                      // third bridge argument: the stat-word buffer
+    emitter.instruction("blr x9");                                              // elephc_phar_stat(url_ptr, url_len, out) → 1 on success
+    emitter.instruction("cbz x0, __rt_phar_stat_array_fail");                   // php's phar wrapper failed the stat → null hash
+    emit_build_hash(emitter, &phar_entries, phar_hash_slot);
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", phar_save));        // restore frame pointer and return address
+    emitter.instruction(&format!("add sp, sp, #{}", phar_frame));               // deallocate frame
+    emitter.instruction("ret");                                                 // return hash in x0
+    emitter.label("__rt_phar_stat_array_fail");
+    emitter.instruction("mov x0, #0");                                          // null hash pointer tells codegen to box PHP false
+    emitter.instruction(&format!("ldp x29, x30, [sp, #{}]", phar_save));        // restore frame pointer and return address (failure path)
+    emitter.instruction(&format!("add sp, sp, #{}", phar_frame));               // deallocate frame (failure path)
     emitter.instruction("ret");                                                 // return the failure sentinel
 }
 
@@ -330,6 +365,41 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_fstat_array_fail_x86");
     emitter.instruction("xor eax, eax");                                        // null hash pointer tells codegen to box PHP false
     emitter.instruction(&format!("add rsp, {}", frame));                        // release frame (failure path)
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer (failure path)
+    emitter.instruction("ret");                                                 // return the failure sentinel
+
+    // -- phar:// URLs through elephc-phar --
+    // Input rdi/rsi = URL pointer/length. The published `elephc_phar_stat` bridge fills thirteen
+    // 64-bit words (PHP's stat() order) at [rbp - 112]; the same hash builder then turns them into
+    // the numeric+named array. Returns the hash in rax, or 0 when the bridge is not published or
+    // php's phar wrapper would fail the stat.
+    let phar_buf_neg = 112i64;
+    let phar_entries: Vec<(i64, &str, i64, String)> = entries
+        .iter()
+        .map(|(idx, key_sym, key_len, _)| {
+            (*idx, *key_sym, *key_len, format!("mov rax, QWORD PTR [rbp - {}]", phar_buf_neg - idx * 8))
+        })
+        .collect();
+    emitter.blank();
+    emitter.comment("--- runtime: phar:// stat (associative array) ---");
+    emitter.label_global("__rt_phar_stat_array");
+    emitter.instruction("push rbp");                                            // preserve caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
+    emitter.instruction(&format!("sub rsp, {}", phar_buf_neg));                 // reserve the stat-word buffer plus the hash slot
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_phar_stat_fn", 0);     // load the optional elephc-phar stat bridge entry
+    emitter.instruction("test r9, r9");                                         // was the bridge published?
+    emitter.instruction("jz __rt_phar_stat_array_fail_x86");                    // bridge not published → treat as an unreadable archive
+    emitter.instruction(&format!("lea rdx, [rbp - {}]", phar_buf_neg));         // third bridge argument: the stat-word buffer
+    emitter.instruction("call r9");                                             // elephc_phar_stat(url_ptr, url_len, out) → 1 on success
+    emitter.instruction("test rax, rax");                                       // did php's phar wrapper accept the path?
+    emitter.instruction("jz __rt_phar_stat_array_fail_x86");                    // failed stat → null hash
+    emit_build_hash(emitter, &phar_entries);
+    emitter.instruction(&format!("add rsp, {}", phar_buf_neg));                 // release frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("ret");                                                 // return hash in rax
+    emitter.label("__rt_phar_stat_array_fail_x86");
+    emitter.instruction("xor eax, eax");                                        // null hash pointer tells codegen to box PHP false
+    emitter.instruction(&format!("add rsp, {}", phar_buf_neg));                 // release frame (failure path)
     emitter.instruction("pop rbp");                                             // restore caller frame pointer (failure path)
     emitter.instruction("ret");                                                 // return the failure sentinel
 }

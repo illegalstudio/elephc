@@ -998,9 +998,11 @@ interfaces. Its explicitly declared interfaces remain visible.
 classes, traits, and enums. `class_alias()` can
 alias eval-declared and generated/AOT
 classes, interfaces, traits, and enums, preserving the target class-like kind
-for the corresponding metadata probes. Top-level compiled `class_alias()`
-calls still use elephc's generated subclass model, so eval sees the same AOT
-parent metadata as the compiled program. `get_declared_classes()`,
+for the corresponding metadata probes. Compiled `class_alias()` calls are
+true aliases (the alias and the original are one class) resolved at compile time;
+the alias names are registered with every eval context through the native
+catalog, so eval code can name either spelling and `get_class()` reports the
+original. `get_declared_classes()`,
 `get_declared_interfaces()`, and `get_declared_traits()` expose eval-declared
 names plus generated/AOT declaration names; enum names are included in the class
 list like PHP. Aliases are usable for class-like lookups but are not added to

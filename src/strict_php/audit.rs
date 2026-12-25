@@ -590,6 +590,10 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             }
             audit_stmts(prelude, errors);
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            audit_expr(value, errors);
+            audit_stmts(prelude, errors);
+        }
         ExprKind::FunctionCall { name, args } => {
             reject_reserved_name(errors, span, name);
             audit_exprs(args, errors);

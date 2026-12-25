@@ -134,6 +134,24 @@ foreach (class_uses("CombinedTrait") as $name => $value) {
     assert_eq!(out, "BaseTrait=BaseTrait;");
 }
 
+/// A variable `$autoload` flag (thecodingmachine/safe forwards its own parameter) compiles and
+/// answers like a literal one, since every class is already compiled in. The flag is still
+/// evaluated: its side effect runs once per call. Output checked against php -n 8.5.
+#[test]
+fn test_class_relation_helpers_accept_a_variable_autoload_flag() {
+    let out = compile_and_run(
+        r#"<?php
+interface I {} trait T {} class P implements I {} class C extends P { use T; }
+function flag(bool $value): bool { echo "flag;"; return $value; }
+function parents(bool $autoload = true) { return class_parents('C', $autoload); }
+foreach (parents(false) as $k => $v) { echo "$k=$v;"; }
+foreach (class_uses(new C, flag(false)) as $k => $v) { echo "$k=$v;"; }
+foreach (class_implements('C', flag(true)) as $k => $v) { echo "$k=$v;"; }
+"#,
+    );
+    assert_eq!(out, "P=P;flag;T=T;flag;I=I;");
+}
+
 /// Verifies that class relation helpers return false for unknown literal names.
 #[test]
 fn test_class_relation_helpers_return_false_for_unknown_literal_names() {

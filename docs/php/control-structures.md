@@ -270,6 +270,21 @@ cannot be mixed, and an empty pattern (`foreach ($x as [])`) is an error. The `&
 reference marker applies to a variable target, never to a whole pattern, so
 `foreach ($x as &[$a, $b])` is rejected.
 
+An object that is not `Traversable` is iterated over the properties visible from the
+calling scope, as in php: every property inside the class, only the public ones outside
+it, plus the dynamic properties of a `stdClass` (for example a `json_decode()` result).
+A by-reference loop writes through to a `stdClass` or an `object`-typed value. Over a value
+statically typed as a named class, declared properties live in fixed typed slots that a
+reference cannot alias, so the loop walks the visible properties (the `get_object_vars()`
+projection of the loop's scope: `private` and `protected` ones only inside the class, dynamic
+ones included) by reference and writes every changed value back to the object when its
+iteration ends, including through `continue`, `break`, `return` and an exception. The write goes
+through the ordinary property assignment, so a typed property coerces a numeric string or throws
+`TypeError`, and a read of the property inside the body sees the value of the previous
+iteration's end rather than the reference's current one. A by-reference loop over an untyped or
+`mixed` value that holds an object other than a `stdClass` still stops with a fatal error at
+run time.
+
 Use `foreach ($arr as $key => &$value)` when both the key and a mutable
 element reference are needed. The key itself cannot be bound by reference.
 

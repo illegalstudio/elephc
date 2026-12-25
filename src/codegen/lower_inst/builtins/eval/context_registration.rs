@@ -42,6 +42,7 @@ pub(in crate::codegen::lower_inst::builtins) fn register_eval_inventory(
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &registered);
     // -- publish only after the complete generated registration transaction --
     register_eval_declared_symbols(ctx, source);
+    register_eval_native_class_aliases(ctx, source);
     register_eval_native_global_constants(ctx, source)?;
     register_eval_native_user_constants(ctx, source);
     register_eval_native_functions(ctx, source)?;
@@ -678,6 +679,55 @@ pub(super) fn register_eval_declared_symbols(
             "__elephc_eval_register_declared_trait_name",
             &name,
         );
+    }
+}
+
+/// Registers every compiled `class_alias()` pair so eval resolves the alias to its original.
+pub(super) fn register_eval_native_class_aliases(
+    ctx: &mut FunctionContext<'_>,
+    context_source: EvalContextSource,
+) {
+    use crate::names::php_symbol_key;
+    for (alias, _) in crate::class_aliases::all() {
+        let Some(original) = crate::class_aliases::resolve(&alias) else {
+            continue;
+        };
+        let key = php_symbol_key(original.trim_start_matches('\\'));
+        let has = |names: Vec<&String>| {
+            names
+                .into_iter()
+                .any(|name| php_symbol_key(name.trim_start_matches('\\')) == key)
+        };
+        let kind: i64 = if has(ctx.module.enum_infos.keys().collect()) {
+            3
+        } else if has(ctx.module.class_infos.keys().collect()) {
+            0
+        } else if has(ctx.module.interface_infos.keys().collect()) {
+            1
+        } else if has(ctx.module.trait_table.names.iter().collect()) {
+            2
+        } else {
+            continue;
+        };
+        load_eval_context_source_to_arg(ctx, context_source, 0);
+        let (original_label, original_len) = ctx.data.add_string(original.as_bytes());
+        let (alias_label, alias_len) = ctx.data.add_string(alias.as_bytes());
+        for (index, label) in [(1, &original_label), (3, &alias_label)] {
+            abi::emit_symbol_address(
+                ctx.emitter,
+                abi::int_arg_reg_name(ctx.emitter.target, index),
+                label,
+            );
+        }
+        for (index, value) in [(2, original_len as i64), (4, alias_len as i64), (5, kind)] {
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_arg_reg_name(ctx.emitter.target, index),
+                value,
+            );
+        }
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_register_class_alias");
+        abi::emit_call_label(ctx.emitter, &symbol);
     }
 }
 

@@ -28,6 +28,18 @@ use std::path::{Path, PathBuf};
 pub use dev_packages::phpunit_closure;
 pub use registry::Registry;
 
+/// The project root a build's autoload index is read from: the nearest ancestor of
+/// `entry_dir` (itself included) holding a `composer.json`, or `None` when no ancestor has
+/// one (callers then fall back to `entry_dir` itself).
+///
+/// The entry point of a project often lives in a subdirectory (`bin/box`), so the entry
+/// file's directory is not necessarily the project root. The autoload registry and the
+/// PHPUnit closure need THIS root, while the resolver keeps the entry file's directory for
+/// `__DIR__` and relative includes.
+pub fn project_root(entry_dir: &Path) -> Option<PathBuf> {
+    index::nearest_composer_root(entry_dir)
+}
+
 use crate::errors::CompileError;
 use crate::parser::ast::Program;
 use crate::parser::ast::Stmt;
@@ -161,6 +173,8 @@ fn run_collecting_included_on_compiler_stack(
         }
     }
 
+    // A file resolved before an alias was registered may still name the alias.
+    let program = crate::class_aliases::rewrite_program(program);
     included.extend(nested_includes);
     let mut loaded_files: Vec<PathBuf> = included.into_iter().collect();
     loaded_files.sort();
@@ -169,9 +183,10 @@ fn run_collecting_included_on_compiler_stack(
 
 /// Lower any top-level literal `class_alias()` calls left after another
 /// expansion pass, such as resolver includes or autoloaded files.
-/// Rejects explicitly disabled autoload on eligible source forms before constant folding.
+/// Collects top-level `class_alias` calls with compile-time-constant class names.
+/// In AOT mode the `autoload` parameter is meaningless — every class is already
+/// compiled into the binary — so `autoload=false` is accepted and ignored.
 pub fn collect_aliases(program: Program) -> Result<Program, CompileError> {
-    alias::validate_alias_autoload(&program)?;
     Ok(alias::collect_aliases(program))
 }
 

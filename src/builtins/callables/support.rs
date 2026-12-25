@@ -57,17 +57,12 @@ pub(crate) fn check_class_relation(cx: &mut BuiltinCheckCtx) -> Result<PhpType, 
             &format!("{}() first argument must be an object or string literal in AOT mode", cx.name),
         ));
     }
+    // `$autoload` is evaluated like any argument but decides nothing in a compiled binary: every
+    // class the program can name is compiled in, so there is nothing left to autoload, and the
+    // relation is resolved from the class table either way. A variable is therefore as good as a
+    // literal (thecodingmachine/safe forwards its own `$autoload` parameter).
     if let Some(autoload_arg) = cx.args.get(1) {
         cx.checker.infer_type(autoload_arg, cx.env)?;
-        if !matches!(
-            autoload_arg.kind,
-            ExprKind::BoolLiteral(_) | ExprKind::IntLiteral(_)
-        ) {
-            return Err(CompileError::aot_literal_required(
-                cx.span,
-                &format!("{}() autoload argument must be a literal bool or int in AOT mode", cx.name),
-            ));
-        }
     }
     Ok(PhpType::Union(vec![
         PhpType::AssocArray {

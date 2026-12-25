@@ -59,9 +59,11 @@ fn contextual_closure_sig(
         params,
         variadic,
         variadic_by_ref,
+        variadic_type,
         return_type,
         body,
         captures,
+        capture_refs,
         ..
     } = &callback.kind
     else {
@@ -136,6 +138,22 @@ fn contextual_closure_sig(
         declared_params.push(false);
     }
 
+    // Check the body under the same `$matches` hint first: a `return $local;` is typed from the
+    // type recorded while that statement was checked, and the parameter-only environment built
+    // above has none of the body's locals (they read as null).
+    checker.infer_closure_type_with_param_hints(
+        params,
+        variadic,
+        *variadic_by_ref,
+        variadic_type,
+        return_type,
+        body,
+        captures,
+        capture_refs,
+        callback,
+        env,
+        contextual_arg_types,
+    )?;
     let (return_type, declared_return) =
         checker.resolve_closure_return_type(body, return_type, callback.span, &closure_env)?;
     Ok(Some(FunctionSig {

@@ -820,6 +820,22 @@ impl Checker {
         )
     }
 
+    /// True when a plain positional call supplies fewer arguments than `sig` requires.
+    ///
+    /// PHP reports that as a run-time `ArgumentCountError`, so a call site that never executes
+    /// compiles; lowering throws the error with php-src's message where the call is reached.
+    pub(crate) fn call_statically_too_short(
+        sig: &FunctionSig,
+        args: &[Expr],
+        span: crate::span::Span,
+    ) -> bool {
+        let binding = call_args::required_argument_binding_signature(sig);
+        matches!(
+            call_args::plan_call_args(&binding, args, span, false, true),
+            Ok(plan) if plan.statically_missing_positionals(sig).is_some()
+        )
+    }
+
     /// Plans a descriptor invocation without guessing the keys of a dynamic unpack source.
     ///
     /// The runtime descriptor binder validates key types, order, aliases, duplicates and arity.

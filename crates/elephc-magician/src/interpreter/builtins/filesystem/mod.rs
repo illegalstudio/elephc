@@ -186,4 +186,5 @@ pub(in crate::interpreter) use stream_socket_accept::{
 };
 pub(in crate::interpreter) use stream_socket_recvfrom::{
     eval_builtin_stream_socket_recvfrom_call, eval_stream_socket_recvfrom_with_address_result,
+    eval_write_recvfrom_address,
 };

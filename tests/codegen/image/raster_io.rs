@@ -271,3 +271,35 @@ unlink($path);
     // 2×2; opaque red packs to (255<<16)|0|0 = 16711680.
     assert_eq!(out, "dims=2x2\npx=16711680\n");
 }
+
+/// `getimagesize()` / `getimagesizefromstring()` take php's `&$image_info`: a JPEG's first `APPn`
+/// segment of each kind, keyed `APP<n>`, an empty array for other formats (a non-array variable
+/// is replaced). The result keys follow php 8.5: `channels` only for the formats php reports it
+/// for, then `mime`, `width_unit` and `height_unit`. The JPEG is a 1x1 macOS `sips` export (JFIF
+/// APP0, Exif APP1, Photoshop APP13); expected values are php -n 8.5.10's.
+#[test]
+fn test_getimagesize_image_info_and_php85_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$jpeg = base64_decode("/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAAaADAAQAAAABAAAAAQAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAQABAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A7iiiiv8AQA+XP//Z");
+$s = getimagesizefromstring($jpeg, $info);
+echo json_encode($s), "\n";
+foreach ($info as $k => $v) { echo $k, " ", strlen($v), " ", bin2hex(substr($v, 0, 6)), "\n"; }
+$png = base64_decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==");
+$keep = "kept";
+echo json_encode(getimagesizefromstring($png, $keep)), " ", json_encode($keep), "\n";
+$path = (string) tempnam(sys_get_temp_dir(), "elephc_img_info_");
+file_put_contents($path, $jpeg);
+$size = getimagesize($path, $fileInfo);
+echo $size[2], " ", implode(",", array_keys($fileInfo)), " ", count(getimagesize($path)), "\n";
+unlink($path);
+"#,
+    );
+    let expected = concat!(
+        r#"{"0":1,"1":1,"2":2,"3":"width=\"1\" height=\"1\"","bits":8,"channels":3,"mime":"image\/jpeg","width_unit":"px","height_unit":"px"}"#,
+        "\nAPP0 14 4a4649460001\nAPP1 74 457869660000\nAPP13 54 50686f746f73\n",
+        r#"{"0":1,"1":1,"2":3,"3":"width=\"1\" height=\"1\"","bits":8,"mime":"image\/png","width_unit":"px","height_unit":"px"} []"#,
+        "\n2 APP0,APP1,APP13 9\n",
+    );
+    assert_eq!(out, expected);
+}

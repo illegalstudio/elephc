@@ -20,12 +20,31 @@ use super::engine_includes::{
     discard_first_include_return, expand_value_include, resolve_include_stmt,
     IncludeValueCapture,
 };
+use super::hoist_value_includes::hoist_stmt_include_values;
 use super::include_path::fold_include_path;
 use super::state::{
     is_define_call_name, namespace_string, normalize_defined_constant_name,
     register_const_imports, ResolveState,
 };
 use super::stmt_exprs::resolve_stmt_exprs;
+
+/// Extracts the set of parameter variable names from a function/method parameter list.
+/// Includes the variadic parameter name when present. Used to populate
+/// `ResolveState.function_params` so the include resolver can detect runtime-dynamic
+/// includes via function parameters (e.g. `include $path` where `$path` is a parameter).
+pub(super) fn extract_param_names(
+    params: &[(String, Option<crate::parser::ast::TypeExpr>, Option<crate::parser::ast::Expr>, bool)],
+    variadic: &Option<String>,
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for (name, _, _, _) in params {
+        names.insert(name.clone());
+    }
+    if let Some(var_name) = variadic {
+        names.insert(var_name.clone());
+    }
+    names
+}
 
 /// Resolves a list of statements, expanding include/require effects and tracking
 /// constants, namespaces, and function variants.
@@ -63,7 +82,7 @@ fn try_expand_value_include(
         StmtKind::Assign { name, .. } => IncludeValueCapture::Assign(name.clone()),
         _ => IncludeValueCapture::Return,
     };
-    let expanded = expand_value_include(
+    let (expanded, _tmp) = expand_value_include(
         stmt.span,
         path,
         *once,
@@ -106,6 +125,19 @@ pub(super) fn resolve_stmts(
             result.extend(expanded);
             continue;
         }
+
+        // Hoist any remaining IncludeValue nodes (StaticPropertyAssign, PropertyAssign,
+        // nested expression contexts like call arguments or binary operands) into prelude
+        // statements emitted before this statement.
+        let (hoisted_prelude, stmt) = hoist_stmt_include_values(
+            stmt,
+            base_dir,
+            declared_once,
+            include_chain,
+            state,
+            function_variants,
+        )?;
+        result.extend(hoisted_prelude);
 
         let stmt = resolve_stmt_exprs(
             stmt,
@@ -417,12 +449,15 @@ pub(super) fn resolve_stmts(
                 by_ref_return,
                 body,
             } => {
+                let param_names = extract_param_names(params, variadic);
+                let mut fn_state = state.clone();
+                fn_state.function_params = param_names;
                 let body = resolve_isolated(
                     body.clone(),
                     base_dir,
                     declared_once,
                     include_chain,
-                    state,
+                    &fn_state,
                     function_variants,
                 )?;
                 result.push(Stmt::with_attributes(
@@ -581,12 +616,15 @@ fn resolve_methods(
     methods
         .iter()
         .map(|method| {
+            let param_names = extract_param_names(&method.params, &method.variadic);
+            let mut method_state = state.clone();
+            method_state.function_params = param_names;
             let body = resolve_isolated(
                 method.body.clone(),
                 base_dir,
                 declared_once,
                 include_chain,
-                state,
+                &method_state,
                 function_variants,
             )?;
             Ok(ClassMethod {

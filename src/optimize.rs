@@ -63,6 +63,10 @@ thread_local! {
     static ACTIVE_CLASS_EFFECT_CONTEXT: RefCell<Option<ClassEffectContext>> = const { RefCell::new(None) };
     static ACTIVE_CALLABLE_ALIAS_EFFECTS: RefCell<Option<HashMap<String, Effect>>> = const { RefCell::new(None) };
     static ACTIVE_FOLD_TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
+    /// Target of the program last folded by `fold_constants_for_target`. Unlike `ACTIVE_FOLD_TARGET`
+    /// it outlives that pass, so the post-typecheck phases know which builtins the target lacks;
+    /// a target-less `fold_constants` run clears it.
+    static COMPILE_TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
     static ACTIVE_FOLD_USER_FUNCTIONS: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
     static ACTIVE_TARGET_GUARD_CONDITION: RefCell<bool> = const { RefCell::new(false) };
     static ACTIVE_DEPRECATION_READING_CONSTANTS: RefCell<Option<Rc<HashSet<String>>>> = const { RefCell::new(None) };
@@ -111,6 +115,9 @@ pub(in crate::optimize) fn with_active_instance_dispatch_metadata<R>(
 /// placed here cannot be forgotten by one of them. It runs FIRST so the literal it
 /// prepends folds like any other.
 pub fn fold_constants(program: Program) -> Program {
+    if active_fold_target().is_none() {
+        COMPILE_TARGET.with(|slot| slot.replace(None));
+    }
     crate::compiler_stack::with_compiler_stack(|| {
         let program = crate::superglobals::seed_cli_populated_superglobals(program);
         fold_block(program)
@@ -133,6 +140,7 @@ pub fn fold_constants_for_target(program: Program, target: Target) -> Program {
     crate::compiler_stack::with_compiler_stack(|| {
         let signatures = collect_by_ref_signatures(&program);
         with_fresh_reference_volatile(|| {
+            COMPILE_TARGET.with(|slot| slot.replace(Some(target)));
             with_by_ref_signatures(signatures, || ACTIVE_FOLD_TARGET.with(|slot| {
                 let previous = slot.replace(Some(target));
                 let user_functions = collect_top_level_user_functions(&program);
@@ -152,6 +160,12 @@ pub fn fold_constants_for_target(program: Program, target: Target) -> Program {
             }))
         })
     })
+}
+
+/// The target of the program being compiled: the folding target while folding runs, and afterwards
+/// the one `fold_constants_for_target` last recorded. `None` when the driver never named one.
+pub(in crate::optimize) fn active_compile_target() -> Option<Target> {
+    active_fold_target().or_else(|| COMPILE_TARGET.with(|slot| *slot.borrow()))
 }
 
 /// Borrows the target selected for the current constant-folding pass.

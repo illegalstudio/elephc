@@ -324,19 +324,19 @@ echo ($inside & 0xFF);
     assert_eq!(out, "255");
 }
 
-/// Omitted procedural cairo functions stay genuinely undefined (compile error),
-/// not silent stubs returning false/null. `cairo_font_options_create` is in the
+/// Omitted procedural cairo functions stay genuinely undefined (an `Error` thrown when the call
+/// runs, as PHP does for a missing function), not silent stubs returning false/null. `cairo_font_options_create` is in the
 /// obscure PECL tail (font metrics) that this common subset deliberately
-/// omits; the `cairo_` prefix still triggers prelude injection, so the type checker
-/// rejects the call rather than treating it as a builtin no-op.
+/// omits; the `cairo_` prefix still triggers prelude injection, so the call is not treated as
+/// a builtin no-op.
 #[test]
-#[should_panic(expected = "Undefined function: cairo_font_options_create")]
 fn test_proc_omitted_function_is_undefined() {
-    let _ = compile_and_run(
+    let out = compile_and_run(
         r#"<?php
-$opts = cairo_font_options_create();
+try { $opts = cairo_font_options_create(); } catch (\Error $e) { echo $e->getMessage(); }
 "#,
     );
+    assert_eq!(out, "Call to undefined function cairo_font_options_create()");
 }
 
 /// `cairo_image_surface_create_from_png` round-trips a written PNG: dimensions

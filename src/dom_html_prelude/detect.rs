@@ -272,6 +272,9 @@ fn expr_refs_dom(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_dom)
                 || prelude.iter().any(stmt_refs_dom)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_dom(value) || prelude.iter().any(stmt_refs_dom)
+        }
         ExprKind::FunctionCall { args, .. } => args.iter().any(expr_refs_dom),
         ExprKind::ClosureCall { args, .. } => args.iter().any(expr_refs_dom),
         ExprKind::ArrayLiteral(items) => items.iter().any(expr_refs_dom),

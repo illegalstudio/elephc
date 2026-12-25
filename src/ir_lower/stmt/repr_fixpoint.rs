@@ -832,6 +832,12 @@ impl<'a> ConversionScan<'a> {
                     self.expr(object);
                 }
             }
+            ExprKind::ListDestructuring { value, prelude, .. } => {
+                self.expr(value);
+                for stmt in prelude {
+                    self.stmt(stmt);
+                }
+            }
             ExprKind::StringLiteral(_)
             | ExprKind::IntLiteral(_)
             | ExprKind::FloatLiteral(_)

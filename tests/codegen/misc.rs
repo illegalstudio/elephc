@@ -1203,3 +1203,27 @@ restore_error_handler();
         assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
     }
 }
+
+/// php 8 still accepts `define()`'s third `$case_insensitive` argument: a truthy one warns that
+/// it is ignored, then the constant is defined case-sensitively and the call returns true.
+/// Expected output from php -n 8.5.10 (the warning's file/line suffix varies with the fixture).
+#[test]
+fn define_accepts_the_ignored_case_insensitive_argument() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(define("CI_A", 1, true));
+var_dump(define("CI_B", 2, false));
+$flag = strlen("x") === 1;
+var_dump(define("CI_C", 3, $flag));
+echo CI_A + CI_B + CI_C, "\n";
+"#,
+    );
+    let warning = "Warning: define(): Argument #3 ($case_insensitive) is ignored since \
+                   declaration of case-insensitive constants is no longer supported";
+    assert_eq!(out.matches(warning).count(), 2, "{out}");
+    let lines: Vec<&str> = out
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("Warning:"))
+        .collect();
+    assert_eq!(lines, ["bool(true)", "bool(true)", "bool(true)", "6"], "{out}");
+}

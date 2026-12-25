@@ -34,6 +34,10 @@ pub(super) enum IncludeValueCapture {
     Assign(String),
     /// `return require X;` — return the include's value from the enclosing function.
     Return,
+    /// Nested expression context (e.g. `self::$x = include F;`, `foo(include F);`) —
+    /// leave the value in the hidden temporary; the caller replaces the `IncludeValue`
+    /// node with a `Variable` reference to the returned temporary name.
+    Temp,
 }
 
 /// Resolves a single include/require statement by parsing the target file,
@@ -48,6 +52,124 @@ pub(super) enum IncludeValueCapture {
 /// - Returns `None` if the file does not exist and `required` is false, or if a once file was already included
 /// - For `once`: wraps body in `IncludeOnceGuard` with the file's label
 /// - For non-once: emits `IncludeOnceMark` before the body for later once/require_once checks
+/// Returns true when `expr` is a superglobal array access like `$argv[0]` or `$_SERVER['x']`.
+/// These are genuinely runtime-dynamic: the value is only known when the program runs.
+/// Used to detect include paths that cannot be resolved at compile time but appear in
+/// vendor code paths that never execute in an AOT binary (e.g. amphp/parallel's child
+/// process bootstrap `require $argv[0]`).
+pub(super) fn is_superglobal_array_access(expr: &Expr) -> bool {
+    let ExprKind::ArrayAccess { array, .. } = &expr.kind else {
+        return false;
+    };
+    let ExprKind::Variable(name) = &array.kind else {
+        return false;
+    };
+    matches!(
+        name.as_str(),
+        "argv" | "argc" | "_SERVER" | "_ENV" | "_GET" | "_POST" | "_REQUEST" | "_COOKIE" | "_FILES"
+    )
+}
+
+/// Returns true when `expr` is a bare variable reference (`$name`) whose name matches
+/// a function/method parameter in the current scope. After `straight_line_paths` pinning
+/// has run, any surviving bare-variable include whose variable is a function parameter
+/// is provably runtime-dynamic: the parameter's value is only known at call time and
+/// no compile-time technique can resolve it.
+pub(super) fn is_function_param_variable(expr: &Expr, state: &ResolveState) -> bool {
+    let ExprKind::Variable(name) = &expr.kind else {
+        return false;
+    };
+    state.function_params.contains(name)
+}
+
+/// Builds a `throw new \Error(message)` statement for a runtime-dynamic include that
+/// cannot be resolved at compile time. The error only fires if the code path is actually
+/// executed at runtime — in an AOT binary, vendor child-process bootstrap code never runs.
+fn runtime_dynamic_include_throw(span: Span, detail: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include is not supported in AOT compilation: {}. \
+         This code path requires a PHP runtime process model (e.g. child processes) \
+         that an AOT binary does not have.",
+        detail
+    );
+    // Build: throw new \Error("message");
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
+/// Builds a `throw new \Error(message)` statement for a function-parameter include.
+/// Unlike the superglobal case (dead code in AOT), this code path DOES execute when
+/// the function is called — but an AOT binary cannot load and execute PHP files at
+/// runtime, so the include is fundamentally unresolvable. The message is honest about this.
+fn runtime_dynamic_param_include_throw(span: Span, param_name: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include via function parameter `${}` is not supported in AOT compilation. \
+         AOT binaries cannot load and execute PHP files at runtime. \
+         This code path executes but the include cannot be resolved at compile time.",
+        param_name
+    );
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
+/// Returns true when `expr` is a "complex" runtime-dynamic include path — a method call,
+/// property access, array access, static call, ternary, or function call. These are
+/// provably runtime-dynamic: no compile-time technique can resolve them. Bare variables
+/// are excluded (they could be user typos and stay compile errors); function-parameter
+/// variables are handled separately by `is_function_param_variable`.
+pub(super) fn is_complex_runtime_dynamic_include(expr: &Expr) -> bool {
+    match &expr.kind {
+        // Bare variables are excluded — they stay compile errors unless they are
+        // function parameters (handled by is_function_param_variable).
+        ExprKind::Variable(_) => false,
+        // String literals, concatenations of foldable strings, and const refs are
+        // handled by fold_include_path — not runtime-dynamic.
+        ExprKind::StringLiteral(_) | ExprKind::ConstRef(_) => false,
+        ExprKind::BinaryOp { op: crate::parser::ast::BinOp::Concat, left, right } => {
+            is_complex_runtime_dynamic_include(left) || is_complex_runtime_dynamic_include(right)
+        }
+        // Everything else that runtime_dynamic_include_path_detail classifies as
+        // runtime-dynamic: method calls, property accesses, array accesses, ternaries,
+        // function calls, static calls, etc.
+        _ => super::include_path::is_runtime_dynamic_include_path(expr),
+    }
+}
+
+/// Builds a `throw new \Error(message)` statement for a complex runtime-dynamic include
+/// (method call, property access, array access, etc. in the path). These are provably
+/// runtime-dynamic — an AOT binary cannot resolve them at compile time.
+fn runtime_dynamic_complex_include_throw(span: Span, detail: &str) -> Stmt {
+    let message = format!(
+        "Runtime-dynamic include is not supported in AOT compilation: {}. \
+         AOT binaries cannot load and execute PHP files at runtime. \
+         This code path executes but the include cannot be resolved at compile time.",
+        detail
+    );
+    let message_expr = Expr::new(ExprKind::StringLiteral(message), span);
+    let new_expr = Expr::new(
+        ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("Error"),
+            args: vec![message_expr],
+        },
+        span,
+    );
+    Stmt::new(StmtKind::Throw(new_expr), span)
+}
+
 pub(super) fn resolve_include_stmt(
     stmt: &Stmt,
     path: &Expr,
@@ -65,10 +187,59 @@ pub(super) fn resolve_include_stmt(
             "maximum include depth exceeded",
         ));
     }
+
+    // Superglobal array access (e.g. `require $argv[0]`) is genuinely runtime-dynamic.
+    // In vendor code this appears in child-process bootstrap paths (amphp/parallel) that
+    // never execute in an AOT binary. Replace the include with a runtime error throw so
+    // compilation succeeds; the error only fires if the path is actually executed.
+    if is_superglobal_array_access(path) {
+        return Ok(Some(vec![runtime_dynamic_include_throw(
+            stmt.span,
+            "superglobal array access (e.g. $argv[0])",
+        )]));
+    }
+
+    // Bare-variable include via a function parameter (e.g. `include $requirementsPhar`).
+    // After straight_line_paths pinning, any surviving bare-variable include whose variable
+    // is a function parameter is provably runtime-dynamic. Unlike the superglobal case,
+    // this code path DOES execute — but an AOT binary cannot load PHP files at runtime.
+    if is_function_param_variable(path, state) {
+        let ExprKind::Variable(name) = &path.kind else {
+            unreachable!()
+        };
+        return Ok(Some(vec![runtime_dynamic_param_include_throw(
+            stmt.span,
+            name,
+        )]));
+    }
+
+    // Complex runtime-dynamic include paths (method calls, property accesses, array
+    // accesses, ternaries, function calls). These are provably runtime-dynamic — no
+    // compile-time technique can resolve them. Replace with a runtime error throw.
+    // Bare variables are excluded (they stay compile errors as potential user typos).
+    if is_complex_runtime_dynamic_include(path) {
+        let detail = super::include_path::runtime_dynamic_include_path_detail(path)
+            .unwrap_or_else(|| "complex expression".to_string());
+        return Ok(Some(vec![runtime_dynamic_complex_include_throw(
+            stmt.span,
+            &detail,
+        )]));
+    }
+
     let path_str =
         fold_include_path(path, state).map_err(|msg| CompileError::new(stmt.span, &msg))?;
     let resolved = resolve_path(&path_str, base_dir);
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
+
+    // elephc's `crate::autoload` reads composer.json (PSR-4/PSR-0/classmap/files) directly and
+    // splices the referenced classes and `autoload.files` helpers itself, fully replacing
+    // composer's runtime autoloader. Following composer's autoloader entry / machinery here is
+    // therefore redundant, and only exposes composer's own dynamic `include $file;` machinery to
+    // the strict include resolver. Treat the entry / machinery as a resolver no-op so class
+    // discovery is owned exclusively by `crate::autoload`.
+    if is_composer_autoloader_entry(&resolved) {
+        return Ok(Some(Vec::new()));
+    }
 
     if !resolved.exists() {
         if required {
@@ -156,6 +327,40 @@ pub(super) fn resolve_include_stmt(
     ]))
 }
 
+/// Returns `true` when `path` refers to composer's autoloader entry or its internal machinery,
+/// which elephc's `crate::autoload` replaces wholesale and must therefore not splice into the
+/// program via the include resolver.
+///
+/// The detector is intentionally narrow so ordinary vendor class files
+/// (`vendor/<pkg>/src/*.php`) and `autoload.files` helpers are never skipped. It matches only:
+/// - `autoload.php` or `autoload_runtime.php` whose immediate parent directory is named `vendor`
+///   (the composer autoloader entry points), or
+/// - any path under a `vendor/composer/` directory (the generated autoloader machinery:
+///   `ClassLoader.php`, `autoload_real.php`, `autoload_static.php`, `installed.php`, …).
+pub(super) fn is_composer_autoloader_entry(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let parent_name = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str());
+
+    // `vendor/autoload.php` or `vendor/autoload_runtime.php` entry points.
+    if matches!(file_name, Some("autoload.php") | Some("autoload_runtime.php"))
+        && parent_name == Some("vendor")
+    {
+        return true;
+    }
+
+    // Anything under a `vendor/composer/` directory is generated autoloader machinery.
+    let components: Vec<&str> = path
+        .components()
+        .filter_map(|c| c.as_os_str().to_str())
+        .collect();
+    components
+        .windows(2)
+        .any(|w| w == ["vendor", "composer"])
+}
+
 /// Expands an expression-position `include`/`require` (`$x = require X;` or `return require X;`)
 /// into a sequence of statements that run the included file *in the caller's scope* and deliver
 /// its value to `capture`.
@@ -168,6 +373,10 @@ pub(super) fn resolve_include_stmt(
 /// THAT file too: `confine_nested_returns` wraps the body in `do { … } while (false)` and turns each
 /// such `return E` into an assignment to the temporary plus a `break` out to the wrapper, and a bare
 /// `return;` yields NULL.
+///
+/// Returns the expanded statements together with the hidden temporary name holding the include's
+/// value, so callers using `IncludeValueCapture::Temp` can substitute a `Variable` reference for
+/// the original `IncludeValue` node.
 pub(super) fn expand_value_include(
     span: Span,
     path: &Expr,
@@ -179,7 +388,7 @@ pub(super) fn expand_value_include(
     include_chain: &mut Vec<PathBuf>,
     state: &mut ResolveState,
     function_variants: &FunctionVariantRegistry,
-) -> Result<Vec<Stmt>, CompileError> {
+) -> Result<(Vec<Stmt>, String), CompileError> {
     let tmp = format!(
         "__elephc_inc_{}",
         VALUE_INCLUDE_COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -231,7 +440,7 @@ pub(super) fn expand_value_include(
         }
     }
 
-    let value = Expr::new(ExprKind::Variable(tmp), span);
+    let value = Expr::new(ExprKind::Variable(tmp.clone()), span);
     match capture {
         IncludeValueCapture::Assign(name) => {
             out.push(Stmt::new(StmtKind::Assign { name, value }, span));
@@ -239,8 +448,12 @@ pub(super) fn expand_value_include(
         IncludeValueCapture::Return => {
             out.push(Stmt::new(StmtKind::Return(Some(value)), span));
         }
+        IncludeValueCapture::Temp => {
+            // Value stays in the hidden temporary; the caller substitutes a
+            // Variable reference for the IncludeValue node.
+        }
     }
-    Ok(out)
+    Ok((out, tmp))
 }
 
 /// Stops a STATEMENT-position include at its first top-level `return`, discarding the value.

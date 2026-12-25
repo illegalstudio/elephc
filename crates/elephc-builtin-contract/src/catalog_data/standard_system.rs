@@ -271,7 +271,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         area: Area::System,
         module: PhpModule::Standard,
         since: None,
-        kind: BuiltinKind::Function,
+        kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
                 name: "command",
@@ -279,13 +279,25 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "output",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::EmptyArray),
+                by_ref: true,
+            },
+            ParamSpec {
+                name: "result_code",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Int(0)),
+                by_ref: true,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Str,
+        returns: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::False]),
         by_ref_return: false,
         summary: "Executes an external program and returns the last line of output.",
         examples: &[
@@ -744,7 +756,7 @@ echo memory_get_peak_usage();
         area: Area::System,
         module: PhpModule::Standard,
         since: None,
-        kind: BuiltinKind::Function,
+        kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
                 name: "command",
@@ -752,13 +764,19 @@ echo memory_get_peak_usage();
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "result_code",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Int(0)),
+                by_ref: true,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Void,
+        returns: TypeSpec::Union(&[TypeSpec::Null, TypeSpec::False]),
         by_ref_return: false,
         summary: "Executes an external program and passes its output directly.",
         examples: &[
@@ -1179,7 +1197,7 @@ echo memory_get_peak_usage();
         area: Area::System,
         module: PhpModule::Standard,
         since: None,
-        kind: BuiltinKind::Function,
+        kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
                 name: "command",
@@ -1187,13 +1205,19 @@ echo memory_get_peak_usage();
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "result_code",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Int(0)),
+                by_ref: true,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,
         min_args: None,
         max_args: None,
         arity_error: None,
-        returns: TypeSpec::Str,
+        returns: TypeSpec::Union(&[TypeSpec::Str, TypeSpec::False]),
         by_ref_return: false,
         summary: "Executes an external program and displays the output.",
         examples: &[

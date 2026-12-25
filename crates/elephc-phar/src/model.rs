@@ -163,6 +163,9 @@ pub(super) enum ArchiveFormat {
 pub(super) const PHAR_STUB_ENTRY: &[u8] = b".phar/stub.php";
 /// Internal entry name holding a tar/zip-based phar's serialized global metadata.
 pub(super) const PHAR_METADATA_ENTRY: &[u8] = b".phar/.metadata.bin";
+/// Internal entry name holding a tar/zip-based phar's alias (the native format keeps it in the
+/// manifest instead).
+pub(super) const PHAR_ALIAS_ENTRY: &[u8] = b".phar/alias.txt";
 /// Internal entry name holding a tar/zip-based phar's signature. Its payload is
 /// `LE32(sig_flag) ++ LE32(sig_len) ++ signature`, and it is always the archive's
 /// last entry so the signed range is everything that precedes it.
@@ -186,11 +189,35 @@ pub(super) struct Archive {
     pub(super) format: ArchiveFormat,
     pub(super) metadata: Vec<u8>,
     pub(super) stub: Vec<u8>,
+    /// Archive alias stored in the native manifest (empty when none). `new Phar($f, $flags,
+    /// $alias)` records it so `phar://alias/...` resolves again when the archive is reopened.
+    pub(super) alias: Vec<u8>,
     /// Signature flag declared by the source archive (native trailer or
     /// `.phar/signature.bin`), or `None` when unsigned. An implicit rebuild
     /// preserves it instead of downgrading SHA-256/512 to SHA-1 or stripping
     /// a tar/zip signature.
     pub(super) signature_flag: Option<u32>,
+    /// `stat()` facts of every visible manifest entry (files and explicit directories), kept in
+    /// manifest order. Only parsed archives carry them; archives built for writing leave it empty.
+    pub(super) stats: Vec<EntryStat>,
+    /// php's `phar->max_timestamp`: the newest-looking timestamp of a native manifest (computed
+    /// with php's own comparison, see the native parser) and 0 for tar/zip archives, where php
+    /// never fills it. It is the mtime of the archive's virtual directories.
+    pub(super) max_timestamp: u32,
+}
+
+/// What `phar://` `stat()` reports about one manifest entry.
+#[derive(Clone)]
+pub(super) struct EntryStat {
+    /// Entry name without a directory's trailing slash.
+    pub(super) name: Vec<u8>,
+    /// Uncompressed size (0 for a directory).
+    pub(super) size: u64,
+    /// Entry timestamp (seconds since the epoch).
+    pub(super) timestamp: u32,
+    /// Permission bits (`flags & 0x1ff`); directories carry `0x1ff` like php's `PHAR_ENT_PERM_DEF_DIR`.
+    pub(super) perms: u32,
+    pub(super) is_dir: bool,
 }
 
 /// Returns true for the reserved `.phar/*` control entries that phars hide from

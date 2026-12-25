@@ -61,3 +61,5 @@ mod fixed_issue_leaks;
 mod large_runtime_outputs;
 #[path = "regressions/closure_suppressed_returns.rs"]
 mod closure_suppressed_returns;
+#[path = "regressions/undefined_function_runtime_error.rs"]
+mod undefined_function_runtime_error;

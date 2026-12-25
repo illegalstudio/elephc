@@ -151,11 +151,12 @@ pub(crate) use host_directory_process::{
     lower_file, lower_realpath, lower_realpath_cache_get, lower_realpath_cache_size,
 };
 pub(crate) use phar_write::{
-    lower_file_put_contents, lower_elephc_phar_set_compression, lower_elephc_phar_get_metadata, lower_elephc_phar_get_stub,
-    lower_elephc_phar_set_metadata, lower_elephc_phar_set_stub,
+    lower_file_put_contents, lower_elephc_phar_set_compression, lower_elephc_phar_get_metadata, lower_elephc_phar_get_stub, lower_elephc_phar_get_alias, lower_elephc_phar_alias_archive,
+    lower_elephc_phar_set_metadata, lower_elephc_phar_set_stub, lower_elephc_phar_register_alias,
 };
 pub(crate) use phar_metadata::{
-    lower_elephc_phar_archive_error, lower_elephc_phar_entry_op, lower_elephc_phar_has_entry,
+    lower_elephc_phar_archive_error, lower_elephc_phar_archive_valid, lower_elephc_phar_entry_op, lower_elephc_phar_has_entry,
+    lower_elephc_phar_hidden_count,
     lower_elephc_phar_get_file_metadata, lower_elephc_phar_set_file_metadata, lower_elephc_phar_gzip_archive, lower_elephc_phar_bzip2_archive,
     lower_elephc_phar_decompress_archive, lower_elephc_phar_sign_openssl, lower_elephc_phar_sign_hash, lower_elephc_phar_set_zip_password,
     lower_elephc_phar_get_signature_hash, lower_elephc_phar_get_signature_type, lower_elephc_phar_list_entries,

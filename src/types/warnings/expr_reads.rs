@@ -253,6 +253,7 @@ pub(super) fn collect_expr_reads(
             }
         }
         ExprKind::YieldFrom(inner) => collect_expr_reads(inner, scope, warnings),
+        ExprKind::ListDestructuring { value, .. } => collect_expr_reads(value, scope, warnings),
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before warnings analysis")
         }

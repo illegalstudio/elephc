@@ -11,7 +11,10 @@ use super::*;
 
 /// Lowers `define("NAME", value)` with the duplicate-name runtime guard.
 pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count(inst, "define", 2)?;
+    ensure_arg_count_between(inst, "define", 2, 3)?;
+    if inst.operands.len() == 3 {
+        emit_case_insensitive_define_warning(ctx, inst)?;
+    }
     let name_value = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
     let constant_name = const_string_operand(ctx, name_value)?;
@@ -38,6 +41,30 @@ pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
+}
+
+/// php 8's warning for a truthy `define()` `$case_insensitive`, which no longer has an effect.
+const DEFINE_CASE_INSENSITIVE_WARNING: &str = "Warning: define(): Argument #3 ($case_insensitive) \
+     is ignored since declaration of case-insensitive constants is no longer supported\n";
+
+/// Warns, as php 8 does before defining anything, when `define()`'s third argument is truthy.
+fn emit_case_insensitive_define_warning(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let skip = ctx.next_label("define_case_sensitive");
+    super::strings::materialize_truthy_flag(ctx, inst, 2, "define")?;
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &skip);
+    let (label, len) = ctx.data.add_string(DEFINE_CASE_INSENSITIVE_WARNING.as_bytes());
+    let (pointer_reg, length_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, pointer_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length_reg, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+    ctx.emitter.label(&skip);
+    Ok(())
 }
 
 /// Emits the PHP warning for a repeated `define()` call.

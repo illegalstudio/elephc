@@ -158,3 +158,83 @@ echo total([[1, 2], [3, 4]]);
     );
     assert_eq!(out, "1212|1234|3412|3434|12;34;14");
 }
+
+/// Verifies `list(...) = expr` works in EXPRESSION context: `while` conditions,
+/// `if` conditions, and ternary branches. This is the NodeTraverser.php:263 pattern
+/// from nikic/php-parser where `while (list($i, $replace) = array_pop($doNodes))`
+/// previously failed with "Invalid assignment target".
+#[test]
+fn test_list_destructuring_in_expression_context() {
+    let out = compile_and_run(
+        r#"<?php
+// while condition with list() destructuring — the NodeTraverser.php pattern
+$nodes = [[0, "a"], [1, "b"], [2, "c"]];
+$out = "";
+while (list($i, $val) = array_pop($nodes)) {
+    $out .= $i . ":" . $val . ";";
+}
+echo $out, "|";
+
+// if condition with list() destructuring
+$row = [10, 20];
+if (list($x, $y) = $row) {
+    echo $x, ",", $y, "|";
+}
+
+// ternary with list() destructuring in the condition
+$pair = [5, 6];
+$result = list($p, $q) = $pair ? "yes" : "no";
+echo $p, ",", $q, ",", $result, "|";
+
+// list() destructuring as a standalone expression statement
+list($m, $n) = [7, 8];
+echo $m, ",", $n;
+"#,
+    );
+    assert_eq!(out, "2:c;1:b;0:a;|10,20|5,6,yes|7,8");
+}
+
+/// Verifies `list()` destructuring in expression context preserves the RHS as the
+/// expression result value, matching PHP semantics where `list(...) = expr` yields
+/// the RHS array.
+#[test]
+fn test_list_destructuring_expression_result_value() {
+    let out = compile_and_run(
+        r#"<?php
+// The expression evaluates to the RHS array
+$result = list($a, $b) = [1, 2];
+echo $a, ",", $b, ",", count($result), ",", $result[0], ",", $result[1], "|";
+
+// Nested in a larger expression
+$sum = (list($x, $y) = [3, 4])[0] + (list($z, $w) = [5, 6])[1];
+echo $x, ",", $y, ",", $z, ",", $w, ",", $sum, "|";
+
+// In a function call argument
+function show($v) { return is_array($v) ? count($v) : -1; }
+echo show(list($p, $q) = [7, 8, 9]), ",", $p, ",", $q;
+"#,
+    );
+    assert_eq!(out, "1,2,2,1,2|3,4,5,6,9|3,7,8");
+}
+
+/// Verifies `list()` destructuring with keyed and skipped entries in expression context.
+#[test]
+fn test_list_destructuring_keyed_skipped_expression() {
+    let out = compile_and_run(
+        r#"<?php
+$rows = [["name" => "ann", "age" => 30], ["name" => "bob", "age" => 40]];
+$out = "";
+while (list("name" => $n, "age" => $a) = array_pop($rows)) {
+    $out .= $n . "=" . $a . ";";
+}
+echo $out, "|";
+
+// Skipped entries
+$pairs = [[1, 2, 3], [4, 5, 6]];
+while (list(, $second) = array_pop($pairs)) {
+    echo $second, ";";
+}
+"#,
+    );
+    assert_eq!(out, "bob=40;ann=30;|5;2;");
+}

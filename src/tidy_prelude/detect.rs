@@ -459,6 +459,9 @@ fn expr_refs_tidy(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_tidy)
                 || prelude.iter().any(stmt_refs_tidy)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_tidy(value) || prelude.iter().any(stmt_refs_tidy)
+        }
         // A free-function call is the dominant tidy position: `tidy_parse_string()` and
         // `tidy_parse_string()` mint the objects, so a program may parse or write
         // without ever naming a class.

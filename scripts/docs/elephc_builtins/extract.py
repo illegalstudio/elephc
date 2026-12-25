@@ -743,6 +743,26 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "parse_str",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    "exec": (
+        "exec_prelude.rs",
+        "exec",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "system": (
+        "exec_prelude.rs",
+        "exec",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "passthru": (
+        "exec_prelude.rs",
+        "exec",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "stream_socket_recvfrom": (
+        "recvfrom_prelude.rs",
+        "recvfrom",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "setlocale": (
         "locale_prelude.rs",
         "locale",

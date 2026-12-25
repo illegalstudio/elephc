@@ -1337,6 +1337,11 @@ fn apply_expr_effects(expr: &Expr, state: &mut AliasState<'_>) {
                 state.string_valued_locals.remove(name);
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            let mut ignored_return = ReturnArgAlias::None;
+            analyze_body(prelude, state, &mut ignored_return);
+            apply_expr_effects(value, state);
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

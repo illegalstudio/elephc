@@ -1365,6 +1365,12 @@ fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
                 collect_expr(checker, object, depth, facts);
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            for stmt in prelude {
+                collect_stmt(checker, stmt, depth, facts);
+            }
+            collect_expr(checker, value, depth, facts);
+        }
         // Leaves. A plain `Variable` is a READ, which never disqualifies.
         ExprKind::Variable(_)
         | ExprKind::StringLiteral(_)

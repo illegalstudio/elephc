@@ -14,12 +14,14 @@
 
 use super::*;
 
-/// Parses a tar-based phar into regular entries plus its global metadata and stub.
+/// Parses a tar-based phar into regular entries plus its global metadata, stub and alias.
 ///
 /// The archive loads as php loads it ([`load_tar_manifest`]), OpenSSL signatures included.
 /// The reserved `.phar/stub.php` and `.phar/.metadata.bin` files become the stub and metadata,
-/// metadata records attach to the entries they name, and any other `.phar/*` file, directory
-/// and link record stays out of the entry list.
+/// the reserved `.phar/alias.txt` file becomes the alias, metadata records attach to the
+/// entries they name, and any other `.phar/*` file, directory and link record stays out of the
+/// entry list. Every visible file and explicit directory record also feeds the `stat()` table
+/// php's stream wrapper answers from.
 pub(super) fn parse_tar_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -28,14 +30,35 @@ pub(super) fn parse_tar_archive_with_public_key(
 ) -> Option<Archive> {
     let manifest = load_tar_manifest(data, public_key, openssl_expected, require_hash)?;
     let mut entries = Vec::new();
+    let mut stats = Vec::new();
     let mut stub = Vec::new();
     for entry in &manifest.entries {
-        if entry.directory || entry.link.is_some() {
+        if entry.directory {
+            // An explicit directory record: not an extractable entry, but `stat()` sees it.
+            if !entry.name.is_empty() && !is_phar_control_entry(&entry.name) {
+                stats.push(EntryStat {
+                    name: entry.name.clone(),
+                    size: 0,
+                    timestamp: entry.timestamp,
+                    perms: 0x1ff,
+                    is_dir: true,
+                });
+            }
+            continue;
+        }
+        if entry.link.is_some() {
             continue;
         }
         if entry.name == PHAR_STUB_ENTRY {
             stub = entry.payload.to_vec();
         } else if !is_phar_control_entry(&entry.name) {
+            stats.push(EntryStat {
+                name: entry.name.clone(),
+                size: entry.payload.len() as u64,
+                timestamp: entry.timestamp,
+                perms: entry.mode & 0x1ff,
+                is_dir: false,
+            });
             entries.push(ArchiveEntry {
                 name: entry.name.clone(),
                 payload: entry.payload.to_vec(),
@@ -50,7 +73,10 @@ pub(super) fn parse_tar_archive_with_public_key(
         format: ArchiveFormat::Tar,
         metadata: manifest.metadata.clone(),
         stub,
+        alias: manifest.alias.clone(),
         signature_flag: manifest.signature.as_ref().and_then(|signature| le32(signature.payload, 0)),
+        stats,
+        max_timestamp: 0,
     })
 }
 

@@ -53,6 +53,9 @@ impl Registry {
         program: Program,
         excluded: &std::collections::HashSet<String>,
     ) -> (Self, Program) {
+        // A compile starts here: guarded aliases another compile on this thread declared are
+        // not this program's.
+        crate::class_aliases::reset();
         let psr4 = AutoloadIndex::from_project_root_excluding(project_root, excluded);
         let (program, rules, warnings) = collect_register_calls(program);
         // Synthesise alias subclasses after closure collection so the

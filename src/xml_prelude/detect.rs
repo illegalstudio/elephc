@@ -338,6 +338,10 @@ impl Detector {
                     || result_target.as_deref().is_some_and(|value| self.expr_refs_xml(value))
                     || prelude.iter().any(|value| self.stmt_refs_xml(value))
             }
+            ExprKind::ListDestructuring { value, prelude, .. } => {
+                self.expr_refs_xml(value)
+                    || prelude.iter().any(|value| self.stmt_refs_xml(value))
+            }
             // A free-function call is the dominant xml position: `xml_parser_create()` and
             // `xmlwriter_open_memory()` mint the objects, so a program may parse or write
             // without ever naming a class.

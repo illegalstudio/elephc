@@ -1987,3 +1987,193 @@ for ($i = 0; $i < 2; $i++) {
     );
     assert_eq!(out, "int(2)\nNULL\nint(2)\nNULL\n");
 }
+
+/// `$a['x']['y'] = &$v` rebinds the nested entry to the source's cell: writes through either
+/// side are observed through the other, in both directions.
+#[test]
+fn test_nested_array_element_reference_assignment_writes_through() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ['x' => ['y' => 1]];
+$v = 2;
+$a['x']['y'] = &$v;
+$v = 42;
+echo $a['x']['y'], "\n";
+$a['x']['y'] = 7;
+echo $v, "\n";
+"#,
+    );
+    assert_eq!(out, "42\n7\n");
+}
+
+/// The Symfony VarDumper Caster shape: both keys are dynamic concatenations and the
+/// intermediate dimension does not exist yet, so the write autovivifies it.
+#[test]
+fn test_nested_array_element_reference_assignment_dynamic_keys() {
+    let out = compile_and_run(
+        r#"<?php
+$prefix = 'cast';
+$k = 'name';
+$v = 'hello';
+$a = [];
+$a[$prefix.'use']['$'.$k] = &$v;
+$v = 'world';
+echo $a['castuse']['$name'], "\n";
+$a['castuse']['$name'] = '!';
+echo $v, "\n";
+"#,
+    );
+    assert_eq!(out, "world\n!\n");
+}
+
+/// Rebinding a nested entry that already holds a reference detaches the old alias without
+/// writing through it: the previous source keeps its own value.
+#[test]
+fn test_nested_array_element_reference_assignment_detaches_existing_reference() {
+    let out = compile_and_run(
+        r#"<?php
+$w = 'old';
+$v = 'new';
+$a = ['x' => ['y' => &$w]];
+$a['x']['y'] = &$v;
+$v = 'changed';
+echo $w, '|', $a['x']['y'], "\n";
+$w = 'untouched';
+echo $a['x']['y'], "\n";
+"#,
+    );
+    assert_eq!(out, "old|changed\nchanged\n");
+}
+
+/// A by-value snapshot taken before the nested reference bind keeps its own copy: the bind
+/// separates the copied structure instead of leaking the reference into the snapshot.
+#[test]
+fn test_nested_array_element_reference_assignment_separates_cow_snapshot() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ['x' => ['y' => 1]];
+$b = $a;
+$v = 2;
+$a['x']['y'] = &$v;
+$v = 42;
+echo $b['x']['y'], '|', $a['x']['y'], "\n";
+$b['x']['y'] = 99;
+echo $v, '|', $b['x']['y'], "\n";
+"#,
+    );
+    assert_eq!(out, "1|42\n42|99\n");
+}
+
+/// A three-dimension chain walks through two intermediate cells before the leaf rebind.
+#[test]
+fn test_deep_nested_array_element_reference_assignment() {
+    let out = compile_and_run(
+        r#"<?php
+$a = ['p' => ['q' => ['r' => 1]]];
+$v = 2;
+$a['p']['q']['r'] = &$v;
+$v = 42;
+echo $a['p']['q']['r'], "\n";
+$a['p']['q']['r'] = 7;
+echo $v, "\n";
+"#,
+    );
+    assert_eq!(out, "42\n7\n");
+}
+
+/// The foreach shape from Symfony VarDumper's ReflectionCaster: each iteration binds the
+/// nested entry to the loop's by-reference value, so later writes through the source are
+/// observed through the nested entry.
+#[test]
+fn test_nested_array_element_reference_assignment_in_by_ref_foreach() {
+    let out = compile_and_run(
+        r#"<?php
+$prefix = 'cast';
+$items = ['a' => 1, 'b' => 2];
+$a = [];
+foreach ($items as $k => &$v) {
+    $a[$prefix.'use']['$'.$k] = &$v;
+}
+unset($v);
+echo $a['castuse']['$a'], '|', $a['castuse']['$b'], "\n";
+$items['a'] = 42;
+echo $a['castuse']['$a'], "\n";
+"#,
+    );
+    assert_eq!(out, "1|2\n42\n");
+}
+
+/// PROBE A: direct shape, detach on boxed payload (pre-existing behavior check).
+#[test]
+fn test_probe_direct_detach_boxed() {
+    let out = compile_and_run(
+        r#"<?php
+$w = 'old';
+$v = 'new';
+$t0 = ['y' => &$w];
+$t0['y'] = &$v;
+$v = 'changed';
+echo $w, '|', $t0['y'], "\n";
+"#,
+    );
+    assert_eq!(out, "old|changed\n");
+}
+
+/// PROBE B: direct shape, source previously aliased, fresh entry.
+#[test]
+fn test_probe_direct_aliased_source() {
+    let out = compile_and_run(
+        r#"<?php
+$items = ['a' => 1];
+$v = &$items['a'];
+$arr = [];
+$arr['k'] = &$v;
+$items['a'] = 42;
+echo $arr['k'], "\n";
+"#,
+    );
+    assert_eq!(out, "42\n");
+}
+
+/// PROBE C: nested shape, source previously aliased, concrete parent payload.
+#[test]
+fn test_probe_nested_aliased_source_concrete() {
+    let out = compile_and_run(
+        r#"<?php
+$items = ['a' => 1];
+$v = &$items['a'];
+$a = ['x' => []];
+$a['x']['k'] = &$v;
+$items['a'] = 42;
+echo $a['x']['k'], "\n";
+"#,
+    );
+    assert_eq!(out, "42\n");
+}
+
+/// `self::$static = &$this->instance` shares the static slot's reference cell with the
+/// instance property: writes through either side are observed by the other.
+#[test]
+fn test_static_property_reference_assignment_from_property_access() {
+    let out = compile_and_run(
+        r#"<?php
+class C {
+    public static mixed $shared = null;
+    public mixed $instance = 'initial';
+
+    public function bind(): void {
+        self::$shared = &$this->instance;
+    }
+}
+
+$c = new C();
+$c->bind();
+echo C::$shared, "|";
+C::$shared = 'via-static';
+echo $c->instance, "|";
+$c->instance = 'via-instance';
+echo C::$shared, "\n";
+"#,
+    );
+    assert_eq!(out, "initial|via-static|via-instance\n");
+}

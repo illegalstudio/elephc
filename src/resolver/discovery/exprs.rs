@@ -174,14 +174,16 @@ pub(super) fn discover_expr(
         ExprKind::Cast { expr, .. } | ExprKind::NamedArg { value: expr, .. } => {
             discover_expr(expr, base_dir, loaded_paths, include_chain, state, output)?;
         }
-        ExprKind::Closure { params, body, .. } => {
+        ExprKind::Closure { params, variadic, body, .. } => {
+            let mut closure_state = state.clone();
+            closure_state.function_params = super::super::engine::extract_param_names(params, variadic);
             discover_params(params, base_dir, loaded_paths, include_chain, state, output)?;
             discover_isolated(
                 body,
                 base_dir,
                 loaded_paths,
                 include_chain,
-                state,
+                &closure_state,
                 output,
             )?;
         }
@@ -245,6 +247,9 @@ pub(super) fn discover_expr(
         }
         ExprKind::YieldFrom(inner) => {
             discover_expr(inner, base_dir, loaded_paths, include_chain, state, output)?;
+        }
+        ExprKind::ListDestructuring { value, .. } => {
+            discover_expr(value, base_dir, loaded_paths, include_chain, state, output)?;
         }
     }
     Ok(())

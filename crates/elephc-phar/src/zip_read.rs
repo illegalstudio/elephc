@@ -250,7 +250,9 @@ pub(super) fn parse_zip_archive_with_public_key(
         .get(comment_start..comment_start.checked_add(comment_len)?)?
         .to_vec();
     let mut entries = Vec::with_capacity(entry_count.min(1 << 16));
+    let mut stats = Vec::new();
     let mut stub = Vec::new();
+    let mut alias = Vec::new();
     let mut p = central_dir_offset;
     for _ in 0..entry_count {
         if le32(data, p)? != 0x0201_4b50 {
@@ -313,7 +315,19 @@ pub(super) fn parse_zip_archive_with_public_key(
         let comment_start = name_start.checked_add(name_len)?.checked_add(extra_len)?;
         if zip_loader_name(name) == PHAR_STUB_ENTRY {
             stub = payload;
+        } else if name == PHAR_ALIAS_ENTRY {
+            alias = payload;
         } else if !is_phar_control_entry(name) {
+            let is_dir = name.last() == Some(&b'/');
+            stats.push(EntryStat {
+                name: if is_dir { name[..name.len() - 1].to_vec() } else { name.to_vec() },
+                size: if is_dir { 0 } else { uncompressed_size as u64 },
+                timestamp: zip_dos_to_unix(le16(data, p + 12)?, le16(data, p + 14)?),
+                // php gives every zip entry the default file permissions unless a unix
+                // extra field says otherwise; a directory gets the default directory ones.
+                perms: if is_dir { 0x1ff } else { 0x1b6 },
+                is_dir,
+            });
             // php's loader takes a bzip2 (method 12) record that elephc does not decode
             // (#2969); listing it needs no compression the zip writer emits.
             let compression = match zip_compression_from_method(method) {
@@ -342,8 +356,11 @@ pub(super) fn parse_zip_archive_with_public_key(
         format: ArchiveFormat::Zip,
         metadata,
         stub,
+        alias,
         signature_flag: read_zip_signature(data)
             .and_then(|payload| parse_signature_bin(&payload).map(|(flag, _)| flag)),
+        stats,
+        max_timestamp: 0,
     })
 }
 
@@ -607,5 +624,63 @@ pub(super) fn decode_zip_payload(
             (out.len() == uncompressed_size).then_some(out)
         }
         _ => None,
+    }
+}
+
+/// `struct tm` as laid out by the 64-bit macOS and glibc/musl C libraries.
+#[repr(C)]
+struct CTm {
+    tm_sec: i32,
+    tm_min: i32,
+    tm_hour: i32,
+    tm_mday: i32,
+    tm_mon: i32,
+    tm_year: i32,
+    tm_wday: i32,
+    tm_yday: i32,
+    tm_isdst: i32,
+    tm_gmtoff: i64,
+    tm_zone: *const u8,
+}
+
+extern "C" {
+    fn localtime_r(time: *const i64, out: *mut CTm) -> *mut CTm;
+    fn mktime(tm: *mut CTm) -> i64;
+}
+
+/// Converts a ZIP DOS time/date pair to a unix timestamp the way php's `phar_zip_d2u_time` does:
+/// the fields overwrite the broken-down *current* local time (so its DST flag is the one in
+/// force today) before `mktime()` resolves it.
+pub(super) fn zip_dos_to_unix(dos_time: u16, dos_date: u16) -> u32 {
+    let (time, date) = (i32::from(dos_time), i32::from(dos_date));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    let mut tm = CTm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 0,
+        tm_mon: 0,
+        tm_year: 0,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: 0,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    // SAFETY: both pointers refer to live, properly laid out values for the duration of the calls.
+    unsafe {
+        if localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_year = ((date >> 9) & 127) + 1980 - 1900;
+        tm.tm_mon = ((date >> 5) & 15) - 1;
+        tm.tm_mday = date & 31;
+        tm.tm_hour = (time >> 11) & 31;
+        tm.tm_min = (time >> 5) & 63;
+        tm.tm_sec = (time << 1) & 62;
+        u32::try_from(mktime(&mut tm)).unwrap_or(0)
     }
 }

@@ -17,7 +17,9 @@ use crate::syntax::parser::alt_syntax::{
     close_alternative_block, parse_alternative_stmts, parse_control_body,
     reject_mixed_branch_body, starts_alternative_body, IF_SEGMENT_STOPS,
 };
-use crate::syntax::parser::ast::{CatchClause, Expr, ExprKind, Stmt, StmtKind};
+use crate::syntax::parser::ast::{
+    CallableTarget, CatchClause, Expr, ExprKind, InstanceOfTarget, Stmt, StmtKind,
+};
 use crate::syntax::parser::expr::parse_expr;
 use crate::syntax::parser::stmt::{
     expect_semicolon, expect_token, parse_block, parse_body,
@@ -262,6 +264,60 @@ fn parenthesized_target_is_bare(tokens: &[SpannedToken], pos: usize) -> bool {
     true
 }
 
+/// Parses a foreach key/value target that may be a plain variable or a writable lvalue
+/// expression (array access, property access, etc.).
+///
+/// Returns `(var_name, Option<assign_stmt>)`:
+/// - For a plain `$variable`, returns `(name, None)` — the fast path with no lowering.
+/// - For a complex lvalue like `$arr[$i]`, returns `(temp_name, Some(assign))` where `temp_name`
+///   is a hidden temporary the loop binds and `assign` is the statement that stores the temp
+///   into the lvalue at the top of the loop body. This mirrors how destructuring patterns are
+///   lowered and avoids changing `StmtKind::Foreach`'s `key_var`/`value_var` types.
+///
+/// By-reference targets (`&$arr[$i]`) are rejected: the temp-lowering strategy cannot express
+/// binding a reference to an array element through a hidden variable.
+fn parse_foreach_target(
+    tokens: &[SpannedToken],
+    pos: &mut usize,
+    span: Span,
+    by_ref: bool,
+) -> Result<(String, Option<Stmt>), CompileError> {
+    let target_span = tokens
+        .get(*pos)
+        .map(|(_, metadata)| metadata.span)
+        .unwrap_or(span);
+    let target = parse_expr(tokens, pos)?;
+
+    // Fast path: a plain variable needs no lowering.
+    if let ExprKind::Variable(name) = &target.kind {
+        return Ok((name.clone(), None));
+    }
+
+    // Complex lvalue: verify it is a writable target, then lower through a hidden temporary.
+    if !crate::syntax::parser::expr::is_increment_target(&target) {
+        return Err(CompileError::new(
+            target.span,
+            "Expected variable or writable target in foreach",
+        ));
+    }
+    if by_ref {
+        return Err(CompileError::new(
+            target.span,
+            "Cannot take a reference to a non-variable foreach target",
+        ));
+    }
+    let temp_name = crate::syntax::names::generated_local_name(&format!(
+        "__elephc_foreach_target_{}_{}",
+        target_span.line, target_span.col
+    ));
+    let source = Expr::new(ExprKind::Variable(temp_name.clone()), target_span);
+    let assign = crate::syntax::parser::stmt::lower_assignment_target(target, source, target_span)
+        .ok_or_else(|| {
+            CompileError::new(target_span, "Unsupported foreach target expression")
+        })?;
+    Ok((temp_name, Some(assign)))
+}
+
 /// Parses a foreach loop: `foreach ($array as $value)` or `foreach ($array as $key => $value)`.
 /// Supports by-reference values via `&` prefix and by-reference loop variables.
 #[allow(unreachable_code)]
@@ -324,14 +380,11 @@ pub fn parse_foreach(
         let _ = parse_control_body(tokens, pos, &Token::EndForeach, "endforeach")?;
         return Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span));
     }
-    let first_var = match tokens.get(*pos).map(|(t, _)| t) {
-        Some(Token::Variable(n)) => n.clone(),
-        _ => return Err(CompileError::new(span, "Expected variable after 'as'")),
-    };
-    *pos += 1;
+    let (first_var, first_assign) =
+        parse_foreach_target(tokens, pos, span, first_by_ref)?;
 
     // Check for => (foreach $arr as $key => $value)
-    let (key_var, value_var, value_by_ref, unpack) =
+    let (key_var, value_var, value_by_ref, prepends) =
         if *pos < tokens.len() && tokens[*pos].0 == Token::DoubleArrow {
         if first_by_ref {
             return Err(CompileError::new(
@@ -358,25 +411,35 @@ pub fn parse_foreach(
                 ));
             }
             let (val_var, unpack) = parse_foreach_pattern_target(tokens, pos, span)?;
-            (Some(first_var), val_var, false, Some(unpack))
+            let mut prep = Vec::new();
+            if let Some(a) = first_assign {
+                prep.push(a);
+            }
+            prep.push(unpack);
+            (Some(first_var), val_var, false, prep)
         } else {
-            let val_var = match tokens.get(*pos).map(|(t, _)| t) {
-                Some(Token::Variable(n)) => n.clone(),
-                _ => return Err(CompileError::new(span, "Expected variable after '=>'")),
-            };
-            *pos += 1;
-            (Some(first_var), val_var, value_by_ref, None)
+            let (val_var, val_assign) =
+                parse_foreach_target(tokens, pos, span, value_by_ref)?;
+            let mut prep = Vec::new();
+            if let Some(a) = first_assign {
+                prep.push(a);
+            }
+            if let Some(a) = val_assign {
+                prep.push(a);
+            }
+            (Some(first_var), val_var, value_by_ref, prep)
         }
     } else {
-        (None, first_var, first_by_ref, None)
+        let prep: Vec<Stmt> = first_assign.into_iter().collect();
+        (None, first_var, first_by_ref, prep)
     };
 
     expect_token(tokens, pos, &Token::RParen, "Expected ')' after foreach")?;
     let body = parse_control_body(tokens, pos, &Token::EndForeach, "endforeach")?;
-    let body = match unpack {
-        Some(unpack) => prepend_stmt(unpack, body),
-        None => body,
-    };
+    let mut body = body;
+    for stmt in prepends.into_iter().rev() {
+        body = prepend_stmt(stmt, body);
+    }
 
     Ok(Stmt::new(
         StmtKind::Foreach {
@@ -755,26 +818,194 @@ fn parse_for_clause(
 /// consumer treats as `unreachable!()` — `for ($v = include "f.php"; …)` reached that panic
 /// once the clause started going through the real statement parser.
 ///
-/// Only two shapes can reach it, which is why this is a match and not a tree walk.
-/// `ExprKind::IncludeValue` has exactly TWO construction sites, both calling
-/// `parser::stmt::simple::try_parse_value_include`: `parse_return`, whose `Return` is not on
-/// the clause allow-list, and `parse_simple_assign`, which builds a plain `StmtKind::Assign`
-/// and only for `AssignmentOperator::Assign`. That branch runs BEFORE
-/// `parse_assignment_value_expr`, so no typed, indexed, property or static-property
-/// assignment can carry one — `include` reaches those through the ordinary expression
-/// parser, which rejects it. `test_error_include_is_only_an_expression_in_an_assignment_rhs`
-/// pins that invariant, and fails here if it ever changes.
-///
-/// A closure body is deliberately NOT inspected. Its include is DEFERRED: it runs when the
-/// closure is called, not while the clause is evaluated, so
-/// `for ($f = function () { include "f.php"; }; …)` is left alone. An earlier version reused
-/// the resolver's `has_includes`, which descends into closure bodies, and rejected it.
+/// The Pratt parser produces `ExprKind::IncludeValue` for `include`/`require` in any
+/// expression position (assignment RHS, ternary branch, function argument, etc.), so this
+/// walks the full expression tree of each clause statement. A closure body is deliberately
+/// NOT inspected: its include is DEFERRED — it runs when the closure is called, not while
+/// the clause is evaluated, so `for ($f = function () { include "f.php"; }; …)` is left alone.
 fn clause_runs_an_include(stmt: &Stmt) -> bool {
     match &stmt.kind {
         StmtKind::Include { .. } => true,
-        StmtKind::Assign { value, .. } => matches!(value.kind, ExprKind::IncludeValue { .. }),
+        StmtKind::Echo(expr)
+        | StmtKind::Throw(expr)
+        | StmtKind::ExprStmt(expr)
+        | StmtKind::ConstDecl { value: expr, .. }
+        | StmtKind::ListUnpack { value: expr, .. }
+        | StmtKind::StaticVar { init: expr, .. }
+        | StmtKind::Assign { value: expr, .. }
+        | StmtKind::TypedAssign { value: expr, .. }
+        | StmtKind::ArrayPush { value: expr, .. }
+        | StmtKind::StaticPropertyAssign { value: expr, .. }
+        | StmtKind::StaticPropertyArrayPush { value: expr, .. } => expr_has_include_value(expr),
+        StmtKind::Return(expr) => expr.as_ref().is_some_and(expr_has_include_value),
+        StmtKind::ArrayAssign { index, value, .. }
+        | StmtKind::StaticPropertyArrayAssign { index, value, .. }
+        | StmtKind::PropertyArrayAssign { index, value, .. } => {
+            expr_has_include_value(index) || expr_has_include_value(value)
+        }
+        StmtKind::NestedArrayAssign { target, value } => {
+            expr_has_include_value(target) || expr_has_include_value(value)
+        }
+        StmtKind::PropertyAssign { object, value, .. }
+        | StmtKind::PropertyArrayPush { object, value, .. } => {
+            expr_has_include_value(object) || expr_has_include_value(value)
+        }
+        StmtKind::RefAssign { source, .. } => expr_has_include_value(source),
         StmtKind::Synthetic(pieces) => pieces.iter().any(clause_runs_an_include),
         _ => false,
+    }
+}
+
+/// Returns whether an expression tree contains an `ExprKind::IncludeValue` anywhere.
+///
+/// Closure bodies are NOT descended into: their includes are deferred until the closure is
+/// called, not evaluated while the enclosing clause runs. The `Assignment` prelude is also
+/// skipped — it holds parser-generated temporary statements, not user-written expressions.
+fn expr_has_include_value(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::IncludeValue { .. } => true,
+        ExprKind::Closure { .. } => false,
+        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_has_include_value),
+        ExprKind::Reference(inner) => expr_has_include_value(inner),
+        ExprKind::BinaryOp { left, right, .. } => {
+            expr_has_include_value(left) || expr_has_include_value(right)
+        }
+        ExprKind::InstanceOf { value, target } => {
+            expr_has_include_value(value) || instanceof_target_has_include_value(target)
+        }
+        ExprKind::Negate(value)
+        | ExprKind::Not(value)
+        | ExprKind::BitNot(value)
+        | ExprKind::Throw(value)
+        | ExprKind::Clone(value)
+        | ExprKind::ErrorSuppress(value)
+        | ExprKind::Print(value)
+        | ExprKind::Spread(value)
+        | ExprKind::PtrCast { expr: value, .. }
+        | ExprKind::BufferNew { len: value, .. }
+        | ExprKind::YieldFrom(value) => expr_has_include_value(value),
+        ExprKind::NullCoalesce { value, default }
+        | ExprKind::ArrayAccess { array: value, index: default }
+        | ExprKind::ShortTernary { value, default } => {
+            expr_has_include_value(value) || expr_has_include_value(default)
+        }
+        ExprKind::Pipe { value, callable } => {
+            expr_has_include_value(value) || expr_has_include_value(callable)
+        }
+        ExprKind::Assignment {
+            target,
+            value,
+            result_target,
+            ..
+        } => {
+            expr_has_include_value(target)
+                || expr_has_include_value(value)
+                || result_target.as_deref().is_some_and(expr_has_include_value)
+        }
+        ExprKind::FunctionCall { args, .. }
+        | ExprKind::ClosureCall { args, .. }
+        | ExprKind::StaticMethodCall { args, .. }
+        | ExprKind::NewObject { args, .. }
+        | ExprKind::NewGeneric { args, .. }
+        | ExprKind::NewScopedObject { args, .. } => args.iter().any(expr_has_include_value),
+        ExprKind::NewDynamic { name_expr, args } => {
+            expr_has_include_value(name_expr) || args.iter().any(expr_has_include_value)
+        }
+        ExprKind::NewDynamicObject {
+            class_name, args, ..
+        } => expr_has_include_value(class_name) || args.iter().any(expr_has_include_value),
+        ExprKind::ArrayLiteral(items) => items.iter().any(expr_has_include_value),
+        ExprKind::ArrayLiteralAssoc(entries) => entries
+            .iter()
+            .any(|(key, value)| expr_has_include_value(key) || expr_has_include_value(value)),
+        ExprKind::ArrayLiteralMixed(entries) => entries
+            .iter()
+            .flat_map(|entry| entry.exprs())
+            .any(expr_has_include_value),
+        ExprKind::Match {
+            subject,
+            arms,
+            default,
+        } => {
+            expr_has_include_value(subject)
+                || arms.iter().any(|(patterns, value)| {
+                    patterns.iter().any(expr_has_include_value)
+                        || expr_has_include_value(value)
+                })
+                || default.as_deref().is_some_and(expr_has_include_value)
+        }
+        ExprKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            expr_has_include_value(condition)
+                || expr_has_include_value(then_expr)
+                || expr_has_include_value(else_expr)
+        }
+        ExprKind::Cast { expr, .. } => expr_has_include_value(expr),
+        ExprKind::NamedArg { value, .. } => expr_has_include_value(value),
+        ExprKind::ExprCall { callee, args } => {
+            expr_has_include_value(callee) || args.iter().any(expr_has_include_value)
+        }
+        ExprKind::PropertyAccess { object, .. }
+        | ExprKind::NullsafePropertyAccess { object, .. } => expr_has_include_value(object),
+        ExprKind::DynamicPropertyAccess { object, property }
+        | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
+            expr_has_include_value(object) || expr_has_include_value(property)
+        }
+        ExprKind::MethodCall { object, args, .. }
+        | ExprKind::NullsafeMethodCall { object, args, .. } => {
+            expr_has_include_value(object) || args.iter().any(expr_has_include_value)
+        }
+        ExprKind::NullsafeDynamicMethodCall {
+            object,
+            method,
+            args,
+        } => {
+            expr_has_include_value(object)
+                || expr_has_include_value(method)
+                || args.iter().any(expr_has_include_value)
+        }
+        ExprKind::FirstClassCallable(CallableTarget::Method { object, .. }) => {
+            expr_has_include_value(object)
+        }
+        ExprKind::ObjectClassName { object } => expr_has_include_value(object),
+        ExprKind::Yield { key, value } => {
+            key.as_deref().is_some_and(expr_has_include_value)
+                || value.as_deref().is_some_and(expr_has_include_value)
+        }
+        // The prelude holds parser-generated destructuring statements, not user-written
+        // expressions, so only the RHS value is checked for includes.
+        ExprKind::ListDestructuring { value, .. } => expr_has_include_value(value),
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::Variable(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostDecrement(_)
+        | ExprKind::ConstRef(_)
+        | ExprKind::StaticPropertyAccess { .. }
+        | ExprKind::FirstClassCallable(_)
+        | ExprKind::This
+        | ExprKind::ClassConstant { .. }
+        | ExprKind::ScopedConstantAccess { .. }
+        | ExprKind::MagicConstant(_) => false,
+    }
+}
+
+/// Returns whether an `InstanceOf` target expression contains an `IncludeValue`.
+///
+/// Class-name targets (`InstanceOfTarget::Name`, `InstanceOfTarget::Generic`) cannot contain
+/// expression-position includes.
+fn instanceof_target_has_include_value(target: &InstanceOfTarget) -> bool {
+    match target {
+        InstanceOfTarget::Name(_) | InstanceOfTarget::Generic(_) => false,
+        InstanceOfTarget::Expr(expr) => expr_has_include_value(expr),
     }
 }
 

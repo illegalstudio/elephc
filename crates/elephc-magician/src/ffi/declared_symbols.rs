@@ -102,3 +102,37 @@ unsafe fn register_declared_symbol_inner(
     };
     i32::from(registered)
 }
+
+/// Registers one compiled `class_alias()` pair so eval resolves the alias to its original.
+///
+/// `kind` is 0 for a class, 1 for an interface, 2 for a trait and 3 for an enum.
+///
+/// # Safety
+/// `ctx` must be a valid eval context handle. Each name pointer must be readable for its length.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_register_class_alias(
+    ctx: *mut ElephcEvalContext,
+    original_ptr: *const u8,
+    original_len: u64,
+    alias_ptr: *const u8,
+    alias_len: u64,
+    kind: i64,
+) -> i32 {
+    let status = std::panic::catch_unwind(|| unsafe {
+        let Some(context) = ctx.as_mut() else {
+            return 0;
+        };
+        if context.abi_version() != ABI_VERSION {
+            return 0;
+        }
+        let (Ok(original), Ok(alias)) = (
+            abi_name_to_string(original_ptr, original_len),
+            abi_name_to_string(alias_ptr, alias_len),
+        ) else {
+            return 0;
+        };
+        i32::from(context.define_native_class_alias(&original, &alias, kind as i32))
+    })
+    .unwrap_or(0);
+    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+}

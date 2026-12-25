@@ -109,6 +109,13 @@ fn class_like_exists_candidates(ctx: &FunctionContext<'_>, name: &str) -> Vec<St
         "enum_exists" => candidates.extend(ctx.module.enum_infos.keys().cloned()),
         _ => {}
     }
+    // A `class_alias()` name exists exactly when its original does and is the same kind.
+    for (alias, _) in crate::class_aliases::all() {
+        let original = crate::class_aliases::resolve(&alias).unwrap_or_default();
+        if contains_folded(candidates.iter(), &original) {
+            candidates.insert(alias);
+        }
+    }
     candidates.into_iter().collect()
 }
 
@@ -325,6 +332,15 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
         return lower_eval_member_exists(ctx, inst, target, member, name);
     }
     let member_name = const_string_operand(ctx, member)?;
+    if name == "property_exists"
+        && matches!(
+            ctx.value_php_type(target)?.codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_)
+        )
+    {
+        lower_mixed_property_exists(ctx, inst, target, &member_name)?;
+        return store_if_result(ctx, inst);
+    }
     let exists = match ctx.value_php_type(target)?.codegen_repr() {
         PhpType::Object(class_name) => {
             static_member_exists_on_class(ctx, &class_name, &member_name, name, true)
@@ -355,6 +371,109 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
     };
     emit_static_bool(ctx, exists);
     store_if_result(ctx, inst)
+}
+
+/// Lowers `property_exists($mixed, 'name')` by dispatching on the boxed value's runtime class.
+///
+/// A non-object payload answers false. An object answers true when its class declares the
+/// property (any visibility, inherited slots included) or, for a `stdClass`, when its property
+/// hash holds the name.
+fn lower_mixed_property_exists(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    target: ValueId,
+    member_name: &str,
+) -> Result<()> {
+    let _ = inst;
+    let true_label = ctx.next_label("property_exists_true");
+    let false_label = ctx.next_label("property_exists_false");
+    let done_label = ctx.next_label("property_exists_done");
+    let declaring_ids: Vec<u64> = ctx
+        .module
+        .class_infos
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .filter(|class_name| {
+            static_member_exists_on_class(ctx, class_name, member_name, "property_exists", true)
+        })
+        .filter_map(|class_name| ctx.module.class_infos.get(&class_name).map(|info| info.class_id))
+        .collect();
+    let stdclass_id = ctx
+        .module
+        .class_infos
+        .iter()
+        .find(|(class_name, _)| crate::types::checker::builtin_stdclass::is_stdclass(class_name))
+        .map(|(_, info)| info.class_id);
+    ctx.load_value_to_result(target)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let (label, len) = ctx.data.add_string(member_name.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #6");                              // only object payloads can own properties
+            ctx.emitter.instruction(&format!("b.ne {}", false_label));          // scalars, arrays and null have no properties
+            ctx.emitter.instruction("ldr x9, [x1]");                            // x9 = the object's runtime class id
+            for id in &declaring_ids {
+                abi::emit_load_int_immediate(ctx.emitter, "x10", *id as i64);
+                ctx.emitter.instruction("cmp x9, x10");                         // does this class declare the property?
+                ctx.emitter.instruction(&format!("b.eq {}", true_label));       // declared property found
+            }
+            if let Some(id) = stdclass_id {
+                abi::emit_load_int_immediate(ctx.emitter, "x10", id as i64);
+                ctx.emitter.instruction("cmp x9, x10");                         // is the object a stdClass?
+                ctx.emitter.instruction(&format!("b.ne {}", false_label));      // other classes keep declared properties only
+                ctx.emitter.instruction("ldr x0, [x1, #8]");                    // x0 = the stdClass property hash
+                ctx.emitter.instruction(&format!("cbz x0, {}", false_label));   // an empty stdClass has no hash yet
+                abi::emit_symbol_address(ctx.emitter, "x1", &label);
+                abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
+                abi::emit_call_label(ctx.emitter, "__rt_hash_get");
+                ctx.emitter.instruction(&format!("cbz x0, {}", false_label));   // the name is not a dynamic property
+                abi::emit_jump(ctx.emitter, &true_label);
+            } else {
+                abi::emit_jump(ctx.emitter, &false_label);
+            }
+            ctx.emitter.label(&true_label);
+            ctx.emitter.instruction("mov x0, #1");                              // property_exists() is true
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("mov x0, #0");                              // property_exists() is false
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 6");                              // only object payloads can own properties
+            ctx.emitter.instruction(&format!("jne {}", false_label));           // scalars, arrays and null have no properties
+            ctx.emitter.instruction("mov r9, QWORD PTR [rdi]");                 // r9 = the object's runtime class id
+            for id in &declaring_ids {
+                abi::emit_load_int_immediate(ctx.emitter, "r10", *id as i64);
+                ctx.emitter.instruction("cmp r9, r10");                         // does this class declare the property?
+                ctx.emitter.instruction(&format!("je {}", true_label));         // declared property found
+            }
+            if let Some(id) = stdclass_id {
+                abi::emit_load_int_immediate(ctx.emitter, "r10", id as i64);
+                ctx.emitter.instruction("cmp r9, r10");                         // is the object a stdClass?
+                ctx.emitter.instruction(&format!("jne {}", false_label));       // other classes keep declared properties only
+                ctx.emitter.instruction("mov rax, QWORD PTR [rdi + 8]");        // rax = the stdClass property hash
+                ctx.emitter.instruction("test rax, rax");                       // an empty stdClass has no hash yet
+                ctx.emitter.instruction(&format!("je {}", false_label));        // nothing to find
+                ctx.emitter.instruction("mov rdi, rax");                        // hash pointer is the first helper argument
+                abi::emit_symbol_address(ctx.emitter, "rsi", &label);
+                abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
+                abi::emit_call_label(ctx.emitter, "__rt_hash_get");
+                ctx.emitter.instruction("test rax, rax");                       // was the name found?
+                ctx.emitter.instruction(&format!("je {}", false_label));        // the name is not a dynamic property
+                abi::emit_jump(ctx.emitter, &true_label);
+            } else {
+                abi::emit_jump(ctx.emitter, &false_label);
+            }
+            ctx.emitter.label(&true_label);
+            ctx.emitter.instruction("mov rax, 1");                              // property_exists() is true
+            abi::emit_jump(ctx.emitter, &done_label);
+            ctx.emitter.label(&false_label);
+            ctx.emitter.instruction("xor eax, eax");                            // property_exists() is false
+        }
+    }
+    ctx.emitter.label(&done_label);
+    Ok(())
 }
 
 /// Checks one static class-like target for `method_exists()` or `property_exists()`.

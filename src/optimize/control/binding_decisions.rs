@@ -330,6 +330,7 @@ fn expr_carries_decision(expr: &Expr) -> bool {
             CallableTarget::Method { object, method: _ } => expr_carries_decision(object),
             _ => false,
         },
+        ExprKind::ListDestructuring { value, .. } => expr_carries_decision(value),
         ExprKind::Variable(_)
         | ExprKind::PreIncrement(_)
         | ExprKind::PostIncrement(_)

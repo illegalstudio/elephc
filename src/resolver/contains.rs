@@ -247,6 +247,7 @@ fn expr_has_includes(expr: &Expr) -> bool {
             expr_has_includes(object)
         }
         ExprKind::ObjectClassName { object } => expr_has_includes(object),
+        ExprKind::ListDestructuring { value, .. } => expr_has_includes(value),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

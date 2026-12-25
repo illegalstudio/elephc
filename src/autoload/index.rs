@@ -14,6 +14,37 @@ use std::path::{Path, PathBuf};
 
 use crate::parser::ast::{Stmt, StmtKind};
 
+/// Well-known Symfony polyfill packages that are redundant because elephc provides
+/// native implementations of the same functionality. These are always excluded from
+/// the autoload index regardless of the caller-provided `excluded` set.
+///
+/// Each entry maps a Composer package name to the elephc native support that makes
+/// the polyfill unnecessary:
+/// - `symfony/polyfill-iconv` — elephc-iconv bridge crate
+/// - `symfony/polyfill-mbstring` — elephc-mbstring bridge crate
+/// - `symfony/polyfill-intl-*` — elephc-intl bridge crate
+/// - `symfony/polyfill-ctype` — ctype builtins in core (src/builtins/string/ctype_*.rs)
+/// - `symfony/polyfill-filter` — elephc-filter bridge crate
+/// - `symfony/polyfill-bcmath` — elephc-bcmath bridge crate
+/// - `symfony/polyfill-php80` through `php84` — elephc targets PHP 8.x natively
+pub const REDUNDANT_POLYFILLS: &[&str] = &[
+    "symfony/polyfill-iconv",
+    "symfony/polyfill-mbstring",
+    "symfony/polyfill-intl-grapheme",
+    "symfony/polyfill-intl-icu",
+    "symfony/polyfill-intl-idn",
+    "symfony/polyfill-intl-messageformatter",
+    "symfony/polyfill-intl-normalizer",
+    "symfony/polyfill-ctype",
+    "symfony/polyfill-filter",
+    "symfony/polyfill-bcmath",
+    "symfony/polyfill-php80",
+    "symfony/polyfill-php81",
+    "symfony/polyfill-php82",
+    "symfony/polyfill-php83",
+    "symfony/polyfill-php84",
+];
+
 /// Compiled view of every autoload section found in the project.
 #[derive(Default)]
 pub struct AutoloadIndex {
@@ -25,9 +56,18 @@ impl AutoloadIndex {
     /// Build the index by reading `<project_root>/composer.json` and any
     /// `<project_root>/vendor/<vendor>/<pkg>/composer.json`, skipping every vendor package
     /// whose `name` is in `excluded` (an `elephc test` build leaves the installed PHPUnit
-    /// out this way; an ordinary build passes an empty set). Empty index when no
-    /// composer.json exists.
+    /// out this way; an ordinary build passes an empty set) or in [`REDUNDANT_POLYFILLS`]
+    /// (well-known Symfony polyfills that elephc replaces with native implementations).
+    /// Empty index when no composer.json exists.
+    ///
+    /// The given directory is often the ENTRY FILE's directory rather than the project
+    /// root (an entry point living in `bin/` or `public/`): the index is read from the
+    /// nearest ancestor holding a `composer.json`, so such an entry point still finds the
+    /// project's classes. When no ancestor has one, the given directory is kept as-is and
+    /// a vendor-only tree still gets its packages indexed.
     pub fn from_project_root_excluding(project_root: &Path, excluded: &HashSet<String>) -> Self {
+        let root = nearest_composer_root(project_root).unwrap_or_else(|| project_root.to_path_buf());
+        let project_root = root.as_path();
         let mut builder = IndexBuilder::default();
         builder.load_composer(project_root);
         let vendor = project_root.join("vendor");
@@ -42,10 +82,10 @@ impl AutoloadIndex {
                     if !inner.is_dir() {
                         continue;
                     }
-                    if !excluded.is_empty()
-                        && package_name(&inner).is_some_and(|name| excluded.contains(&name))
-                    {
-                        continue;
+                    if let Some(name) = package_name(&inner) {
+                        if excluded.contains(&name) || REDUNDANT_POLYFILLS.contains(&name.as_str()) {
+                            continue;
+                        }
                     }
                     builder.load_composer(&inner);
                 }
@@ -79,6 +119,32 @@ fn package_name(dir: &Path) -> Option<String> {
     let content = std::fs::read_to_string(dir.join("composer.json")).ok()?;
     let json = serde_json::from_str::<serde_json::Value>(&content).ok()?;
     json.get("name")?.as_str().map(str::to_owned)
+}
+
+/// The nearest ancestor of `entry_dir` (itself included) that holds a `composer.json`: the
+/// project root an autoload index is read from. `None` when no ancestor has one.
+///
+/// A project's entry point often lives in a subdirectory (`bin/box`, `public/index.php`), so
+/// the directory a build starts from is not necessarily the directory `composer.json` sits
+/// in; walking up from the entry file's directory finds the root either way.
+pub(crate) fn nearest_composer_root(entry_dir: &Path) -> Option<PathBuf> {
+    absolute_dir(entry_dir)
+        .ancestors()
+        .find(|dir| dir.join("composer.json").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// Returns `dir` as an absolute path, so a lexical ancestor walk sees the real directories.
+fn absolute_dir(dir: &Path) -> PathBuf {
+    if let Ok(canonical) = dir.canonicalize() {
+        return canonical;
+    }
+    if dir.is_absolute() {
+        return dir.to_path_buf();
+    }
+    // An empty entry directory is what `Path::new("index.php").parent()` yields, and joining
+    // it to the current directory is exactly the "." the caller means by it.
+    std::env::current_dir().map_or_else(|_| dir.to_path_buf(), |cwd| cwd.join(dir))
 }
 
 #[derive(Default)]
@@ -466,7 +532,22 @@ fn glob_match_bytes(p: &[u8], s: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::glob_match;
+    use super::{glob_match, nearest_composer_root, AutoloadIndex, REDUNDANT_POLYFILLS};
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+
+    /// Creates a fresh scratch directory under the system temp directory and returns it.
+    fn scratch(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "elephc_index_root_{}_{}_{:?}",
+            tag,
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
 
     /// Implements the `glob_literal` operation for this module.
     #[test]
@@ -504,6 +585,246 @@ mod tests {
         assert!(glob_match("/a/?.php", "/a/x.php"));
         assert!(!glob_match("/a/?.php", "/a/xx.php"));
         assert!(!glob_match("/a/?.php", "/a//.php"));
+    }
+
+    /// A directory holding its own composer.json is its own project root.
+    #[test]
+    fn composer_root_is_the_directory_holding_the_manifest() {
+        let root = scratch("self");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert_eq!(nearest_composer_root(&root), Some(canonical.clone()));
+        assert_eq!(nearest_composer_root(&canonical), Some(canonical));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The bin/ entry point case: an entry file living in a subdirectory resolves the
+    /// project root above it, not the subdirectory itself.
+    #[test]
+    fn composer_root_walks_up_from_a_bin_entry_directory() {
+        let root = scratch("bin");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let canonical = root.canonicalize().unwrap();
+        assert_eq!(nearest_composer_root(&bin), Some(canonical));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The walk crosses several levels: a deeply nested entry directory still finds the
+    /// root manifest, and the NEAREST manifest wins when several ancestors have one.
+    #[test]
+    fn composer_root_walks_up_several_levels_and_prefers_the_nearest() {
+        let root = scratch("deep");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+        let nested = root.join("packages/sub/bin");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert_eq!(
+            nearest_composer_root(&nested),
+            Some(root.canonicalize().unwrap())
+        );
+        std::fs::write(root.join("packages/composer.json"), "{}").unwrap();
+        assert_eq!(
+            nearest_composer_root(&nested),
+            Some(root.join("packages").canonicalize().unwrap())
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// No composer.json at or above the directory: there is no project root to find.
+    #[test]
+    fn composer_root_is_none_without_any_manifest() {
+        let root = scratch("none");
+        assert_eq!(nearest_composer_root(&root), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression test for the bin/ entry point bug: building the index from the entry
+    /// file's directory (bin/) must still read the PROJECT root's composer.json, so the
+    /// project's PSR-4 classes are found instead of an empty index.
+    #[test]
+    fn index_built_from_a_bin_entry_directory_finds_the_project_classes() {
+        let root = scratch("binindex");
+        std::fs::write(
+            root.join("composer.json"),
+            r#"{"autoload":{"psr-4":{"App\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/Foo.php"), "<?php class Foo {}").unwrap();
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("box"), "<?php new App\\Foo();").unwrap();
+
+        let index = AutoloadIndex::from_project_root_excluding(&bin, &HashSet::new());
+        let expected = root.canonicalize().unwrap().join("src/Foo.php");
+        assert_eq!(index.lookup("App\\Foo"), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Without any composer.json at or above the given directory, the directory is kept
+    /// as-is: a vendor-only tree still gets its packages indexed.
+    #[test]
+    fn index_keeps_a_vendor_only_tree_without_any_root_manifest() {
+        let root = scratch("vendoronly");
+        let pkg = root.join("vendor/acme/pkg");
+        std::fs::create_dir_all(pkg.join("src")).unwrap();
+        std::fs::write(
+            pkg.join("composer.json"),
+            r#"{"name":"acme/pkg","autoload":{"psr-4":{"Acme\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(pkg.join("src/Bar.php"), "<?php class Bar {}").unwrap();
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
+        let expected = root.canonicalize().unwrap().join("vendor/acme/pkg/src/Bar.php");
+        assert_eq!(index.lookup("Acme\\Bar"), Some(expected.as_path()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Redundant Symfony polyfills are always excluded from the index, even when the
+    /// caller passes an empty `excluded` set. elephc provides native implementations
+    /// (bridge crates or core builtins) for these, so the polyfill files must not be
+    /// compiled — they would shadow the native implementations and often contain
+    /// runtime-dynamic includes that break AOT compilation.
+    #[test]
+    fn index_excludes_redundant_polyfills_automatically() {
+        let root = scratch("polyfill");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        // A redundant polyfill package (symfony/polyfill-iconv) with a class file.
+        let polyfill_pkg = root.join("vendor/symfony/polyfill-iconv");
+        std::fs::create_dir_all(polyfill_pkg.join("Resources")).unwrap();
+        std::fs::write(
+            polyfill_pkg.join("composer.json"),
+            r#"{"name":"symfony/polyfill-iconv","autoload":{"psr-4":{"":"Resources/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            polyfill_pkg.join("Resources/Iconv.php"),
+            "<?php class Iconv {}",
+        )
+        .unwrap();
+
+        // A non-polyfill vendor package that must still be indexed.
+        let normal_pkg = root.join("vendor/acme/lib");
+        std::fs::create_dir_all(normal_pkg.join("src")).unwrap();
+        std::fs::write(
+            normal_pkg.join("composer.json"),
+            r#"{"name":"acme/lib","autoload":{"psr-4":{"Acme\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(normal_pkg.join("src/Thing.php"), "<?php class Thing {}").unwrap();
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
+
+        // The polyfill class must NOT be in the index.
+        assert_eq!(index.lookup("Iconv"), None);
+
+        // The normal package must still be indexed.
+        let expected = root.canonicalize().unwrap().join("vendor/acme/lib/src/Thing.php");
+        assert_eq!(index.lookup("Acme\\Thing"), Some(expected.as_path()));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every entry in REDUNDANT_POLYFILLS is excluded, not just iconv. This test
+    /// creates a vendor package for each known redundant polyfill and verifies none
+    /// of them appear in the index.
+    #[test]
+    fn index_excludes_all_listed_redundant_polyfills() {
+        let root = scratch("allpolyfills");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        for polyfill_name in REDUNDANT_POLYFILLS {
+            // Convert "symfony/polyfill-iconv" to vendor/symfony/polyfill-iconv
+            let pkg_dir = root.join("vendor").join(polyfill_name);
+            std::fs::create_dir_all(pkg_dir.join("src")).unwrap();
+            std::fs::write(
+                pkg_dir.join("composer.json"),
+                format!(
+                    r#"{{"name":"{}","autoload":{{"psr-4":{{"Polyfill\\":"src/"}}}}}}"#,
+                    polyfill_name
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                pkg_dir.join("src/PolyfillClass.php"),
+                "<?php class PolyfillClass {}",
+            )
+            .unwrap();
+        }
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &HashSet::new());
+
+        // None of the polyfill classes should be indexed.
+        assert_eq!(index.lookup("Polyfill\\PolyfillClass"), None);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The caller-provided `excluded` set still works alongside the automatic
+    /// polyfill exclusion: a package in `excluded` is skipped even though it is
+    /// not a known polyfill.
+    #[test]
+    fn index_excludes_caller_provided_packages_alongside_polyfills() {
+        let root = scratch("mixedexcl");
+        std::fs::write(root.join("composer.json"), "{}").unwrap();
+
+        // A redundant polyfill (auto-excluded).
+        let polyfill_pkg = root.join("vendor/symfony/polyfill-mbstring");
+        std::fs::create_dir_all(polyfill_pkg.join("Resources")).unwrap();
+        std::fs::write(
+            polyfill_pkg.join("composer.json"),
+            r#"{"name":"symfony/polyfill-mbstring","autoload":{"psr-4":{"":"Resources/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            polyfill_pkg.join("Resources/Mbstring.php"),
+            "<?php class Mbstring {}",
+        )
+        .unwrap();
+
+        // A caller-excluded package (not a polyfill).
+        let excluded_pkg = root.join("vendor/phpunit/phpunit");
+        std::fs::create_dir_all(excluded_pkg.join("src")).unwrap();
+        std::fs::write(
+            excluded_pkg.join("composer.json"),
+            r#"{"name":"phpunit/phpunit","autoload":{"psr-4":{"PHPUnit\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            excluded_pkg.join("src/Framework.php"),
+            "<?php class Framework {}",
+        )
+        .unwrap();
+
+        // A normal package (must be indexed).
+        let normal_pkg = root.join("vendor/acme/lib");
+        std::fs::create_dir_all(normal_pkg.join("src")).unwrap();
+        std::fs::write(
+            normal_pkg.join("composer.json"),
+            r#"{"name":"acme/lib","autoload":{"psr-4":{"Acme\\":"src/"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(normal_pkg.join("src/Thing.php"), "<?php class Thing {}").unwrap();
+
+        let mut excluded = HashSet::new();
+        excluded.insert("phpunit/phpunit".to_string());
+
+        let index = AutoloadIndex::from_project_root_excluding(&root, &excluded);
+
+        // Polyfill is auto-excluded.
+        assert_eq!(index.lookup("Mbstring"), None);
+
+        // Caller-excluded package is also excluded.
+        assert_eq!(index.lookup("PHPUnit\\Framework"), None);
+
+        // Normal package is indexed.
+        let expected = root.canonicalize().unwrap().join("vendor/acme/lib/src/Thing.php");
+        assert_eq!(index.lookup("Acme\\Thing"), Some(expected.as_path()));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

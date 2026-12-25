@@ -63,9 +63,6 @@ pub(super) fn lower(
                 "property_exists",
             )
         }),
-        RuntimeFnId::System => Some({
-            crate::codegen::lower_inst::builtins::system::lower_system(ctx, inst)
-        }),
         RuntimeFnId::Time => Some({
             crate::codegen::lower_inst::builtins::system::lower_time(ctx, inst)
         }),

@@ -423,6 +423,10 @@ fn collect_expr(
                 }
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            collect_stmts(prelude, carried, ctx, found);
+            collect_expr(value, carried, ctx, found);
+        }
         ExprKind::Closure { .. } => {}
         ExprKind::BinaryOp { left, right, .. } => {
             collect_expr(left, carried, ctx, found);

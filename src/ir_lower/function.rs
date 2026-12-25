@@ -127,6 +127,7 @@ pub(crate) fn lower_main(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -312,6 +313,7 @@ pub(crate) fn lower_user_function(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -459,6 +461,7 @@ pub(crate) fn lower_class_method(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -596,6 +599,7 @@ pub(crate) fn lower_eval_aot_function(
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -742,6 +746,7 @@ pub(crate) fn lower_eval_aot_scope_function(
 
         &boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -873,6 +878,7 @@ pub(crate) fn lower_property_init_thunk(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1267,6 +1273,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
 
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1401,6 +1408,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.local_value_read_types,
         &check_result.boxed_reference_promotion_sites,
         &check_result.first_class_builtin_call_types,
+        &check_result.undefined_function_calls,
         &check_result.generic_call_sites,
         &check_result.loop_storage_types,
         &check_result.string_incdec_locals,
@@ -1636,6 +1644,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.local_value_read_types,
             &check_result.boxed_reference_promotion_sites,
             &check_result.first_class_builtin_call_types,
+            &check_result.undefined_function_calls,
             &check_result.generic_call_sites,
             &check_result.loop_storage_types,
             &check_result.string_incdec_locals,
@@ -1928,6 +1937,7 @@ fn lower_closure_function_with_signature(
 
         parent.boxed_reference_promotion_sites,
         parent.first_class_builtin_call_types,
+        parent.undefined_function_calls,
         parent.generic_call_sites,
         parent.loop_storage_types,
         parent.string_incdec_locals,
@@ -2001,6 +2011,7 @@ fn lower_body_into_function(
         std::collections::HashSet<String>,
     >,
     first_class_builtin_call_types: &std::collections::HashMap<Span, PhpType>,
+    undefined_function_calls: &std::collections::HashMap<Span, String>,
     generic_call_sites: &std::collections::HashMap<(String, Span), String>,
     loop_storage_types: &crate::types::LoopStorageTypes,
     string_incdec_locals: &std::collections::HashSet<(String, String)>,
@@ -2080,7 +2091,7 @@ fn lower_body_into_function(
             throw_access_sites, builtin_call_types, closure_generator_spans, scalar_guard_arg_sites,
             array_push_property_plans, member_receiver_types, array_append_element_types, element_value_views,
             local_value_read_types,
-            boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
+            boxed_reference_promotion_sites, first_class_builtin_call_types, undefined_function_calls, generic_call_sites,
             loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
             ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
@@ -2213,6 +2224,7 @@ fn lower_body_into_function(
 
         boxed_reference_promotion_sites,
         first_class_builtin_call_types,
+        undefined_function_calls,
         generic_call_sites,
         loop_storage_types,
         string_incdec_locals,

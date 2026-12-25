@@ -471,6 +471,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 Effect::PURE.with_may_throw().with_writes_globals()
             } else { Effect::PURE })
             .with_side_effects(),
+        ExprKind::ListDestructuring { value, prelude, .. } => block_effect(prelude)
+            .combine(expr_effect(value))
+            .with_side_effects(),
         ExprKind::PreIncrement(name)
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)

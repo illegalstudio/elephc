@@ -256,18 +256,31 @@ fn test_foreach_accepts_builtin_iterator_interface_parameter_types() {
     }
 }
 
-/// Nominal objects and namespaced lookalikes do not inherit builtin Traversable behavior.
+/// php iterates the visible properties of an object that is not Traversable, so nominal objects and
+/// namespaced lookalikes of the builtin interfaces are valid by-value foreach sources.
 #[test]
-fn test_foreach_rejects_non_iterable_objects_and_namespaced_traversable_lookalikes() {
+fn test_foreach_accepts_non_iterable_objects_by_value() {
     for source in [
         "<?php class Plain {} function walk(Plain $items): void { foreach ($items as $value) {} }",
         r"<?php namespace Domain; interface Traversable {} function walk(Traversable $items): void { foreach ($items as $value) {} }",
+        "<?php function walk(object $items): void { foreach ($items as $name => $value) {} }",
     ] {
-        expect_error(
-            source,
-            "to implement Iterator or IteratorAggregate",
-        );
+        assert!(check_source(source).is_ok(), "{source}");
     }
+}
+
+/// A by-reference loop over a named user class is accepted (rewritten to a loop over the visible
+/// properties with a write-back), like one over `object`.
+#[test]
+fn test_foreach_accepts_by_reference_over_named_user_class_objects() {
+    assert!(check_source(
+        "<?php class Plain { public $a = 1; } function walk(Plain $items): void { foreach ($items as &$value) {} }"
+    )
+    .is_ok());
+    assert!(check_source(
+        "<?php function walk(object $items): void { foreach ($items as &$value) {} }"
+    )
+    .is_ok());
 }
 
 /// Verifies that by-reference foreach over a parameter typed `Iterator` is rejected.
@@ -684,10 +697,13 @@ fn test_error_multilevel_break_cannot_jump_out_of_finally() {
     );
 }
 
-/// Verifies that calling an undefined function produces an error.
+/// Verifies that calling an undefined function compiles, as in PHP: the `Error` is raised at
+/// run time (see `undefined_function_runtime_error` in the codegen regressions).
 #[test]
-fn test_error_undefined_function() {
-    expect_error("<?php nope();", "Undefined function: nope");
+fn test_undefined_function_call_compiles() {
+    check_source("<?php nope();").expect("PHP only fails when the call runs");
+    check_source("<?php function f() { return nope(1, side()); } function side() { return 2; }")
+        .expect("arguments of an undefined call are not evaluated");
 }
 
 /// Verifies that passing too many arguments to a user-defined function is rejected.

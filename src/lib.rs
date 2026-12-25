@@ -24,6 +24,7 @@ pub use api::{
 
 #[doc(hidden)]
 pub mod autoload;
+pub mod class_aliases;
 /// Local Cargo source inputs shared by bridge discovery and integration-test builders.
 #[doc(hidden)]
 pub mod bridge_sources;
@@ -97,9 +98,13 @@ pub mod sodium_prelude;
 #[doc(hidden)]
 pub mod password_prelude;
 #[doc(hidden)]
+pub mod exec_prelude;
+#[doc(hidden)]
 pub mod parse_str_prelude;
 #[doc(hidden)]
 pub mod proc_prelude;
+#[doc(hidden)]
+pub mod recvfrom_prelude;
 #[doc(hidden)]
 pub mod random_prelude;
 #[doc(hidden)]

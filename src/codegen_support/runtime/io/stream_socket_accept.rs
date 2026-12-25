@@ -122,6 +122,7 @@ pub fn emit_stream_socket_accept(emitter: &mut Emitter) {
 
     emitter.label("__rt_ssa_blocking_accept");
     // -- accept(fd, &sockaddr, &addrlen) --
+    super::format_sockaddr::emit_zero_sockaddr_buffer(emitter, 32);
     emitter.instruction("mov w9, #128");                                        // sockaddr buffer capacity
     emitter.instruction("str w9, [sp, #160]");                                  // addrlen in/out parameter = 128
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the listening fd
@@ -270,6 +271,7 @@ fn emit_stream_socket_accept_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_ssa_blocking_accept_x86");
     // -- accept(fd, &sockaddr, &addrlen) --
+    super::format_sockaddr::emit_zero_sockaddr_buffer(emitter, -144);
     emitter.instruction("mov DWORD PTR [rbp - 152], 128");                      // addrlen in/out parameter = 128
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the listening fd
     emitter.instruction("lea rsi, [rbp - 144]");                                // pointer to the peer sockaddr buffer
