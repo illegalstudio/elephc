@@ -1008,6 +1008,23 @@ pub enum RuntimeFnId {
     /// The `$rest_index` of the last `getopt()` call; its operand is that call's result, so
     /// the read stays after it.
     GetoptRestIndex,
+    /// The `$long_options` type check of a `getopt()` call: php's `TypeError` comes before
+    /// `$rest_index` takes 1, which comes before the parse.
+    GetoptLongOptionsGuard,
+    /// Takes what a `getopt()` long option conversion threw out of its data word, as a raw
+    /// owned pointer (0 when nothing threw), right after the call: a `getopt()` that a
+    /// destructor runs during the `$rest_index` store must not see it. Its operand is that
+    /// call's result, so the take stays after it.
+    GetoptTakeThrow,
+    /// Takes the reference `__rt_getopt` kept to its long options out of their data word, as a
+    /// raw owned hash pointer (0 for none), right after the call; its operand is that call's
+    /// result. The settle releases it, as php frees a by-value argument once the call returned.
+    GetoptTakeLongOptions,
+    /// Finishes a `getopt()` call once `$rest_index` holds the final index: releases the
+    /// `GetoptTakeLongOptions` hash, which can run destructors, then throws what a conversion
+    /// or one of those destructors threw. Its operands are that call's result, which it
+    /// releases before throwing, the `GetoptTakeThrow` pointer and the long options.
+    GetoptSettle,
     GetCfgVar,
     GetIncludePath,
     IniParseQuantity,
@@ -1156,7 +1173,11 @@ impl RuntimeFnId {
             return Some((0, None));
         }
         match self {
-            RuntimeFnId::GetoptRestIndex => Some((1, Some(1))),
+            RuntimeFnId::GetoptRestIndex
+            | RuntimeFnId::GetoptLongOptionsGuard
+            | RuntimeFnId::GetoptTakeThrow
+            | RuntimeFnId::GetoptTakeLongOptions => Some((1, Some(1))),
+            RuntimeFnId::GetoptSettle => Some((3, Some(3))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
@@ -2043,6 +2064,25 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
             RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
+            // The guard reads the boxed `$long_options` and throws a new `TypeError`.
+            RuntimeFnId::GetoptLongOptionsGuard => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            // Each take reads its data word and clears it.
+            RuntimeFnId::GetoptTakeThrow | RuntimeFnId::GetoptTakeLongOptions => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+                )
+            }
+            // Releasing the long options can run any destructor, so the settle runs PHP code as
+            // the call does, then it can release the result and throw.
+            RuntimeFnId::GetoptSettle => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits(),
+            ),
             RuntimeFnId::ErrorClearLast => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -3496,8 +3536,13 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcResourceClose
                 | RuntimeFnId::ElephcResourceKind
                 | RuntimeFnId::ElephcResourcePayload
-                // The `$rest_index` of the last `getopt()` call is a machine integer.
+                // The `$rest_index` of the last `getopt()` call is a machine integer, and its
+                // guard and settle answer nothing.
                 | RuntimeFnId::GetoptRestIndex
+                | RuntimeFnId::GetoptLongOptionsGuard
+                | RuntimeFnId::GetoptTakeThrow
+                | RuntimeFnId::GetoptTakeLongOptions
+                | RuntimeFnId::GetoptSettle
                 // Both array mutators answer the resulting element count. The returned
                 // machine integer cannot keep any variadic value operand alive.
                 | RuntimeFnId::ArrayPush
@@ -4849,6 +4894,10 @@ impl RuntimeFnId {
             RuntimeFnId::ErrorGetLast => "error_get_last",
             RuntimeFnId::Getopt => "getopt",
             RuntimeFnId::GetoptRestIndex => "__elephc_getopt_rest_index",
+            RuntimeFnId::GetoptLongOptionsGuard => "__elephc_getopt_long_options_guard",
+            RuntimeFnId::GetoptTakeThrow => "__elephc_getopt_take_throw",
+            RuntimeFnId::GetoptTakeLongOptions => "__elephc_getopt_take_long_options",
+            RuntimeFnId::GetoptSettle => "__elephc_getopt_settle",
             RuntimeFnId::GetCfgVar => "get_cfg_var",
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",

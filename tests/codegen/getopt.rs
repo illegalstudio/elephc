@@ -274,3 +274,310 @@ echo count($copy), " ", count($options), " ", $rest, "\n";
     assert_eq!(output.stdout, "5 1 12\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `$rest_index` takes 1 after the `$long_options` type check and before the conversions, so
+/// an error handler sees 1 through a reference or a `global`, and a conversion that throws
+/// leaves only once the final index is stored (#2817); a boxed non-array `$long_options`
+/// throws first and leaves the variable alone; named arguments and a `$rest_index` that is
+/// also the `$long_options` variable follow the same order, and nothing leaks.
+#[test]
+fn test_getopt_sets_rest_index_before_converting_and_throws_after_parsing() {
+    let source = r#"<?php
+for ($i = 0; $i < 3; $i++) {
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass()], $rest);
+    } catch (Error $e) {
+        echo "throw ", $rest, "\n";
+    }
+    $rest = 99;
+    set_error_handler(function () use (&$rest) {
+        echo "handler ", $rest, "\n";
+        return true;
+    });
+    getopt("", [["x"]], $rest);
+    restore_error_handler();
+    echo "after ", $rest, "\n";
+}
+$long = $argc > 100 ? [] : "x";
+$rest = 99;
+try {
+    getopt("a", $long, $rest);
+} catch (TypeError $e) {
+    echo "type ", $rest, "\n";
+}
+function inner() {
+    global $g;
+    set_error_handler(function () {
+        global $g;
+        echo "global ", $g, "\n";
+        return true;
+    });
+    getopt("a", [["x"]], $g);
+    restore_error_handler();
+    echo "inner ", $g, "\n";
+}
+$g = 50;
+inner();
+$rest = 99;
+try {
+    getopt(rest_index: $rest, long_options: [new stdClass()], short_options: "a");
+} catch (Error $e) {
+    echo "named ", $rest, "\n";
+}
+$x = [str_repeat("b", 1), "cc:"];
+$options = getopt("a", $x, $x);
+echo implode(",", array_keys($options)), " ", $x, "\n";
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a", "b"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "throw 2\n\
+         handler 1\n\
+         after 2\n\
+         throw 2\n\
+         handler 1\n\
+         after 2\n\
+         throw 2\n\
+         handler 1\n\
+         after 2\n\
+         type 99\n\
+         global 1\n\
+         inner 2\n\
+         named 2\n\
+         a 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// After a conversion threw, the later ones run no PHP code, as php-src's do with the
+/// exception pending: an object becomes an empty name without its `__toString()` or a new
+/// `Error`, and an array becomes `Array` without calling the error handler, which records
+/// nothing, while with no handler the warning still takes the default path. Only the first
+/// exception leaves, without a previous one, also through a first-class callable.
+#[test]
+fn test_getopt_converts_quietly_after_a_conversion_threw() {
+    let source = r#"<?php
+class Loud {
+    public function __toString(): string {
+        throw new RuntimeException("loud");
+    }
+}
+class Echoes {
+    public function __toString(): string {
+        echo "toString\n";
+        return "e";
+    }
+}
+function report($e, $rest) {
+    echo get_class($e), ": ", $e->getMessage(), $e->getPrevious() ? " (previous)" : "", " | ", $rest, "\n";
+}
+function last() {
+    $last = error_get_last();
+    echo $last === null ? "none" : $last["message"] . " @" . $last["line"], "\n";
+    error_clear_last();
+}
+error_reporting(E_ALL & ~E_WARNING);
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[new stdClass(), new Loud(), new Echoes(), "b"], [new Loud(), function () {}, new stdClass()]] as $long) {
+        $rest = 99;
+        try {
+            getopt("a", $long, $rest);
+        } catch (Throwable $e) {
+            report($e, $rest);
+        }
+    }
+    set_error_handler(function ($level, $message) {
+        echo "handler: ", $message, "\n";
+        return true;
+    });
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass(), ["x"]], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    set_error_handler(function ($level, $message) {
+        throw new ErrorException($message);
+    });
+    $rest = 99;
+    try {
+        getopt("a", [["x"], ["y"], new Loud()], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    restore_error_handler();
+    restore_error_handler();
+    $rest = 99;
+    try {
+        getopt("a", [new stdClass(), ["x"]], $rest);
+    } catch (Throwable $e) {
+        report($e, $rest);
+    }
+    last();
+    $parse = getopt(...);
+    try {
+        $parse("a", [new stdClass()]);
+    } catch (Throwable $e) {
+        report($e, "-");
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a", "b"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "Error: Object of class stdClass could not be converted to string | 2\n\
+         RuntimeException: loud | 2\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         none\n\
+         ErrorException: Array to string conversion | 2\n\
+         none\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         Array to string conversion @56\n\
+         Error: Object of class stdClass could not be converted to string | -\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         RuntimeException: loud | 2\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         none\n\
+         ErrorException: Array to string conversion | 2\n\
+         none\n\
+         Error: Object of class stdClass could not be converted to string | 2\n\
+         Array to string conversion @56\n\
+         Error: Object of class stdClass could not be converted to string | -\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// The final `$rest_index` store can release an object whose destructor calls `getopt()`
+/// again while the outer call's conversion throwable waits for its settle. The nested call,
+/// whether it finishes normally or settles a throwable of its own, must leave the outer one
+/// alone, which still leaves once the store has run. The planted object dies at the store
+/// as it does under `php -n -d zend.exception_ignore_args=1`, the oracle elephc's trace
+/// model follows (see "the-runtime.md"): with trace arguments kept, php destroys it only with
+/// the exception.
+#[test]
+fn test_getopt_settles_its_own_throw_after_a_nested_call() {
+    let source = r#"<?php
+class Thrower { function __toString(): string { throw new LogicException("inner"); } }
+class D {
+    function __construct(private bool $nestedThrows) {}
+    function __destruct() {
+        try {
+            $inner = $this->nestedThrows ? getopt("a", [new Thrower()]) : getopt("a");
+            echo "dtor ", count($inner), "\n";
+        } catch (LogicException $e) {
+            echo "dtor caught ", $e->getMessage(), "\n";
+        }
+    }
+}
+class Planter {
+    function __construct(private bool $nestedThrows) {}
+    function __toString(): string {
+        $GLOBALS['rest'] = new D($this->nestedThrows);
+        throw new RuntimeException("outer");
+    }
+}
+foreach ([false, true] as $nestedThrows) {
+    $rest = 99;
+    try {
+        getopt("a", [new Planter($nestedThrows)], $rest);
+        echo "no throw\n";
+    } catch (RuntimeException $e) {
+        echo "caught ", $e->getMessage(), " | ", $rest, "\n";
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "dtor 1\n\
+         caught outer | 2\n\
+         dtor caught inner\n\
+         caught outer | 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// `getopt()` keeps its own reference to `$long_options`, and like php's by-value parameter
+/// it outlives the call: it is released after the final `$rest_index` store, so a destructor
+/// it runs sees the final index. A `getopt()` that such a destructor calls converts normally
+/// and settles its own throwable, the outer one still leaves, and a destructor that throws
+/// there throws in place of the waiting exception, with that one as its previous. The objects
+/// die where they do under `php -n -d zend.exception_ignore_args=1`, the oracle elephc's trace
+/// model follows (see "the-runtime.md").
+#[test]
+fn test_getopt_releases_long_options_after_storing_the_rest_index() {
+    let source = r#"<?php
+class Loud { function __toString(): string { throw new LogicException("inner"); } }
+class Reader {
+    function __toString(): string { return "r"; }
+    function __destruct() { echo "dtor sees ", $GLOBALS['rest'], "\n"; }
+}
+class Nested {
+    function __toString(): string { return "n"; }
+    function __destruct() {
+        try {
+            getopt("a", [new Loud()]);
+            echo "nested returned\n";
+        } catch (LogicException $e) {
+            echo "nested ", $e->getMessage(), "\n";
+        }
+    }
+}
+class Thrower {
+    function __toString(): string { return "t"; }
+    function __destruct() { echo "thrower\n"; throw new LogicException("dtor"); }
+}
+class Outer {
+    function __toString(): string { $GLOBALS['long'] = null; throw new RuntimeException("outer"); }
+}
+class Clear {
+    function __toString(): string { $GLOBALS['long'] = null; return "c"; }
+}
+function make(int $i): array {
+    return match ($i) {
+        0 => [new Outer(), new Reader()],
+        1 => [new Clear(), new Reader()],
+        2 => [new Outer(), new Nested()],
+        3 => [new Outer(), new Thrower()],
+        default => [new Clear(), new Thrower()],
+    };
+}
+for ($i = 0; $i < 5; $i++) {
+    $rest = 99;
+    $long = make($i);
+    try {
+        getopt("a", $long, $rest);
+        echo "returned | ", $rest, "\n";
+    } catch (Exception $e) {
+        $previous = $e->getPrevious();
+        echo get_class($e), " ", $e->getMessage(), " prev=", $previous ? $previous->getMessage() : "none", " | ", $rest, "\n";
+    }
+}
+"#;
+    let outputs = compile_and_run_with_heap_debug_per_argv(source, &[&["-a"]]);
+    let output = &outputs[0];
+    assert!(output.success, "{}", output.stderr);
+    assert_eq!(
+        output.stdout,
+        "dtor sees 2\n\
+         RuntimeException outer prev=none | 2\n\
+         dtor sees 2\n\
+         returned | 2\n\
+         nested inner\n\
+         RuntimeException outer prev=none | 2\n\
+         thrower\n\
+         LogicException dtor prev=outer | 2\n\
+         thrower\n\
+         LogicException dtor prev=none | 2\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

@@ -550,8 +550,13 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
-    // -- the argument index getopt() stopped at, for its $rest_index --
+    // -- the argument index getopt() stopped at, for its $rest_index, the throwable of a long
+    // option conversion waiting for the caller's settle, and an array's string form --
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_DEFERRED_THROW, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_LONG_OPTIONS, 8, target));
+    let array_text = crate::codegen_support::runtime::system::GETOPT_ARRAY_TEXT;
+    out.push_str(&format!(".globl {array_text}\n{array_text}:\n    .ascii \"Array\"\n"));
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the ini parser's scanner classes, bison tables and diagnostic texts --

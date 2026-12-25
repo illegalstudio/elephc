@@ -5,8 +5,9 @@
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` through
 //!   `crate::codegen_support::runtime::system`.
-//! - The `getopt()` lowering (`crate::codegen::lower_inst::builtins::system::lower_getopt`),
-//!   which reads `GETOPT_REST_INDEX` afterwards for `$rest_index`.
+//! - The `getopt()` lowering (`crate::codegen::lower_inst::builtins::getopt`), which takes
+//!   `GETOPT_DEFERRED_THROW` and `GETOPT_LONG_OPTIONS` and reads `GETOPT_REST_INDEX` right
+//!   after the call, then calls `__rt_getopt_settle` once `$rest_index` holds the final index.
 //!
 //! Key details:
 //! - A port of php-src `PHP_FUNCTION(getopt)` (`ext/standard/basic_functions.c`) and of
@@ -26,13 +27,24 @@
 //!   the `Array to string conversion` warning, an object's `__toString()`, and the `Error` an
 //!   object without one throws. The name is cut at its first NUL byte as php-src's `estrdup()`
 //!   copy is.
-//! - That conversion runs PHP code that can throw, or reassign the variable the borrowed cell
-//!   came from, which would free its array: the walk holds its own reference to the long
-//!   options (an indexed array's projection, or the hash retained), as php-src's by-value
-//!   parameter does. While the long options are converted, a cleanup record in the exception
-//!   activation chain points `__rt_getopt_unwind` at this frame, which then releases the
-//!   table, the names already copied, that reference and the value being converted. Each
-//!   owner slot is cleared before its normal release, so a throw never releases anything twice.
+//! - That conversion runs PHP code that can reassign the variable the borrowed cell came
+//!   from, which would free its array: the walk holds its own reference to the long options
+//!   (an indexed array's projection, or the hash retained), as php-src's by-value parameter
+//!   does. Like that parameter, the reference outlives the call: `__rt_getopt` hands it to its
+//!   caller through `GETOPT_LONG_OPTIONS`, and the settle releases it after the `$rest_index`
+//!   store, so a destructor it runs sees the final index and runs no earlier than in php.
+//! - The conversion can also throw. php-src goes on with the exception pending: the later
+//!   conversions run no PHP code, the arguments are parsed to the end, `$rest_index` takes the
+//!   final index, and only then does the exception leave. So the conversion runs below its own
+//!   exception boundary (`__rt_getopt_cast`) and the first throwable waits in
+//!   `GETOPT_DEFERRED_THROW`. The caller takes it out of the word right after the call, so a
+//!   `getopt()` that a destructor runs during the `$rest_index` store finds the word clear, and
+//!   hands it to `__rt_getopt_settle` after that store. The settle releases the long options
+//!   below an exception boundary (`__rt_getopt_release`): a destructor that throws there
+//!   throws in place of the waiting throwable, which becomes its previous one, as php-src's
+//!   destructor call chains a pending exception. Then the settle releases the result and
+//!   throws. Nothing unwinds through `__rt_getopt` itself, which runs no PHP code once a
+//!   conversion threw.
 //! - The table of options lives in one heap block of 32-byte entries: the option byte (0 for
 //!   a long option), how much value it takes (0 none, 1 required, 2 optional), and the
 //!   long name's heap copy and length. The block and the copies are freed before returning.
@@ -114,25 +126,42 @@ const OLD: usize = TEXT;
 const OLD_HIGH: usize = TEXT_LEN;
 const OLD_TAG: usize = OWNED_TEXT;
 
-/// The cleanup record of the long option pass: 48 bytes starting `GUARD` bytes below the frame
-/// pointer, so it covers the argument parser's slots from `ARG_START` down to `ARGV`, which
-/// `parse_arguments` only initializes once the record has left the chain. The words are the
-/// previous activation, the cleanup callback, its data (this frame's pointer), two unused
-/// words and the GC owner visitor, null because the record publishes no owner slot.
-const GUARD: usize = ARG_START;
-const GUARD_BYTES: usize = 48;
-/// The cleanup callback of the record.
-const UNWIND: &str = "__rt_getopt_unwind";
-// Frame slots of the cleanup callback.
-const UNWIND_FRAME: usize = 32;
-const UNWOUND: usize = 8;
-const UNWIND_INDEX: usize = 16;
+/// The data word where the throwable of a long option conversion waits, from the first
+/// conversion that threw until the caller takes it, right after `__rt_getopt` returns. The
+/// word is clear whenever `__rt_getopt` is entered.
+pub(crate) const GETOPT_DEFERRED_THROW: &str = "_rt_getopt_deferred_throw";
+/// The data word where `__rt_getopt` leaves its own reference to the long options (a hash,
+/// or 0 without any) for its caller to take right after the call and release in the settle.
+pub(crate) const GETOPT_LONG_OPTIONS: &str = "_rt_getopt_long_options";
+/// php-src's string form of an array (`ZSTR_KNOWN(ZEND_STR_ARRAY_CAPITALIZED)`).
+pub(crate) const GETOPT_ARRAY_TEXT: &str = "_rt_getopt_array_text";
+/// The conversion of one long option below its own exception boundary.
+const CAST: &str = "__rt_getopt_cast";
+/// The release of the long options below its own exception boundary.
+const RELEASE: &str = "__rt_getopt_release";
+/// The settle the caller runs after its `$rest_index` store.
+const SETTLE: &str = "__rt_getopt_settle";
+// Frame slots of the settle, below its frame pointer: the call's result, the throwable to
+// throw, and one a destructor threw while the long options were released.
+const SETTLE_FRAME: usize = 48;
+const SETTLE_RESULT: usize = 8;
+const SETTLE_THROWN: usize = 16;
+const SETTLE_RAISED: usize = 24;
+
+// The box being converted and its runtime tag: the parser's key slots, which only the
+// parser uses, after the long option pass.
+const CAST_BOX: usize = KEY;
+const CAST_TAG: usize = KEY_LEN;
+// Runtime tags a conversion with a throwable waiting treats apart.
+const TAG_OBJECT: i64 = 6;
+const TAG_CALLABLE: i64 = 10;
+/// php's `E_WARNING`, the level of `Array to string conversion`.
+const E_WARNING: i64 = 2;
 
 /// Emits `__rt_getopt` for the active target.
 pub fn emit_getopt(emitter: &mut Emitter) {
     // The frame's top sixteen bytes hold the saved frame pointer and return address.
     assert!(FRAME - 16 >= CHAR && FRAME % 16 == 0);
-    assert!(GUARD >= GUARD_BYTES && GUARD - GUARD_BYTES + 8 == ARGV);
     emitter.blank();
     emitter.comment("--- runtime: getopt ---");
     emitter.label_global("__rt_getopt");
@@ -147,99 +176,133 @@ pub fn emit_getopt(emitter: &mut Emitter) {
     for slot in [LONG_HASH, LONG_OWNED, OPTS, COUNT, OWNED_TEXT, BOX] {
         a.store(t0, slot);
     }
-    guard_long_options(&mut a);
     load_long_options(&mut a);
     allocate_table(&mut a);
     parse_short_options(&mut a);
     parse_long_options(&mut a);
     parse_arguments(&mut a);
     finish(&mut a);
-    emit_unwind(emitter);
+    emit_cast(emitter);
+    emit_release(emitter);
+    emit_settle(emitter);
 }
 
-/// Links this frame's cleanup record at the head of the exception activation chain.
-fn guard_long_options(a: &mut Asm<'_>) {
-    let [record, word, top, ..] = a.t;
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.note("-- converting a long option runs PHP code: a throw releases what this frame owns --");
-    a.area(record, GUARD);
-    a.symbol(top, "_exc_call_frame_top");
-    a.load_word(word, top, 0);
-    a.store_word(word, record, 0);
-    a.symbol(word, UNWIND);
-    a.store_word(word, record, 8);
-    a.store_word(frame, record, 16);
-    a.li(word, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(word, record, offset);
-    }
-    a.store_word(record, top, 0);
-}
-
-/// Emits `__rt_getopt_unwind`, the cleanup callback the exception unwinder calls with the
-/// frame pointer of a `__rt_getopt` whose long option conversion threw.
-fn emit_unwind(emitter: &mut Emitter) {
+/// Emits `__rt_getopt_cast(cell, out)`: `__rt_implode_cast_string` of the borrowed box `cell`
+/// below an exception boundary. It answers 0 with the string form's length in `out[0]` and
+/// its pointer in `out[1]` (the `TEXT_LEN` and `TEXT` slots of the caller), or 2 with the
+/// throwable left in `_exc_value`.
+fn emit_cast(emitter: &mut Emitter) {
     emitter.blank();
-    emitter.comment("--- runtime: getopt unwind cleanup ---");
-    emitter.label_global(UNWIND);
-    abi::emit_frame_prologue(emitter, UNWIND_FRAME);
-    let mut a = Asm::new(emitter, UNWIND);
-    let [t0, t1, t2, ..] = a.t;
-    let ret = a.ret;
-    let frame = a.arg(0);
-    a.store(frame, UNWOUND);
-    a.note("-- the string form and the box of the long option being converted --");
-    load_unwound(&mut a, ret, OWNED_TEXT);
-    a.bri(Cond::Eq, ret, 0, "text_released");
-    a.call("__rt_heap_free_safe");
-    a.label("text_released");
-    load_unwound(&mut a, ret, BOX);
-    a.bri(Cond::Eq, ret, 0, "box_released");
-    a.call("__rt_decref_mixed");
-    a.label("box_released");
-    a.note("-- the names the table holds, then the table --");
-    load_unwound(&mut a, t2, OPTS);
-    a.bri(Cond::Eq, t2, 0, "table_released");
-    a.li(t0, 0);
-    a.store(t0, UNWIND_INDEX);
-    a.label("name_next");
-    a.load(t0, UNWIND_INDEX);
-    load_unwound(&mut a, t1, COUNT);
-    a.br(Cond::Ge, t0, t1, "names_released");
-    load_unwound(&mut a, t2, OPTS);
-    a.mov(t1, t0);
-    a.shl(t1, ENTRY_SHIFT);
-    a.add(t2, t1);
-    a.load_word(ret, t2, E_NAME);
-    a.addi(t0, 1);
-    a.store(t0, UNWIND_INDEX);
-    a.bri(Cond::Eq, ret, 0, "name_next");
-    a.call("__rt_heap_free");
-    a.jmp("name_next");
-    a.label("names_released");
-    load_unwound(&mut a, ret, OPTS);
-    a.call("__rt_heap_free");
-    a.label("table_released");
-    a.note("-- the long options hash: an indexed array's projection or a retained hash --");
-    load_unwound(&mut a, ret, LONG_OWNED);
-    a.bri(Cond::Eq, ret, 0, "done");
-    a.call("__rt_decref_hash");
-    a.label("done");
-    abi::emit_frame_restore(a.e, UNWIND_FRAME);
-    abi::emit_return(a.e);
+    emitter.comment("--- runtime: getopt long option conversion ---");
+    crate::codegen_support::runtime::exceptions::emit_protected(emitter, CAST, cast_body);
 }
 
-/// Loads the `__rt_getopt` frame slot `slot` of the frame being unwound into `dst`.
-fn load_unwound(a: &mut Asm<'_>, dst: &str, slot: usize) {
-    a.load(dst, UNWOUND);
-    a.subi(dst, slot as u32);
-    a.load_word(dst, dst, 0);
+/// Converts the box the boundary kept and writes the string form through the output words.
+fn cast_body(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, result, 224);
+    abi::emit_call_label(emitter, "__rt_implode_cast_string");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x10, [sp, #232]");                         // the caller's output words
+            emitter.instruction("str x2, [x10]");                               // the string form's length, in the TEXT_LEN slot
+            emitter.instruction("str x1, [x10, #8]");                           // its pointer, in the TEXT slot above it
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r10, QWORD PTR [rsp + 232]");              // the caller's output words
+            emitter.instruction("mov QWORD PTR [r10], rdx");                    // the string form's length, in the TEXT_LEN slot
+            emitter.instruction("mov QWORD PTR [r10 + 8], rax");                // its pointer, in the TEXT slot above it
+        }
+    }
+}
+
+/// The registers `__rt_getopt_settle` takes the taken throwable and long options in, besides
+/// the result register. The register allocator never hands them out, so the caller can load
+/// the three operands one after another without one load overwriting another operand's home.
+pub(crate) fn getopt_settle_input_regs(arch: Arch) -> [&'static str; 2] {
+    match arch {
+        Arch::AArch64 => ["x1", "x2"],
+        Arch::X86_64 => ["rdx", "rcx"],
+    }
+}
+
+/// Emits `__rt_getopt_release(hash)`: `__rt_decref_hash` of the long options below an
+/// exception boundary. It answers 0, or 2 with what a destructor threw left in `_exc_value`.
+fn emit_release(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: getopt long options release ---");
+    crate::codegen_support::runtime::exceptions::emit_protected(emitter, RELEASE, release_body);
+}
+
+/// Releases the hash the boundary kept.
+fn release_body(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, result, 224);
+    abi::emit_call_label(emitter, "__rt_decref_hash");
+}
+
+/// Emits `__rt_getopt_settle(result, thrown, long)`, which the caller runs once `$rest_index`
+/// holds the final index, with the call's result (the box in the result register), and in
+/// `getopt_settle_input_regs` the throwable and the long options it took right after the call
+/// (0 for none). The long options go first, below their own boundary: what a destructor
+/// throws there takes the place of the throwable, with it as its previous. With nothing to
+/// throw it returns, else it releases the result and throws.
+fn emit_settle(emitter: &mut Emitter) {
+    // The frame's top sixteen bytes hold the saved frame pointer and return address.
+    assert!(SETTLE_FRAME - 16 >= SETTLE_RAISED && SETTLE_FRAME % 16 == 0);
+    emitter.blank();
+    emitter.comment("--- runtime: getopt settle ---");
+    emitter.label_global(SETTLE);
+    abi::emit_frame_prologue(emitter, SETTLE_FRAME);
+    let [thrown, long] = getopt_settle_input_regs(emitter.target.arch);
+    let older = match emitter.target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    let mut a = Asm::new(emitter, SETTLE);
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    a.store(ret, SETTLE_RESULT);
+    a.store(thrown, SETTLE_THROWN);
+    a.bri(Cond::Eq, long, 0, "released");
+    a.note("-- the long options go now, as php frees a by-value argument after the call --");
+    let hash = a.arg(0);
+    a.mov(hash, long);
+    a.call(RELEASE);
+    a.bri(Cond::Eq, ret, 0, "released");
+    a.note("-- a destructor threw: it leaves instead, with the waiting throwable as previous --");
+    a.symbol(t1, "_exc_value");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.store(ret, SETTLE_RAISED);
+    a.load(older, SETTLE_THROWN);
+    a.bri(Cond::Eq, older, 0, "chained");
+    a.load(ret, SETTLE_RAISED);
+    a.call("__rt_exception_chain");
+    a.label("chained");
+    a.load(t0, SETTLE_RAISED);
+    a.store(t0, SETTLE_THROWN);
+    a.label("released");
+    a.load(t0, SETTLE_THROWN);
+    a.bri(Cond::Eq, t0, 0, "none");
+    a.note("-- $rest_index holds the final index: the result goes and the throwable leaves --");
+    a.load(ret, SETTLE_RESULT);
+    a.call("__rt_decref_mixed");
+    a.load(t0, SETTLE_THROWN);
+    a.symbol(t1, "_exc_value");
+    a.store_word(t0, t1, 0);
+    abi::emit_frame_restore(a.e, SETTLE_FRAME);
+    abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("none");
+    abi::emit_frame_restore(a.e, SETTLE_FRAME);
+    abi::emit_return(a.e);
 }
 
 /// Turns the `$long_options` cell into a hash this frame owns, and counts its entries into
 /// `CURSOR`. The cell is borrowed, and converting an entry runs PHP code that can reassign the
 /// variable it came from, so the walk keeps its own reference: an indexed array's projection,
-/// or a retained hash. `LONG_OWNED` holds it until the pass releases it or a throw unwinds.
+/// or a retained hash. `LONG_OWNED` holds it until the pass hands it to the caller.
 fn load_long_options(a: &mut Asm<'_>) {
     let [t0, ..] = a.t;
     let ret = a.ret;
@@ -378,12 +441,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.label("long_mixed");
     a.load(ret, VALUE);
     a.label("long_cast");
-    a.call("__rt_implode_cast_string");
-    let [text, text_len] = a.text;
-    a.store(text, TEXT);
-    a.store(text_len, TEXT_LEN);
-    a.store(text, OWNED_TEXT);
-    a.jmp("long_text");
+    convert_long_option(a);
     a.label("long_string");
     a.load(t0, VALUE);
     a.store(t0, TEXT);
@@ -455,18 +513,92 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.jmp("long_next");
 
     a.label("long_done");
+    a.note("-- the caller releases the long options after its $rest_index store, as php --");
+    a.note("-- frees a by-value argument once the call returned --");
     take_owner(a, ret, LONG_OWNED);
-    a.bri(Cond::Eq, ret, 0, "long_released");
-    a.call("__rt_decref_hash");
-    a.label("long_released");
-    a.note("-- the pass is over: the cleanup record leaves the chain --");
-    let record = a.arg(0);
-    a.area(record, GUARD);
-    a.call("__rt_exception_unguard_owned");
+    a.symbol(t1, GETOPT_LONG_OPTIONS);
+    a.store_word(ret, t1, 0);
 }
 
-/// Moves the owner in frame slot `slot` into `dst` and clears the slot, so the cleanup
-/// callback cannot release it a second time.
+/// Turns the box in the result register into the long option's string form in `TEXT` /
+/// `TEXT_LEN`, with `OWNED_TEXT` set when that form must be freed, then goes to `long_text`.
+///
+/// php-src's `zval_get_tmp_string()` goes on after a throw with the exception pending, and
+/// `zend_call_function()` then returns at once, so the later conversions run no PHP code: an
+/// object becomes `""` without its `__toString()` or a new `Error`, and an array `"Array"`,
+/// warning only where no user handler would take the warning. The first conversion runs
+/// below its own exception boundary, `__rt_getopt_cast`, and what it throws waits in
+/// `GETOPT_DEFERRED_THROW`, which is also what tells the later conversions apart.
+fn convert_long_option(a: &mut Asm<'_>) {
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    a.store(ret, CAST_BOX);
+    a.call("__rt_mixed_unbox");
+    let tag = a.unboxed[0];
+    a.store(tag, CAST_TAG);
+    a.symbol(t1, GETOPT_DEFERRED_THROW);
+    a.load_word(t0, t1, 0);
+    a.bri(Cond::Ne, t0, 0, "cast_quiet");
+    a.note("-- the conversion can run PHP code: a throw comes back as status 2 --");
+    let (cell, out) = (a.arg(0), a.arg(1));
+    a.load(cell, CAST_BOX);
+    a.area(out, TEXT_LEN);
+    a.call(CAST);
+    a.bri(Cond::Eq, ret, 0, "cast_owned");
+    a.note("-- the throwable waits while the parse goes on, as EG(exception) does --");
+    a.symbol(t1, "_exc_value");
+    a.load_word(t0, t1, 0);
+    a.li(t2, 0);
+    a.store_word(t2, t1, 0);
+    a.symbol(t1, GETOPT_DEFERRED_THROW);
+    a.store_word(t0, t1, 0);
+    a.jmp("cast_fixed");
+
+    a.label("cast_quiet");
+    a.note("-- a throwable waits: no __toString(), no Error, no user handler --");
+    a.load(t0, CAST_TAG);
+    a.bri(Cond::Eq, t0, TAG_OBJECT, "cast_fixed");
+    a.bri(Cond::Eq, t0, TAG_CALLABLE, "cast_fixed");
+    a.bri(Cond::Eq, t0, TAG_ARRAY, "cast_array");
+    a.bri(Cond::Ne, t0, TAG_HASH, "cast_plain");
+    a.label("cast_array");
+    a.note("-- a user handler that would take the warning is skipped, with the warning --");
+    abi::emit_load_symbol_to_reg(a.e, t0, "_php_error_handler_callable", 0);
+    a.bri(Cond::Eq, t0, 0, "cast_plain");
+    abi::emit_load_symbol_to_reg(a.e, t0, "_php_error_handler_mask", 0);
+    a.mov(t1, t0);
+    a.shr(t1, E_WARNING.trailing_zeros());
+    a.keep_low(t1, 1);
+    a.bri(Cond::Ne, t1, 0, "cast_fixed");
+    a.label("cast_plain");
+    a.note("-- a scalar, or an array warning by the default path, runs no PHP code --");
+    a.load(ret, CAST_BOX);
+    a.call("__rt_implode_cast_string");
+    let [text, text_len] = a.text;
+    a.store(text, TEXT);
+    a.store(text_len, TEXT_LEN);
+    a.label("cast_owned");
+    a.load(t0, TEXT);
+    a.store(t0, OWNED_TEXT);
+    a.jmp("long_text");
+
+    a.label("cast_fixed");
+    a.note("-- what threw, or was skipped: an array's form is Array, an object's is empty --");
+    a.symbol(t0, GETOPT_ARRAY_TEXT);
+    a.store(t0, TEXT);
+    a.li(t1, 0);
+    a.load(t2, CAST_TAG);
+    a.bri(Cond::Eq, t2, TAG_ARRAY, "cast_array_text");
+    a.bri(Cond::Ne, t2, TAG_HASH, "cast_text");
+    a.label("cast_array_text");
+    a.li(t1, 5);
+    a.label("cast_text");
+    a.store(t1, TEXT_LEN);
+    a.jmp("long_text");
+}
+
+/// Moves the owner in frame slot `slot` into `dst` and clears the slot, so a later pass of
+/// the loop cannot release it a second time.
 fn take_owner(a: &mut Asm<'_>, dst: &str, slot: usize) {
     let [t0, ..] = a.t;
     a.load(dst, slot);
@@ -944,8 +1076,11 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Verifies every target emits the routine with the helpers its contract relies on, and
-    /// keeps its cleanup record in the activation chain around the long option conversion.
+    /// Verifies every target emits the routine with the helpers its contract relies on: the
+    /// long option conversion behind its own exception boundary, the deferred throwable and
+    /// long options handed to the caller, the quiet conversion's handler check, and the settle
+    /// that releases the long options behind their own boundary, chains what a destructor threw
+    /// there, and throws what its caller took, so no entry finds a waiting throwable.
     #[test]
     fn getopt_is_emitted_for_every_target() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -953,12 +1088,35 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_getopt(&mut emitter);
             let assembly = emitter.output();
-            assert!(assembly.contains("__rt_getopt:"), "{name}");
-            assert!(assembly.contains("__rt_getopt_unwind:"), "{name}");
-            let linked = assembly.find("_exc_call_frame_top").expect("record linked");
-            let cast = assembly.find("__rt_implode_cast_string").expect("long options cast");
-            let unlinked = assembly.find("__rt_exception_unguard_owned").expect("record unlinked");
-            assert!(linked < cast && cast < unlinked, "{name}");
+            assert!(!assembly.contains("__rt_getopt_unwind"), "{name}: nothing unwinds through it");
+            let entry = assembly.find("__rt_getopt:").expect("routine");
+            let cast = assembly.find("__rt_getopt_cast:").expect("protected conversion");
+            let release = assembly.find("__rt_getopt_release:").expect("protected release");
+            let settle = assembly.find("__rt_getopt_settle:").expect("settle");
+            assert!(entry < cast && cast < release && release < settle, "{name}");
+            let released = &assembly[release..settle];
+            assert!(released.contains("_exc_handler_top"), "{name}: the release is protected");
+            assert!(released.contains("__rt_decref_hash"), "{name}: it releases the hash");
+            let boundary = &assembly[cast..release];
+            assert!(boundary.contains("_exc_handler_top"), "{name}: the boundary is published");
+            assert!(boundary.contains("__rt_implode_cast_string"), "{name}: it converts");
+            let settled = &assembly[settle..];
+            for helper in [
+                RELEASE,
+                "__rt_exception_chain",
+                "__rt_decref_mixed",
+                "_exc_value",
+                "__rt_throw_current",
+            ] {
+                assert!(settled.contains(helper), "{name}: settle {helper}");
+            }
+            for word in [GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS] {
+                assert!(!settled.contains(word), "{name}: the caller took {word}");
+            }
+            assert!(
+                !assembly[entry..cast].contains("__rt_decref_object"),
+                "{name}: an entry never finds a throwable waiting"
+            );
             for helper in [
                 "_global_argc",
                 "_global_argv",
@@ -968,9 +1126,14 @@ mod tests {
                 "__rt_hash_set",
                 "__rt_hash_append",
                 "__rt_mixed_from_value",
+                "_php_error_handler_callable",
+                "_php_error_handler_mask",
+                GETOPT_ARRAY_TEXT,
+                GETOPT_DEFERRED_THROW,
+                GETOPT_LONG_OPTIONS,
                 GETOPT_REST_INDEX,
             ] {
-                assert!(assembly.contains(helper), "{name}: {helper}");
+                assert!(assembly[entry..cast].contains(helper), "{name}: {helper}");
             }
         }
     }
