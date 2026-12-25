@@ -78,6 +78,12 @@ fn clone_body(host: &mut Function, source: &Function) -> BodyMap {
     for (old, scope) in &source.inlined_scopes {
         host.inlined_scopes.insert(map.instructions[old], scope.clone());
     }
+    // An owner push keeps its release-order anchor, renamed into the host's slots.
+    for (old, anchor) in &source.call_operand_release_anchors {
+        if let (Some(&push), Some(&anchor)) = (map.instructions.get(old), map.locals.get(anchor)) {
+            host.call_operand_release_anchors.insert(push, anchor);
+        }
+    }
     for old in &source.blocks {
         let mut block = old.clone();
         block.id = map.blocks[&old.id];

@@ -465,7 +465,16 @@ fn lower_planned_source_arg(
     source_index: usize,
     capture_values: bool,
 ) -> crate::ir::ValueId {
+    // Owners rooted for this argument are released in its parameter order (see
+    // `register_call_argument_owner`); a variadic entry follows every regular parameter.
+    let position = plan.source_values.iter().find(|source| source.source_index() == source_index)
+        .map(|source| source.param_idx().unwrap_or(usize::MAX));
+    let previous = ctx.call_argument_evaluation_scopes.last_mut()
+        .map(|scope| std::mem::replace(&mut scope.current_position, position));
     let value = lower_planned_source_arg_value(ctx, sig, plan, source_index, capture_values);
+    if let (Some(scope), Some(previous)) = (ctx.call_argument_evaluation_scopes.last_mut(), previous) {
+        scope.current_position = previous;
+    }
     record_planned_object_param_source(ctx, sig, plan, source_index, value)
 }
 

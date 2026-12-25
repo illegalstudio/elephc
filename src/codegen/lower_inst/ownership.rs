@@ -27,7 +27,9 @@ use crate::codegen::{CodegenIrError, Result};
 /// select the descriptor release and hand a cell address to `__rt_callable_descriptor_release`.
 /// Every owned cell uses `REFERENCE_CELL_HEAP_KIND`, which the generic `__rt_decref_any` dispatcher already
 /// routes to `__rt_reference_cell_release`, so a cell slot always uses the generic entry.
-pub(super) fn lower_push_call_operand_owner(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+pub(super) fn lower_push_call_operand_owner(
+    ctx: &mut FunctionContext<'_>, inst_id: crate::ir::InstId, inst: &Instruction,
+) -> Result<()> {
     let slot = super::expect_local_slot(inst)?;
     let offset = ctx.local_offset(slot)?;
     let holds_reference_cell = matches!(
@@ -49,6 +51,9 @@ pub(super) fn lower_push_call_operand_owner(ctx: &mut FunctionContext<'_>, inst:
     } else {
         abi::emit_push_call_operand_owner(ctx.emitter, address, callable);
     }
+    if let Some(anchor) = ctx.function.call_operand_release_anchors.get(&inst_id).copied() {
+        lower_sink_call_operand_owner(ctx, anchor)?;
+    }
     Ok(())
 }
 
@@ -61,6 +66,17 @@ pub(super) fn lower_pop_call_operand_owner(ctx: &mut FunctionContext<'_>, inst: 
     } else {
         abi::emit_pop_call_operand_owner(ctx.emitter);
     }
+    Ok(())
+}
+
+/// Moves the record published last, at the head of the cleanup chain, below the anchor's record.
+///
+/// The anchor is found by its owner address, the frame address of its slot, which every
+/// call-operand record stores. A missing anchor (a pass dropped its record) leaves the chain
+/// unchanged, which only restores the older last-to-first release order.
+fn lower_sink_call_operand_owner(ctx: &mut FunctionContext<'_>, anchor: crate::ir::LocalSlotId) -> Result<()> {
+    let offset = ctx.local_offset(anchor)?;
+    abi::emit_sink_call_operand_owner_below(ctx.emitter, offset);
     Ok(())
 }
 

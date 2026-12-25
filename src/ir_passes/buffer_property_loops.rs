@@ -188,7 +188,9 @@ pub(super) fn guard_entry(
             *operand = replacements.get(operand).copied().unwrap_or(*operand);
         }
         let original = inst.result;
+        let clone = InstId::from_raw(function.instructions.len() as u32);
         let result = append_clone(function, preheader, inst);
+        copy_release_anchor(function, id, clone);
         if let (Some(original), Some(result)) = (original, result) {
             replacements.insert(original, result);
         }
@@ -259,8 +261,17 @@ fn clone_with_replacements(function: &mut Function, target: BlockId, id: InstId,
         *operand = replacements.get(operand).copied().unwrap_or(*operand);
     }
     let old = inst.result;
+    let clone = InstId::from_raw(function.instructions.len() as u32);
     let new = append_clone(function, target, inst);
+    copy_release_anchor(function, id, clone);
     if let (Some(old), Some(new)) = (old, new) { replacements.insert(old, new); }
+}
+
+/// Gives a cloned owner push the release-order anchor of the push it was copied from.
+fn copy_release_anchor(function: &mut Function, original: InstId, clone: InstId) {
+    if let Some(anchor) = function.call_operand_release_anchors.get(&original).copied() {
+        function.call_operand_release_anchors.insert(clone, anchor);
+    }
 }
 
 /// Repairs placement metadata after relocating existing instructions between blocks.

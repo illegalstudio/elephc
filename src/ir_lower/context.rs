@@ -225,6 +225,11 @@ pub(crate) struct CallArgumentEvaluationScope {
     /// Property by-reference parameter checks read at their source position but raised only
     /// after every argument has evaluated, matching PHP's entry-boundary `TypeError`.
     pub pending_property_type_guards: Vec<PendingPropertyTypeGuard>,
+    /// Parameter position of the source argument being evaluated, when the call plan knows it.
+    pub current_position: Option<usize>,
+    /// Owner records linked in parameter order, with the position each was published for
+    /// (`usize::MAX` when unknown: spreads, variadic tails, unplanned argument lists).
+    pub release_order: Vec<(LocalSlotId, usize)>,
 }
 
 /// One property by-reference argument check deferred until the complete argument list ran.

@@ -2,7 +2,8 @@
 //! Publishes pending operand owners only across EIR that can unwind.
 //!
 //! Called from:
-//! - Concatenation and array-write operand lowering.
+//! - Concatenation, comparison, arithmetic and array-write operand lowering.
+//! - Indexed array literal lowering, which publishes its partial array the same way.
 //!
 //! Key details:
 //! - Lower first to inspect authoritative EIR effects, then place ownership preparation before the window.
@@ -20,6 +21,59 @@ pub(crate) fn lower_with_pending_owners<'m, 'f, T>(
     span: Span,
     lower: impl FnOnce(&mut LoweringContext<'m, 'f>) -> T,
 ) -> (T, Vec<PinnedInFlightOwner>) {
+    lower_with_pending_owners_where(ctx, operands, span, UnwindTest::Conservative, lower)
+}
+
+/// Which EIR in a lowered window counts as able to unwind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnwindTest {
+    /// Every instruction whose effects may throw or warn.
+    Conservative,
+    /// The same, except `release_local_slot`: argument rooting emits one per rooted operand,
+    /// and its worst-case effects would otherwise make every call window look throwing.
+    IgnoringSlotReleases,
+}
+
+/// Same as [`lower_with_pending_owners`], with an explicit test for what can unwind.
+pub(crate) fn lower_with_pending_owners_where<'m, 'f, T>(
+    ctx: &mut LoweringContext<'m, 'f>,
+    operands: &mut [LoweredValue],
+    span: Span,
+    test: UnwindTest,
+    lower: impl FnOnce(&mut LoweringContext<'m, 'f>) -> T,
+) -> (T, Vec<PinnedInFlightOwner>) {
+    let (result, pins) = lower_with_guard_if_unwinding_where(ctx, test, lower, |ctx| {
+        for operand in operands.iter_mut() {
+            if string_value_needs_persistence(ctx, *operand) {
+                *operand = string_concat::persist_pending_string(ctx, *operand, span);
+            }
+        }
+        protect_pending_operands(ctx, operands, span)
+    });
+    (result, pins.unwrap_or_default())
+}
+
+/// Lowers a window, then, only when its EIR can unwind, emits `guard` so it runs BEFORE the
+/// window. Returns the window's result and the guard's, `None` when the window cannot unwind.
+///
+/// The guard is emitted after the window, at the end of the current block, and its
+/// instructions are then moved to where the window started, so the guard may only use values
+/// defined before the window.
+pub(crate) fn lower_with_guard_if_unwinding<'m, 'f, T, G>(
+    ctx: &mut LoweringContext<'m, 'f>,
+    lower: impl FnOnce(&mut LoweringContext<'m, 'f>) -> T,
+    guard: impl FnOnce(&mut LoweringContext<'m, 'f>) -> G,
+) -> (T, Option<G>) {
+    lower_with_guard_if_unwinding_where(ctx, UnwindTest::Conservative, lower, guard)
+}
+
+/// Same as [`lower_with_guard_if_unwinding`], with an explicit test for what can unwind.
+pub(crate) fn lower_with_guard_if_unwinding_where<'m, 'f, T, G>(
+    ctx: &mut LoweringContext<'m, 'f>,
+    test: UnwindTest,
+    lower: impl FnOnce(&mut LoweringContext<'m, 'f>) -> T,
+    guard: impl FnOnce(&mut LoweringContext<'m, 'f>) -> G,
+) -> (T, Option<G>) {
     let anchor = ctx.builder.insertion_block().expect("pending operand insertion block");
     let position = ctx.builder.function().block(anchor).unwrap().instructions.len();
     let first_instruction = ctx.builder.function().instructions.len();
@@ -27,24 +81,20 @@ pub(crate) fn lower_with_pending_owners<'m, 'f, T>(
     let result = lower(ctx);
     let function = ctx.builder.function();
     let can_unwind = function.instructions[first_instruction..].iter()
+        .filter(|inst| test == UnwindTest::Conservative || inst.op != Op::ReleaseLocalSlot)
         .any(|inst| instruction_can_unwind(function, inst))
         || matches!(function.block(anchor).unwrap().terminator, Some(crate::ir::Terminator::Throw { .. }))
         || function.blocks[first_block..].iter().any(|block| {
             matches!(block.terminator, Some(crate::ir::Terminator::Throw { .. }))
         });
-    if !can_unwind { return (result, Vec::new()); }
+    if !can_unwind { return (result, None); }
     let source = ctx.builder.insertion_block().expect("pending owner publication block");
     let start = ctx.builder.function().block(source).unwrap().instructions.len();
-    for operand in operands.iter_mut() {
-        if string_value_needs_persistence(ctx, *operand) {
-            *operand = string_concat::persist_pending_string(ctx, *operand, span);
-        }
-    }
-    let pins = protect_pending_operands(ctx, operands, span);
+    let guarded = guard(ctx);
     if ctx.builder.function().block(source).unwrap().instructions.len() != start {
         ctx.builder.move_trailing_instructions(source, start, anchor, position);
     }
-    (result, pins)
+    (result, Some(guarded))
 }
 
 /// Publishes distinct operands in evaluation order without consuming live variable storage.
@@ -64,9 +114,13 @@ fn protect_pending_operands(
 }
 
 /// Recognizes real unwind windows while retaining canonical conservative Cast effects.
+/// Object construction counts as unwinding whatever its declared effects say.
 /// Integer casts of fresh checked arithmetic only inspect numeric payloads and cannot warn.
 fn instruction_can_unwind(function: &crate::ir::Function, inst: &crate::ir::Instruction) -> bool {
     if inst.effects.contains(crate::ir::Effects::MAY_THROW) { return true; }
+    // `object_new` runs the constructor but declares only its allocation, so a throwing
+    // constructor (`[$built, new Throws()]`) would otherwise look like a window that cannot unwind.
+    if inst.op == Op::ObjectNew { return true; }
     if !inst.effects.contains(crate::ir::Effects::MAY_WARN) { return false; }
     if inst.op == Op::Cast && inst.result_php_type == PhpType::Int
         && inst.immediate == Some(Immediate::CastTarget(IrType::I64))

@@ -24,7 +24,11 @@
 //!   transferred. No refcount traffic means no double-free surface.
 //! - The destination is allocated with `__rt_hash_new`, so it can never alias the source. That
 //!   is what makes `RuntimeFnId::ArrayMap`'s `Fresh` result ownership correct for this path too.
+//! - While callbacks run, the destination is published in an owner record of the cleanup chain
+//!   whose slot follows every growth, so a callback that throws releases the partial result
+//!   with the entries it already holds.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -85,12 +89,14 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     //   [sp, #16] = source key length (-1 marks an inline integer key)
     //   [sp, #24] = HashMapResultKind selector
     //   [sp, #32] = destination value_type tag
+    //   [sp, #40] = destination owner slot published in the cleanup chain
     //   [sp, #48] = saved x21/x22
     //   [sp, #64] = saved x19/x20
-    //   [sp, #80] = saved x29/x30
-    emitter.instruction("sub sp, sp, #96");                                     // allocate the hash-map frame
-    emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // set up the hash-map frame pointer
+    //   [sp, #80] = partial-result owner record (48 bytes)
+    //   [sp, #128] = saved x29/x30
+    emitter.instruction("sub sp, sp, #144");                                    // allocate the hash-map frame
+    emitter.instruction("stp x29, x30, [sp, #128]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #128");                                   // set up the hash-map frame pointer
     emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved x19/x20 for the source and destination tables
     emitter.instruction("stp x21, x22, [sp, #48]");                             // save callee-saved x21/x22 for the callback and its environment
     emitter.instruction("mov x21, x0");                                         // x21 = callback address, live across every loop iteration
@@ -109,6 +115,11 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash
     emitter.instruction("mov x20, x0");                                         // x20 = destination hash pointer, updated after every insertion
     emitter.instruction("str xzr, [sp, #0]");                                   // iterator cursor = 0 (start from header.head)
+
+    // -- publish the destination so a throwing callback releases the partial result --
+    emitter.instruction("str x20, [sp, #40]");                                  // park the destination pointer in its owner slot
+    emitter.instruction("add x11, sp, #40");                                    // address the owner slot for the cleanup record
+    abi::emit_link_call_operand_owner_at_stack(emitter, "x11", false, 80);
 
     // -- walk the source hash in insertion order --
     emitter.label("__rt_hash_map_loop");
@@ -164,14 +175,16 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = source key_hi (-1 marks an integer key)
     emitter.instruction("bl __rt_hash_set");                                    // insert the mapped pair under the preserved source key
     emitter.instruction("mov x20, x0");                                         // keep the destination pointer current after possible growth
+    emitter.instruction("str x0, [sp, #40]");                                   // keep the published owner current after possible growth
     emitter.instruction("b __rt_hash_map_loop");                                // continue with the next source entry
 
     emitter.label("__rt_hash_map_done");
+    abi::emit_unlink_call_operand_owner_at_stack(emitter, 80);
     emitter.instruction("mov x0, x20");                                         // return the destination hash pointer
     emitter.instruction("ldp x21, x22, [sp, #48]");                             // restore callee-saved x21/x22
     emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore callee-saved x19/x20
-    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // deallocate the hash-map frame
+    emitter.instruction("ldp x29, x30, [sp, #128]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #144");                                    // deallocate the hash-map frame
     emitter.instruction("ret");                                                 // return with x0 = destination hash pointer
 }
 
@@ -186,8 +199,9 @@ pub fn emit_hash_map(emitter: &mut Emitter) {
 ///   x86_64: a string result comes back in `rax`/`rdx`, which is exactly the pair
 ///   `__rt_str_persist` reads and returns (its own docblock still claims `rdi`/`rdx`, but its
 ///   body reads `rax` — `__rt_hash_set` calls it the same way).
-/// - The frame is `push rbp` + `sub rsp, 96`: entry leaves `rsp ≡ 8 (mod 16)`, the push makes
-///   it `≡ 0`, and 96 is a multiple of 16, so every nested `call` stays System V aligned.
+/// - The frame is `push rbp` + `sub rsp, 144`: entry leaves `rsp ≡ 8 (mod 16)`, the push makes
+///   it `≡ 0`, and 144 is a multiple of 16, so every nested `call` stays System V aligned. The
+///   lowest 48 bytes hold the owner record that publishes `[rbp - 16]` while callbacks run.
 fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_map ---");
@@ -205,7 +219,7 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     //   [rbp - 72] = destination value_type tag
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving hash-map spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the mapping bookkeeping
-    emitter.instruction("sub rsp, 96");                                         // reserve aligned spill slots so nested helper calls stay 16-byte aligned
+    emitter.instruction("sub rsp, 144");                                        // reserve aligned spill slots and the partial-result owner record
     emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // preserve the source hash pointer across every helper call
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // preserve the callback address across every helper call
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // preserve the callback environment pointer across every helper call
@@ -224,6 +238,8 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination hash pointer across insertions
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // iterator cursor = 0 (start from header.head)
+    emitter.instruction("lea rcx, [rbp - 16]");                                 // address the destination slot as the cleanup owner
+    abi::emit_link_call_operand_owner_at_stack(emitter, "rcx", false, 0);
 
     // -- walk the source hash in insertion order --
     emitter.label("__rt_hash_map_loop_x86");
@@ -283,8 +299,9 @@ fn emit_hash_map_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_map_loop_x86");                          // continue with the next source entry
 
     emitter.label("__rt_hash_map_done_x86");
+    abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the destination hash pointer in rax
-    emitter.instruction("add rsp, 96");                                         // release the hash-map spill slots before returning
+    emitter.instruction("add rsp, 144");                                        // release the hash-map spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return with rax = destination hash pointer
 }
