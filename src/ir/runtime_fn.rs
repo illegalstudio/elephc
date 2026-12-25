@@ -1711,7 +1711,8 @@ impl RuntimeFnId {
 
     /// Returns whether this target's lowering binds every argument itself, left to right by
     /// PHP's parameter rules at run time, from the caller's values
-    /// (`BuiltinArgumentLowering::PreserveValues`).
+    /// (`BuiltinArgumentLowering::PreserveValues`, or the shared scalar guards that
+    /// `time_nanosleep()` binds its two operands with).
     ///
     /// A static callable's compile-time type guard leaves such a call to that binding, so the
     /// first argument PHP refuses is the one named, after the conversions before it ran. That
@@ -1727,6 +1728,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
         )
     }
 

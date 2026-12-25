@@ -280,6 +280,32 @@ handler 14
     );
 }
 
+/// Verifies a first-class callable binds its arguments left to right, as PHP does: an object
+/// whose class is known statically reaches the guard boxed, after the earlier arguments bound,
+/// instead of a compile-time-typed check refusing it first.
+#[test]
+fn test_core_time_sleep_callables_bind_arguments_in_order() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+function pick(mixed $v): mixed { return $v; }
+$f = time_nanosleep(...);
+$o = new \stdClass();
+try { $f(pick("x"), $o); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+try { $f(null, $o); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+$g = time_sleep_until(...);
+try { $g($o); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        "time_nanosleep(): Argument #1 ($seconds) must be of type int, string given\n\
+         [8192] time_nanosleep(): Passing null to parameter #1 ($seconds) of type int is deprecated\n\
+         time_nanosleep(): Argument #2 ($nanoseconds) must be of type int, stdClass given\n\
+         time_sleep_until(): Argument #1 ($timestamp) must be of type float, stdClass given\n"
+    );
+}
+
 /// Verifies run-time names, first-class callables, `call_user_func_array()` with named entries,
 /// a case-insensitive and a namespaced call, static and run-time spreads (a run-time list fills
 /// both of `time_nanosleep()`'s parameters) and `eval()` reach the same routines. PHP 8.5.10
