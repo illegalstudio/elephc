@@ -255,7 +255,10 @@ fn execute_program_reports_unhandled_user_error_as_fatal() {
     assert_eq!(result, Err(EvalStatus::UserFatal));
     assert_eq!(
         values.warnings,
-        ["Fatal error: boom in /tmp/eval-fatal.php on line 17\n"]
+        [
+            "Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead in /tmp/eval-fatal.php on line 17\n",
+            "Fatal error: boom in /tmp/eval-fatal.php on line 17\n",
+        ]
     );
 }
 
@@ -279,6 +282,36 @@ return true;"#,
 
     assert_eq!(values.output, "256:handled|alive");
     assert_eq!(values.get(result), FakeValue::Bool(true));
+    // The handler covers only E_USER_ERROR, so PHP 8.4's E_DEPRECATED takes the default path.
+    assert_eq!(values.warnings.len(), 1);
+    assert!(values.warnings[0].starts_with(
+        "Deprecated: Passing E_USER_ERROR to trigger_error() is deprecated since 8.4,"
+    ));
+}
+
+/// Verifies eval passes PHP 8.4's `E_USER_ERROR` deprecation to the handler first.
+#[test]
+fn execute_program_reports_user_error_deprecation_to_handler() {
+    let program = parse_fragment(
+        br#"function report_level($level, $message) {
+    echo $level . ":" . $message . "|";
+    return true;
+}
+set_error_handler("report_level");
+trigger_error("warn", E_USER_WARNING);
+trigger_error("boom", E_USER_ERROR);
+return true;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "512:warn|8192:Passing E_USER_ERROR to trigger_error() is deprecated since 8.4, throw an exception or call exit with a string message instead|256:boom|"
+    );
     assert!(values.warnings.is_empty());
 }
 

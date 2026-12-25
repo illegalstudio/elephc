@@ -179,11 +179,11 @@ fn test_repl_recovers_reported_eval_failures() {
     assert_eq!(output.status.code(), Some(1));
     let out = String::from_utf8_lossy(&output.stdout);
     let error = String::from_utf8_lossy(&output.stderr);
-    // The E_USER_ERROR display copy is a diagnostic on stdout, so compare the submission
-    // RESULTS as a sequence with the display lines removed.
+    // The E_USER_ERROR display copy and its PHP 8.4 deprecation are diagnostics on stdout,
+    // so compare the submission RESULTS as a sequence with the display lines removed.
     let results: String = out
         .lines()
-        .filter(|line| !line.starts_with("Fatal error:"))
+        .filter(|line| !line.starts_with("Fatal error:") && !line.starts_with("Deprecated:"))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
@@ -192,6 +192,7 @@ fn test_repl_recovers_reported_eval_failures() {
     );
     assert!(out.ends_with("int(1)\nalive"), "{out}");
     assert!(out.contains("Fatal error: recover user fatal"), "{out}");
+    assert!(out.contains("Deprecated: Passing E_USER_ERROR to trigger_error()"), "{out}");
     for diagnostic in ["unsupported construct", "fragment is invalid",
         "runtime failed", "ArgumentCountError", "TypeError"] {
         assert!(error.contains(diagnostic), "missing {diagnostic}: {error}");
