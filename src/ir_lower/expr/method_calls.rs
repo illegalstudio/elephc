@@ -406,9 +406,7 @@ pub(super) fn lower_method_call(
         }
     }
     if op == Op::MethodCall && value_is_definitely_null(ctx, object.value) {
-        let null_value = lower_null(ctx, expr);
-        terminate_method_call_on_null(ctx, method);
-        return null_value;
+        return lower_method_call_on_definite_null(ctx, method, expr);
     }
     if op == Op::MethodCall {
         if let Some(value) =

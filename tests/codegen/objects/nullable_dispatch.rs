@@ -467,3 +467,68 @@ echo 'after';
 "#);
     assert_eq!(out, "Call to a member function run() on null|finally|after");
 }
+
+/// A method call on a receiver the compiler knows is null panicked EIR lowering as soon as the
+/// call was part of a larger expression. PHP throws a catchable `Error` before the arguments run.
+#[test]
+fn test_method_call_on_definite_null_inside_larger_expressions_throws() {
+    let out = compile_and_run(
+        r#"<?php
+class DefiniteNullA { public $q = 1; function m(...$a): mixed { return [[1]]; } }
+class DefiniteNullBox { public $error; }
+function definiteNullAttempt(callable $probe): void {
+    try { $probe(); echo "none|"; }
+    catch (Error $e) { echo get_class($e), ":", $e->getMessage(), "|"; }
+}
+function definiteNullArray(array $value): array { return $value; }
+function definiteNullSide(): int { echo "SIDE"; return 1; }
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; echo $e->m()[0]; });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; echo 1 + $e->m(definiteNullSide()); });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; echo strlen($e->m()); });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; definiteNullArray($e->m()); });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; echo $e->m()->n()->o; });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; foreach ($e->m() as $v) { echo $v; } });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; $y = $e->m() ?? 5; echo $y; });
+definiteNullAttempt(function () { $b = new DefiniteNullBox; $e = new DefiniteNullA; $e = $b->error; while ($e->m()) { echo 1; } });
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error:Call to a member function m() on null|".repeat(8)
+    );
+}
+
+/// The top-level form keeps running after the `catch`, and its `finally` still executes.
+#[test]
+fn test_method_call_on_definite_null_at_top_level_is_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+class TopLevelNullA { function m() { return [[1]]; } }
+class TopLevelNullBox { public $error; }
+$box = new TopLevelNullBox; $e = new TopLevelNullA; $e = $box->error;
+try { echo $e->m()[0]; } catch (Error $x) { echo $x->getMessage(); } finally { echo "|finally"; }
+echo "|after";
+"#,
+    );
+    assert_eq!(out, "Call to a member function m() on null|finally|after");
+}
+
+/// Left uncaught, the same call ends the program with PHP's fatal error.
+#[test]
+fn test_uncaught_method_call_on_definite_null_is_fatal() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class UncaughtNullA { function m() { return [[1]]; } }
+class UncaughtNullBox { public $error; }
+$box = new UncaughtNullBox; $e = new UncaughtNullA; $e = $box->error; echo $e->m()[0];
+"#,
+    );
+    assert!(!out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert!(
+        format!("{}{}", out.stdout, out.stderr)
+            .contains("Uncaught Error: Call to a member function m() on null"),
+        "stdout={} stderr={}",
+        out.stdout,
+        out.stderr
+    );
+}

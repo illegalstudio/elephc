@@ -14,6 +14,24 @@ pub(super) fn terminate_method_call_on_null(ctx: &mut LoweringContext<'_, '_>, m
     terminate_method_call_on_non_object(ctx, method, "null");
 }
 
+/// Lowers an ordinary method call whose receiver is always null, inside any larger expression.
+///
+/// The call throws PHP's catchable `Error` before its arguments are evaluated and ends its block.
+/// The enclosing expression still has instructions to emit, so lowering continues in a block no
+/// edge reaches, with a boxed null every consumer can accept standing in for the result.
+pub(super) fn lower_method_call_on_definite_null(
+    ctx: &mut LoweringContext<'_, '_>,
+    method: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    terminate_method_call_on_null(ctx, method);
+    let unreachable = ctx
+        .builder
+        .create_named_block("method.null.unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
+    lower_boxed_null(ctx, expr)
+}
+
 /// Emits the PHP fatal terminator for an ordinary method call on `false`.
 pub(super) fn terminate_method_call_on_false(ctx: &mut LoweringContext<'_, '_>, method: &str) {
     terminate_method_call_on_non_object(ctx, method, "false");

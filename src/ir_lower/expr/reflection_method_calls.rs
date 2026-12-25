@@ -88,9 +88,7 @@ pub(super) fn lower_reflection_instance_method_invoke(
 ) -> LoweredValue {
     let object = lower_expr(ctx, object_arg);
     if value_is_definitely_null(ctx, object.value) {
-        let null_value = lower_null(ctx, expr);
-        terminate_method_call_on_null(ctx, reflected_method);
-        return null_value;
+        return lower_method_call_on_definite_null(ctx, reflected_method, expr);
     }
     let previous = ctx.reflected_invoke_call_span.replace(expr.span);
     if value_is_nullable(ctx, object.value) {

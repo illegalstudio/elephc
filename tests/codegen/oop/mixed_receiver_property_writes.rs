@@ -411,3 +411,75 @@ var_dump($counter->n);
         "object(Plain)#1 (2) {\n  [\"id\"]=>\n  string(1) \"7\"\n  [\"untouched\"]=>\n  NULL\n}\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(5) \"hello\"\n"
     );
 }
+
+/// Passing `$box` to a callee named at run time boxes the local, since the callee may take it by
+/// reference. Writes through it left the untyped slot typed null, so a later method call on the
+/// property was compiled as a call on null.
+#[test]
+fn test_runtime_named_call_argument_keeps_untyped_property_writes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class RuntimeNamedA { function m() { return [[1]]; } }
+class RuntimeNamedBox { public $error; }
+function runtimeNamedNative($b) { return new RuntimeNamedA; }
+foreach (["runtimeNamedNative"] as $f) { $box = new RuntimeNamedBox; $box->error = $f($box); unset($box); }
+$box = new RuntimeNamedBox; $box->error = runtimeNamedNative($box); $e = $box->error; echo $e->m()[0][0];
+unset($box, $e);
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "1");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A named write through a `mixed` or interface-union receiver lands in an untyped null slot,
+/// inherited or not, and the property's own readers see it. Null must not become a second,
+/// dynamic property, and an untouched instance still reads null.
+#[test]
+fn test_boxed_receiver_named_write_reaches_untyped_null_slots() {
+    let out = compile_and_run(
+        r#"<?php
+interface NullSlotMarker {}
+class NullSlotBox implements NullSlotMarker {
+    public $error;
+    public function get() { return $this->error; }
+}
+class NullSlotChild extends NullSlotBox {}
+class NullSlotOther { public $error; }
+function nullSlotId($x): mixed { return $x; }
+function nullSlotWrite(NullSlotMarker|NullSlotOther $o): void { $o->error = "union"; }
+$box = nullSlotId(new NullSlotBox); $box->error = null; var_dump($box);
+$box->error = [1, 2]; echo json_encode($box->get()), "|";
+$child = nullSlotId(new NullSlotChild); $child->error = 7; var_dump($child->get());
+$marked = new NullSlotBox; nullSlotWrite($marked); echo $marked->error, "|";
+$other = new NullSlotOther; nullSlotWrite($other); echo $other->error, "|";
+$fresh = new NullSlotBox; var_dump($fresh->error);
+"#,
+    );
+    assert_eq!(
+        out,
+        "object(NullSlotBox)#1 (1) {\n  [\"error\"]=>\n  NULL\n}\n[1,2]|int(7)\nunion|union|NULL\n"
+    );
+}
+
+/// Widening the null slot one class owns must not box a same-named slot another class types
+/// itself: a `buffer<T>` handle has no boxed form and would read back as nothing.
+#[test]
+fn test_boxed_receiver_named_write_leaves_an_unrelated_buffer_slot_typed() {
+    let out = compile_and_run(
+        r#"<?php
+class BufferSlotOwner {
+    public $slot;
+    function __construct() { $this->slot = buffer_new<int>(4); $this->slot[1] = 7; }
+    function read() { return $this->slot[1]; }
+}
+class NullSlotOwner { public $slot; function read() { return $this->slot; } }
+function readNullSlot(NullSlotOwner $o) { return $o->slot; }
+function writeSlot(mixed $o): void { $o->slot = 5; }
+$plain = new NullSlotOwner; writeSlot($plain);
+$buffer = new BufferSlotOwner;
+echo $plain->slot, $plain->read(), readNullSlot($plain), "|", $buffer->read(), $buffer->slot[1];
+"#,
+    );
+    assert_eq!(out, "555|77");
+}

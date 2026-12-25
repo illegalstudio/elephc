@@ -17,7 +17,7 @@ use crate::types::{
     static_array_key_forces_hash_storage, PhpType, TypeEnv,
 };
 
-use super::super::super::scope_dynamic_storage;
+use super::super::super::{clone_override_storage, scope_dynamic_storage};
 use super::super::super::Checker;
 use super::properties_null_coalesce::null_coalesce_property_targets_same_slot;
 
@@ -168,6 +168,7 @@ pub(super) fn check_property_assign(
         || untyped_parameter
     {
         scope_dynamic_storage::record_scope_dynamic_mixed_receiver_mutation(checker, property);
+        clone_override_storage::record_boxed_receiver_property_write(checker, &obj_ty, property);
     }
     if let PhpType::Pointer(Some(class_name)) | PhpType::Packed(class_name) = &obj_ty {
         check_pointer_property_write(checker, class_name, property, &val_ty, span)?;

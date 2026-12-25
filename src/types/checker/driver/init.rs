@@ -170,6 +170,7 @@ impl Checker {
             static_reference_sources: HashMap::new(),
             clone_override_destinations: Default::default(),
             dynamic_property_write_destinations: Default::default(),
+            boxed_receiver_property_writes: Default::default(),
             property_unset_destinations: Default::default(),
             scope_dynamic_mutation_targets: Default::default(),
             dynamic_property_creations: Default::default(),

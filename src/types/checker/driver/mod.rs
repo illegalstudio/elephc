@@ -41,6 +41,7 @@ use super::builtin_spl_classes::{
 use super::builtin_spl_exceptions::inject_builtin_spl_exceptions;
 use super::builtin_stdclass::inject_builtin_stdclass;
 use super::builtin_user_filter::inject_builtin_user_filter;
+use super::clone_override_storage;
 use super::schema::{
     build_class_info_recursive, build_enum_info, build_interface_info_recursive,
     collect_global_constants, declaration_positions, declaration_statement_positions,
@@ -97,6 +98,10 @@ use declaration_metadata::{
 /// any `try`, is checked once: a top-level guarded call is in no callee summary, and a `try`
 /// sees its own guarded calls through the sites recorded so far in the same pass.
 ///
+/// The check also runs again when a write through a boxed receiver reaches an untyped property
+/// that the finished pass still types `null`: those slots start the next pass as `mixed`. See
+/// `clone_override_storage::null_slots_written_through_boxed_receivers`.
+///
 /// A program with variadic closures that some call may hand string keys is checked again with
 /// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
 pub(super) fn check_types_impl(
@@ -111,7 +116,8 @@ pub(super) fn check_types_impl(
 }
 
 /// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
-/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+/// checks its callee summaries were built with, and the null-only property slots boxed receivers
+/// write, stop growing (see [`check_types_impl`]).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
@@ -120,17 +126,25 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    let mut mixed_slots = clone_override_storage::PropertySlots::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
-        let result = check_types_pass(&mut checker, program, options, generics);
+        let result = check_types_pass(&mut checker, program, options, generics, &mixed_slots);
+        let null_slots =
+            clone_override_storage::null_slots_written_through_boxed_receivers(&checker);
+        let mut check_again = !null_slots.is_subset(&mixed_slots);
+        mixed_slots.extend(null_slots);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            check_again = true;
+        }
+        if check_again {
             continue;
         }
         return result.map(|global_env| (checker, global_env));
@@ -143,6 +157,7 @@ fn check_types_pass(
     program: &Program,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
+    mixed_slots: &clone_override_storage::PropertySlots,
 ) -> Result<TypeEnv, CompileError> {
     let mut checker = checker;
     checker.strict_locals = options.strict_locals;
@@ -630,6 +645,7 @@ fn check_types_pass(
     // object passed or returned as `Stringable` must already satisfy it, or the first pass
     // reports an error the final pass cannot withdraw.
     apply_implicit_stringable_interfaces(&mut checker.classes);
+    clone_override_storage::widen_property_slots(&mut checker, mixed_slots);
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
     // bound is reported now, alone, instead of as whatever the instantiated body trips over.

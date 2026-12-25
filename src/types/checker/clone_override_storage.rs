@@ -178,6 +178,114 @@ pub(in crate::types::checker) fn record_dynamic_property_write_destination(
         .push((destination, value_ty.clone()));
 }
 
+/// Named property writes (`$o->name = $v`) through a boxed receiver: the reachable classes and the
+/// property name of each one.
+#[derive(Debug, Default, Clone)]
+pub struct BoxedReceiverPropertyWrites {
+    sites: Vec<(CloneOverrideDestinations, String)>,
+}
+
+/// Physical property slots, as `(declaring class, slot index)`.
+pub(in crate::types::checker) type PropertySlots = BTreeSet<(String, usize)>;
+
+/// Records one named write through a boxed receiver; a receiver of one known class is ignored.
+///
+/// An untyped property without a default is typed `null` until a write refines it, and a boxed
+/// receiver names no class to refine. The backend dispatches such a write over every class that
+/// declares the name but has no representation to store into a null-only slot, so the value was
+/// dropped (or a later typed write failed to build) and `$o->name` kept reading as a constant
+/// null. A receiver becomes boxed without any `mixed` in the source: `$f($o)` does it, because a
+/// callee known only at run time may take `$o` by reference.
+///
+/// Writing null counts too: on the miss path even that creates a dynamic property next to the slot.
+pub(in crate::types::checker) fn record_boxed_receiver_property_write(
+    checker: &mut Checker,
+    object_ty: &PhpType,
+    property: &str,
+) {
+    if !matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        return;
+    }
+    let mut destination = CloneOverrideDestinations::default();
+    record_receiver_members(checker, &mut destination, object_ty);
+    checker
+        .boxed_receiver_property_writes
+        .sites
+        .push((destination, property.to_string()));
+}
+
+/// Returns the slots a recorded boxed-receiver write reaches that a finished pass left null-only.
+///
+/// Only a whole pass can tell: a slot some other write types (a constructor checked later, say)
+/// keeps that storage, which a `buffer<T>` slot depends on, and the backend checks the runtime tag
+/// against it. The driver checks the program again with the slots returned here typed `mixed`
+/// from the start (`widen_property_slots`), so that every type inferred from reading them agrees.
+pub(in crate::types::checker) fn null_slots_written_through_boxed_receivers(
+    checker: &Checker,
+) -> PropertySlots {
+    let mut found = PropertySlots::new();
+    if checker.boxed_receiver_property_writes.sites.is_empty() {
+        return found;
+    }
+    let views = layout_views(checker);
+    for (destination, property) in &checker.boxed_receiver_property_writes.sites {
+        let selected: Vec<String> = destination_classes(checker, destination)
+            .into_iter()
+            .filter(|class_name| {
+                checker.classes[class_name]
+                    .properties
+                    .iter()
+                    .any(|(name, ty)| name == property && *ty == PhpType::Void)
+            })
+            .collect();
+        found.extend(widened_slots(&views, &selected).into_iter().filter(|(owner, slot)| {
+            checker
+                .classes
+                .get(owner)
+                .and_then(|info| info.properties.get(*slot))
+                .is_some_and(|(name, ty)| name == property && *ty == PhpType::Void)
+        }));
+    }
+    found
+}
+
+/// Types the given physical slots as boxed `mixed` in every class that shares them.
+pub(in crate::types::checker) fn widen_property_slots(checker: &mut Checker, slots: &PropertySlots) {
+    if slots.is_empty() {
+        return;
+    }
+    let views = layout_views(checker);
+    for (owner, slot) in slots {
+        for target in slot_inheritors(&views, owner, *slot) {
+            if let Some(info) = checker.classes.get_mut(&target) {
+                info.properties[*slot].1 = PhpType::Mixed;
+            }
+        }
+    }
+}
+
+/// Records the classes an object receiver may have: the object members of a union, or any class
+/// once one member (an interface, `object` or `mixed`) does not name its own.
+fn record_receiver_members(
+    checker: &Checker,
+    destination: &mut CloneOverrideDestinations,
+    object_ty: &PhpType,
+) {
+    match object_ty {
+        PhpType::Object(name) if checker.interfaces.contains_key(name) => {
+            destination.any_class = true;
+        }
+        PhpType::Union(members) => {
+            for member in members {
+                if matches!(member, PhpType::Object(_) | PhpType::Union(_) | PhpType::Mixed) {
+                    record_receiver_members(checker, destination, member);
+                }
+            }
+        }
+        _ => destination.record(object_ty),
+    }
+}
+
 /// Records the widening a runtime string or boxed callable invocation can reach.
 ///
 /// `$f = 'clone'; $f($object, [...])` resolves its callee at runtime, so neither the builtin check

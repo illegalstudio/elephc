@@ -599,6 +599,9 @@ pub(crate) struct Checker {
     pub clone_override_destinations: clone_override_storage::CloneOverrideDestinations,
     /// Receivers of dynamic-name property writes, whose untyped slots are widened to `mixed`.
     pub dynamic_property_write_destinations: clone_override_storage::DynamicPropertyWriteDestinations,
+    /// Named property writes through a boxed receiver. A slot they reach that no typed write
+    /// refined is typed `mixed` by another checker pass (`driver::check_types_to_guard_fixpoint`).
+    pub boxed_receiver_property_writes: clone_override_storage::BoxedReceiverPropertyWrites,
     /// Fixed untyped property slots that a reachable `unset()` may remove.
     ///
     /// Applied after body checking so the physical slot and every inherited view use boxed
