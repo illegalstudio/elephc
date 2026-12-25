@@ -31,7 +31,7 @@ builtin! {
 /// Refuses an array at a `string` parameter, then returns the parsed record type: an indexed
 /// `array<string>`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
+    crate::types::checker::builtins::reject_hooked_array_args_at_scalar_params(cx)?;
     Ok(PhpType::Array(Box::new(PhpType::Str)))
 }
 

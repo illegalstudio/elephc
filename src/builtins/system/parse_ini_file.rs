@@ -12,8 +12,7 @@
 //!   a syntax error or an invalid scanner mode, so the result is a fresh `Mixed`.
 //! - An include refuses every URL wrapper, so the call links only what a `compress.*://`,
 //!   `php://filter` or `phar://` name reads through (`parse_ini_file_requirements`).
-//! - `check` refuses an array at the `bool` and `int` parameters, as `parse_ini_string`'s does
-//!   (#2884).
+//! - `check` refuses an array at the `bool` and `int` parameters, as `parse_ini_string`'s does.
 //! - The arguments reach the lowering unconverted (`PreserveValues`): it binds all three by
 //!   PHP's parameter rules, left to right, then refuses a name with a NUL byte or an empty one,
 //!   so a value known only at run time is refused or converted as PHP would.
@@ -36,7 +35,7 @@ builtin! {
 /// throw `TypeError` for when the argument is a statically known array, and answers the
 /// declared `array|false`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
+    crate::types::checker::builtins::reject_hooked_array_args_at_scalar_params(cx)?;
     for (index, expected) in [(1, "bool"), (2, "int")] {
         crate::types::checker::builtins::reject_hooked_arg_type(cx, index, expected, |_, ty| {
             !matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
