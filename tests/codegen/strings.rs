@@ -50,6 +50,8 @@ mod inet;
 mod iconv;
 #[path = "strings/formatting.rs"]
 mod formatting;
+#[path = "strings/formatting_nonfinite.rs"]
+mod formatting_nonfinite;
 #[path = "strings/interpolation_and_hashes.rs"]
 mod interpolation_and_hashes;
 #[path = "strings/misc.rs"]

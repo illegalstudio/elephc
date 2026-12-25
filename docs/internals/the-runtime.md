@@ -188,6 +188,9 @@ diagnostic channel. A single PHP array access can probe, insert, and probe the
 same key again. Only its first conversion emits diagnostics; subsequent probes
 use `__rt_php_float_to_int` to obtain the same integer key without repeating the
 message. This applies to typed float keys and float values inside `Mixed` cells.
+`__rt_float_to_int_warned` shares that body for value conversions such as
+`sprintf("%d", INF)`: it reports only the unrepresentable-float warning, not
+the array-key precision deprecation.
 
 Out-of-bounds string reads use `__rt_warn_string_offset` to report
 the missing offset. Silent existence probes such as `isset()` and `??` do not

@@ -21,7 +21,10 @@
 //!   the buffer capacity before the grouping pass copies from it. Without both the wider buffer
 //!   and that clamp, a wide number read past the old 48-byte buffer into the adjacent frame
 //!   slots and rendered the trailing digits from whatever was there.
+//! - PHP formats the magnitude and returns a non-digit result before re-applying the sign, so
+//!   INF and NaN lose their sign bit before `snprintf`: `number_format(-INF)` is `"inf"`.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -132,6 +135,14 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("str d0, [sp, #88]");                                   // publish the pre-rounded number for snprintf
     emitter.instruction("str xzr, [sp, #96]");                                  // a pre-rounded value is formatted with no decimals
     emitter.label("__rt_nf_precision_ready");
+    emitter.instruction("ldr x9, [sp, #88]");                                   // reload the number's bit pattern
+    emitter.instruction("lsl x10, x9, #1");                                     // drop the sign bit to inspect the exponent
+    abi::emit_load_int_immediate(emitter, "x11", 0xffe0000000000000_u64 as i64);
+    emitter.instruction("cmp x10, x11");                                        // is the number INF or NaN?
+    emitter.instruction("b.lo __rt_nf_finite");                                 // finite numbers keep their sign
+    emitter.instruction("lsr x9, x10, #1");                                     // PHP formats the magnitude: -INF gives "inf"
+    emitter.instruction("str x9, [sp, #88]");                                   // publish the unsigned non-finite value
+    emitter.label("__rt_nf_finite");
 
     // -- build format string "%.NNf" at [sp+64] --
     emitter.instruction("mov w9, #37");                                         // ASCII '%'
@@ -318,6 +329,15 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("movsd QWORD PTR [rbp - 128], xmm0");                   // publish the pre-rounded number for snprintf
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // a pre-rounded value is formatted with no decimals
     emitter.label("__rt_nf_precision_ready_linux_x86_64");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 128]");                      // reload the number's bit pattern
+    emitter.instruction("mov rcx, rax");                                        // copy the bits for the exponent test
+    emitter.instruction("add rcx, rcx");                                        // drop the sign bit to inspect the exponent
+    abi::emit_load_int_immediate(emitter, "r9", 0xffe0000000000000_u64 as i64);
+    emitter.instruction("cmp rcx, r9");                                         // is the number INF or NaN?
+    emitter.instruction("jb __rt_nf_finite_linux_x86_64");                      // finite numbers keep their sign
+    emitter.instruction("btr rax, 63");                                         // PHP formats the magnitude: -INF gives "inf"
+    emitter.instruction("mov QWORD PTR [rbp - 128], rax");                      // publish the unsigned non-finite value
+    emitter.label("__rt_nf_finite_linux_x86_64");
 
     emitter.instruction("mov BYTE PTR [rbp - 72], 37");                         // seed the mini format string with the leading '%' introducer
     emitter.instruction("mov BYTE PTR [rbp - 71], 46");                         // append the '.' precision introducer to the mini format string
