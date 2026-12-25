@@ -16,6 +16,18 @@ use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
 use crate::ir::GcControlOp;
 
+/// Collector words that are non-zero only while a collection or a deep release is running.
+/// A non-local exit (the `--web` exit landing) that abandons one zeroes them, or every later
+/// collection would see a collection still in flight and skip.
+pub(crate) const GC_IN_FLIGHT_FLAGS: [&str; 6] = [
+    "_gc_collecting",
+    "_gc_freeing_unreachable",
+    "_gc_release_suppressed",
+    "_gc_mark_active",
+    "_gc_mark_stack_count",
+    "_gc_destructor_depth",
+];
+
 /// Emits target-aware GC enable, disable, query, and automatic-collection wrappers.
 pub fn emit_gc_control(emitter: &mut Emitter) {
     emitter.blank();

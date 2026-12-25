@@ -7,6 +7,8 @@
 //! Key details:
 //! - Begin and end snapshot policy and depth; modern calls also snapshot the reference registry.
 //! - A negative saved count marks legacy sharing, whose owners survive until the outer decode ends.
+//! - A top-level begin releases the snapshots and allow-list a parse abandoned without unwinding
+//!   left linked (an application worker keeps its heap across that request's end).
 
 use crate::codegen_support::emit::Emitter;
 
@@ -27,7 +29,28 @@ pub(super) fn emit_unserialize_context_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x10, __rt_unserialize_begin_nested");             // snapshot state only when a parser is already active
     emitter.instruction("mov x10, #1");                                         // mark the top-level parser active
     emitter.instruction("str x10, [x9]");                                       // publish the top-level nesting count
-    emitter.instruction("b __rt_unserialize_begin_reset");                      // initialize the fresh per-call state
+    // -- no outer parser exists, so any snapshot still linked, and any allow-list still
+    //    published, is what a parse abandoned without unwinding left behind (an exit() in a
+    //    hydration hook of an application worker's request): release them, oldest link last.
+    //    Deferred hydration owners stay listed: their depth stamps are at least 1, so this
+    //    call's end detaches and releases them with its own. --
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x0", "_unser_allowed_list", 0);
+    emitter.instruction("cbz x0, __rt_unserialize_begin_drain");                // no stale allow-list was left published
+    crate::codegen_support::abi::emit_store_zero_to_symbol(emitter, "_unser_allowed_list", 0);
+    emitter.instruction("bl __rt_decref_array");                                // release the stale allow-list ownership
+    emitter.label("__rt_unserialize_begin_drain");
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x0", "_unser_context", 0);
+    emitter.instruction("cbz x0, __rt_unserialize_begin_reset");                // no stale snapshot is left: initialize the fresh state
+    emitter.instruction("ldr x10, [x0]");                                       // load the stale snapshot's previous link
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_context", 0);
+    emitter.instruction("str x0, [sp]");                                        // keep the unlinked snapshot across the list release
+    emitter.instruction("ldr x0, [x0, #16]");                                   // load the allow-list the snapshot owns
+    emitter.instruction("cbz x0, __rt_unserialize_begin_drain_free");           // the suspended call had no allow-list
+    emitter.instruction("bl __rt_decref_array");                                // release the snapshot's allow-list ownership
+    emitter.label("__rt_unserialize_begin_drain_free");
+    emitter.instruction("ldr x0, [sp]");                                        // reload the unlinked stale snapshot
+    emitter.instruction("bl __rt_heap_free");                                   // release the stale snapshot storage
+    emitter.instruction("b __rt_unserialize_begin_drain");                      // continue with the next stale link
 
     emitter.label("__rt_unserialize_begin_nested");
     emitter.instruction("cmp x10, #256");                                       // has reentrant parser nesting reached its hard limit?
@@ -198,7 +221,27 @@ pub(super) fn emit_unserialize_context_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r10, r10");                                       // is another parser already active?
     emitter.instruction("jnz __rt_unserialize_begin_nested_x");                 // snapshot the outer call before resetting globals
     emitter.instruction("mov QWORD PTR [rip + _unser_active], 1");              // mark the top-level parser active
-    emitter.instruction("jmp __rt_unserialize_begin_reset_x");                  // initialize the fresh per-call state
+    // -- release what a parse abandoned without unwinding left linked (see the AArch64 variant) --
+    emitter.instruction("mov rax, QWORD PTR [rip + _unser_allowed_list]");      // load a stale published allow-list, if any
+    emitter.instruction("test rax, rax");                                       // was an allow-list left published?
+    emitter.instruction("jz __rt_unserialize_begin_drain_x");                   // no stale allow-list was left published
+    emitter.instruction("mov QWORD PTR [rip + _unser_allowed_list], 0");        // unpublish the stale allow-list before releasing it
+    emitter.instruction("call __rt_decref_array");                              // release the stale allow-list ownership
+    emitter.label("__rt_unserialize_begin_drain_x");
+    emitter.instruction("mov rax, QWORD PTR [rip + _unser_context]");           // load a stale snapshot link, if any
+    emitter.instruction("test rax, rax");                                       // is a stale snapshot still linked?
+    emitter.instruction("jz __rt_unserialize_begin_reset_x");                   // no stale snapshot is left: initialize the fresh state
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the stale snapshot's previous link
+    emitter.instruction("mov QWORD PTR [rip + _unser_context], r10");           // unlink the stale snapshot
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // keep the unlinked snapshot across the list release
+    emitter.instruction("mov rax, QWORD PTR [rax + 16]");                       // load the allow-list the snapshot owns
+    emitter.instruction("test rax, rax");                                       // did the suspended call own an allow-list?
+    emitter.instruction("jz __rt_unserialize_begin_drain_free_x");              // the suspended call had no allow-list
+    emitter.instruction("call __rt_decref_array");                              // release the snapshot's allow-list ownership
+    emitter.label("__rt_unserialize_begin_drain_free_x");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the unlinked stale snapshot
+    emitter.instruction("call __rt_heap_free");                                 // release the stale snapshot storage
+    emitter.instruction("jmp __rt_unserialize_begin_drain_x");                  // continue with the next stale link
 
     emitter.label("__rt_unserialize_begin_nested_x");
     emitter.instruction("cmp r10, 256");                                        // has reentrant parser nesting reached its hard limit?

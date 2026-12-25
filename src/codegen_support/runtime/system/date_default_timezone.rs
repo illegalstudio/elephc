@@ -36,6 +36,40 @@ pub fn emit_date_default_timezone(emitter: &mut Emitter) {
             emit_tz_init_utc_x86_64(emitter);
         }
     }
+    emit_tz_request_reset(emitter);
+}
+
+/// Emits `__rt_tz_request_reset`, which `--web`'s request reset calls: php's default timezone
+/// is request state (a `date_default_timezone_set()` lasts until the request ends), so a zone
+/// one request set must not reach the next. When a zone was configured, the helper forgets it
+/// and applies the startup default again (`"TZ=UTC"` through `__rt_tz_init_utc`), so libc's
+/// `localtime` and the `putenv` pointer both stop naming the previous request's zone. A worker
+/// that never used a date helper (length 0) keeps libc untouched.
+fn emit_tz_request_reset(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: tz_request_reset (the default zone is request state, as in php) ---");
+    emitter.label_global("__rt_tz_request_reset");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emit_symbol_address(emitter, "x3", "_php_default_tz_len");
+            emitter.instruction("ldr x2, [x3]");                                // load the configured default-timezone length
+            emitter.instruction("cbz x2, __rt_tz_request_reset_done");          // no zone was configured: libc's TZ is untouched
+            emitter.instruction("str xzr, [x3]");                               // forget the previous request's zone
+            emitter.instruction("b __rt_tz_init_utc");                          // apply the startup default zone (UTC) through libc again
+            emitter.label("__rt_tz_request_reset_done");
+            emitter.instruction("ret");                                         // nothing to restore
+        }
+        Arch::X86_64 => {
+            emit_symbol_address(emitter, "rsi", "_php_default_tz_len");
+            emitter.instruction("mov rax, QWORD PTR [rsi]");                    // load the configured default-timezone length
+            emitter.instruction("test rax, rax");                               // was a zone configured during the request?
+            emitter.instruction("jz __rt_tz_request_reset_done");               // no: libc's TZ is untouched
+            emitter.instruction("mov QWORD PTR [rsi], 0");                      // forget the previous request's zone
+            emitter.instruction("jmp __rt_tz_init_utc");                        // apply the startup default zone (UTC) through libc again
+            emitter.label("__rt_tz_request_reset_done");
+            emitter.instruction("ret");                                         // nothing to restore
+        }
+    }
 }
 
 /// Emits the AArch64 `__rt_date_default_timezone_set`: writes `"TZ=<id>"` to `_php_tz_env`,

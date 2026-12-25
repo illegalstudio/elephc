@@ -94,3 +94,120 @@ fn web_request_releases_the_startup_assert_callback_before_the_arena_reset() {
         );
     }
 }
+
+/// The request end collects cycles after the main-local cleanup's resume point (so after the
+/// eval context cleanup that follows it) and before the output flush, with no condition that
+/// could skip it. The epilogue first clears the collector's in-flight flags (an `exit()` in a
+/// body collection unwinds to the catch-all with them set), and every `exit()` landing clears
+/// them too. A main-local destructor's exit turns destruction off (php marks every object
+/// destructed) and resumes before the roots release, so statics and globals are still released
+/// (their streams closed) without destructors; a cycle destructor's exit is handled inside the
+/// protected collection routine.
+#[test]
+fn web_request_end_collection_follows_eval_cleanup_and_exit_clears_the_collector() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut module = Module::new(target);
+        let mut main = Function::new("main".into(), IrType::Void, PhpType::Void);
+        main.flags.is_main = true;
+        {
+            let mut builder = Builder::new(&mut main);
+            let entry = builder.create_named_block("entry", Vec::new());
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Return { value: None });
+        }
+        module.add_function(main);
+        let asm = generate_user_asm_from_ir_with_options(
+            &module, false, false, Instrumentation::Off, false, false, false,
+            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool,
+        ).unwrap();
+        let handler = asm.split_once("_elephc_web_handler:\n").unwrap().1;
+        let position = |needle: &str| handler.find(needle)
+            .unwrap_or_else(|| panic!("{name}: missing {needle} in the handler"));
+        let cleanup_resume = position(&format!("{WEB_CLEANUP_RESUME_LABEL}:"));
+        let collect = position(crate::codegen::web::WEB_COLLECT_CYCLES_LABEL);
+        let flush = position("__rt_ob_flush_all");
+        assert!(cleanup_resume < collect && collect < flush, "{name}");
+        let epilogue_start = position("web handler epilogue + ret");
+        for flag in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+            let clear = handler[epilogue_start..].find(flag)
+                .unwrap_or_else(|| panic!("{name}: the epilogue must clear {flag}")) + epilogue_start;
+            assert!(clear < cleanup_resume, "{name}: {flag} clears before the request-end destructors");
+        }
+        assert!(!handler[cleanup_resume..collect].contains(DESTRUCTORS_OFF), "{name}: the request-end collection always runs");
+        let landing = handler.split_once(&format!("{WEB_EXIT_LANDING_LABEL}:")).unwrap().1;
+        let (generic, phased) = landing.split_once(&format!("{WEB_SHUTDOWN_LANDING_LABEL}:")).unwrap();
+        for flag in crate::codegen_support::runtime::GC_IN_FLIGHT_FLAGS {
+            assert!(generic.contains(flag), "{name}: every exit landing must clear {flag}");
+        }
+        let stop = phased.split_once(&format!("{WEB_CLEANUP_STOP_LABEL}:")).unwrap().1;
+        let off = stop.find(DESTRUCTORS_OFF).expect("a main-local destructor's exit ends destruction");
+        let resume = stop.find(WEB_CLEANUP_RESUME_LABEL).expect("then resumes the request end");
+        assert!(off < resume, "{name}");
+        assert!(!stop[..resume].contains("__rt_web_forget_roots"), "{name}: the roots are released, not forgotten");
+        let release = position("__rt_web_release_roots");
+        assert!(cleanup_resume < release, "{name}: the stop resumes before the roots release");
+    }
+}
+
+/// A handler that frees an eval context keeps `_web_shutdown_phase` at that context's eval phase
+/// across its free, so an `exit()` from a destructor it runs lands in a stub that turns
+/// destruction off and resumes right after that free (with the next context), before the
+/// request-end collection and the output flush; after each free the epilogue takes an exit an
+/// eval destructor parked and answers one the eval runtime contained. The prologue installs the stub an
+/// eval destructor's `exit()` (status three) tail-calls, which raises the request-ending unwind.
+#[test]
+fn web_eval_context_cleanup_exit_resumes_before_the_collection() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut module = Module::new(target);
+        module.required_runtime_features.eval_bridge = true;
+        module.web = true;
+        let mut main = Function::new("main".into(), IrType::Void, PhpType::Void);
+        main.flags.is_main = true;
+        main.add_local(Some("__eval_ctx".into()), IrType::I64, PhpType::Int, LocalKind::EvalContext);
+        {
+            let mut builder = Builder::new(&mut main);
+            let entry = builder.create_named_block("entry", Vec::new());
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Return { value: None });
+        }
+        module.add_function(main);
+        let asm = generate_user_asm_from_ir_with_options(
+            &module, false, false, Instrumentation::Off, false, false, false,
+            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool,
+        ).unwrap();
+        let handler = asm.split_once("_elephc_web_handler:\n").unwrap().1;
+        let position = |needle: &str| handler.find(needle)
+            .unwrap_or_else(|| panic!("{name}: missing {needle} in the handler"));
+        let install = position(EVAL_DESTRUCTOR_EXIT_FN);
+        let cleanup_resume = position(&format!("{WEB_CLEANUP_RESUME_LABEL}:"));
+        assert!(install < cleanup_resume, "{name}: the prologue installs the eval destructor exit stub");
+        let free = position("__elephc_eval_context_free");
+        let eval_resume = position(&format!("{}:", web_eval_resume_label(0)));
+        let collect = position(crate::codegen::web::WEB_COLLECT_CYCLES_LABEL);
+        let flush = position("__rt_ob_flush_all");
+        assert!(cleanup_resume < free && free < eval_resume && eval_resume < collect && collect < flush, "{name}");
+        let phases = &handler[cleanup_resume..free];
+        assert!(phases.contains("_web_shutdown_phase"), "{name}: the eval phase is set across the cleanup");
+        let answer = &handler[eval_resume..collect];
+        let parked = answer.find("__elephc_eval_take_pending_exit")
+            .unwrap_or_else(|| panic!("{name}: an exit a destructor parked is taken after the free"));
+        let in_flight = answer.find("elephc_web_exit_pending").expect("and an exit in flight answered");
+        assert!(parked < in_flight && answer.contains("elephc_web_handle_uncaught_exception"),
+            "{name}: an exit the eval runtime contained is answered before the collection");
+        assert!(answer.contains(DESTRUCTORS_OFF), "{name}: and ends destruction");
+        let begin = position("__elephc_eval_request_begin");
+        assert!(begin < cleanup_resume, "{name}: the prologue forgets an earlier request's parked exit");
+        let landing = handler.split_once(&format!("{}:", web_eval_landing_label(0)))
+            .unwrap_or_else(|| panic!("{name}: missing the eval landing")).1;
+        let off = landing.find(DESTRUCTORS_OFF).expect("the eval landing ends destruction");
+        let resume = landing.find(&web_eval_resume_label(0)).expect("then resumes after that context's free");
+        assert!(off < resume, "{name}");
+        let stub = handler.split_once(&format!("{WEB_EVAL_DESTRUCTOR_EXIT_LABEL}:"))
+            .unwrap_or_else(|| panic!("{name}: missing the eval destructor exit stub")).1;
+        assert!(stub.contains("elephc_web_exit_begin"), "{name}: the stub raises the request-ending unwind");
+    }
+}
