@@ -609,13 +609,10 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
         // A static callable reaches this guard with the types the checker refuses elsewhere.
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array",
         PhpType::Callable | PhpType::DeclaredCallable => "Closure",
-        // An object, an enum case included, is refused with its class name, as the bool
-        // guard does; `load_as_int()` has no object conversion.
-        PhpType::Object(class) => {
-            let class = class.trim_start_matches('\\').to_string();
-            super::exceptions::emit_type_error(ctx, &format!("{prefix}{class} given"));
-            return Ok(());
-        }
+        // An object, an enum case included, is refused with its runtime class name (a child
+        // passed through a parent-typed value names the child); `load_as_int()` has no object
+        // conversion. The object pointer is already in the result register.
+        PhpType::Object(_) => return emit_object_refusal(ctx, &prefix),
         _ => return super::builtins::strings::load_as_int(ctx, value, param.function),
     };
     super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
@@ -761,11 +758,22 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_bool_argument(
         PhpType::Void | PhpType::Never => "null".to_string(),
         PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => "array".to_string(),
         PhpType::Callable | PhpType::DeclaredCallable => "Closure".to_string(),
-        PhpType::Object(class) => class.trim_start_matches('\\').to_string(),
+        PhpType::Object(_) => {
+            ctx.load_value_to_result(value)?;
+            return emit_object_refusal(ctx, &prefix);
+        }
         _ => "object".to_string(),
     };
     super::exceptions::emit_type_error(ctx, &format!("{prefix}{given} given"));
     Ok(())
+}
+
+/// Throws `TypeError(prefix . <class> . " given")` for the object pointer in the int result
+/// register, naming its runtime class as PHP does: a child passed through a parent-typed value
+/// names the child, and an enum case names its enum.
+fn emit_object_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) -> Result<()> {
+    super::builtins::types::emit_dynamic_object_class_name(ctx, "get_class");
+    emit_throw_with_name(ctx, prefix, " given", &[], false)
 }
 
 /// Binds an inline `int|null` argument to a `bool` parameter: coercively the int binds as its

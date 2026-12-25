@@ -187,6 +187,37 @@ try { getrusage(new Box()); } catch (TypeError $e) { echo $e->getMessage(), "\n"
     assert_eq!(strict, "getrusage(): Argument #1 ($mode) must be of type int, Box given\n");
 }
 
+/// Verifies the refused object is named by its runtime class, as PHP 8.5.10 does: a `Child`
+/// passed through a `Base` parameter reports `Child given` at the `int` parameters of
+/// `getrusage()` and `set_time_limit()` and at the `bool` parameters of `parse_ini_string()`
+/// and `highlight_string()`. Both guards used to print the declared class, `Base`.
+#[test]
+fn test_core_process_info_scalar_guards_name_the_runtime_class() {
+    let out = compile_and_run(
+        r##"<?php
+class Base {}
+class Child extends Base {}
+function probe(Base $x): void {
+    try { getrusage($x); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { set_time_limit($x); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { parse_ini_string("a=1", $x); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+    try { highlight_string("x", $x); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+probe(new Child());
+probe(new Base());
+"##,
+    );
+    let messages = |class: &str| {
+        format!(
+            "getrusage(): Argument #1 ($mode) must be of type int, {class} given\n\
+set_time_limit(): Argument #1 ($seconds) must be of type int, {class} given\n\
+parse_ini_string(): Argument #2 ($process_sections) must be of type bool, {class} given\n\
+highlight_string(): Argument #2 ($return) must be of type bool, {class} given\n"
+        )
+    };
+    assert_eq!(out, format!("{}{}", messages("Child"), messages("Base")));
+}
+
 /// Verifies `sys_getloadavg()` answers a list of three non-negative floats, which array
 /// functions accept as an array.
 #[test]
