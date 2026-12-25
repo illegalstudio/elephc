@@ -37,6 +37,8 @@ mod guarded_reassignment;
 mod branch_join_locals;
 #[path = "control_flow/switch_initialization.rs"]
 mod switch_initialization;
+#[path = "control_flow/reentry_storage.rs"]
+mod reentry_storage;
 
 
 /// Discarded `static function`/`static fn` statements are valid PHP no-ops.

@@ -160,19 +160,26 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     // The initializer runs once; subsequent calls may enter with an object or another value.
     // A null initializer therefore requires boxed persistent storage and no null-only flow fact.
     let initialized_type = ctx.builder.value_php_type(value.value);
+    // The checker typed the re-entry edge: a later call finds whatever the body stored, so the
+    // slot is declared with that storage (`crate::types::checker::static_reentry`).
+    let reentry_storage = ctx
+        .loop_storage_types
+        .get(&(ctx.loop_storage_scope.clone(), span))
+        .and_then(|contracts| contracts.get(name))
+        .cloned();
     // An empty `[]` initializer names no element type, so `array<never>` holds only on the
-    // first call: a later call reads the elements an earlier one stored. The static is kept
-    // boxed, like a null one, so those reads see what was actually written (#2761).
+    // first call. Without a recorded re-entry storage the static is kept boxed, like a null
+    // one, so later calls read the elements an earlier one stored (#2761).
     let empty_array = matches!(
         &initialized_type,
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
-    let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
-        PhpType::Mixed
-    } else {
-        initialized_type
+    let storage_type = match reentry_storage {
+        Some(storage) => storage,
+        None if initialized_type == PhpType::Void || empty_array => PhpType::Mixed,
+        None => initialized_type,
     };
+    let value = convert_static_initializer(ctx, value, &storage_type, span);
     let slot = ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal);
     ctx.builder.emit_with_effects(
         Op::InitStaticLocal,
@@ -210,4 +217,39 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     ctx.builder.position_at_end(after_block);
     ctx.set_local_type(name, storage_type);
     ctx.clear_static_callable_locals();
+}
+
+/// Converts a static initializer's value to the slot's re-entry storage representation.
+///
+/// Array layouts use the same in-place conversions a loop storage contract materializes
+/// (`apply_loop_storage_contracts`); any other mismatch with a `Mixed` slot is boxed here, so
+/// the backend's `init_static_local` receives the slot's own representation.
+fn convert_static_initializer(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    storage_type: &PhpType,
+    span: Span,
+) -> LoweredValue {
+    let source = ctx.builder.value_php_type(value.value).codegen_repr();
+    let target = storage_type.codegen_repr();
+    if source == target {
+        return value;
+    }
+    let op = match (&source, &target) {
+        (PhpType::Mixed, _) => return value,
+        (_, PhpType::Mixed) => {
+            return ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+        }
+        (PhpType::Array(_), PhpType::AssocArray { .. }) => Op::ArrayToHash,
+        (PhpType::Array(_), PhpType::Array(element)) if element.codegen_repr() == PhpType::Mixed => {
+            Op::ArrayToMixed
+        }
+        (PhpType::AssocArray { .. }, PhpType::AssocArray { value: element, .. })
+            if element.codegen_repr() == PhpType::Mixed =>
+        {
+            Op::HashToMixed
+        }
+        _ => return value,
+    };
+    ctx.emit_value(op, vec![value.value], None, storage_type.clone(), op.default_effects(), Some(span))
 }
