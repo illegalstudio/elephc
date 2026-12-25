@@ -67,6 +67,16 @@ fn test_warning_empty_body_params_not_flagged_as_unused() {
     );
 }
 
+/// Verifies that a `global` binding written in a function is not flagged as unused: the write
+/// reaches program storage that main and other functions read (#2853).
+#[test]
+fn test_warning_global_declaration_not_flagged_as_unused() {
+    expect_no_warning(
+        "<?php function h3() { global $v; $v = 9; } h3(); echo $v;",
+        "Unused variable: $v",
+    );
+}
+
 /// Verifies that code immediately following a `return` statement within a function
 /// body is flagged as unreachable.
 #[test]

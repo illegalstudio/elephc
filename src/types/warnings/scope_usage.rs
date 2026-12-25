@@ -323,8 +323,11 @@ pub(super) fn collect_scope_reads(
                 }
             }
             StmtKind::Global { vars } => {
+                // A `global` binding is shared program storage: a write through it is observable
+                // from main and other functions, so it is never an unused local.
                 for name in vars {
                     scope.declare(name, stmt.span);
+                    scope.read(name);
                 }
             }
             StmtKind::StaticVar { name, init } => {
