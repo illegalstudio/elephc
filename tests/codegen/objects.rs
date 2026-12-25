@@ -35,6 +35,8 @@ mod dynamic_property_dumps;
 mod property_access;
 #[path = "objects/constructor_promotion.rs"]
 mod constructor_promotion;
+#[path = "objects/dynamic_new_scalar_binding.rs"]
+mod dynamic_new_scalar_binding;
 #[path = "objects/static_properties.rs"]
 mod static_properties;
 #[path = "objects/static_mixed_dimensions.rs"]
