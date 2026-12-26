@@ -401,9 +401,10 @@ fn heap_extract_body() -> Vec<Stmt> {
             ))],
             None,
         ),
-        assign_stmt("best", heap_best_index_expr()),
-        assign_stmt("value", heap_value_at(var_expr("best"))),
-        expr_stmt(method_call(this_expr(), "__elephcRemoveAt", vec![var_expr("best")])),
+        // php's extract pops the ROOT (index 0), not a best-scan: the heap invariant keeps the
+        // maximum at the root, and a throwing compare() must not turn extract into a scan.
+        assign_stmt("value", heap_value_at(int_expr(0))),
+        expr_stmt(method_call(this_expr(), "__elephcRemoveAt", vec![int_expr(0)])),
         return_stmt(var_expr("value")),
     ]
 }
@@ -416,7 +417,8 @@ fn heap_current_body() -> Vec<Stmt> {
             return_body(null_expr()),
             None,
         ),
-        return_stmt(heap_value_at(heap_best_index_expr())),
+        // top() is the heap root (index 0), as in php.
+        return_stmt(heap_value_at(int_expr(0))),
     ]
 }
 
