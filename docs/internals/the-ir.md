@@ -1378,9 +1378,10 @@ pieces must stay in agreement:
    except that `static::m()` to a private static method runs the late-bound
    class's redeclaration (`private_late_static_calls.rs`): the call dispatched
    among same-signature redeclarations walks them like any `static::` call, and
-   the branch that runs the scope's own method is `Exact`. A callable whose
-   method is resolved from the receiver's static class (#2466) leaves such a
-   method unchecked.
+   the branch that runs the scope's own method is `Exact`. A bound method
+   callable (`$x->m(...)`) whose receiver's runtime class can select an override
+   is invoked through its descriptor, whose invoker checks the selected method's
+   own parameters.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose
@@ -2891,7 +2892,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `InstanceOfTarget::Expr` | Dynamic target expression; emits runtime class-string/object target checks. |
 | `CallableTarget::Function` | First-class callable or callable-array metadata for a function. |
 | `CallableTarget::StaticMethod` | First-class callable or callable-array metadata for a static method and receiver. |
-| `CallableTarget::Method` | First-class callable metadata for an object-bound method. |
+| `CallableTarget::Method` | First-class callable metadata for an object-bound method. The receiver's runtime class selects the descriptor when the callable is created (`src/codegen/lower_inst/callables/receiver_targets.rs`); `src/types/receiver_methods.rs` owns the selection rules shared by lowering and codegen. |
 | `UseKind::Class`, `Function`, `Const` | Name resolver consumes these before EIR; residual `UseDecl` is metadata/no-op. |
 | `AttributeGroup` / `Attribute` | Carried on declaration metadata for reflection/attribute builtins; attribute argument expressions lower as metadata values where needed. |
 | `EnumCaseDecl` | Enum metadata plus optional scalar/object case value. |

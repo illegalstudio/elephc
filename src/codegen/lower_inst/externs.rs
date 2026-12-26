@@ -707,11 +707,15 @@ fn first_class_method_callable_signature(
         let PhpType::Object(class_name) = ctx.value_php_type(receiver).ok()?.codegen_repr() else {
             return None;
         };
-        return ctx
-            .module
-            .class_infos
-            .get(class_name.trim_start_matches('\\'))
-            .and_then(|class| class.methods.get(&method_key).cloned());
+        let class_name = class_name.trim_start_matches('\\');
+        let class_sig =
+            ctx.module.class_infos.get(class_name).and_then(|class| class.methods.get(&method_key));
+        return class_sig
+            .or_else(|| {
+                let interface = ctx.module.interface_infos.get(class_name)?;
+                interface.methods.get(&method_key)
+            })
+            .cloned();
     }
     let receiver = receiver_label.trim_start_matches('\\');
     ctx.module

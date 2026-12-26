@@ -9,6 +9,8 @@
 //! - The descriptor already retains the captured receiver; this lowering
 //!   statically recovers that receiver and reuses the normal method-call ABI
 //!   for both `expr_call` and variable-call `closure_call` opcodes.
+//! - A receiver whose runtime class can select another body is refused, so the caller falls
+//!   back to the invoker of the descriptor that was actually created.
 
 use crate::codegen::abi;
 use crate::ir::{BlockId, Immediate, Instruction, Op, ValueDef, ValueId};
@@ -16,6 +18,7 @@ use crate::names::{method_symbol, php_symbol_key};
 use crate::types::PhpType;
 
 use super::super::super::context::FunctionContext;
+use super::receiver_targets::receiver_method_is_open;
 use super::super::{
     class_method_already_emitted, direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups,
     emit_ref_arg_writebacks_guarding_result,
@@ -160,6 +163,13 @@ fn instance_method_expr_call_target(
             normalized_class
         )))?;
     let method_key = php_symbol_key(method_name);
+    if receiver_method_is_open(ctx, normalized_class, &method_key) {
+        return Err(CodegenIrError::unsupported(format!(
+            "{} receiver-bound callable '{}' selected by the receiver's runtime class",
+            owner,
+            target
+        )));
+    }
     let sig = class_info.methods.get(&method_key).ok_or_else(|| {
         CodegenIrError::unsupported(format!(
             "{} receiver-bound callable '{}' with unknown method",

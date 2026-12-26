@@ -35,8 +35,8 @@ pub(super) fn lower_bound_method_args(
     span: Span,
 ) -> Vec<crate::ir::ValueId> {
     let previous_description = ctx.call_description.take();
-    // The bound callable's method is resolved from the receiver's static class (#2466), so its
-    // selection stays unknown and an override that binds differently leaves it unchecked.
+    // A callable that may run an override is invoked through its descriptor, which checks the
+    // selected method's own parameters; the selection stays unknown to the guards here.
     let previous_dispatch = ctx.call_guard_dispatch.take();
     let previous_call_site = ctx.call_site_span;
     if let Some(description) = guard_description {
@@ -66,7 +66,11 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     let descriptor_signature = ctx.callable_param_signature(var).cloned();
     if let Some(target) = ctx.static_callable_local(var) {
         result_type = Some(static_callable_return_type(ctx, &target));
-        instance_signature = instance_callable_signature(&target).cloned();
+        // An override can declare other defaults, extra parameters, or its own variadic, so its
+        // arguments must reach the descriptor as written instead of in the static signature's ABI.
+        if !instance_callable_dispatches_on_runtime_class(ctx, &target) {
+            instance_signature = instance_callable_signature(&target).cloned();
+        }
         if let StaticCallableBinding::InstanceMethod { object, method, .. } = &target {
             instance_guard_description = instance_callable_guard_description(ctx, &target);
             if let Some(class_name) = instance_callable_object_class(ctx, object) {

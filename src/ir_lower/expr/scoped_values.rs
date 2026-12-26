@@ -60,10 +60,18 @@ fn lower_instance_callable_descriptor(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, method: &str, span: crate::span::Span, op: Op,
 ) -> LoweredValue {
     let data = ctx.intern_string(&format!("object::{method}"));
+    let mut effects = op.default_effects();
+    if let PhpType::Object(class_name) = ctx.builder.value_php_type(receiver.value).codegen_repr() {
+        if receiver_method_is_open(ctx, &class_name, method) {
+            // The backend reads the object's class to select the method, and throws when that
+            // class has no compiled body for it.
+            effects = op.runtime_class_callable_effects();
+        }
+    }
     ctx.emit_value(
         op, vec![receiver.value],
         Some(Immediate::ProfiledData { data, strict_php: crate::strict_php::is_enabled() }),
-        PhpType::Callable, op.default_effects(), Some(span),
+        PhpType::Callable, effects, Some(span),
     )
 }
 
