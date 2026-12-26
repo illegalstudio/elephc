@@ -78,10 +78,10 @@ fn core_ini_array_and_scalar_identity_contracts() {
     state.set(b"display_errors", raw.clone()).unwrap();
     assert!(!state.get(b"display_errors").unwrap().same_identity(&raw));
     let (_, plain) = state.all(false);
-    assert!(plain.iter().find(|(array, entry, _)| *array == 0 && *entry == 1).unwrap().2.same_identity(&raw));
+    assert!(plain.iter().find(|(array, entry, _)| *array == 0 && *entry == 3).unwrap().2.same_identity(&raw));
     let (_, details) = state.all(true);
-    assert!(details.iter().find(|(array, entry, _)| *array == 2 && *entry == 1).unwrap().2.same_identity(&raw));
-    let original = details.iter().find(|(array, entry, _)| *array == 2 && *entry == 0).unwrap().2.clone();
+    assert!(details.iter().find(|(array, entry, _)| *array == 4 && *entry == 1).unwrap().2.same_identity(&raw));
+    let original = details.iter().find(|(array, entry, _)| *array == 4 && *entry == 0).unwrap().2.clone();
     state.reset();
     assert!(state.get(b"display_errors").unwrap().same_identity(&original));
     assert_eq!(&*raw, b"0");
@@ -138,10 +138,11 @@ fn core_ini_abi_and_query_provider_share_request_state() {
     let mut all = call(INI_GET_ALL, &[MbArgV1::boolean(true)]);
     let bytes = unsafe { std::slice::from_raw_parts(all.bytes, all.len as usize) };
     let (graph, owners) = decode_ini_array(bytes, all.value as u64).unwrap();
-    // Seven Core directives: php's six (including `filter.default`/`filter.default_flags`)
-    // plus `open_basedir`; two owned strings (name and value) per entry.
-    assert_eq!(graph.arrays()[0].len(), 7);
-    assert_eq!(owners.len(), 14);
+    // Every Core directive is listed, with an owned global and local string, except the
+    // three encodings, which PHP lists as null until one is configured.
+    let count = elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.len();
+    assert_eq!(graph.arrays()[0].len(), count);
+    assert_eq!(owners.len(), 2 * (count - 3));
     unsafe { elephc_mbstring_release_v1(&mut all); }
     std::thread::spawn(|| assert_eq!(query(QUERY_CONFIG_ENTRY), (b";&".to_vec(), 2, 1, 0))).join().unwrap();
     assert_eq!(query(QUERY_CONFIG_FIELD).3, 1);

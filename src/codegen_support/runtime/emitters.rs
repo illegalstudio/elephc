@@ -296,7 +296,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     system::emit_match_unhandled(emitter);
     system::emit_stack_limit_init(emitter);
-    system::emit_stack_overflow(emitter);
+    exceptions::emit_stack_overflow(emitter);
     system::emit_ignore_sigpipe(emitter);
 
     // Exception runtime functions

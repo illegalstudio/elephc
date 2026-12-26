@@ -158,14 +158,8 @@ namespace {
         } catch (\Throwable) {
             elephc_web_handle_uncaught_exception();
         } finally {
-            try {
-                if (elephc_web_session_get_status() === PHP_SESSION_ACTIVE
-                    && \__ElephcSessionState::$shutdown) {
-                    session_write_close();
-                }
-            } catch (\Throwable) {
-                elephc_web_handle_uncaught_exception();
-            }
+            __elephc_session_shutdown();
+            __elephc_session_request_end();
             try {
                 elephc_web_application_request_end();
             } catch (\Throwable) {

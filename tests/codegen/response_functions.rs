@@ -367,6 +367,120 @@ echo str_replace("|", "\n", $log);
     );
 }
 
+/// Without a web server, `header()` still refuses an unsafe line and keeps the status it sets, as
+/// `sapi_header_op()` does; the lines come from `bug60227_2.phpt` to `_4.phpt`. An mbstring build
+/// checks the line in its own bridge, so both builds run the same script.
+#[test]
+fn test_cli_header_checks_the_line_and_keeps_its_status() {
+    let script = r#"
+set_error_handler(function (int $level, string $message): bool {
+    echo $level, ":", $message, "\n";
+    return true;
+});
+ob_start();
+foreach (["X-A: a\n ", "X-A: b\r\n\t", " ", "", "X-A: e\rSet-Cookie: ID=123", "X-A: e\n foo", "X-A: e\0 foo"] as $line) {
+    header($line);
+}
+header("X-A: \n bad", true, 500);
+$codes = [http_response_code()];
+foreach (["HTTP/1.1 404 Not Found", "http/1.0   503", "HTTP/1.1", "HTTP/1.1 x", "X-A: 1"] as $line) {
+    header($line);
+    $codes[] = http_response_code();
+}
+header("Location: /a");
+$codes[] = http_response_code();
+header("HTTP/1.1 308 Kept", true, 500);
+header("location: /b");
+$codes[] = http_response_code();
+http_response_code(201);
+header("Location: /c");
+$codes[] = http_response_code();
+header("Location: /d", true, 307);
+$codes[] = http_response_code();
+echo json_encode($codes);
+"#;
+    let expected = "2:Header may not contain more than a single header, new line detected\n\
+2:Header may not contain more than a single header, new line detected\n\
+2:Header may not contain NUL bytes\n\
+2:Header may not contain more than a single header, new line detected\n\
+[false,404,503,200,false,false,302,308,201,307]";
+    assert_eq!(run(&format!("<?php\n{script}")), expected);
+    assert_eq!(run(&format!("<?php $length = mb_strlen('é'); {script}")), expected);
+    assert_eq!(run(&interpreted(&format!("<?php\n{script}"))), expected);
+}
+
+/// Without a request, `request_parse_body()` checks its options and then throws. Rewrites
+/// `multipart_options_invalid_key.phpt`, `_invalid_quantity.phpt`, `_invalid_value_type.phpt` and
+/// `options_array_references.phpt` of `ext/standard/tests/http/request_parse_body/`.
+#[test]
+fn test_request_parse_body_options_match_php_src() {
+    let script = r#"
+set_error_handler(function (int $level, string $message): bool {
+    echo $level, ":", $message, "\n";
+    return true;
+});
+function attempt(?array $options): void {
+    try {
+        request_parse_body(options: $options);
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+attempt(["foo" => 1]);
+attempt([42 => 1]);
+attempt(["" => 1]);
+attempt(["upload_max_filesize" => "1GB"]);
+foreach ([[], null, true, false, 1.5, new stdClass()] as $value) {
+    attempt(["max_input_vars" => $value]);
+}
+attempt($options);
+attempt(["MAX_FILE_UPLOADS" => 1, "Max_Multipart_Body_Parts" => "2"]);
+attempt(null);
+echo implode(",", class_parents(new RequestParseBodyException())), "\n";
+"#;
+    let none = "RequestParseBodyException: Request does not provide a content type\n";
+    let mut expected = String::from(
+        "ValueError: Invalid key \"foo\" in $options argument\n\
+ValueError: Invalid integer key in $options argument\n\
+ValueError: Invalid empty string key in $options argument\n\
+2:Invalid quantity \"1GB\": unknown multiplier \"B\", interpreting as \"1\" for backwards compatibility\n",
+    );
+    expected.push_str(none);
+    for name in ["array", "null", "true", "false", "float", "stdClass"] {
+        expected.push_str(&format!("ValueError: Invalid {name} value in $options argument\n"));
+    }
+    expected.push_str(&none.repeat(3));
+    expected.push_str("Exception\n");
+    let references = r#"$options = ["post_max_size" => "128M"];
+foreach ($options as $k => &$v) {}"#;
+    assert_eq!(run(&format!("<?php\n{references}{script}")), expected);
+    // The interpreter does not iterate a string-keyed array by reference.
+    let plain = r#"$options = ["post_max_size" => "128M"];"#;
+    assert_eq!(run(&interpreted(&format!("<?php\n{plain}{script}"))), expected);
+}
+
+/// A script can replace a superglobal with any array, from any scope, and keep writing to it.
+#[test]
+fn test_superglobals_accept_any_array() {
+    let out = run(r#"<?php
+function replace(): void { $_POST = ['a', 'b']; $_POST[] = 'c'; }
+$parsed = [['p' => 1], [['q' => 2]]];
+$_POST = ['list'];
+$_POST[] = 'x';
+echo json_encode($_POST);
+[$_POST, $_FILES] = $parsed;
+echo json_encode([$_POST, $_FILES]);
+$_COOKIE = [];
+$_COOKIE['a']['b'] = 1;
+$_COOKIE[5] = 1;
+unset($_COOKIE['a']);
+echo json_encode($_COOKIE);
+replace();
+echo json_encode($_POST);
+"#);
+    assert_eq!(out, r#"["list","x"][{"p":1},[{"q":2}]]{"5":1}["a","b","c"]"#);
+}
+
 /// The response functions of interpreted code refuse an argument of the wrong type before the
 /// response changes, as PHP does.
 #[test]

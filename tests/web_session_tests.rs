@@ -19,6 +19,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use elephc_builtin_contract::mbstring_abi::ini::{catalog as mbstring_ini, core as core_ini};
 
+#[path = "web_session/options_and_handlers.rs"]
+mod options_and_handlers;
+
+#[path = "web_session/php_src.rs"]
+mod php_src;
+
+#[path = "web_session/request_end.rs"]
+mod request_end;
+
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
@@ -157,7 +166,8 @@ fn spawn_server(bin: &Path, addr: &str, workers: &str) -> ServerHandle {
 
 /// Spawns the server binary with extra environment variables set on the server
 /// process, waiting until it accepts connections. Used to exercise process-level
-/// config (e.g. `ELEPHC_SESSION_AUTO_START`) that the workers read at startup.
+/// config (e.g. `ELEPHC_SESSION_AUTO_START`) that the workers read at startup. It runs in the
+/// directory of the program, where a script that writes a relative path leaves its files.
 fn spawn_server_with_env(
     bin: &Path,
     addr: &str,
@@ -166,6 +176,7 @@ fn spawn_server_with_env(
 ) -> ServerHandle {
     let mut cmd = Command::new(bin);
     cmd.arg("--listen").arg(addr).arg("--workers").arg(workers);
+    cmd.current_dir(bin.parent().expect("program directory"));
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -485,69 +496,33 @@ fn session_start_basic() {
 /// Verifies one maintained PHP session profile against the upstream version
 /// boundaries for CHIPS, defaults, long prefixes, and option-map keys.
 fn assert_maintained_php_session_profile(version: &str, expected: &str) {
-    let source = r#"<?php
-$params = session_get_cookie_params();
-echo count($params) . ':';
-echo ini_get('session.cookie_partitioned') === false ? 'absent:' : 'present:';
-echo ini_get('session.cookie_httponly') . ':' . ini_get('session.use_strict_mode') . ':';
-try {
-    echo strlen(session_create_id(str_repeat('a', 257)));
-} catch (ValueError $e) {
-    echo 'ValueError';
-}
-echo ':';
-try {
-    session_start(['read_and_close' => 'false']);
-    echo 'accepted';
-    session_write_close();
-} catch (TypeError $e) {
-    echo 'TypeError';
-}
-echo ':';
-try {
-    session_start([0 => 'false']);
-    echo 'started';
-} catch (ValueError $e) {
-    echo 'ValueError';
-}
-"#;
-    let dir = make_test_dir(&format!("sess_php_{}", version.replace('.', "_")));
-    let version_flag = format!("--php-version={version}");
-    let bin = compile_web_with_flags(&dir, source, "app", &[&version_flag]);
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let mut child = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(
-        response.ends_with(expected),
-        "PHP {version} session profile mismatch: {response:?}"
-    );
+    options_and_handlers::assert_maintained_php_session_profile_with(version, expected, false);
 }
 
 /// Verifies the maintained PHP 8.2 session profile.
 #[test]
 fn maintained_php_82_session_profile() {
-    assert_maintained_php_session_profile("8.2", "6:absent:::289:accepted:started");
+    assert_maintained_php_session_profile("8.2", "6:absent:0:0:289:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.3 session profile.
 #[test]
 fn maintained_php_83_session_profile() {
-    assert_maintained_php_session_profile("8.3", "6:absent:::289:accepted:started");
+    assert_maintained_php_session_profile("8.3", "6:absent:0:0:289:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.4 session profile.
 #[test]
 fn maintained_php_84_session_profile() {
-    assert_maintained_php_session_profile("8.4", "6:absent:::ValueError:accepted:started");
+    assert_maintained_php_session_profile("8.4", "6:absent:0:0:ValueError:accepted:started");
 }
 
 /// Verifies the maintained PHP 8.5 session profile.
 #[test]
 fn maintained_php_85_session_profile() {
-    assert_maintained_php_session_profile("8.5", "7:present:::ValueError:TypeError:ValueError");
+    // php 8.5.10 (`php -n -S`): the late-start check precedes option validation, so the
+    // script's echoes make both calls warn and return false instead of throwing.
+    assert_maintained_php_session_profile("8.5", "7:present:0:0:ValueError:accepted:started");
 }
 
 /// Verifies PHP 8.4 starts emitting the upstream trans-SID deprecation while
@@ -566,17 +541,16 @@ fn php84_session_deprecations_are_version_gated() {
         let response = http_get(&addr, "/");
         let _ = child.kill();
         let _ = child.wait();
-        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
         assert!(
             response.ends_with("ok"),
             "PHP {version} response: {response:?}"
         );
         assert_eq!(
-            stderr.contains(
-                "Deprecated: ini_set(): Enabling session.use_trans_sid INI setting is deprecated"
+            response.contains(
+                "\nDeprecated: ini_set(): Enabling session.use_trans_sid INI setting is deprecated in "
             ),
             deprecated,
-            "PHP {version} stderr mismatch: {stderr:?}"
+            "PHP {version} response mismatch: {response:?}"
         );
     }
 }
@@ -597,30 +571,27 @@ fn php85_invalid_session_key_warning_is_version_gated() {
         let response = http_get(&addr, "/");
         let _ = child.kill();
         let _ = child.wait();
-        let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
         assert!(
             response.ends_with("false"),
             "PHP {version} response: {response:?}"
         );
         assert_eq!(
-            stderr.contains(
-                "Warning: session_encode(): Failed to write session data. Data contains invalid key \"bad|key\""
+            response.contains(
+                "\nWarning: session_encode(): Failed to write session data. Data contains invalid key \"bad|key\" in "
             ),
             warns,
-            "PHP {version} stderr mismatch: {stderr:?}"
+            "PHP {version} response mismatch: {response:?}"
         );
     }
 }
 
-/// Regression test: the web prelude initializes `$_SESSION` so that the
-/// `finally` block can call `session_write_close()` even when the user handler
-/// never touches `$_SESSION` directly.
+/// Verifies the end of the request saves a session whose script never touches `$_SESSION`.
 #[test]
 fn session_finalize_without_user_touch() {
     let dir = make_test_dir("sess_finalize");
     let bin = compile_web(
         &dir,
-        "<?php elephc_web_session_set_status(2); echo 'ok';",
+        "<?php session_start(); echo 'ok';",
         "app",
     );
     let port = free_port();
@@ -710,7 +681,10 @@ fn session_name_default() {
 #[test]
 fn session_name_rejects_header_injection_characters() {
     let dir = make_test_dir("sess_name_injection");
+    // display_errors is off: php displays the invalid-name warning in the body, which sends the
+    // headers and so loses the cookie this test is about.
     let source = r#"<?php
+ini_set('display_errors', '0');
 $old = session_name("Bad\r\nX-Elephc-Injected: yes");
 $current = session_name();
 session_start();
@@ -759,25 +733,25 @@ fn session_cookie_sent() {
     );
 }
 
-/// Verifies the session helpers suppress PHP's "headers already sent" warning when the
-/// script already produced output, while `session_start()` itself still runs.
+/// Verifies `session_start()` after output is refused with PHP's warning, which names where the
+/// output started, and that no session cookie is sent.
 #[test]
-fn session_start_after_output_suppresses_late_header_warnings() {
+fn session_start_after_output_is_refused_like_php() {
     let dir = make_test_dir("sess_late_headers");
-    let bin = compile_web(&dir, "<?php echo 'body'; session_start(); echo '|ok';", "app");
+    let bin = compile_web(&dir, "<?php echo 'body';\necho session_start() ? '|started' : '|refused';", "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
-    let stderr_path = dir.join("server.stderr");
-    let mut server = spawn_server_with_stderr(&bin, &addr, &stderr_path);
+    let mut server = spawn_server(&bin, &addr, "1");
     let response = http_get(&addr, "/");
     let _ = server.kill();
     let _ = server.wait();
-    let diagnostics = fs::read_to_string(&stderr_path).expect("read server stderr");
-    assert!(response.contains("body|ok"), "session_start must still run: {response:?}");
     assert!(
-        !diagnostics.contains("headers already sent"),
-        "session helpers must suppress the late-header warning: {diagnostics:?}"
+        response.contains("body\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from ")
+            && response.contains("app.php on line 1) in ")
+            && response.ends_with("app.php on line 2\n|refused"),
+        "{response:?}"
     );
+    assert!(!response.to_ascii_lowercase().contains("set-cookie"), "{response:?}");
 }
 
 /// Verifies session persistence across two HTTP requests: a counter stored in
@@ -811,6 +785,69 @@ fn session_counter_persists() {
         "second request counter should be 2: {:?}",
         r2
     );
+}
+
+/// Verifies `$session = &$_SESSION` aliases the superglobal itself, and that the session decode
+/// still grows `$_SESSION` correctly once that reference has moved it into a shared cell.
+///
+/// This is Symfony's `NativeSessionStorage::loadSession()`: `$session = &$_SESSION`, then every
+/// bag binds a property to `$session[$key]`. The alias used to bind a stray, empty frame slot
+/// named `_SESSION`, so the bags never saw the decoded session; and once the superglobal lived in
+/// a shared cell, a relocating `$_SESSION[$k] = ...` in the decode wrote the new hash over the
+/// CELL pointer, corrupting the hash header ("a hash whose insertion order left the table" under
+/// `--heap-debug`, a corrupted password string and a logged-out user without it). Every admin
+/// page of the demo app redirected to the login after signing in.
+/// Expected bodies measured against `php -S` 8.5.10.
+#[test]
+fn session_superglobal_reference_alias_reaches_decoded_session() {
+    let dir = make_test_dir("sess_superglobal_alias");
+    let save_path = dir.to_string_lossy().replace('\\', "/");
+    let src = format!(
+        "<?php\n\
+        final class Bag {{\n\
+            private array $data = [];\n\
+            public function initialize(array &$data): void {{ $this->data = &$data; }}\n\
+            public function set(string $k, string $v): void {{ $this->data[$k] = $v; }}\n\
+            public function all(): array {{ return $this->data; }}\n\
+        }}\n\
+        function load(array $bags): void {{\n\
+            $session = &$_SESSION;\n\
+            foreach ($bags as $key => $bag) {{\n\
+                $session[$key] = isset($session[$key]) && is_array($session[$key]) ? $session[$key] : [];\n\
+                $bag->initialize($session[$key]);\n\
+            }}\n\
+        }}\n\
+        session_start(['save_path' => '{save_path}']);\n\
+        $bags = ['attrs' => new Bag(), 'meta' => new Bag()];\n\
+        load($bags);\n\
+        $before = json_encode($_SESSION);\n\
+        if (!isset($_GET['read'])) {{\n\
+            for ($i = 0; $i < 12; $i++) {{ $bags['attrs']->set('k' . $i, str_repeat('v', $i + 1)); }}\n\
+            $bags['meta']->set('u', '$2y$13$' . str_repeat('s', 8));\n\
+        }}\n\
+        echo $before, ' ', count($bags['attrs']->all()), ' ', $_SESSION['meta']['u'] ?? '-';\n"
+    );
+    let bin = compile_web_with_flags(&dir, &src, "app", &["--heap-debug"]);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/");
+    let cookie = extract_phpsessid(&r1).expect("first response should set a PHPSESSID cookie");
+    let cookie = format!("PHPSESSID={}", cookie);
+    let r2 = http_request(&addr, "GET", "/?read=1", &[("Cookie", &cookie)], "");
+    let r3 = http_request(&addr, "GET", "/?read=1", &[("Cookie", &cookie)], "");
+    let _ = child.kill();
+    let _ = child.wait();
+    let stored = "{\"attrs\":{\"k0\":\"v\",\"k1\":\"vv\",\"k2\":\"vvv\",\"k3\":\"vvvv\",\"k4\":\"vvvvv\",\
+        \"k5\":\"vvvvvv\",\"k6\":\"vvvvvvv\",\"k7\":\"vvvvvvvv\",\"k8\":\"vvvvvvvvv\",\
+        \"k9\":\"vvvvvvvvvv\",\"k10\":\"vvvvvvvvvvv\",\"k11\":\"vvvvvvvvvvvv\"},\
+        \"meta\":{\"u\":\"$2y$13$ssssssss\"}} 12 $2y$13$ssssssss";
+    assert!(
+        r1.ends_with("{\"attrs\":[],\"meta\":[]} 12 $2y$13$ssssssss"),
+        "writes through the bags must reach `$_SESSION`: {r1:?}"
+    );
+    assert!(r2.ends_with(stored), "the decoded session must reach the bags: {r2:?}");
+    assert!(r3.ends_with(stored), "a re-saved session must decode again: {r3:?}");
 }
 
 /// Verifies file-backed sessions persist across the process boundary in both
@@ -1043,7 +1080,10 @@ fn session_write_close_encode_failure_releases_lock() {
     let save_path = dir.to_string_lossy().replace('\\', "/");
     let sid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     let source = format!(
+        // `ob_start()` keeps the encode warning out of the sent output: under `php -n -S` the
+        // warning sends the headers, so the second `session_start()` is refused.
         "<?php\n\
+         ob_start();\n\
          session_id('{sid}');\n\
          session_start(['save_path' => '{save_path}', 'use_cookies' => false]);\n\
          $_SESSION['bad|key'] = 1;\n\
@@ -1236,6 +1276,7 @@ fn session_callable_save_handler_round_trip() {
     let store_str = store.to_string_lossy().replace('\\', "/");
     let src = format!(
         "<?php\n\
+        ini_set('display_errors', '0');\n\
         function h_open(string $p, string $n): bool {{ return true; }}\n\
         function h_close(): bool {{ return true; }}\n\
         function h_read(string $id): string|false {{\n\
@@ -1376,9 +1417,13 @@ fn ini_get_session_name_tracks_session_name() {
     let resp = http_get(&addr, "/");
     let _ = child.kill();
     let _ = child.wait();
+    // Reference: `php -n -S` (output_buffering off). The first echo sends the headers, so
+    // `session_name('X')` warns and answers false, and the ini value stays PHPSESSID.
     assert!(
-        resp.ends_with("PHPSESSID|X"),
-        "ini_get('session.name') should be PHPSESSID then X: {:?}",
+        resp.contains("PHPSESSID\nWarning: session_name(): Session name cannot be changed after headers have already been sent (sent from ")
+            && resp.contains(" on line 1)")
+            && resp.ends_with("|PHPSESSID"),
+        "ini_get('session.name') must stay PHPSESSID after output, with php's warning: {:?}",
         resp
     );
 }
@@ -1415,7 +1460,7 @@ fn session_auto_start_env_activates_session() {
 #[test]
 fn session_referer_check_rejects_mismatched_referer() {
     let dir = make_test_dir("referer_check");
-    let src = "<?php session_start(['referer_check' => 'example.com', 'use_only_cookies' => 0]); if (isset($_SESSION['v'])) { echo 'has:' . $_SESSION['v']; } else { $_SESSION['v'] = 'x'; echo 'set:x'; }";
+    let src = "<?php ini_set('display_errors', '0'); session_start(['referer_check' => 'example.com', 'use_only_cookies' => 0]); if (isset($_SESSION['v'])) { echo 'has:' . $_SESSION['v']; } else { $_SESSION['v'] = 'x'; echo 'set:x'; }";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -1576,37 +1621,27 @@ fn trigger_error_returns_true_and_preserves_body() {
     );
 }
 
-/// Verifies a session-misuse warning reaches the worker's stderr: calling
-/// `session_start()` twice emits the real PHP "already active" notice to stderr
-/// while the HTTP body still renders. Uses stderr-to-file redirection so the
-/// separate stderr channel can be asserted.
+/// Verifies a second `session_start()` prints PHP's "already active" notice in the response body,
+/// with the place where the session was started, and leaves the session usable.
 #[test]
-fn session_start_twice_warns_on_stderr() {
+fn session_start_twice_reports_the_first_start() {
     let dir = make_test_dir("sess_warn");
     let bin = compile_web(
         &dir,
-        "<?php session_start(); session_start(); echo 'done';",
+        "<?php session_start();\nsession_start(); echo 'done';",
         "app",
     );
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let stderr_file = dir.join("server.stderr");
-    let mut child = spawn_server_stderr_to_file(&bin, &addr, "1", &stderr_file);
+    let mut child = spawn_server(&bin, &addr, "1");
     let resp = http_get(&addr, "/");
     let _ = child.kill();
     let _ = child.wait();
     assert!(
-        resp.ends_with("done"),
-        "body should still render after the notice: {:?}",
-        resp
-    );
-    let logged = fs::read_to_string(&stderr_file).unwrap_or_default();
-    assert!(
-        logged.contains(
-            "session_start(): Ignoring session_start() because a session is already active"
-        ),
-        "the already-active session notice should be written to the worker stderr, got: {:?}",
-        logged
+        resp.contains("\nNotice: session_start(): Ignoring session_start() because a session is already active (started from ")
+            && resp.contains("app.php on line 1) in ")
+            && resp.ends_with("app.php on line 2\ndone"),
+        "{resp:?}"
     );
 }
 
@@ -1809,7 +1844,7 @@ fn session_id_with_embedded_nul_is_rejected() {
     let dir = make_test_dir("sess_id_nul");
     let save_path = dir.to_string_lossy().replace('\\', "/");
     let src = format!(
-        "<?php \
+        "<?php ini_set('display_errors', '0'); \
          if (isset($_GET['id'])) {{ session_id((string) $_GET['id']); }} \
          if (isset($_GET['prior'])) {{ session_id((string) $_GET['prior']); session_id(\"evil\\0tail\"); }} \
          session_start(['save_path' => '{save_path}', 'use_cookies' => false, 'use_only_cookies' => false]); \
@@ -2343,7 +2378,7 @@ fn session_key_that_looks_like_a_serialized_float_round_trips() {
 #[test]
 fn trans_sid_rewrites_urls_and_forms() {
     let dir = make_test_dir("sess_transsid");
-    let src = "<?php session_start(['use_trans_sid' => 1, 'use_only_cookies' => 0]); echo '<a href=\"/next\">n</a><form action=\"/post\"></form>';";
+    let src = "<?php ini_set('display_errors', '0'); session_start(['use_trans_sid' => 1, 'use_only_cookies' => 0]); echo '<a href=\"/next\">n</a><form action=\"/post\"></form>';";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2473,7 +2508,7 @@ fn session_read_and_close_new_session_sends_cookie() {
 #[test]
 fn session_get_and_post_sid_transport_resumes_session() {
     let dir = make_test_dir("sess_get_sid");
-    let src = "<?php session_start(['use_cookies' => false, 'use_only_cookies' => false, 'use_strict_mode' => false]); if (!isset($_SESSION['n'])) { $_SESSION['n'] = 0; } $_SESSION['n'] = $_SESSION['n'] + 1; echo session_id() . ':' . $_SESSION['n'];";
+    let src = "<?php ini_set('display_errors', '0'); session_start(['use_cookies' => false, 'use_only_cookies' => false, 'use_strict_mode' => false]); if (!isset($_SESSION['n'])) { $_SESSION['n'] = 0; } $_SESSION['n'] = $_SESSION['n'] + 1; echo session_id() . ':' . $_SESSION['n'];";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2617,21 +2652,35 @@ fn session_ini_surface_and_partitioned_cookie() {
         "files-handler read failure must make session_start fail: {failed_read:?}"
     );
     assert!(
-        insecure_partition.ends_with("set-ok:start-failed"),
+        // php -n -S: the `set-ok:` echo sends the headers, so the late-start warning precedes
+        // `start-failed`.
+        insecure_partition.contains("set-ok:\nWarning: session_start(): Session cannot be started after headers have already been sent (sent from ")
+            && insecure_partition.ends_with(" on line 1\nstart-failed"),
         "insecure Partitioned must fail at session start: {insecure_partition:?}"
     );
+    // Reference: `php -n -S`. The first option's warning is displayed, which sends the headers,
+    // so every later option is refused ("Session ini settings cannot be changed ...") and the
+    // session cookie cannot be sent.
+    let file = dir.join("app.php").canonicalize().unwrap();
+    let f = file.display();
+    let mut expected = format!(
+        "\nWarning: session_start(): session.name \"bad name\" must not be numeric, empty, contain null bytes or any of the following characters \"=,;.[ \\t\\r\\n\\013\\014\" in {f} on line 1\n\nWarning: session_start(): Setting option \"name\" failed in {f} on line 1\n"
+    );
+    for option in ["cookie_lifetime", "cookie_secure", "cookie_partitioned", "cookie_samesite", "serialize_handler", "gc_probability", "gc_divisor"] {
+        expected.push_str(&format!(
+            "\nWarning: session_start(): Session ini settings cannot be changed after headers have already been sent (sent from {f} on line 1) in {f} on line 1\n\nWarning: session_start(): Setting option \"{option}\" failed in {f} on line 1\n"
+        ));
+    }
+    expected.push_str(&format!(
+        "\nWarning: session_start(): Session cookie cannot be sent after headers have already been sent (sent from {f} on line 1) in {f} on line 1\nfiles:1:1:2|PHPSESSID:php:1:100"
+    ));
     assert!(
-        response.contains("files:1:1:2|"),
-        "INI surface mismatch: {response:?}"
+        response.ends_with(&expected),
+        "third request differs from php -S: {response:?}\nexpected {expected:?}"
     );
     assert!(
-        response.ends_with("PHPSESSID:php:1:100"),
-        "invalid start options changed session state: {response:?}"
-    );
-    let lower = response.to_ascii_lowercase();
-    assert!(
-        lower.contains("; secure") && lower.contains("; partitioned"),
-        "partitioned cookie attributes missing: {response:?}"
+        !response.to_ascii_lowercase().contains("set-cookie"),
+        "no cookie can be sent after the warnings: {response:?}"
     );
 }
 
@@ -2704,7 +2753,7 @@ fn session_custom_handler_lazy_update_timestamp() {
 ///
 /// 1. `ini_get()` on 23 distinct `session.*` directives, in the PHP default
 ///    (unstarted-session) state, returns exactly:
-///    `1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,`
+///    `1440,PHPSESSID,,files,nocache,180,0,/,,0,0,1,0,1,1,0,1,100,32,4,0,php,`
 ///    (empty-string ini_get results render as PHP's ini convention: `''` for
 ///    off-booleans and for the yet-unset save_path/cookie_domain/etc.)
 /// 2. `ini_set('session.gc_maxlifetime', '9999')` returns the OLD value
@@ -2828,7 +2877,7 @@ echo implode('#', $parts);"#;
     let all_count = 33 + 54 + shared_count + 3 + 6 + 5;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
         .map(|directive| directive.name).min().expect("shared INI catalog");
-    let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\
+    let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,0,0,1,0,1,1,0,1,100,32,4,0,php,\
 #1440>9999#XF#F:0:33:{all_count}:Y:{}#PHPSESSID|PHPSESSID|7#2\
 #54:F:{first_shared_key}:zend.assertions:S", mbstring_ini::DIRECTIVES.len());
     assert!(

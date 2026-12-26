@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - A context-owned retain keeps registry boxes valid even if hydration discards their data.
+//! - Scalars are published too, but only for input that contains an `R:` back-reference.
 //! - Only in-bounds slots publish owners; parser completion retires them after restoring context.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -44,6 +45,50 @@ pub(super) fn emit_register_array(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, 8);
     abi::emit_frame_restore(emitter, 32);
     abi::emit_return(emitter);
+}
+
+/// Publishes any other value the decoder is about to return, so a later `R:` can read it.
+///
+/// Runs at the decoder's shared return with the box and the new position in its result
+/// registers. Arrays and objects have already published themselves.
+pub(super) fn emit_keep_value(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x9", "_unser_keeps_values");
+            emitter.instruction("ldr x9, [x9]");                                // did the preflight meet an R: back-reference?
+            emitter.instruction("cbz x9, __rt_unser_at_value_kept");            // no: nothing can read a scalar again
+            emitter.instruction("cbz x0, __rt_unser_at_value_kept");            // a failed parse has no value
+            emitter.instruction("ldr x9, [sp, #88]");                           // index reserved for this value
+            emitter.instruction("mov x10, #65536");                             // physical registry capacity
+            emitter.instruction("cmp x9, x10");                                 // is the index inside the registry?
+            emitter.instruction("b.hs __rt_unser_at_value_kept");               // back-references and overflow values own no slot
+            abi::emit_symbol_address(emitter, "x10", "_unser_values");
+            emitter.instruction("ldr x10, [x10, x9, lsl #3]");                  // is the value already published?
+            emitter.instruction("cbnz x10, __rt_unser_at_value_kept");          // arrays and objects published themselves
+            emitter.instruction("str x1, [sp, #8]");                            // keep the new position across the call
+            emitter.instruction("mov x1, x9");                                  // pass the reserved index
+            emitter.instruction("bl __rt_unserialize_register_array");          // publish the box with its own lease
+            emitter.instruction("ldr x1, [sp, #8]");                            // reload the new position
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_unser_keeps_values", 0);
+            emitter.instruction("test r10, r10");                               // did the preflight meet an R: back-reference?
+            emitter.instruction("jz __rt_unser_at_value_kept");                 // no: nothing can read a scalar again
+            emitter.instruction("test rax, rax");                               // did the parse succeed?
+            emitter.instruction("jz __rt_unser_at_value_kept");                 // a failed parse has no value
+            emitter.instruction("mov rsi, QWORD PTR [rbp - 88]");               // index reserved for this value
+            emitter.instruction("cmp rsi, 65536");                              // is the index inside the registry?
+            emitter.instruction("jae __rt_unser_at_value_kept");                // back-references and overflow values own no slot
+            abi::emit_symbol_address(emitter, "r11", "_unser_values");
+            emitter.instruction("cmp QWORD PTR [r11 + rsi * 8], 0");            // is the value already published?
+            emitter.instruction("jne __rt_unser_at_value_kept");                // arrays and objects published themselves
+            emitter.instruction("mov QWORD PTR [rbp - 16], rdx");               // keep the new position across the call
+            emitter.instruction("mov rdi, rax");                                // pass the value box
+            emitter.instruction("call __rt_unserialize_register_array");        // publish the box with its own lease
+            emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");               // reload the new position
+        }
+    }
+    emitter.label("__rt_unser_at_value_kept");
 }
 
 #[cfg(test)]

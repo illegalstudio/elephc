@@ -200,6 +200,10 @@ pub struct CheckResult {
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.
     pub native_defined_constants: HashSet<String>,
+    /// Where the reads of each of those constants take its value from.
+    pub(crate) define_storage: HashMap<String, crate::types::define_storage::DefineStorage>,
+    /// Type a read of each cell-backed constant unboxes to.
+    pub define_types: HashMap<String, PhpType>,
     pub global_env: TypeEnv,
     pub functions: HashMap<String, FunctionSig>,
     pub function_attribute_names: HashMap<String, Vec<String>>,

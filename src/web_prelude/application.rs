@@ -90,23 +90,30 @@ fn inject_on_compiler_stack(
     let superglobals = super::superglobal_needs(&program, &usage);
     let populate_environment = autoload_observes_environment || superglobals.env;
     let populate_request = autoload_observes_request || superglobals.request;
-    let needs_callable_session_handler = usage.references("session_set_save_handler")
+    let needs_session_handler = usage.references("session_set_save_handler")
         || usage.dynamic_function_call;
     let mut declarations_only = Vec::new();
     let mut prepare = Vec::new();
-    for statement in super::build::web_declarations_with_environment(
+    let mut web = super::build::web_declarations_with_environment(
         version,
         ini,
         populate_environment,
         populate_request,
-    ) {
-        if !needs_callable_session_handler && super::is_callable_session_handler_decl(&statement.kind) {
-            continue;
-        }
+    );
+    if !needs_session_handler {
+        super::drop_session_handlers(&mut web);
+    }
+    for statement in web {
         if super::is_hoistable_decl(&statement.kind) { declarations_only.push(statement); }
         else { prepare.push(statement); }
     }
     inventory.record_program("web", &declarations_only);
+    // The request boundary restores the process environment, which drops the `TZ` the runtime
+    // applied for its zone, and an application worker keeps that zone: apply it again.
+    prepare.insert(0, s_expr(e_call(
+        "date_default_timezone_set",
+        vec![e_call("date_default_timezone_get", vec![])],
+    )));
     declarations_only.push(function("__elephc_web_prepare_request").body(prepare).build());
     declarations_only.extend(declarations());
     // Application workers prepare a fresh `$_GET`/`$_POST`/`$_COOKIE` for every request, so the
@@ -168,7 +175,12 @@ pub fn wrap_bootstrap(program: Program) -> Program {
     executable.push(s_expr(e_call("elephc_web_application_cache_roots", vec![])));
     let mut wrapper: Stmt = crate::name_resolver::resolve(vec![super::web_wrap_stmt()])
         .expect("global application exception boundary").remove(0);
-    let StmtKind::Try { try_body, catches, .. } = &mut wrapper.kind else { unreachable!() };
+    let StmtKind::Try { try_body, catches, finally_body } = &mut wrapper.kind else { unreachable!() };
+    // The bootstrap has no request epilogue: close here a session it left open.
+    *finally_body = Some(vec![
+        s_expr(e_call(super::SESSION_SHUTDOWN_FN, vec![])),
+        s_expr(e_call(super::SESSION_END_FN, vec![])),
+    ]);
     catches[0].body = vec![s_expr(e_call("__elephc_web_application_bootstrap_failure", vec![e_var("__elephc_exc")]))];
     *try_body = executable;
     declarations.push(wrapper);

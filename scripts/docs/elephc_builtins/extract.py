@@ -613,7 +613,13 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     # to the prelude (or preludes) declaring it.
     "image": ("image_prelude.rs", "image", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "web": (
-        ("web_prelude/build.rs", "shared_ini_prelude.rs"),
+        (
+            "web_prelude/build.rs",
+            "web_prelude/session_handlers.rs",
+            "web_prelude/session_settings.rs",
+            "web_prelude/session_storage.rs",
+            "shared_ini_prelude.rs",
+        ),
         "web",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
@@ -754,6 +760,11 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "response",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
+    "request_parse_body": (
+        "response_prelude/request_body.rs",
+        "response",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "pack": (
         "pack_prelude.rs",
         "pack",
@@ -812,6 +823,15 @@ def find_prelude_declaration(source: str, canonical: str):
     )
     if built is not None:
         return built
+    # The web prelude also names its session functions through shared helpers, or binds
+    # the name once before building the declaration.
+    helper = re.search(
+        rf"(?:(?<![A-Za-z0-9_])(?:setting_function|decl_fn_close_alias)\(\s*"
+        rf"|\b(?:let name|const NAME: &str) = )\"{re.escape(canonical)}\"",
+        source,
+    )
+    if helper is not None:
+        return helper
     # Intl lists one `IntlFunction { name: "...", ... }` spec per procedural
     # function; the injector turns each spec into a synthetic PHP declaration.
     intl = re.search(

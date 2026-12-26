@@ -23,8 +23,8 @@ use super::*;
 #[no_mangle]
 pub unsafe extern "C" fn elephc_mbstring_core_ini_v1(op: u32, args: *const MbArgV1, count: u64,
     host: *const MbIniHostV1, out: *mut MbResultV1) -> i32 {
-    unsafe { boundary(out, |_| {
-        read_host(host)?;
+    unsafe { boundary(out, |status| {
+        let host = read_host(host)?;
         let args = read_args(args, count)?;
         let result = match (op, args) {
             (INI_GET, [name]) => REQUEST.with(|state| state.borrow().core_ini.get(string_arg(name)?)
@@ -35,12 +35,14 @@ pub unsafe extern "C" fn elephc_mbstring_core_ini_v1(op: u32, args: *const MbArg
                     if value.value <= 0 || value.len != 0 || !value.bytes.is_null() { return Err(1); }
                     strings::lookup(value.value as u64)?
                 } else { IniString::new(string_arg(value)?) };
-                REQUEST.with(|state| Ok(state.borrow_mut().core_ini.set(name, value)
-                    .map_or_else(|| Outcome::boolean(false).into(), Reply::string)))
+                let previous = REQUEST.with(|state| state.borrow_mut().core_ini.set(name, value));
+                if previous.is_some() { publish(name, |warning| diagnostic(host, warning, status)); }
+                Ok(previous.map_or_else(|| Outcome::boolean(false).into(), Reply::string))
             },
             (INI_RESTORE, [name]) => {
                 let name = string_arg(name)?;
                 REQUEST.with(|state| state.borrow_mut().core_ini.restore(name));
+                publish(name, |warning| diagnostic(host, warning, status));
                 Ok(Outcome::empty(RESULT_NULL).into())
             },
             (INI_GET_ALL, [details]) if details.kind == ARG_BOOL && matches!(details.value, 0 | 1) => {
@@ -49,8 +51,25 @@ pub unsafe extern "C" fn elephc_mbstring_core_ini_v1(op: u32, args: *const MbArg
             },
             _ => Err(1),
         };
-        result
+        if status.get() == 0 { result } else { Err(status.get()) }
     }) }
+}
+
+/// Carries a changed Core directive to the state derived from it: the response header defaults,
+/// and the encodings mbstring inherits. `emit` runs outside every request borrow.
+fn publish(name: &[u8], emit: impl FnMut(Diagnostic)) {
+    use elephc_builtin_contract::mbstring_abi::ini::core::{lookup, Key};
+    let key = lookup(name);
+    if matches!(key, Some(Key::DefaultCharset | Key::DefaultMimetype)) {
+        REQUEST.with(|state| {
+            let state = &mut *state.borrow_mut();
+            state.response.set_defaults(state.core_ini.response_defaults());
+        });
+    }
+    if matches!(key, Some(Key::DefaultCharset | Key::InternalEncoding | Key::InputEncoding | Key::OutputEncoding)) {
+        let defaults = REQUEST.with(|state| state.borrow().core_ini.encoding_defaults());
+        REQUEST.with(|state| REGEX.with(|regex| IniRequest { state, regex }.update_core_encoding_defaults(defaults, emit)));
+    }
 }
 
 /// Reads the current query policy, including display changes made by preceding host callbacks.

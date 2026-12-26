@@ -84,14 +84,17 @@ fn aarch64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("add x4, sp, #24");                                     // provide separate bridge-owned result storage
     emitter.bl_c("elephc_mbstring_response_header_v1");
     emitter.instruction("str x0, [sp, #88]");                                   // retain the protected status through result release
+    emitter.instruction("cbnz x0, __rt_mbstring_header_release");               // suppress transport publication after a pending or fatal failure
+    emitter.instruction("ldr x9, [sp, #24]");                                   // distinguish accepted normalized bytes from ordinary rejection
+    emitter.instruction(&format!("cmp x9, #{RESULT_STRING}"));                  // only successful string results carry a header to publish
+    emitter.instruction("b.ne __rt_mbstring_header_release");                   // leave rejected headers out of the web response
+    emitter.instruction("ldp x0, x1, [sp, #40]");                               // borrow the bridge-owned wire header and exact byte length
     if web {
-        emitter.instruction("cbnz x0, __rt_mbstring_header_release");           // suppress transport publication after a pending or fatal failure
-        emitter.instruction("ldr x9, [sp, #24]");                               // distinguish accepted normalized bytes from ordinary rejection
-        emitter.instruction(&format!("cmp x9, #{RESULT_STRING}"));              // only successful string results carry a header to publish
-        emitter.instruction("b.ne __rt_mbstring_header_release");               // leave rejected headers out of the web response
-        emitter.instruction("ldp x0, x1, [sp, #40]");                           // borrow the bridge-owned wire header and exact byte length
         emitter.instruction("ldp x2, x3, [sp, #72]");                           // restore original replacement and response-code options
         emitter.bl_c("elephc_web_header");
+    } else {
+        emitter.instruction("ldr x2, [sp, #80]");                               // pass the explicit response code to the status record
+        abi::emit_call_label(emitter, "__rt_header_status");
     }
     emitter.label("__rt_mbstring_header_release");
     emitter.instruction("add x0, sp, #24");                                     // release the result through its original Rust allocator
@@ -120,16 +123,19 @@ fn x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("lea r8, [rsp + 24]");                                  // provide disjoint owned result storage
     emitter.bl_c("elephc_mbstring_response_header_v1");
     emitter.instruction("mov DWORD PTR [rsp + 88], eax");                       // retain callback status until all bridge buffers are released
+    emitter.instruction("test eax, eax");                                       // suppress transport headers after a protected callback failure
+    emitter.instruction("jnz __rt_mbstring_header_release");                    // release the empty failed result before returning status
+    emitter.instruction(&format!("cmp QWORD PTR [rsp + 24], {RESULT_STRING}")); // accepted headers carry an owned byte string
+    emitter.instruction("jne __rt_mbstring_header_release");                    // ordinary rejection publishes no wire header
+    emitter.instruction("mov rdi, QWORD PTR [rsp + 40]");                       // borrow the Rust result's normalized header bytes
+    emitter.instruction("mov rsi, QWORD PTR [rsp + 48]");                       // retain the exact binary header length
     if web {
-        emitter.instruction("test eax, eax");                                   // suppress transport headers after a protected callback failure
-        emitter.instruction("jnz __rt_mbstring_header_release");                // release the empty failed result before returning status
-        emitter.instruction(&format!("cmp QWORD PTR [rsp + 24], {RESULT_STRING}")); // accepted headers carry an owned byte string
-        emitter.instruction("jne __rt_mbstring_header_release");                // ordinary rejection publishes no wire header
-        emitter.instruction("mov rdi, QWORD PTR [rsp + 40]");                   // borrow the Rust result's normalized header bytes
-        emitter.instruction("mov rsi, QWORD PTR [rsp + 48]");                   // retain the exact binary header length
         emitter.instruction("mov rdx, QWORD PTR [rsp + 72]");                   // restore the caller's replacement mode
         emitter.instruction("mov rcx, QWORD PTR [rsp + 80]");                   // restore its explicit response code
         emitter.bl_c("elephc_web_header");
+    } else {
+        emitter.instruction("mov rdx, QWORD PTR [rsp + 80]");                   // pass the explicit response code to the status record
+        abi::emit_call_label(emitter, "__rt_header_status");
     }
     emitter.label("__rt_mbstring_header_release");
     emitter.instruction("lea rdi, [rsp + 24]");                                 // retire every result through the original bridge allocator

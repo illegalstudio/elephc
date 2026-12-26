@@ -120,7 +120,10 @@ pub(super) unsafe fn execute_handler_request(handler: extern "C" fn(), mut strea
     if seconds > 0 {
         libc::alarm(seconds);
     }
+    // A pool child reuses this process, so `putenv()` ends with its request here too.
+    crate::request_env::capture();
     handler();
+    crate::request_env::restore();
     if seconds > 0 {
         libc::alarm(0);
     }

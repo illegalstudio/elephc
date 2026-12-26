@@ -24,6 +24,7 @@
 //!   before mutating — which is exactly PHP's copy-on-write behavior: an earlier
 //!   `$c = $obj->items;` alias stays unsorted, and a `usort` comparator that reads the
 //!   property while sorting still sees the pre-sort array.
+//! - A request superglobal passed to a user function under `--web` is such a place too.
 //! - Only array/hash-typed places are rewritten while the place's type is known. Scalar
 //!   by-reference parameters (`settype`, `preg_match` `$matches`, `str_replace` `$count`) keep
 //!   their existing lowering and their existing diagnostics, because a hidden temp declared with
@@ -182,11 +183,29 @@ fn rewrite_property_ref_args(
             // rewrite targets the same object PHP resolved when it bound the reference.
             ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => {}
             ExprKind::ArrayAccess { .. } if typed_element => {}
+            ExprKind::Variable(name)
+                if is_request_superglobal(ctx, name)
+                    || (ctx.web && ctx.superglobal_aliases.contains(name)) => {}
             _ => continue,
         }
         let Some(place_ty) = static_place_type(ctx, place_arg) else {
             continue;
         };
+        // A superglobal bound to several parameters is one variable to the callee: every
+        // later argument shares the temporary of the first, which alone writes it back.
+        let shared_superglobal = superglobal_argument_name(ctx, place_arg)
+            .filter(|_| expected_ty.codegen_repr() == PhpType::Mixed)
+            .filter(|name| args.iter().filter(|arg| names_variable(arg, name)).count() > 1);
+        if let Some(plan) = plans.iter().find(|plan: &&RefPlacePlan| {
+            plan.promoted
+                && shared_superglobal.as_deref().is_some_and(|name| {
+                    matches!(&plan.place.kind, ExprKind::Variable(place) if place == name)
+                })
+        }) {
+            let temp = Expr::new(ExprKind::Variable(plan.temp.clone()), place_arg.span);
+            call_args[index] = renamed_argument(arg, temp);
+            continue;
+        }
         // The call ABI boxes typed references as Mixed; the write-back narrows the cell back
         // to the property's declared storage before the ordinary assignment runs.
         let accepted = crate::types::param_binding::by_ref_property_storage_compatible(
@@ -214,7 +233,9 @@ fn rewrite_property_ref_args(
             value_type.codegen_repr(),
             PhpType::Array(_) | PhpType::AssocArray { .. }
         );
+        // Arguments that share a superglobal need one boxed cell between them.
         let promoted = variadic_tail
+            || shared_superglobal.is_some()
             || (typed_element && !container_element)
             || matches!(
                 value_type.codegen_repr(),
@@ -275,16 +296,7 @@ fn rewrite_property_ref_args(
             },
             arg.span,
         );
-        call_args[index] = match &arg.kind {
-            ExprKind::NamedArg { name, .. } => Expr::new(
-                ExprKind::NamedArg {
-                    name: name.clone(),
-                    value: Box::new(assignment),
-                },
-                arg.span,
-            ),
-            _ => assignment,
-        };
+        call_args[index] = renamed_argument(arg, assignment);
         plans.push(RefPlacePlan {
             index,
             place_label,
@@ -302,6 +314,42 @@ fn rewrite_property_ref_args(
         args: call_args,
         plans,
     })
+}
+
+/// Puts `value` in the place of `arg`, under the same argument name when it has one.
+fn renamed_argument(arg: &Expr, value: Expr) -> Expr {
+    match &arg.kind {
+        ExprKind::NamedArg { name, .. } => Expr::new(
+            ExprKind::NamedArg {
+                name: name.clone(),
+                value: Box::new(value),
+            },
+            arg.span,
+        ),
+        _ => value,
+    }
+}
+
+/// Returns the name of a superglobal, or of an alias of one, passed as a place.
+fn superglobal_argument_name(ctx: &LoweringContext<'_, '_>, place: &Expr) -> Option<String> {
+    match &place.kind {
+        ExprKind::Variable(name)
+            if is_request_superglobal(ctx, name)
+                || (ctx.web && ctx.superglobal_aliases.contains(name)) =>
+        {
+            Some(name.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Returns whether a call argument, named or positional, is the variable `name`.
+fn names_variable(arg: &Expr, name: &str) -> bool {
+    let value = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value,
+        _ => arg,
+    };
+    matches!(&value.kind, ExprKind::Variable(variable) if variable == name)
 }
 
 /// Accepts `$object->prop[$key]`, `Class::$prop[$key]` and ref-bound `$local[$key]` places (at
@@ -466,6 +514,24 @@ fn lower_place_writeback_value(
     }
 }
 
+/// Returns whether `name` is a superglobal whose raw hash lives in a program-wide symbol.
+///
+/// It has no local slot in any scope, `main` included, so a by-reference parameter cannot be
+/// handed one: the argument travels through the hidden temporary, like a property. So does an
+/// alias of one (`superglobal_aliases`), whose cell is that symbol.
+fn is_request_superglobal(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    ctx.web && crate::superglobals::is_superglobal(name)
+}
+
+/// Assigns `value` to a rewritten place.
+fn write_place_back(ctx: &mut LoweringContext<'_, '_>, place: &Expr, value: &Expr) {
+    if let ExprKind::Variable(name) = &place.kind {
+        crate::ir_lower::stmt::lower_assign(ctx, name, value, place.span);
+    } else {
+        lower_non_local_assignment_write(ctx, place, value, place.span);
+    }
+}
+
 /// Writes every rewritten place back and retires the hidden temporary.
 pub(super) fn finish_ref_place_rewrite(
     ctx: &mut LoweringContext<'_, '_>,
@@ -538,7 +604,7 @@ pub(super) fn finish_ref_place_rewrite(
                 else_args: Vec::new(),
             });
             ctx.builder.position_at_end(write);
-            lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            write_place_back(ctx, &plan.place, &value);
             release_writeback(ctx);
             super::merge_temps::branch_to(ctx, merge);
             ctx.builder.position_at_end(skip);
@@ -546,7 +612,7 @@ pub(super) fn finish_ref_place_rewrite(
             super::merge_temps::branch_to(ctx, merge);
             ctx.builder.position_at_end(merge);
         } else {
-            lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            write_place_back(ctx, &plan.place, &value);
             release_writeback(ctx);
         }
         if let Some(next) = next {
@@ -918,7 +984,7 @@ pub(super) fn lower_builtin_ref_place_call(
     for plan in plans {
         let writeback = |ctx: &mut LoweringContext<'_, '_>| {
             let value = Expr::new(ExprKind::Variable(plan.temp.clone()), plan.place.span);
-            lower_non_local_assignment_write(ctx, &plan.place, &value, plan.place.span);
+            write_place_back(ctx, &plan.place, &value);
         };
         if let Some(snapshot) = &plan.snapshot {
             // A second path (for example `$this->n = 7` inside the callee) may have changed
@@ -1171,7 +1237,9 @@ fn is_candidate_place_shape(arg: &Expr) -> bool {
 pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<PhpType> {
     match &expr.kind {
         ExprKind::Variable(name) => {
-            if ctx.has_local_slot(name) {
+            if is_request_superglobal(ctx, name) {
+                Some(crate::superglobals::superglobal_type())
+            } else if ctx.has_local_slot(name) {
                 Some(ctx.local_type(name))
             } else {
                 None

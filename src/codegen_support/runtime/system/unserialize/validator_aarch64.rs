@@ -101,7 +101,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp w9, #114");                                        // r
     emitter.instruction("b.eq __rt_unser_validate_ref");                        // r reuses the reference-index check
     emitter.instruction("cmp w9, #82");                                         // R
-    emitter.instruction("b.eq __rt_unser_validate_ref");                        // R reuses the reference-index check
+    emitter.instruction("b.eq __rt_unser_validate_value_ref");                  // R reuses the reference-index check
     emitter.instruction("b __rt_unser_validate_at_fail");                       // reject unsupported wire markers
 
     emitter.label("__rt_unser_validate_null");
@@ -403,6 +403,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add x1, x1, #1");                                      // return after the complete container
     emitter.instruction("b __rt_unser_validate_at_ok");                         // container is fully bounded
 
+    emitter.label("__rt_unser_validate_value_ref");
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_keeps_values");
+    emitter.instruction("mov x10, #1");                                         // R: can name a scalar
+    emitter.instruction("str x10, [x9]");                                       // so the decoder keeps every value readable
     emitter.label("__rt_unser_validate_ref");
     emitter.instruction("add x9, x1, #1");                                      // colon after r/R
     emitter.instruction("cmp x9, x2");                                          // colon byte must be in bounds

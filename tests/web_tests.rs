@@ -23,6 +23,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "web/request_surface.rs"]
+mod request_surface;
+
 #[path = "web/apm.rs"]
 mod apm;
 
@@ -35,8 +38,20 @@ mod exit;
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
+#[path = "web/request_isolation.rs"]
+mod request_isolation;
+
+#[path = "web/request_parse_body.rs"]
+mod request_parse_body;
+
+#[path = "web/response_defaults.rs"]
+mod response_defaults;
+
 #[path = "web/response_headers.rs"]
 mod response_headers;
+
+#[path = "web/superglobal_references.rs"]
+mod superglobal_references;
 
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
@@ -2864,11 +2879,11 @@ fn web_setcookie_emits_header() {
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
 }
 
-/// Verifies $_ENV (A7) is populated from the process environment.
+/// Verifies $_ENV (A7) is populated from the process environment and `$_SERVER` is not (`php -n -S`).
 #[test]
 fn web_env_superglobal_populated() {
     let dir = make_test_dir("web_env");
-    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?');";
+    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?').'|'.($_SERVER['ELEPHC_WEB_TEST_ENV'] ?? '?');";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2881,7 +2896,11 @@ fn web_env_superglobal_populated() {
     let resp = http_request(&addr, "GET", "/", &[], "");
     let _ = child.kill();
     let _ = child.wait();
-    assert!(resp.ends_with("present"), "$_ENV not populated: {:?}", resp);
+    assert!(
+        resp.ends_with("present|?"),
+        "process environment must reach $_ENV and stay out of $_SERVER, like php -S: {:?}",
+        resp
+    );
 }
 
 /// Verifies the produced binary answers --help and --version (exit 0) (D4).

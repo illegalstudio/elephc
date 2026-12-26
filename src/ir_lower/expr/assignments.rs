@@ -342,10 +342,12 @@ pub(super) fn lower_conditional_non_local_null_coalesce_assignment(
 
     ctx.builder.position_at_end(assign_block);
     // The target was read once, before the branch, to decide which way to go. The keep path
-    // adopts that value; THIS path discards it, so it has to be released here or it leaks one
-    // block per execution — a leak the old over-release used to cancel, which is why the two
-    // defects hid each other.
-    crate::ir_lower::ownership::release_if_owned(ctx, current, Some(expr.span));
+    // adopts that value; THIS path discards it, so a probe that produced its own reference has to
+    // be released here or it leaks one block per execution. A static property lends its storage:
+    // releasing that read freed the slot's own cell, and the insert below then reused it.
+    if ctx.value_needs_release_after_use(current) {
+        crate::ir_lower::ownership::release_if_owned(ctx, current, Some(expr.span));
+    }
     store_expr_into_temp(ctx, temp_name, result_type.clone(), default, expr.span);
     // A `throw` default of a buffer target (`$o->buf ??= throw ...`) ends the branch inside
     // `store_expr_into_temp`: nothing is left to write, and nothing may be emitted after it.

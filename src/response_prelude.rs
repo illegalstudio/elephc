@@ -1,6 +1,6 @@
 //! Purpose:
 //! Injects the response functions written as PHP declarations: `headers_sent()`, `setcookie()`,
-//! `setrawcookie()` and `ob_gzhandler()`.
+//! `setrawcookie()`, `ob_gzhandler()` and `request_parse_body()`.
 //!
 //! Called from:
 //! - `crate::pipeline::compile()`, before the web prelude and name resolution. The web prelude
@@ -28,6 +28,7 @@ use crate::web_prelude::PhpVersion;
 
 mod cookie_arguments;
 mod gzip;
+mod request_body;
 
 pub(crate) use cookie_arguments::wrapper_name as strict_wrapper_name;
 
@@ -38,7 +39,11 @@ pub(crate) const PROBED_FUNCTIONS: &[&str] = &[
     "setcookie",
     "setrawcookie",
     "ob_gzhandler",
+    REQUEST_PARSE_BODY,
 ];
+
+/// The function PHP 8.4 added.
+const REQUEST_PARSE_BODY: &str = "request_parse_body";
 
 /// The cookie functions, which a `--web` program always carries.
 const COOKIE_FUNCTIONS: &[&str] = &["setcookie", "setrawcookie"];
@@ -293,6 +298,7 @@ fn send_cookie_decl(php_version: PhpVersion) -> Stmt {
 pub(crate) fn response_declarations(
     selected: &[&str],
     php_version: PhpVersion,
+    web: bool,
     strict_wrappers: bool,
 ) -> Program {
     internal_declarations(|| {
@@ -329,6 +335,9 @@ pub(crate) fn response_declarations(
         if selected.contains(&"ob_gzhandler") {
             declarations.push(gzip::ob_gzhandler_decl());
         }
+        if selected.contains(&REQUEST_PARSE_BODY) {
+            declarations.extend(request_body::declarations(web));
+        }
         declarations
     })
 }
@@ -353,6 +362,7 @@ pub fn inject_if_used(
         let selected: Vec<&str> = PROBED_FUNCTIONS
             .iter()
             .copied()
+            .filter(|name| *name != REQUEST_PARSE_BODY || php_version >= PhpVersion::Php84)
             .filter(|name| {
                 (any
                     || (web && COOKIE_FUNCTIONS.contains(name))
@@ -376,7 +386,7 @@ pub fn inject_if_used(
             .filter_map(strict_wrapper_name)
             .collect();
         let mut combined =
-            response_declarations(&selected, php_version, !retained.is_empty());
+            response_declarations(&selected, php_version, web, !retained.is_empty());
         inventory.record_program("response", &combined);
         for wrapper in retained {
             inventory.record_required_function("response", wrapper);
@@ -436,6 +446,7 @@ mod tests {
             "__elephc_setcookie_strict",
             "__elephc_setrawcookie_strict",
             "ob_gzhandler",
+            "request_parse_body",
         ];
         assert_eq!(injected("<?php eval($argv[1]);", false, &none), all);
         let eval = AutoloadedFunctions::for_test(&[], &[], true);

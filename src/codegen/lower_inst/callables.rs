@@ -406,7 +406,7 @@ fn lower_mixed_callable_descriptor_invoke(
         super::instruction_strict_php_profile(inst),
     )?;
     if cases.is_empty() {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        emit_undefined_runtime_string_call_error(ctx);
     } else {
         emit_string_name_descriptor_cases_loop(ctx, inst, arg_mixed, &cases, op_name)?;
     }
@@ -1059,8 +1059,8 @@ fn lower_runtime_string_descriptor_invoke(
 /// Assumes the callable's `(ptr, len)` are already pushed onto the temporary stack
 /// (pointer at `[sp]`, length at `[sp + 8]`) and `cases` is non-empty. Each case
 /// compares the pushed name against a candidate function and, on a match, invokes
-/// that function's descriptor with `arg_mixed`; a miss is a fatal "undefined
-/// function" call. The 16-byte name spill is released before returning. Shared by
+/// that function's descriptor with `arg_mixed`; a miss throws "Call to
+/// undefined function". The 16-byte name spill is released before returning. Shared by
 /// the concrete-string and boxed-Mixed string-callable descriptor paths.
 fn emit_string_name_descriptor_cases_loop(
     ctx: &mut FunctionContext<'_>,
@@ -1095,7 +1095,7 @@ fn emit_string_name_descriptor_cases_loop(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
-    emit_undefined_runtime_string_call_fatal(ctx);
+    emit_undefined_runtime_string_call_error(ctx);
 
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -1493,7 +1493,7 @@ fn emit_runtime_string_descriptor_value_impl(
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         emit_callable_conversion_error(ctx, message);
     } else {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        emit_undefined_runtime_string_call_error(ctx);
     }
 
     ctx.emitter.label(&done_label);
@@ -1561,7 +1561,7 @@ fn emit_runtime_string_descriptor_value_from_unboxed(
         abi::emit_release_temporary_stack(ctx.emitter, 16);
         emit_callable_conversion_error(ctx, message);
     } else {
-        emit_undefined_runtime_string_call_fatal(ctx);
+        emit_undefined_runtime_string_call_error(ctx);
     }
     ctx.emitter.label(&done_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -3938,7 +3938,7 @@ fn lower_runtime_string_call(
 
     ctx.emitter.label(&miss_label);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
-    emit_undefined_runtime_string_call_fatal(ctx);
+    emit_undefined_runtime_string_call_error(ctx);
 
     ctx.emitter.label(&done_label);
     Ok(())
@@ -4135,30 +4135,16 @@ fn store_runtime_string_call_result(
     ctx.store_result_value(result)
 }
 
-/// Emits the fatal path for an unmatched runtime string callable name.
-fn emit_undefined_runtime_string_call_fatal(ctx: &mut FunctionContext<'_>) {
-    let message = b"Fatal error: Call to undefined function <dynamic>()\n";
-    let (message_label, message_len) = ctx.data.add_string(message);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // write the undefined dynamic-call diagnostic to stderr
-            ctx.emitter.adrp("x1", &message_label); // load the dynamic-call diagnostic string page
-            ctx.emitter.add_lo12("x1", "x1", &message_label); // resolve the dynamic-call diagnostic string address
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len)); // pass the dynamic-call diagnostic byte length to write
-            ctx.emitter.syscall(4);
-            abi::emit_exit(ctx.emitter, 1);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // write the undefined dynamic-call diagnostic to Linux stderr
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len)); // pass the dynamic-call diagnostic byte length to write
-            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the fatal diagnostic before terminating
-            abi::emit_exit(ctx.emitter, 1);
-        }
-    }
+/// Throws php's `Error: Call to undefined function name()` for an unmatched runtime name.
+///
+/// Expects the name on the temporary stack (pointer at offset 0, length at 8), as every string
+/// dispatch keeps it, and never returns to the caller.
+fn emit_undefined_runtime_string_call_error(ctx: &mut FunctionContext<'_>) {
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, 8);
+    super::call_argument_unpack::emit_dynamic_message(ctx, b"Call to undefined function ", b"()");
+    super::exceptions::emit_error_from_string_result(ctx);
 }
 
 #[cfg(test)]

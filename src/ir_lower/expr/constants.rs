@@ -117,6 +117,15 @@ pub(super) fn register_static_define_call(
     let ExprKind::StringLiteral(constant_name) = &args[0].kind else {
         return;
     };
+    // An `eval()` that ran earlier may have defined the name first, and then wins.
+    if ctx.has_eval_barrier() || ctx.eval_executed() {
+        ctx.declare_eval_context_local();
+    }
+    // The call stores the value in a program global the request and exit cleanups release.
+    ctx.intern_global_name(&crate::names::define_value_global(constant_name));
+    if !crate::ir_lower::program_eval::reads_define_inline(constant_name) {
+        return;
+    }
     ctx.register_constant(
         constant_name.clone(),
         args[1].kind.clone(),
@@ -159,7 +168,8 @@ pub(super) fn lower_static_defined_call(
             expr,
         ));
     }
-    let exists = literal_constant_is_defined(ctx, constant_name);
+    let runtime = crate::ir_lower::program_eval::is_runtime_define(constant_name);
+    let exists = !runtime && literal_constant_is_defined(ctx, constant_name);
     if !exists && (ctx.has_eval_barrier() || ctx.eval_executed()) {
         // Barrier-free AOT evals can still define constants dynamically; the
         // probe needs the eval context, so make sure its slot exists.
@@ -173,6 +183,10 @@ pub(super) fn lower_static_defined_call(
             Op::EvalConstantExists.default_effects(),
             Some(expr.span),
         ));
+    }
+    if runtime {
+        // Whether a `define()` ran is a run-time fact: the ordinary call reads its flag.
+        return None;
     }
     Some(emit_typed_constant(
         ctx,
@@ -486,14 +500,7 @@ pub(super) fn lower_const_ref(
             // proof it ran: the eval registry may be the only store that holds the value.
             // Read the native slot through the normal global load and let codegen consult
             // the `define()` flag at run time before choosing between the two stores.
-            let native = ctx.emit_value(
-                Op::LoadGlobal,
-                Vec::new(),
-                Some(Immediate::GlobalName(data)),
-                super::fallback_expr_type(expr),
-                Op::LoadGlobal.default_effects(),
-                Some(expr.span),
-            );
+            let native = load_define_cell(ctx, name, expr);
             return ctx.emit_value(
                 Op::EvalConstantFetchOrGlobal,
                 vec![native.value],
@@ -512,6 +519,9 @@ pub(super) fn lower_const_ref(
             Some(expr.span),
         );
     }
+    if crate::ir_lower::program_eval::has_native_define(name.as_str()) {
+        return lower_define_read(ctx, name, expr);
+    }
     let data = ctx.intern_global_name(name.as_str());
     ctx.emit_value(
         Op::LoadGlobal,
@@ -521,6 +531,72 @@ pub(super) fn lower_const_ref(
         Op::LoadGlobal.default_effects(),
         Some(expr.span),
     )
+}
+
+/// Loads the boxed cell a compiled `define()` of `name` fills.
+fn load_define_cell(ctx: &mut LoweringContext<'_, '_>, name: &Name, expr: &Expr) -> LoweredValue {
+    let cell = ctx.intern_global_name(&crate::names::define_value_global(name.as_str()));
+    ctx.emit_value(
+        Op::LoadGlobal,
+        Vec::new(),
+        Some(Immediate::GlobalName(cell)),
+        PhpType::Mixed,
+        Op::LoadGlobal.default_effects(),
+        Some(expr.span),
+    )
+}
+
+/// Reads a constant only a compiled `define()` creates.
+///
+/// PHP throws `Error: Undefined constant "NAME"` while that call has not run (in this request,
+/// under `--web`), so the read tests the call's flag before it loads the cell.
+fn lower_define_read(ctx: &mut LoweringContext<'_, '_>, name: &Name, expr: &Expr) -> LoweredValue {
+    let bare = name.as_str().trim_start_matches('\\').to_string();
+    let data = ctx.intern_string(&bare);
+    let name_value =
+        emit_typed_constant(ctx, Op::ConstStr, Some(Immediate::Data(data)), PhpType::Str, expr);
+    let lookup = crate::ir::RuntimeFnId::Defined;
+    let defined = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![name_value.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(lookup))),
+        PhpType::Bool,
+        lookup.effects(),
+        Some(expr.span),
+    );
+    let missing = ctx.builder.create_named_block("constant_undefined", Vec::new());
+    let found = ctx.builder.create_named_block("constant_defined", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: defined.value,
+        then_target: found,
+        then_args: Vec::new(),
+        else_target: missing,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(missing);
+    crate::ir_lower::stmt::lower_throw_access_error_expr(
+        ctx,
+        &format!("Undefined constant \"{bare}\""),
+        expr.span,
+    );
+    ctx.builder.terminate(Terminator::Unreachable);
+    ctx.builder.position_at_end(found);
+    let cell = load_define_cell(ctx, name, expr);
+    match crate::ir_lower::program_eval::define_type(&bare) {
+        PhpType::Int => super::coerce_to_int(ctx, cell, expr),
+        PhpType::Float => super::coerce_to_float(ctx, cell, expr),
+        PhpType::Str => super::coerce_to_string(ctx, cell, expr),
+        PhpType::Bool | PhpType::False => {
+            super::lower_truthy_bool(ctx, cell, Some(expr.span))
+        }
+        ty @ PhpType::AssocArray { .. } => {
+            super::call_arg_coercion::unbox_hash_param_storage(ctx, cell, ty, Some(expr.span))
+        }
+        ty @ (PhpType::Array(_) | PhpType::Object(_)) => {
+            super::call_arg_coercion::unbox_array_param_storage(ctx, cell, ty, Some(expr.span))
+        }
+        _ => cell,
+    }
 }
 
 /// Lowers a prescanned constant value using its checker-visible PHP type.

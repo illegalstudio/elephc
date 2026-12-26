@@ -27,6 +27,8 @@ pub(super) fn emit_unserialize_context_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x10, __rt_unserialize_begin_nested");             // snapshot state only when a parser is already active
     emitter.instruction("mov x10, #1");                                         // mark the top-level parser active
     emitter.instruction("str x10, [x9]");                                       // publish the top-level nesting count
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_keeps_values");
+    emitter.instruction("str xzr, [x9]");                                       // scalars are kept only once an R: is found
     emitter.instruction("b __rt_unserialize_begin_reset");                      // initialize the fresh per-call state
 
     emitter.label("__rt_unserialize_begin_nested");
@@ -98,6 +100,12 @@ pub(super) fn emit_unserialize_context_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x10, __rt_unserialize_begin_keep_count");         // nested legacy payloads consume the enclosing reference indices
     emitter.instruction("str xzr, [x9]");                                       // reset this call's reference-registry count
     emitter.label("__rt_unserialize_begin_keep_count");
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x11", "_unser_root_unnumbered");
+    emitter.instruction("ldr x10, [x11]");                                      // is the root array left out of the numbering?
+    emitter.instruction("str xzr, [x11]");                                      // the mark applies to this call only
+    emitter.instruction("ldr x12, [x9]");                                       // reload this call's reference count
+    emitter.instruction("sub x12, x12, x10");                                   // step back one so the root array takes no slot
+    emitter.instruction("str x12, [x9]");                                       // publish the starting count
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
     emitter.instruction("str xzr, [x9]");                                       // reset this call's recursive parser depth
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the caller frame and return address
@@ -198,6 +206,7 @@ pub(super) fn emit_unserialize_context_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r10, r10");                                       // is another parser already active?
     emitter.instruction("jnz __rt_unserialize_begin_nested_x");                 // snapshot the outer call before resetting globals
     emitter.instruction("mov QWORD PTR [rip + _unser_active], 1");              // mark the top-level parser active
+    emitter.instruction("mov QWORD PTR [rip + _unser_keeps_values], 0");        // scalars are kept only once an R: is found
     emitter.instruction("jmp __rt_unserialize_begin_reset_x");                  // initialize the fresh per-call state
 
     emitter.label("__rt_unserialize_begin_nested_x");
@@ -253,6 +262,9 @@ pub(super) fn emit_unserialize_context_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_unserialize_begin_keep_count_x");             // preserve the enclosing live reference count
     emitter.instruction("mov QWORD PTR [rip + _unser_count], 0");               // reset this call's reference-registry count
     emitter.label("__rt_unserialize_begin_keep_count_x");
+    emitter.instruction("mov r10, QWORD PTR [rip + _unser_root_unnumbered]");   // is the root array left out of the numbering?
+    emitter.instruction("mov QWORD PTR [rip + _unser_root_unnumbered], 0");     // the mark applies to this call only
+    emitter.instruction("sub QWORD PTR [rip + _unser_count], r10");             // step back one so the root array takes no slot
     emitter.instruction("mov QWORD PTR [rip + _unser_depth], 0");               // reset this call's recursive parser depth
     emitter.instruction("leave");                                               // restore the caller frame after begin setup
     emitter.instruction("ret");                                                 // enter the new isolated unserialize call

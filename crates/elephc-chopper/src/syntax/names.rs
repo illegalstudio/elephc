@@ -898,6 +898,23 @@ pub fn function_variant_active_symbol(name: &str) -> String {
 pub fn ir_global_symbol(name: &str) -> String {
     format!("_eir_global_{}", mangle_fqn(name.trim_start_matches('\\')))
 }
+
+/// Prefix of the pseudo-global that owns a `define()`d value. No PHP variable can carry it.
+const DEFINE_VALUE_PREFIX: &str = "define()";
+
+/// Returns the program-global name of the boxed cell a compiled `define()` stores its value in.
+///
+/// Constants and `$variables` are separate PHP namespaces, so `define('x', 1)` must not share
+/// the storage of `global $x`. The cell otherwise follows the ordinary global lifetime.
+pub fn define_value_global(name: &str) -> String {
+    format!("{DEFINE_VALUE_PREFIX}{}", name.trim_start_matches('\\'))
+}
+
+/// Returns the constant name when `global` is the storage of a compiled `define()`.
+pub fn define_value_global_constant(global: &str) -> Option<&str> {
+    global.strip_prefix(DEFINE_VALUE_PREFIX)
+}
+
 /// Returns the written-marker symbol that records whether a program global was assigned.
 ///
 /// A separate symbol keeps the value slot's ABI unchanged while `$GLOBALS` projection and

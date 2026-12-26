@@ -19,6 +19,7 @@ use crate::types::deferred_defaults::{
 };
 
 use super::super::Checker;
+use crate::types::define_storage::{is_repeatable_value, DefineStorage};
 
 /// Resolves selectors against complete schemas and republishes class-initialization errors.
 pub(super) fn normalize(checker: &mut Checker, program: &Program) {
@@ -39,12 +40,13 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
     let scanned_names_unserialize = scanned.can_hydrate;
     let can_hydrate = scanned.can_hydrate || scanned.contains_eval;
     let program_calls_eval = scanned.contains_eval;
+    checker.native_defined_constants.extend(scanned.names.iter().cloned());
+    checker.define_storage = define_storage(&scanned.values);
     let defines = if needs_defines { scanned } else { DefineFacts::default() };
     // The lowering pass runs on the optimized AST, which may have removed an unused function
     // holding the only `eval()`. Publish the pre-optimization fact so schema deferral and EIR
     // lowering always agree on whether an initializer constant needs the eval-aware lookup.
     checker.program_contains_eval |= defines.contains_eval;
-    checker.native_defined_constants.extend(defines.names.iter().cloned());
     // An untyped slot whose default is left to the eval-aware runtime lookup must store the
     // fetched value as Mixed. Syntactic inference sees only the name and guesses `int`, which
     // would truncate an eval-defined string, float, array or object to its low word.
@@ -197,11 +199,52 @@ fn string_literal(expr: &Expr) -> Option<String> {
     }
 }
 
+/// Returns the value argument of one literal `define()` call, or `None` when a spread hides it.
+fn literal_define_value(args: &[Expr]) -> Option<Expr> {
+    let expanded = crate::types::call_args::expand_static_assoc_spread_args(args);
+    if expanded.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        return None;
+    }
+    expanded
+        .iter()
+        .find_map(|arg| match &arg.kind {
+            ExprKind::NamedArg { name, value } if name == "value" => Some((**value).clone()),
+            _ => None,
+        })
+        .or_else(|| {
+            expanded.get(1).filter(|arg| !matches!(arg.kind, ExprKind::NamedArg { .. })).cloned()
+        })
+}
+
+/// Decides where every `define()`d constant is read from.
+///
+/// A single value made of literals and other constants reads the same wherever it is evaluated,
+/// so reads may keep evaluating it in place. Any other value is evaluated once, when `define()`
+/// runs, and read back from its cell. Two calls that disagree leave the type to the cell too.
+fn define_storage(
+    values: &HashMap<String, Vec<Option<ExprKind>>>,
+) -> HashMap<String, DefineStorage> {
+    values
+        .iter()
+        .map(|(name, values)| {
+            let storage = match values.as_slice() {
+                [Some(value)] if is_repeatable_value(value) => DefineStorage::Inline,
+                [_] => DefineStorage::Cell,
+                _ => DefineStorage::MixedCell,
+            };
+            (name.clone(), storage)
+        })
+        .collect()
+}
+
 /// Everything the define scan learns about one program.
 #[derive(Default)]
 struct DefineFacts {
     /// Literal `define("NAME", …)` names found anywhere in the program.
     names: HashSet<String>,
+    /// Distinct value expressions those calls store, by constant name. `None` stands for a call
+    /// whose value only its argument plan knows.
+    values: HashMap<String, Vec<Option<ExprKind>>>,
     /// Whether any body calls `eval()`, which can define a constant after schema creation.
     contains_eval: bool,
     /// Whether the program reaches the runtime unserializer, or a prelude that calls it: a call
@@ -448,7 +491,13 @@ fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
             let key = crate::names::php_symbol_key(name.as_str().trim_start_matches('\\'));
             if key == "define" {
                 if let Some(name) = literal_define_name(args) {
-                    defines.names.insert(name.trim_start_matches('\\').to_string());
+                    let name = name.trim_start_matches('\\').to_string();
+                    let value = literal_define_value(args).map(|value| value.kind);
+                    let values = defines.values.entry(name.clone()).or_default();
+                    if !values.contains(&value) {
+                        values.push(value);
+                    }
+                    defines.names.insert(name);
                 }
             }
             // `eval()` can define a constant that no source `define()` declares. Record the

@@ -62,6 +62,19 @@ fn emit_instr_throw_hook(emitter: &mut Emitter) {
     emitter.label(skip);
 }
 
+/// `_web_shutdown_phase` value while the registered shutdown functions run.
+pub(crate) const WEB_PHASE_SHUTDOWN: i64 = 1;
+
+/// `_web_shutdown_phase` value while the epilogue releases the main-local variables (destructors).
+pub(crate) const WEB_PHASE_CLEANUP: i64 = 2;
+
+/// `_web_shutdown_phase` value once the PHP exception handler answered a throw of a shutdown
+/// function and the remaining functions have run: the epilogue goes on right after them.
+pub(crate) const WEB_PHASE_HANDLED: i64 = 3;
+
+/// `_web_shutdown_phase` value while the session of a registered handler object is saved.
+pub(crate) const WEB_PHASE_SESSION: i64 = 4;
+
 /// Emits the runtime helper that throws the exception in the current slot.
 ///
 /// x86_64 takes its own path: the two architectures differ in which register
@@ -111,6 +124,9 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
         emit_web_exit_target(emitter);
     }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
+    if web {
+        emitter.label_shared("__rt_throw_current_land");
+    }
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
     emitter.instruction("bl __rt_exception_cleanup_frames");                    // run cleanup callbacks for every unwound activation frame
@@ -122,7 +138,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     // -- uncaught exceptions terminate the process with a fatal message --
     emitter.label("__rt_throw_current_uncaught");
     emitter.instruction("b __rt_dispatch_uncaught_exception");                  // invoke a registered PHP handler or report the uncaught Throwable
-    emit_uncaught_exception_handler_aarch64(emitter);
+    emit_uncaught_exception_handler_aarch64(emitter, web);
 }
 
 /// Emits `__rt_throw_current` for Linux x86_64. Uses the System V AMD64 ABI: preserves rbp as
@@ -158,6 +174,9 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     }
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
+    if web {
+        emitter.label_shared("__rt_throw_current_land");
+    }
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // rdi = activation record that should survive this catch
     emitter.instruction("call __rt_exception_cleanup_frames");                  // run cleanup callbacks for every unwound activation frame
@@ -168,7 +187,7 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
 
     emitter.label("__rt_throw_current_uncaught");
     emitter.instruction("jmp __rt_dispatch_uncaught_exception");                // invoke a registered PHP handler or report the uncaught Throwable
-    emit_uncaught_exception_handler_x86_64(emitter);
+    emit_uncaught_exception_handler_x86_64(emitter, web);
 }
 
 /// Re-aims a throw at the oldest handler of the current chain while an `exit()` is unwinding.
@@ -178,11 +197,15 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
 /// reports no exit in flight. An exit with an empty chain is a shutdown callback (the runner
 /// clears the chain so ordinary throws stay uncaught): it targets `_web_exit_handler` directly,
 /// so the exit ends the request instead of reaching the uncaught-error path.
+///
+/// An ordinary throw that only the request-wide record is left for (a shutdown callback, a
+/// destructor of the request's end) is php's uncaught exception of a request: the registered PHP
+/// handler answers it, or the record lands and the response becomes a 500. The worker lives on.
 fn emit_web_exit_target(emitter: &mut Emitter) {
     emitter.bl_c("elephc_web_exit_pending");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cbz x0, __rt_throw_current_not_exiting");      // no exit() in flight: the nearest handler receives the throw
+            emitter.instruction("cbz x0, __rt_throw_current_ordinary");         // no exit() in flight: an ordinary throw
             emitter.instruction("cbnz x19, __rt_throw_current_exit_chain");     // a handler chain exists: walk it toward the oldest record
             abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
             emitter.instruction("ldr x10, [x11, #8]");                          // x10 = the record's activation word, zero once the handler returned
@@ -198,10 +221,22 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
             emitter.instruction("b.eq __rt_throw_current_not_exiting");         // yes: x19 is the catch-all, the last handler before it
             emitter.instruction("mov x19, x10");                                // skip the newer handler: user catch and finally never see an exit
             emitter.instruction("b __rt_throw_current_exit_walk");              // keep walking toward the oldest handler
+            emitter.label("__rt_throw_current_ordinary");
+            abi::emit_load_symbol_to_reg(emitter, "x12", "_php_exception_handler_callable", 0);
+            abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
+            emitter.instruction("cmp x19, x11");                                // is the request-wide record the only handler left?
+            emitter.instruction("b.eq __rt_throw_current_request_end");         // yes: no catch of the program can take the throw
+            emitter.instruction("cbnz x19, __rt_throw_current_not_exiting");    // a nearer handler receives the throw
+            emitter.instruction("ldr x10, [x11, #8]");                          // x10 = the record's activation word, zero outside a request
+            emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // no request to end: the uncaught path decides
+            emitter.label("__rt_throw_current_request_end");
+            emitter.instruction("mov x19, x11");                                // the request-wide record ends the phase that threw
+            emitter.instruction("cbz x12, __rt_throw_current_not_exiting");     // no PHP exception handler: land there, which answers the 500
+            emitter.instruction("b __rt_dispatch_uncaught_exception");          // call the PHP exception handler first
         }
         Arch::X86_64 => {
             emitter.instruction("test rax, rax");                               // is an exit() unwinding the request?
-            emitter.instruction("jz __rt_throw_current_not_exiting");           // no exit() in flight: the nearest handler receives the throw
+            emitter.instruction("jz __rt_throw_current_ordinary");              // no exit() in flight: an ordinary throw
             emitter.instruction("test r12, r12");                               // is there any handler at all?
             emitter.instruction("jnz __rt_throw_current_exit_chain");           // a handler chain exists: walk it toward the oldest record
             abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
@@ -220,13 +255,125 @@ fn emit_web_exit_target(emitter: &mut Emitter) {
             emitter.instruction("je __rt_throw_current_not_exiting");           // yes: r12 is the catch-all, the last handler before it
             emitter.instruction("mov r12, r10");                                // skip the newer handler: user catch and finally never see an exit
             emitter.instruction("jmp __rt_throw_current_exit_walk");            // keep walking toward the oldest handler
+            emitter.label("__rt_throw_current_ordinary");
+            abi::emit_load_symbol_to_reg(emitter, "rcx", "_php_exception_handler_callable", 0);
+            abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
+            emitter.instruction("cmp r12, r11");                                // is the request-wide record the only handler left?
+            emitter.instruction("je __rt_throw_current_request_end");           // yes: no catch of the program can take the throw
+            emitter.instruction("test r12, r12");                               // is there a nearer handler?
+            emitter.instruction("jnz __rt_throw_current_not_exiting");          // yes: it receives the throw
+            emitter.instruction("cmp QWORD PTR [r11 + 8], 0");                  // is a request live (activation word set)?
+            emitter.instruction("je __rt_throw_current_not_exiting");           // no request to end: the uncaught path decides
+            emitter.label("__rt_throw_current_request_end");
+            emitter.instruction("mov r12, r11");                                // the request-wide record ends the phase that threw
+            emitter.instruction("test rcx, rcx");                               // is a PHP exception handler registered?
+            emitter.instruction("jz __rt_throw_current_not_exiting");           // no: land there, which answers the 500
+            emitter.instruction("jmp __rt_dispatch_uncaught_exception");        // call the PHP exception handler first
         }
     }
     emitter.label("__rt_throw_current_not_exiting");
 }
 
+/// Registers the PHP exception handler that has just run again, unless it registered another.
+///
+/// php-src only suspends the handler during its own call, so the next uncaught exception of the
+/// shutdown reaches it too. The callable is in `x19` / `r12` and the PHP value in `x22` / `r13`.
+fn emit_exception_handler_rearm(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_load_symbol_to_reg(emitter, "x10", "_php_exception_handler_callable", 0);
+            emitter.instruction("cbz x10, 3f");                                 // no newer handler: this one stays registered
+            emitter.instruction("mov x0, x19");                                 // release the normalized handler descriptor owner
+            emitter.instruction("bl __rt_callable_descriptor_release");         // static descriptors are ignored, runtime descriptors are decref'd
+            emitter.instruction("mov x0, x22");                                 // release the PHP-visible callback cell retained at registration
+            emitter.instruction("bl __rt_decref_mixed");                        // drop the callback value of the replaced handler
+            emitter.instruction("b 4f");                                        // keep the handler registered by the call
+            emitter.label("3");
+            abi::emit_store_reg_to_symbol(emitter, "x19", "_php_exception_handler_callable", 0);
+            abi::emit_store_reg_to_symbol(emitter, "x22", "_php_exception_handler_value", 0);
+            emitter.label("4");
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_php_exception_handler_callable", 0);
+            emitter.instruction("test r10, r10");                               // did the handler register another one?
+            emitter.instruction("jz 3f");                                       // no newer handler: this one stays registered
+            emitter.instruction("mov rax, r12");                                // release the normalized handler descriptor owner
+            emitter.instruction("call __rt_callable_descriptor_release");       // static descriptors are ignored, runtime descriptors are decref'd
+            emitter.instruction("mov rax, r13");                                // release the PHP-visible callback cell retained at registration
+            emitter.instruction("call __rt_decref_mixed");                      // drop the callback value of the replaced handler
+            emitter.instruction("jmp 4f");                                      // keep the handler registered by the call
+            emitter.label("3");
+            abi::emit_store_reg_to_symbol(emitter, "r12", "_php_exception_handler_callable", 0);
+            abi::emit_store_reg_to_symbol(emitter, "r13", "_php_exception_handler_value", 0);
+            emitter.label("4");
+        }
+    }
+}
+
+/// Releases the registered PHP exception handler before the process exits.
+fn emit_exception_handler_drop(emitter: &mut Emitter) {
+    let value = match emitter.target.arch {
+        Arch::AArch64 => "x0",
+        Arch::X86_64 => "rax",
+    };
+    for (symbol, release) in [
+        ("_php_exception_handler_callable", "__rt_callable_descriptor_release"),
+        ("_php_exception_handler_value", "__rt_decref_mixed"),
+    ] {
+        abi::emit_load_symbol_to_reg(emitter, value, symbol, 0);
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+        abi::emit_call_label(emitter, release);
+    }
+}
+
+/// Ends the phase of a `--web` request whose uncaught exception the PHP handler answered.
+///
+/// The remaining shutdown functions run first, as in php, and `WEB_PHASE_HANDLED` then tells the
+/// landing that the queue is drained. The unwind to the request-wide record is announced to the
+/// bridge as an exit, so the status the handler left stands. Falls through to the process exit
+/// when no request is live, or in a process the request forked.
+fn emit_web_handled_return(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
+            emitter.instruction("ldr x10, [x11, #8]");                          // x10 = the record's activation word, zero outside a request
+            emitter.instruction("cbz x10, 6f");                                 // no request to return to: end the process
+            abi::emit_load_symbol_to_reg(emitter, "x10", "_web_shutdown_phase", 0);
+            emitter.instruction(&format!("cmp x10, #{WEB_PHASE_SHUTDOWN}"));    // did a shutdown function throw?
+            emitter.instruction("b.ne 5f");                                     // no: a destructor did, and the queue has already run
+            abi::emit_shutdown_functions_call(emitter, true);
+            abi::emit_store_imm_to_symbol(emitter, "_web_shutdown_phase", 0, WEB_PHASE_HANDLED);
+            emitter.label("5");
+            emitter.instruction("mov x0, #0");                                  // the status is ignored by a web response
+            emitter.bl_c("elephc_web_exit_begin");
+            emitter.instruction("cbz x0, 6f");                                  // a forked child ends here instead
+            abi::emit_symbol_address(emitter, "x19", "_web_exit_handler");
+            emitter.instruction("b __rt_throw_current_land");                   // unwind to the request-wide record
+            emitter.label("6");
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
+            emitter.instruction("cmp QWORD PTR [r11 + 8], 0");                  // is a request live (activation word set)?
+            emitter.instruction("je 6f");                                       // no request to return to: end the process
+            abi::emit_load_symbol_to_reg(emitter, "r10", "_web_shutdown_phase", 0);
+            emitter.instruction(&format!("cmp r10, {WEB_PHASE_SHUTDOWN}"));     // did a shutdown function throw?
+            emitter.instruction("jne 5f");                                      // no: a destructor did, and the queue has already run
+            abi::emit_shutdown_functions_call(emitter, true);
+            abi::emit_store_imm_to_symbol(emitter, "_web_shutdown_phase", 0, WEB_PHASE_HANDLED);
+            emitter.label("5");
+            emitter.instruction("xor edi, edi");                                // the status is ignored by a web response
+            emitter.bl_c("elephc_web_exit_begin");
+            emitter.instruction("test rax, rax");                               // is this the process serving the request?
+            emitter.instruction("jz 6f");                                       // a forked child ends here instead
+            abi::emit_symbol_address(emitter, "r12", "_web_exit_handler");
+            emitter.instruction("jmp __rt_throw_current_land");                 // unwind to the request-wide record
+            emitter.label("6");
+        }
+    }
+}
+
 /// Emits the AArch64 terminal dispatcher for a registered PHP exception handler.
-fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
+fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
     abi::emit_load_symbol_to_reg(emitter, "x19", "_php_exception_handler_callable", 0);
     emitter.instruction("cbnz x19, 1f");                                        // dispatch through the PHP handler when one is active
@@ -268,22 +415,23 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_decref_mixed");                                // release the handler's boxed return value
     emitter.instruction("mov x0, x20");                                         // release the boxed argument container
     emitter.instruction("bl __rt_decref_mixed");                                // deep-release its retained Throwable argument
-    emitter.instruction("mov x0, x19");                                         // release the normalized handler descriptor owner
-    emitter.instruction("bl __rt_callable_descriptor_release");                 // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov x0, x22");                                         // release the PHP-visible callback cell retained at registration
-    emitter.instruction("bl __rt_decref_mixed");                                // drop the callback value after terminal dispatch
+    emit_exception_handler_rearm(emitter);
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    if web {
+        emit_web_handled_return(emitter);
+    }
     // php-src keeps calling the shutdown functions after the handler, even when the exception
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
+    emit_exception_handler_drop(emitter);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
 
 /// Emits the Linux x86_64 terminal dispatcher for a registered PHP exception handler.
-fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
+fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_dispatch_uncaught_exception");
     emitter.instruction("and rsp, -16");                                        // establish SysV call alignment on the terminal path
     abi::emit_load_symbol_to_reg(emitter, "r12", "_php_exception_handler_callable", 0);
@@ -325,16 +473,17 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_decref_mixed");                              // release the handler's boxed return value
     emitter.instruction("mov rax, r14");                                        // release the boxed argument container
     emitter.instruction("call __rt_decref_mixed");                              // deep-release its retained Throwable argument
-    emitter.instruction("mov rax, r12");                                        // release the normalized handler descriptor owner
-    emitter.instruction("call __rt_callable_descriptor_release");               // static descriptors are ignored, runtime descriptors are decref'd
-    emitter.instruction("mov rax, r13");                                        // release the PHP-visible callback cell retained at registration
-    emitter.instruction("call __rt_decref_mixed");                              // drop the callback value after terminal dispatch
+    emit_exception_handler_rearm(emitter);
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
+    if web {
+        emit_web_handled_return(emitter);
+    }
     // php-src keeps calling the shutdown functions after the handler, even when the exception
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
+    emit_exception_handler_drop(emitter);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -386,6 +535,30 @@ mod tests {
             let asm = web.output();
             assert!(asm.contains(live_check), "{platform:?} {arch:?}: no liveness check\n{asm}");
             assert!(asm.contains(retarget), "{platform:?} {arch:?}: no retarget\n{asm}");
+        }
+    }
+
+    /// An ordinary throw only the request-wide record is left for goes to the PHP exception handler
+    /// when there is one, and a handled one unwinds to that record as an exit, on every target. The
+    /// plain runtime still ends the process.
+    #[test]
+    fn web_uncaught_throws_end_the_request_on_every_target() {
+        for (platform, arch, dispatch, land) in [
+            (Platform::MacOS, Arch::AArch64, "b __rt_dispatch_uncaught_exception", "b __rt_throw_current_land"),
+            (Platform::Linux, Arch::AArch64, "b __rt_dispatch_uncaught_exception", "b __rt_throw_current_land"),
+            (Platform::Linux, Arch::X86_64, "jmp __rt_dispatch_uncaught_exception", "jmp __rt_throw_current_land"),
+        ] {
+            let mut web = Emitter::new(Target::new(platform, arch));
+            emit_throw_current_for(&mut web, true);
+            let asm = web.output();
+            let request_end = asm.split_once("__rt_throw_current_request_end:").unwrap().1;
+            let request_end = request_end.split_once("__rt_throw_current_not_exiting:").unwrap().0;
+            assert!(request_end.contains(dispatch), "{platform:?} {arch:?}: no dispatch\n{asm}");
+            assert!(asm.contains(land), "{platform:?} {arch:?}: no landing\n{asm}");
+            assert!(asm.contains("elephc_web_exit_begin"), "{platform:?} {arch:?}: status not kept\n{asm}");
+            let plain = emitted(platform, arch);
+            assert!(!plain.contains("__rt_throw_current_land"), "{platform:?} {arch:?}\n{plain}");
+            assert!(!plain.contains("_web_shutdown_phase"), "{platform:?} {arch:?}\n{plain}");
         }
     }
 

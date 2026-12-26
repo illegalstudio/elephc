@@ -135,6 +135,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
                 crate::response_prelude::PROBED_FUNCTIONS,
                 crate::web_prelude::PhpVersion::Php85,
                 true,
+                true,
             ),
         ),
         ("pcre_prelude", crate::pcre_prelude::pcre_declarations()),
@@ -502,6 +503,9 @@ fn prelude_contracts_match_their_injected_signatures() {
             let null_reset_storage = sodium_by_ref_storage(name)
                 && param.by_ref
                 && actual.php_type.is_empty();
+            // `session_id(session_id())` passes `string|false` back, so the prelude accepts the
+            // `false` of its own return type on top of PHP's `?string`.
+            let session_id_adapter = name == "session_id" && actual.php_type == "string|false|null";
             // The compiler cannot yet bind typed by-reference storage from a Mixed/hash-backed
             // local, so the Intl prelude declares some `array &$x` parameters as `mixed &$x`.
             // The neutral contract keeps PHP's `array` for documentation and reflection.
@@ -528,7 +532,12 @@ fn prelude_contracts_match_their_injected_signatures() {
                 && param.name == "expires_or_options"
                 && actual.php_type == "array|int|null";
             assert!(
-                tidy_adapter || filter_adapter || cookie_adapter || null_reset_storage || intl_matches,
+                tidy_adapter
+                    || filter_adapter
+                    || cookie_adapter
+                    || null_reset_storage
+                    || intl_matches
+                    || session_id_adapter,
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty

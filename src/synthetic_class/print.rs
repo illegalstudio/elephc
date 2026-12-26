@@ -889,6 +889,9 @@ fn render(value: &Expr) -> (String, u8) {
         ExprKind::StringLiteral(text) => (string_literal(text), ATOM),
         ExprKind::Variable(name) => (format!("${name}"), ATOM),
         ExprKind::ConstRef(name) => (name_source(name), ATOM),
+        ExprKind::MagicConstant(constant) => {
+            (format!("__{}__", format!("{constant:?}").to_ascii_uppercase()), ATOM)
+        }
         ExprKind::PostIncrement(name) => (format!("${name}++"), ATOM),
         ExprKind::PreIncrement(name) => (format!("++${name}"), ATOM),
         ExprKind::PostDecrement(name) => (format!("${name}--"), ATOM),

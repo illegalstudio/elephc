@@ -1,6 +1,6 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters or
-//! returns its value in a different physical representation than the inherited slot.
+//! Retires an inherited instance-vtable slot when an override appends optional parameters, takes
+//! a parameter or returns its value in a different physical representation than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
@@ -34,7 +34,10 @@ impl ClassBuildState {
         may_append: bool,
     ) {
         let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
-        if !appends && !return_representation_differs(parent_sig, child_sig) {
+        if !appends
+            && !return_representation_differs(parent_sig, child_sig)
+            && !parameter_representation_differs(parent_sig, child_sig)
+        {
             return;
         }
         let Some(slot) = self.vtable_slots.remove(method_key) else {
@@ -93,4 +96,46 @@ fn return_representation_differs(parent_sig: &FunctionSig, child_sig: &FunctionS
         (&parent, &child),
         (PhpType::Object(_), PhpType::Object(_)) | (PhpType::Void, _) | (_, PhpType::Never)
     )
+}
+
+/// Returns true when a caller compiled against `parent_sig` would pass an argument the override
+/// reads in another shape, such as a declared `string` its untyped override takes as `mixed`.
+///
+/// Parameters the ancestor leaves untyped are only inferred here and are not compared.
+fn parameter_representation_differs(parent_sig: &FunctionSig, child_sig: &FunctionSig) -> bool {
+    use crate::types::PhpType;
+    parent_sig.params.iter().zip(&child_sig.params).enumerate().any(|(index, (parent, child))| {
+        let by_ref = |sig: &FunctionSig| sig.ref_params.get(index).copied().unwrap_or(false);
+        let collector = |sig: &FunctionSig, name: &str| sig.variadic.as_deref() == Some(name);
+        if !parent_sig.declared_params.get(index).copied().unwrap_or(false)
+            || by_ref(parent_sig)
+            || by_ref(child_sig)
+            || collector(parent_sig, &parent.0)
+            || collector(child_sig, &child.0)
+        {
+            return false;
+        }
+        let parent = parent.1.codegen_repr();
+        let child = child.1.codegen_repr();
+        // Only a boxed override needs an adapter. Builtin methods widen some declared slots to
+        // `mixed` for weak coercion, and a typed override of those keeps the inherited slot.
+        child == PhpType::Mixed && parent != PhpType::Mixed
+    })
+}
+
+/// Gives an untyped by-value parameter `mixed` storage where the overridden method declares a
+/// type: PHP lets the override accept any value, and a call site must not narrow it.
+pub(super) fn box_untyped_override_params(parent_sig: &FunctionSig, child_sig: &mut FunctionSig) {
+    use crate::types::PhpType;
+    for index in 0..parent_sig.params.len().min(child_sig.params.len()) {
+        let declared = |sig: &FunctionSig| sig.declared_params.get(index).copied().unwrap_or(false);
+        if declared(parent_sig)
+            && !declared(child_sig)
+            && !child_sig.ref_params.get(index).copied().unwrap_or(false)
+            && child_sig.variadic.as_deref() != Some(child_sig.params[index].0.as_str())
+            && parent_sig.variadic.as_deref() != Some(parent_sig.params[index].0.as_str())
+        {
+            child_sig.params[index].1 = PhpType::Mixed;
+        }
+    }
 }

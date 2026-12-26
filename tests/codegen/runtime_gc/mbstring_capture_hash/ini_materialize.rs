@@ -60,7 +60,9 @@ echo "done\n";
 "#;
     // Modes 3/4 enumerate the Core INI catalog; derive the leaf counts from the
     // catalog so adding a directive does not silently stale this fixture.
-    let core_directives = elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.len();
+    // Only string leaves are walked: a directive with no default is listed as null.
+    let core_directives = elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.iter()
+        .filter(|directive| directive.default.is_some()).count();
     let expected = format!(
         "0:1:1:7800ff:1\n1:1:1::1\n2:1:1:61:1\n3:1:{core_directives}:1\n4:1:{}:1\n5:1:MB_STRINGS:1\n6:1:3:1\n7:1:0:1:1\n",
         core_directives * 2

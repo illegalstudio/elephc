@@ -248,3 +248,111 @@ echo "done";
     );
     assert_eq!(out, "suppressed|displayed|0|done");
 }
+
+/// Rewrites php-src's `tests/basic/encoding.phpt`: the four Core encodings read, change, and
+/// keep PHP's unset values, and the response defaults refuse a value that would split a header.
+#[test]
+fn test_core_encoding_directives() {
+    let body = r#"
+function show(): void {
+    foreach (["default_charset", "input_encoding", "internal_encoding", "output_encoding"] as $name) {
+        echo $name, "=", json_encode(ini_get($name)), ";";
+    }
+    echo "\n";
+}
+show();
+var_dump(ini_set("default_charset", "ISO-8859-1"));
+show();
+var_dump(ini_set("input_encoding", "EUC-JP"), ini_set("internal_encoding", "EUC-JP"), ini_set("output_encoding", "EUC-JP"));
+show();
+ini_restore("default_charset");
+var_dump(ini_get("default_charset"), ini_set("default_charset", "a\nb"), ini_set("default_mimetype", "a\0b"));
+var_dump(ini_get("default_mimetype"), ini_set("output_buffering", "1"), ini_set("expose_php", "0"));
+ini_restore("internal_encoding");
+$core = ini_get_all("core");
+echo json_encode([$core["internal_encoding"], $core["default_mimetype"], $core["expose_php"], $core["output_buffering"]]), "\n";
+"#;
+    let expected = "default_charset=\"UTF-8\";input_encoding=\"\";internal_encoding=\"\";output_encoding=\"\";\n\
+string(5) \"UTF-8\"\n\
+default_charset=\"ISO-8859-1\";input_encoding=\"\";internal_encoding=\"\";output_encoding=\"\";\n\
+string(0) \"\"\nstring(0) \"\"\nstring(0) \"\"\n\
+default_charset=\"ISO-8859-1\";input_encoding=\"EUC-JP\";internal_encoding=\"EUC-JP\";output_encoding=\"EUC-JP\";\n\
+string(5) \"UTF-8\"\nbool(false)\nbool(false)\n\
+string(9) \"text/html\"\nbool(false)\nbool(false)\n\
+[{\"global_value\":null,\"local_value\":null,\"access\":7},\
+{\"global_value\":\"text\\/html\",\"local_value\":\"text\\/html\",\"access\":7},\
+{\"global_value\":\"1\",\"local_value\":\"1\",\"access\":4},\
+{\"global_value\":\"0\",\"local_value\":\"0\",\"access\":6}]\n";
+    assert_eq!(run(&format!("<?php {body}"), &[], None).0, expected);
+    // Naming the functions is what makes them reachable from code known only at run time.
+    let eval = "<?php foreach (['ini_get', 'ini_set', 'ini_restore', 'ini_get_all'] as $name) {
+    if (!function_exists($name)) { echo $name; } }
+eval((string)getenv('MB_STARTUP_CODE'));";
+    assert_eq!(run(eval, &[], Some(body)).0, expected);
+}
+
+/// Rewrites php-src's `ext/mbstring/tests/ini_encoding.phpt`, `ini_encoding2.phpt`, and
+/// `php_gr_jp_16242.phpt`: mbstring follows the Core encodings at startup and at run time.
+#[test]
+fn test_mbstring_follows_core_encoding_directives() {
+    let source = r#"<?php
+error_reporting(E_ALL & ~E_DEPRECATED);
+$names = ["default_charset", "internal_encoding", "input_encoding", "output_encoding",
+    "mbstring.internal_encoding", "mbstring.http_input", "mbstring.http_output"];
+function show(array $names): void {
+    foreach ($names as $name) { echo ini_get((string)$name), ","; }
+    echo mb_internal_encoding(), ",", mb_http_output(), "\n";
+}
+show($names);
+foreach ($names as $name) { echo ini_set((string)$name, "UTF-8"), ","; }
+echo "\n";
+show($names);
+"#;
+    let updated = "UTF-8,UTF-8,UTF-8,UTF-8,UTF-8,UTF-8,UTF-8,UTF-8,UTF-8\n";
+    let first = ["default_charset=Shift_JIS", "internal_encoding=", "input_encoding=", "output_encoding=",
+        "mbstring.internal_encoding=Shift_JIS", "mbstring.http_input=Shift_JIS", "mbstring.http_output=Shift_JIS"];
+    let second = ["default_charset=", "internal_encoding=EUC-JP", "input_encoding=", "output_encoding=",
+        "mbstring.internal_encoding=", "mbstring.http_input=", "mbstring.http_output="];
+    // The startup deprecations of the mbstring directives come first; php-src's tests mask them.
+    let output = |settings: &[&str]| -> String {
+        run(source, settings, None).0.split_inclusive('\n').filter(|line| !line.starts_with("Deprecated: ")).collect()
+    };
+    assert_eq!(output(&first), format!(
+        "Shift_JIS,,,,Shift_JIS,Shift_JIS,Shift_JIS,SJIS,SJIS\nShift_JIS,,,,Shift_JIS,Shift_JIS,Shift_JIS,\n{updated}"));
+    assert_eq!(output(&second), format!(",EUC-JP,,,,,,EUC-JP,UTF-8\n,EUC-JP,,,,,,\n{updated}"));
+    let source = "<?php var_dump(ini_get('mbstring.language'), ini_get('internal_encoding'), mb_internal_encoding());";
+    assert_eq!(run(source, &["mbstring.language=Japanese", "internal_encoding=UTF-8"], None).0,
+        "string(8) \"Japanese\"\nstring(5) \"UTF-8\"\nstring(5) \"UTF-8\"\n");
+}
+
+/// Rewrites php-src's `ext/mbstring/tests/internal_encoding.phpt`: an explicit mbstring encoding
+/// hides the Core one until it is unset again.
+#[test]
+fn test_mbstring_picks_up_internal_encoding_changes() {
+    let source = r#"<?php
+error_reporting(E_ALL & ~E_DEPRECATED);
+function show(): void { echo mb_internal_encoding(), ":", mb_strlen("\xc3\xb6"), "\n"; }
+show();
+ini_set("mbstring.internal_encoding", "utf-8"); show();
+ini_set("internal_encoding", "iso-8859-2"); show();
+ini_set("mbstring.internal_encoding", ""); show();
+mb_internal_encoding("utf-8"); show();
+ini_set("internal_encoding", "iso-8859-3"); show();
+ini_set("mbstring.internal_encoding", ""); show();
+"#;
+    assert_eq!(run(source, &["internal_encoding=iso-8859-1"], None).0,
+        "ISO-8859-1:2\nUTF-8:1\nUTF-8:1\nISO-8859-2:2\nUTF-8:1\nUTF-8:1\nISO-8859-3:2\n");
+}
+
+/// `output_buffering` opens the script with one buffer, sized above 1, as `php -d` does;
+/// `tests/output/bug60322.phpt` empties it and then finds none.
+#[test]
+fn test_output_buffering_directive_opens_a_buffer() {
+    let source = "<?php $size = ob_get_status()['chunk_size'] ?? -1; $level = ob_get_level(); ob_start();
+while (ob_get_level() > 0) { ob_end_clean(); } var_dump(ob_get_clean()); echo $level, ':', $size, ':', ini_get('output_buffering');";
+    for (setting, expected) in [("0", "0:-1:0"), ("Off", "0:-1:Off"), ("1", "1:0:1"), ("On", "1:0:On"),
+        ("128", "1:128:128"), ("4K", "1:4096:4K")] {
+        let setting = format!("output_buffering={setting}");
+        assert_eq!(run(source, &[&setting], None).0, format!("bool(false)\n{expected}"), "{setting}");
+    }
+}

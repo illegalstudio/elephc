@@ -601,6 +601,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // newpos = unchanged position
 
     emitter.label("__rt_unser_at_ret");
+    super::reference_registry::emit_keep_value(emitter);
     super::parser_owners::emit_leave(emitter);
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_unser_depth", 0); // load parser depth before returning to the caller
     emitter.instruction("sub r8, 1");                                           // release this completed recursive parser frame
@@ -622,6 +623,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     // Back-references clone a registered value with its payload retain. Lowercase r
     // accepts object identity only; uppercase R can also read a completed array.
     emitter.label("__rt_unser_at_ref");
+    emitter.instruction("mov QWORD PTR [rbp - 88], -1");                        // a back-reference owns no index, so the shared return publishes nothing
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // preserve the reference marker across index parsing
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // base
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // position
@@ -655,8 +657,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("jae __rt_unser_at_ref_fail");                          // fail closed instead of reading beyond the fixed registry
     crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_unser_values");
     emitter.instruction("mov r9, QWORD PTR [r9 + r11*8]");                      // the registered value box (0 if none)
-    emitter.instruction("test r9, r9");                                         // was this reserved registry slot left unpublished?
-    emitter.instruction("jz __rt_unser_at_ref_fail");                           // → null
+    emitter.instruction("test r9, r9");                                         // is the value still being parsed?
+    emitter.instruction("jz __rt_unser_at_ref_open");                           // yes: nothing is published yet
     emitter.label("__rt_unser_at_ref_deref_x");
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // inspect the registry cell's boxed tag
     emitter.instruction("cmp r10, 7");                                          // does the slot hold a nested Mixed wrapper?
@@ -675,6 +677,16 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_clone");                               // detach a result box and retain its object or array payload
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // newpos past the ';'
     emitter.instruction("jmp __rt_unser_at_ret");                               // return the aliasing box
+    emitter.label("__rt_unser_at_ref_open");
+    // -- R:N; inside the container it names: PHP links both, here the inner value is null --
+    emitter.instruction("cmp QWORD PTR [rbp - 72], 114");                       // lowercase r requires a published object
+    emitter.instruction("je __rt_unser_at_ref_fail");                           // reject an unpublished identity
+    emitter.instruction("mov eax, 8");                                          // value tag = null
+    emitter.instruction("xor edi, edi");                                        // null payload low word
+    emitter.instruction("xor esi, esi");                                        // null payload high word
+    emitter.instruction("call __rt_mixed_from_value");                          // box the null value
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // newpos past the ';'
+    emitter.instruction("jmp __rt_unser_at_ret");                               // return the null value
     emitter.label("__rt_unser_at_ref_fail");
     emitter.instruction("xor eax, eax");                                        // unresolved reference → null
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // newpos past the ';'

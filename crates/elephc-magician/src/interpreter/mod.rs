@@ -102,6 +102,7 @@ pub(crate) use pcntl_escape::value_contains_foreign_pcntl_callable;
 use scope_cells::*;
 use persistent_references::*;
 use superglobals::*;
+pub(crate) use superglobals::reset_unset_superglobals;
 #[cfg(not(test))]
 pub(crate) use statements::eval_dynamic_destructor_for_object_cell;
 #[cfg(not(test))]

@@ -733,6 +733,11 @@ fn check_ref_assign_variable(
         return Ok(());
     }
     env.insert(target.to_string(), source_ty.clone());
+    if crate::superglobals::is_superglobal(source)
+        || checker.superglobal_ref_aliased_locals.contains(source)
+    {
+        checker.superglobal_ref_aliased_locals.insert(target.to_string());
+    }
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -1239,6 +1244,19 @@ fn merge_local_assignment_type(
     env: &mut TypeEnv,
     stmt_form: bool,
 ) -> Result<(), CompileError> {
+    // A superglobal keeps its declared type, through a reference to it too: the assignment stores into the hash every scope reads,
+    // and `ir_lower::stmt::local_assignments` converts the array to it. Any other value has no
+    // place in that storage and goes on to the merge, which refuses it.
+    if (crate::superglobals::is_superglobal(name)
+        || checker.superglobal_ref_aliased_locals.contains(name))
+        && matches!(
+            ty.codegen_repr(),
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
+        )
+    {
+        env.insert(name.to_string(), crate::superglobals::superglobal_type());
+        return Ok(());
+    }
     // This visit RE-DECIDES the site, so any decision a superseded walk recorded for it is
     // dropped first. The checker walks a body more than once (top level twice, method bodies
     // to stability, a function body once per call-site re-specialization) and only the LAST

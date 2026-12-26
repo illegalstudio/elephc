@@ -205,7 +205,7 @@ pub(super) fn emit_is_null_result(ctx: &mut FunctionContext<'_>, value: ValueId)
             emit_int_result_null_sentinel_bool(ctx);
             Ok(())
         }
-        PhpType::Int | PhpType::Callable => {
+        PhpType::Int => {
             if crate::codegen::sentinels::null_repr_is_tagged() {
                 abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
                 return Ok(());
@@ -214,7 +214,10 @@ pub(super) fn emit_is_null_result(ctx: &mut FunctionContext<'_>, value: ValueId)
             emit_int_result_null_sentinel_bool(ctx);
             Ok(())
         }
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_) => {
+        // A callable is a descriptor pointer, which an untyped property still holds as null before
+        // its first `??=`.
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_)
+        | PhpType::Callable => {
             ctx.load_value_to_result(value)?;
             emit_int_result_null_container_bool(ctx);
             Ok(())

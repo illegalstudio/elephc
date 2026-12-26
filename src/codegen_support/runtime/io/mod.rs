@@ -48,6 +48,7 @@ mod fputcsv;
 mod fread;
 mod fwrite;
 mod header_list;
+pub(crate) mod header_line;
 pub(crate) mod headers_sent;
 mod http_response;
 mod response_metadata;

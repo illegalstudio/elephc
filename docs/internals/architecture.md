@@ -564,7 +564,7 @@ src/
 ├── pack_prelude.rs            `pack()` built from synthetic AST when referenced
 ├── parse_str_prelude.rs       `parse_str` as a native call plus the configured `filter.default` post-pass
 ├── tokenizer_prelude.rs       Tokenizer functions and `PhpToken` declarations
-├── response_prelude.rs        headers_sent(), the cookie functions and ob_gzhandler(), built as PHP AST
+├── response_prelude.rs        headers_sent(), the cookie functions, ob_gzhandler() and request_parse_body(), built as PHP AST
 ├── version_prelude.rs         PHP version/environment functions and the shared INI restore wrapper
 ├── shared_ini_prelude.rs      Shared Core/mbstring INI routing for the CLI and web compatibility wrappers
 ├── mbstring_startup.rs        mbstring startup defaults and supplied settings for the native shared engine

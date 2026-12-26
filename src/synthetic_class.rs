@@ -2360,6 +2360,7 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
         | ExprKind::FloatLiteral(_)
         | ExprKind::StringLiteral(_)
         | ExprKind::ConstRef(_)
+        | ExprKind::MagicConstant(_)
         | ExprKind::PostIncrement(_)
         | ExprKind::PreIncrement(_)
         | ExprKind::PostDecrement(_)

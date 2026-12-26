@@ -8,8 +8,8 @@
 //!
 //! Key details:
 //! - `PHP_SRC_CASES` rewrites the php-src 8.5.10 tests that cover them; each case names
-//!   its source, no `.phpt` file is read. PHP's startup `X-Powered-By` and default `Content-type`
-//!   headers are left out, because a web binary sends neither.
+//!   its source, no `.phpt` file is read. They are built without PHP's startup `X-Powered-By` and
+//!   default `Content-type`, which `response_defaults.rs` covers.
 //! - One script table feeds two routers, one compiled and one that hands the script to `eval()`,
 //!   so both paths are held to the same expectation at the cost of one compile each.
 //! - The routers use the `pool` model, where the first output byte sends the head, as in PHP.
@@ -96,7 +96,8 @@ const PHP_SRC_CASES: &[Case] = &[
         body: "array(2) {\n  [0]=>\n  string(9) \"a-test: 1\"\n  [1]=>\n  string(4) \"a: 1\"\n}\n",
         warnings: (0, 0),
     },
-    // ext/standard/tests/general_functions/head.phpt: header() and friends
+    // ext/standard/tests/general_functions/head.phpt: header() and friends. That test runs in the
+    // CLI SAPI, whose list stays empty; a server SAPI lists the accepted line without a colon.
     Case {
         path: "/standard-head",
         script: r#"$v1 = headers_sent();
@@ -114,7 +115,7 @@ const PHP_SRC_CASES: &[Case] = &[
             var_dump(headers_list());
             echo "Done\n";"#,
         headers: &[],
-        body: "NULL\nbool(false)\narray(0) {\n}\nNULL\nNULL\nbool(true)\narray(0) {\n}\nNULL\nNULL\nbool(true)\narray(0) {\n}\nDone\n",
+        body: "NULL\nbool(false)\narray(0) {\n}\nNULL\nNULL\nbool(true)\narray(1) {\n  [0]=>\n  string(8) \"HTTP 1.0\"\n}\nNULL\nNULL\nbool(true)\narray(1) {\n  [0]=>\n  string(8) \"HTTP 1.0\"\n}\nDone\n",
         warnings: (4, 0),
     },
     // ext/standard/tests/general_functions/bug60227_1.phpt, with the texts of _2, _3 and _4
@@ -414,7 +415,7 @@ const CASES: &[Case] = &[
 ];
 
 /// Splits a response into its application headers and its body.
-fn application_response(response: &str) -> (Vec<String>, String) {
+pub(super) fn application_response(response: &str) -> (Vec<String>, String) {
     let (head, body) = response.split_once("\r\n\r\n").expect("response head");
     let headers = head
         .lines()
@@ -429,7 +430,7 @@ fn application_response(response: &str) -> (Vec<String>, String) {
 }
 
 /// Removes every displayed warning from a body and counts the two known ones.
-fn split_warnings(body: &str) -> (String, (usize, usize)) {
+pub(super) fn split_warnings(body: &str) -> (String, (usize, usize)) {
     let counts = (body.matches(SENT).count(), body.matches(COLON).count());
     let mut rest = String::new();
     let mut remaining = body;
@@ -445,7 +446,8 @@ fn split_warnings(body: &str) -> (String, (usize, usize)) {
 /// Serves every case from `source` and compares headers, body and warnings.
 fn assert_cases(name: &str, source: &str) {
     let dir = make_test_dir(name);
-    let bin = compile_isolated_web(&dir, source, "app", "pool");
+    let flags = ["--web-isolation=pool", "--ini", "expose_php=0", "--ini", "default_mimetype="];
+    let bin = compile_web_with_flags(&dir, source, "app", &flags);
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let mut child = spawn_server(&bin, &addr, "1");
@@ -510,7 +512,7 @@ eval($code);
 echo $first, ";", $seen, ";", implode("|", headers_list());
 header_remove("X-Kept");
 "#;
-    let bin = compile_web(&dir, source, "app");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", "expose_php=0", "--ini", "default_mimetype="]);
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let mut child = spawn_server(&bin, &addr, "1");
@@ -570,7 +572,7 @@ var_dump(strlen(session_id()));
 var_dump(session_destroy());
 ob_end_flush();
 "#;
-    let bin = compile_web(&dir, source, "app");
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", "expose_php=0", "--ini", "default_mimetype="]);
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let mut child = spawn_server(&bin, &addr, "1");

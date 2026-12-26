@@ -79,6 +79,7 @@ pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
+pub(crate) use schema::collect_global_constants;
 pub(crate) use schema::normalize_signature_default_receivers;
 pub(crate) use schema::{deferred_default_error, normalize_lexical_callable_default};
 pub(crate) use builtin_types::REFLECTION_CLASS_NAMES;
@@ -806,6 +807,8 @@ pub(crate) struct Checker {
     /// Current local bindings that alias a managed container entry whose physical cell payload
     /// is canonical boxed `Mixed`, even when the checker's logical value type is narrower.
     pub boxed_ref_aliased_locals: HashSet<String>,
+    /// Locals bound by reference to a superglobal, which keep its declared type when assigned.
+    pub superglobal_ref_aliased_locals: HashSet<String>,
     /// Per-conditional-group bindings whose entry provenance was invalidated on any path.
     pub conditional_boxed_ref_invalidations: Vec<HashSet<String>>,
     /// Names declared `static` in the current body. Their storage outlives the call, so the
@@ -955,6 +958,10 @@ pub(crate) struct Checker {
     /// A compiled `define()` writes native global storage, so EIR lowering must keep that lookup
     /// for these names even when an unrelated `eval()` makes the program eval-aware.
     pub native_defined_constants: HashSet<String>,
+    /// Where the reads of each of those constants take its value from.
+    pub(crate) define_storage: HashMap<String, crate::types::define_storage::DefineStorage>,
+    /// Type a read of each cell-backed constant unboxes to, recorded when `define()` is checked.
+    pub define_types: HashMap<String, PhpType>,
     /// Names of the CURRENT body's locals that the syntactic pre-scan marked as whole-frame boxed
     /// `Mixed` storage, because they are assigned incompatible types across a branch.
     ///
@@ -1064,6 +1071,7 @@ pub(crate) struct SavedLocalBindingScope {
     reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
+    superglobal_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
     statics: HashSet<String>,
     parameters: HashSet<String>,
@@ -1293,6 +1301,7 @@ impl Checker {
             reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
             boxed_ref_aliased: std::mem::take(&mut self.boxed_ref_aliased_locals),
+            superglobal_ref_aliased: std::mem::take(&mut self.superglobal_ref_aliased_locals),
             boxed_ref_invalidations: std::mem::take(
                 &mut self.conditional_boxed_ref_invalidations,
             ),
@@ -1346,6 +1355,7 @@ impl Checker {
         self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
+        self.superglobal_ref_aliased_locals = saved.superglobal_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
         self.static_local_names = saved.statics;
         self.local_parameter_names = saved.parameters;
@@ -1555,6 +1565,7 @@ impl Checker {
 
     /// Ends the current binding's managed-cell provenance and records conditional uncertainty.
     pub(crate) fn invalidate_boxed_ref_alias_binding(&mut self, name: &str) {
+        self.superglobal_ref_aliased_locals.remove(name);
         self.boxed_ref_aliased_locals.remove(name);
         for invalidations in &mut self.conditional_boxed_ref_invalidations {
             invalidations.insert(name.to_string());
@@ -1951,6 +1962,8 @@ fn check_types_on_compiler_stack(
         program_can_hydrate_objects: checker.program_can_hydrate_objects,
         program_names_unserialize: checker.program_names_unserialize,
         native_defined_constants: checker.native_defined_constants,
+        define_storage: checker.define_storage,
+        define_types: checker.define_types,
         global_env,
         functions: checker.functions,
         function_attribute_names,

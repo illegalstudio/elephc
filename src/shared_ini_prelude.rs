@@ -28,14 +28,14 @@ use crate::codegen_support::runtime::REPORTING_TEXT_INVALIDATED;
 use crate::synthetic_class::{e_index, s_break, s_for};
 use elephc_builtin_contract::mbstring_abi::ini::{catalog, core, INI_GET, INI_SET, INI_RESTORE, INI_GET_ALL};
 
-/// Publishes the live `display_errors` mode after a successful Core INI set.
+/// Publishes the live `display_errors` mode that `value` spells.
 ///
 /// The diagnostic writer reads `_rt_display_errors`, not the Core INI store, so an
 /// `ini_set('display_errors', …)` that only moved the recorded string left every later
 /// warning on the compile-time mode. This arm mirrors php's parser: `on`/`yes`/`true`/
 /// `stdout` enable the output layer, `stderr` selects the diagnostic stream, a leading
 /// decimal number selects the wrapping byte mode, and anything past `2` stays enabled.
-fn display_errors_set_arm(call: Expr) -> Stmt {
+fn publish_display_errors(value: Expr) -> Vec<Stmt> {
     let text = e_var("__elephc_display_errors_text");
     let mode = e_var("__elephc_display_errors_mode");
     let on = ["on", "yes", "true", "stdout"].into_iter().map(|name| {
@@ -75,23 +75,28 @@ fn display_errors_set_arm(call: Expr) -> Stmt {
             None,
         ),
     ];
+    vec![
+        s_assign("__elephc_display_errors_text", e_call("strtolower", vec![value])),
+        s_assign("__elephc_display_errors_mode", e_int(0)),
+        s_if(
+            on,
+            vec![s_assign("__elephc_display_errors_mode", e_int(1))],
+            vec![(e_binop(text.clone(), BinOp::StrictEq, e_str("stderr")), vec![s_assign("__elephc_display_errors_mode", e_int(2))])],
+            Some(numeric),
+        ),
+        s_expr(e_call("__elephc_set_display_errors", vec![mode])),
+    ]
+}
+
+/// Sets `display_errors` through `call` and publishes the new mode when the set succeeds.
+fn display_errors_set_arm(call: Expr) -> Stmt {
     s_if(
         e_binop(e_var("option"), BinOp::StrictEq, e_str("display_errors")),
         vec![
             s_assign("__elephc_previous_display_errors", call),
             s_if(
                 e_binop(e_var("__elephc_previous_display_errors"), BinOp::StrictNotEq, e_bool(false)),
-                vec![
-                    s_assign("__elephc_display_errors_text", e_call("strtolower", vec![e_cast(CastType::String, e_var("value"))])),
-                    s_assign("__elephc_display_errors_mode", e_int(0)),
-                    s_if(
-                        on,
-                        vec![s_assign("__elephc_display_errors_mode", e_int(1))],
-                        vec![(e_binop(text.clone(), BinOp::StrictEq, e_str("stderr")), vec![s_assign("__elephc_display_errors_mode", e_int(2))])],
-                        Some(numeric),
-                    ),
-                    s_expr(e_call("__elephc_set_display_errors", vec![mode])),
-                ],
+                publish_display_errors(e_cast(CastType::String, e_var("value"))),
                 vec![],
                 None,
             ),
@@ -102,14 +107,28 @@ fn display_errors_set_arm(call: Expr) -> Stmt {
     )
 }
 
-/// Routes a known shared directive before the existing session/opcache fallback.
-pub(crate) fn directive(operation: u32) -> Stmt {
+/// Publishes the mode `ini_restore('display_errors')` just returned to.
+fn display_errors_restore_arm() -> Stmt {
+    let restored = e_call("__elephc_shared_ini", vec![
+        e_int(i64::from(INI_GET)), e_str("display_errors"), e_str(""), e_bool(false),
+    ]);
+    s_if(
+        e_binop(e_var("option"), BinOp::StrictEq, e_str("display_errors")),
+        publish_display_errors(e_cast(CastType::String, restored)),
+        vec![],
+        None,
+    )
+}
+
+/// Routes a known shared directive before the existing session/opcache fallback. In a `web`
+/// build, a change of a response default also reaches the server bridge, which sends the head.
+pub(crate) fn directive(operation: u32, web: bool) -> Stmt {
     let condition = core::DIRECTIVES.iter().chain(catalog::DIRECTIVES.iter())
         .map(|entry| e_binop(e_var("option"), BinOp::StrictEq, e_str(entry.name)))
         .reduce(|left, right| e_binop(left, BinOp::Or, right)).expect("shared INI catalog");
     let value = if operation == INI_SET { e_cast(CastType::String, e_var("value")) } else { e_str("") };
     let call = e_call("__elephc_shared_ini", vec![e_int(i64::from(operation)), e_var("option"), value, e_bool(false)]);
-    let body = match operation {
+    let mut body = match operation {
         INI_GET => vec![s_return(call)],
         INI_SET => vec![
             display_errors_set_arm(call.clone()),
@@ -119,9 +138,13 @@ pub(crate) fn directive(operation: u32) -> Stmt {
             open_basedir_sync_arm(),
             s_return(e_var("__elephc_shared_ini_previous")),
         ],
-        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), s_return_void()],
+        INI_RESTORE => vec![s_expr(call), display_errors_restore_arm(), open_basedir_sync_arm(), s_return_void()],
         _ => unreachable!("single-directive INI operation"),
     };
+    if web && operation != INI_GET {
+        let changed = option_is_one_of(&["default_charset", "default_mimetype"]);
+        body.insert(body.len() - 1, s_if(changed, vec![web_default_content_type()], vec![], None));
+    }
     s_if(
         e_binop(e_var("option"), BinOp::StrictEq, e_str("error_reporting")),
         error_reporting_directive(operation),
@@ -140,6 +163,33 @@ pub(crate) fn directive(operation: u32) -> Stmt {
         ],
         None,
     )
+}
+
+/// Reads one shared directive inside the prelude, as a string.
+pub(crate) fn read(name: &str) -> Expr {
+    e_cast(
+        CastType::String,
+        e_call("__elephc_shared_ini", vec![e_int(i64::from(INI_GET)), e_str(name), e_str(""), e_bool(false)]),
+    )
+}
+
+/// Hands the live response defaults to the server bridge.
+fn web_default_content_type() -> Stmt {
+    s_expr(e_call("elephc_web_default_content_type", vec![read("default_mimetype"), read("default_charset")]))
+}
+
+/// The statement that opens a script with an output buffer, or `None` with `output_buffering`
+/// off, the default of both SAPIs. As in `php_request_startup()`, `1` (also spelled `On`) buffers
+/// without a limit and a larger number is the size at which the buffer flushes.
+pub(crate) fn output_buffering_start(overrides: &[(String, String)]) -> Option<Stmt> {
+    let (_, value) = overrides.iter().rev().find(|(name, _)| name == "output_buffering")?;
+    let level = if ["on", "yes", "true"].iter().any(|word| value.eq_ignore_ascii_case(word)) {
+        1
+    } else {
+        crate::codegen_support::startup_memory_limit_value(value).unwrap_or(1)
+    };
+    let size = i64::try_from(level).unwrap_or(i64::MAX);
+    (size > 0).then(|| s_expr(e_call("ob_start", vec![e_null(), e_int(if size > 1 { size } else { 0 })])))
 }
 
 /// Routes `include_path` to the native directive behind `get_include_path()`.

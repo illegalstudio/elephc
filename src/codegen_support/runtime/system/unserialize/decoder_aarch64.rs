@@ -618,6 +618,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #8]");                                    // newpos = unchanged position
 
     emitter.label("__rt_unser_at_ret");
+    super::reference_registry::emit_keep_value(emitter);
     super::parser_owners::emit_leave(emitter);
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_depth");
     emitter.instruction("ldr x10, [x9]");                                       // load parser depth before returning to the caller
@@ -638,6 +639,8 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     // Back-references clone a registered value with its payload retain. Lowercase r
     // accepts object identity only; uppercase R can also read a completed array.
     emitter.label("__rt_unser_at_ref");
+    emitter.instruction("mov x10, #-1");                                        // a back-reference owns no index
+    emitter.instruction("str x10, [sp, #88]");                                  // so the shared return publishes nothing for it
     emitter.instruction("str x9, [sp, #64]");                                   // preserve the reference marker across index parsing
     emitter.instruction("ldr x10, [sp, #0]");                                   // base
     emitter.instruction("ldr x11, [sp, #8]");                                   // position
@@ -672,7 +675,7 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("b.hs __rt_unser_at_ref_fail");                         // fail closed instead of reading beyond the fixed registry
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_values");
     emitter.instruction("ldr x13, [x9, x12, lsl #3]");                          // the registered value box (0 if none)
-    emitter.instruction("cbz x13, __rt_unser_at_ref_fail");                     // reserved but unpublished registry slot → null
+    emitter.instruction("cbz x13, __rt_unser_at_ref_open");                     // the value is still being parsed
     emitter.label("__rt_unser_at_ref_deref");
     emitter.instruction("ldr x10, [x13]");                                      // inspect the registry cell's boxed tag
     emitter.instruction("cmp x10, #7");                                         // does the slot hold a nested Mixed wrapper?
@@ -692,6 +695,17 @@ pub(super) fn emit_parser(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_clone");                                 // detach a result box and retain its object or array payload
     emitter.instruction("ldr x1, [sp, #8]");                                    // newpos past the ';'
     emitter.instruction("b __rt_unser_at_ret");                                 // return the aliasing box
+    emitter.label("__rt_unser_at_ref_open");
+    // -- R:N; inside the container it names: PHP links both, here the inner value is null --
+    emitter.instruction("ldr x10, [sp, #64]");                                  // recover the original reference marker
+    emitter.instruction("cmp x10, #114");                                       // lowercase r requires a published object
+    emitter.instruction("b.eq __rt_unser_at_ref_fail");                         // reject an unpublished identity
+    emitter.instruction("mov x0, #8");                                          // value tag = null
+    emitter.instruction("mov x1, #0");                                          // null payload low word
+    emitter.instruction("mov x2, #0");                                          // null payload high word
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the null value
+    emitter.instruction("ldr x1, [sp, #8]");                                    // newpos past the ';'
+    emitter.instruction("b __rt_unser_at_ret");                                 // return the null value
     emitter.label("__rt_unser_at_ref_fail");
     emitter.instruction("mov x0, #0");                                          // unresolved reference → null
     emitter.instruction("ldr x1, [sp, #8]");                                    // newpos past the ';'

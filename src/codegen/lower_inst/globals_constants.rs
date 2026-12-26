@@ -71,12 +71,34 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
             ctx.emitter, &symbol, true, None, &prefix,
         );
     } else {
-        abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, true);
+        let release_previous = store_ty == PhpType::Mixed
+            || !global_store_publishes_consumed_container(ctx, value);
+        abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, release_previous);
     }
     // A store defines the global even when the value is null; `$GLOBALS` and the
     // undefined-global diagnostic key off this marker, not the payload.
     emit_global_written_marker(ctx, &name, 1);
     Ok(())
+}
+
+/// Recognizes the container a write fetch returned after consuming the symbol's own reference.
+///
+/// The fetch grows or separates the hash the symbol holds and hands back the pointer to publish,
+/// often the same one. Only a request superglobal keeps that raw hash in its symbol; any other
+/// global publishes a fresh box and still retires the previous one.
+fn global_store_publishes_consumed_container(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
+    let Some(value_ref) = ctx.function.value(value) else { return false; };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else { return false; };
+    let Some(producer) = ctx.function.instruction(inst) else { return false; };
+    producer.op == Op::RuntimeCall
+        && matches!(
+            producer.immediate,
+            Some(Immediate::RuntimeCall(
+                crate::ir::RuntimeCallTarget::ArrayFetchForWrite
+                    | crate::ir::RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed
+            ))
+        )
+        && matches!(value_ref.php_type.codegen_repr(), PhpType::AssocArray { .. })
 }
 
 /// Recognizes an owned string whose sole payload owner must move into the global box.

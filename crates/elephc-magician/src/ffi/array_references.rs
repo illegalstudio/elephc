@@ -47,6 +47,13 @@ fn array_reference_cells() -> &'static Mutex<HashMap<usize, ArrayReferenceObserv
     ARRAY_REFERENCE_CELLS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Forgets every array cell of a finished web request; its heap is about to be reused.
+pub(crate) fn reset_array_reference_cells() {
+    if let Ok(mut cells) = array_reference_cells().lock() {
+        cells.clear();
+    }
+}
+
 /// Shares the live allocation token, creating a distinct token after a freed address is reused.
 pub(crate) fn register_array_reference_cell(
     cell: usize,

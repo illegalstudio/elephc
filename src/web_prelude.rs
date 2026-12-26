@@ -23,7 +23,7 @@
 
 use crate::parser::ast::{BinOp, Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::synthetic_class::{
-    e_binop, e_call, e_const, e_int, e_static_prop, s_assign, s_expr, s_if, s_try,
+    e_binop, e_call, e_closure_call, e_int, e_null, e_var, s_assign, s_expr, s_if, s_try,
 };
 
 use crate::prelude_prune::usage;
@@ -68,6 +68,9 @@ pub const fn sapi_name(web: bool) -> &'static str {
 /// `build` spells out what there is to keep.
 pub(crate) mod build;
 mod environment;
+mod session_settings;
+mod session_handlers;
+mod session_storage;
 
 /// Detects environment observers in the discarded autoload probe before web injection.
 pub(crate) fn program_observes_environment(program: &[Stmt]) -> bool {
@@ -145,9 +148,8 @@ fn request_is_observable(program: &[Stmt], usage: &usage::Usage) -> bool {
 /// the connection). The `$__elephc_wrap = 0;` placeholder body is replaced with the real
 /// statements by [`inject_if_web`].
 ///
-/// `finally` closes an active session, which is what makes `session_write_close()` run on the
-/// exception path too — `__ElephcSessionState::$shutdown` is the latch a `session_write_close()`
-/// in user code clears so it does not run twice.
+/// The session is not closed here: PHP keeps it open for the shutdown functions and the
+/// destructors, so the request epilogue calls [`SESSION_SHUTDOWN_FN`] and [`SESSION_END_FN`].
 pub(crate) fn web_wrap_stmt() -> Stmt {
     crate::synthetic_class::internal_declarations(|| {
         vec![s_try(
@@ -160,20 +162,7 @@ pub(crate) fn web_wrap_stmt() -> Stmt {
                     vec![],
                 ))],
             )],
-            Some(vec![s_if(
-                e_binop(
-                    e_binop(
-                        e_call("elephc_web_session_get_status", vec![]),
-                        BinOp::StrictEq,
-                        e_const("PHP_SESSION_ACTIVE"),
-                    ),
-                    BinOp::And,
-                    e_static_prop("__ElephcSessionState", "shutdown"),
-                ),
-                vec![s_expr(e_call("session_write_close", vec![]))],
-                vec![],
-                None,
-            )]),
+            None,
         )]
     })
     .remove(0)
@@ -181,6 +170,17 @@ pub(crate) fn web_wrap_stmt() -> Stmt {
 
 /// The synthetic function the `--web` entry stub calls before it starts serving.
 pub const PRELOAD_STARTUP_FN: &str = "__elephc_opcache_run_preload";
+
+/// The prelude function the request epilogue calls after the shutdown functions: it saves the
+/// session of a handler that `session_set_save_handler()` registered for shutdown.
+pub(crate) const SESSION_SHUTDOWN_FN: &str = "__elephc_session_shutdown";
+
+/// The prelude function the request epilogue calls after the destructors: it saves a session
+/// that is still active and drops the user handler.
+pub(crate) const SESSION_END_FN: &str = "__elephc_session_request_end";
+
+/// The prelude function a read of the `SID` constant calls, because its value is per request.
+pub(crate) const SID_FUNCTION: &str = "__elephc_session_sid";
 
 /// Optional post-fork application bootstrap and typed request dispatch.
 pub mod application;
@@ -315,7 +315,7 @@ fn inject_if_web_on_compiler_stack(
     let program = lift_preload_to_startup(program, preload_path);
     let user_usage = usage::collect_environment(&program);
     let superglobals = superglobal_needs(&program, &user_usage);
-    let needs_callable_session_handler = user_usage.references("session_set_save_handler")
+    let needs_session_handler = user_usage.references("session_set_save_handler")
         || user_usage.dynamic_function_call;
     let mut combined = build::web_declarations_with_environment(
         php_version,
@@ -323,8 +323,8 @@ fn inject_if_web_on_compiler_stack(
         superglobals.env || autoload_observes_environment,
         superglobals.request || autoload_observes_request,
     );
-    if !needs_callable_session_handler {
-        combined.retain(|stmt| !is_callable_session_handler_decl(&stmt.kind));
+    if !needs_session_handler {
+        drop_session_handlers(&mut combined);
     }
     // The callable-handler retain runs BEFORE the prune, and the order matters: those
     // declarations are dropped by POLICY (they are heavy and unreachable for ordinary session
@@ -398,10 +398,113 @@ fn wrap_in_catch_all(program: Program, mut wrapper: Stmt) -> Program {
 const UNCAUGHT_HANDLER: &str = "elephc_web_handle_uncaught_exception";
 
 /// Whether a catch body is a `--web` catch-all's: it answers the exception as uncaught.
+///
+/// [`dispatch_exception_handlers`] moves the call into the branches that find no PHP handler.
 pub(crate) fn answers_uncaught(body: &[Stmt]) -> bool {
-    body.iter().any(|stmt| {
-        matches!(&stmt.kind, StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. })
-            if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER))
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::If { then_body, else_body, .. } => {
+            answers_uncaught(then_body) || else_body.as_deref().is_some_and(answers_uncaught)
+        }
+        _ => is_uncaught_answer(stmt),
+    })
+}
+
+/// Whether `stmt` is the call that answers an uncaught exception with a 500.
+fn is_uncaught_answer(stmt: &Stmt) -> bool {
+    matches!(&stmt.kind, StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, .. }, .. })
+        if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case(UNCAUGHT_HANDLER))
+}
+
+/// Gives an uncaught exception to the handler `set_exception_handler()` registered.
+///
+/// PHP then keeps the status and body the handler leaves; only a request without a handler, or
+/// whose handler throws in turn, ends as a 500. A program that never names the function keeps
+/// the bare 500, because calling a value resolves callable strings and would keep every
+/// function of the program reachable. Runs once autoloading has added every class.
+pub fn dispatch_exception_handlers(mut program: Program) -> Program {
+    const NAME: &str = "set_exception_handler";
+    let usage = usage::collect_environment(&program);
+    if usage.references(NAME) || usage.literals.contains(NAME) || usage.references("eval") {
+        dispatch_handlers_in(&mut program);
+    }
+    program
+}
+
+/// Rewrites every catch-all of `statements`, at the top level or in a function that serves a
+/// request of an application worker.
+fn dispatch_handlers_in(statements: &mut [Stmt]) {
+    for stmt in statements {
+        match &mut stmt.kind {
+            StmtKind::Try { try_body, catches, finally_body } => {
+                for clause in catches.iter_mut() {
+                    let Some(answer) = clause.body.iter().position(is_uncaught_answer) else {
+                        continue;
+                    };
+                    let exception = clause
+                        .variable
+                        .get_or_insert_with(|| crate::apm_prelude::WEB_CATCH_VAR.to_string())
+                        .clone();
+                    let call = clause.body.remove(answer);
+                    clause.body.splice(answer..answer, handler_dispatch(&exception, call));
+                }
+                dispatch_handlers_in(try_body);
+                if let Some(body) = finally_body {
+                    dispatch_handlers_in(body);
+                }
+            }
+            StmtKind::FunctionDecl { body, .. } if stmt.source_mode == crate::source::SourceMode::Internal => {
+                dispatch_handlers_in(body);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The statements that hand `$exception` to the registered handler, or run `fail` without one:
+///
+/// ```php
+/// $handler = null;
+/// if (elephc_web_exit_pending() === 0) { $handler = set_exception_handler(null); }
+/// if ($handler !== null) {
+///     try {
+///         $handler($exception);
+///         if (get_exception_handler() === null) { restore_exception_handler(); }
+///     } catch (\Throwable $exception) { fail }
+/// } else { fail }
+/// ```
+///
+/// The handler stays registered for the shutdown functions and the destructors, as in PHP.
+/// An `exit()` unwinds through the same catch-all, and PHP gives no handler that one.
+fn handler_dispatch(exception: &str, fail: Stmt) -> Vec<Stmt> {
+    const HANDLER: &str = "__elephc_exc_handler";
+    crate::synthetic_class::internal_declarations(|| {
+        vec![
+            s_assign(HANDLER, e_null()),
+            s_if(
+                e_binop(e_call("elephc_web_exit_pending", vec![]), BinOp::StrictEq, e_int(0)),
+                vec![s_assign(HANDLER, e_call("set_exception_handler", vec![e_null()]))],
+                vec![],
+                None,
+            ),
+            s_if(
+                e_binop(e_var(HANDLER), BinOp::StrictNotEq, e_null()),
+                vec![s_try(
+                    vec![
+                        s_expr(e_closure_call(HANDLER, vec![e_var(exception)])),
+                        s_if(
+                            e_binop(e_call("get_exception_handler", vec![]), BinOp::StrictEq, e_null()),
+                            vec![s_expr(e_call("restore_exception_handler", vec![]))],
+                            vec![],
+                            None,
+                        ),
+                    ],
+                    vec![(vec!["Throwable"], Some(exception), vec![fail.clone()])],
+                    None,
+                )],
+                vec![],
+                Some(vec![fail]),
+            ),
+        ]
     })
 }
 
@@ -426,16 +529,20 @@ pub fn wrap_resolved_catch_all(program: Program) -> Program {
     wrap_in_catch_all(program, wrapper)
 }
 
-/// Returns true for the heavy legacy callable-handler declarations that ordinary
-/// web/session programs do not need. The detector keeps both declarations when
-/// user code can reach `session_set_save_handler()` or another dynamic callable
-/// surface; otherwise omitting them avoids compiling ten boxed-Mixed callback
-/// dispatchers into every `--web` binary.
-fn is_callable_session_handler_decl(kind: &StmtKind) -> bool {
+/// Replaces what calls a user session handler by steps that refuse, for a program that cannot
+/// register one.
+fn drop_session_handlers(declarations: &mut Program) {
+    declarations.retain(|stmt| !is_session_handler_decl(&stmt.kind));
+    declarations.extend(session_handlers::without_handlers());
+}
+
+/// Returns true for the declarations that call a user session handler or wrap callbacks in one.
+/// Ordinary web programs get [`session_handlers::without_handlers`] instead: calling a method by
+/// name would keep every function of the program reachable.
+fn is_session_handler_decl(kind: &StmtKind) -> bool {
     match kind {
-        StmtKind::ClassDecl { name, .. } => name == "__ElephcCallableSessionHandler",
-        StmtKind::FunctionDecl { name, .. } => {
-            name.eq_ignore_ascii_case("session_set_save_handler")
+        StmtKind::ClassDecl { name, .. } | StmtKind::FunctionDecl { name, .. } => {
+            session_handlers::is_handler_decl(name)
         }
         _ => false,
     }
@@ -698,7 +805,7 @@ mod tests {
     /// all function pruning, so every session entry point came along. What survives now is what
     /// the program can actually reach without naming it — `__elephc_session_start_core`, because
     /// `session.auto_start` is seeded per request from `ELEPHC_SESSION_AUTO_START`, and
-    /// `session_write_close`, which the catch-all wrapper calls from a `finally`. The entry
+    /// what the request epilogue calls to save the session. The entry
     /// points a program must SPELL to use, `session_start` and `session_regenerate_id`, are not
     /// roots for a program that spells neither.
     #[test]

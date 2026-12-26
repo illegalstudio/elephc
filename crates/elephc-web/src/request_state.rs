@@ -22,7 +22,7 @@
 //!   references, to stay clear of the `static_mut_refs` lint (a hard error under
 //!   the workspace's zero-warnings gate).
 
-use std::ffi::{c_char, CString};
+use std::ffi::{c_char, CStr, CString};
 use std::os::fd::RawFd;
 
 extern "C" {
@@ -48,20 +48,6 @@ static mut RESPONSE_TRANS_SID_BUFFERED: bool = false;
 static mut RESPONSE_STREAM_FAILED: bool = false;
 /// Whether the web wrapper caught an exception after response output committed.
 static mut RESPONSE_HANDLER_FAILED: bool = false;
-/// Whether this request already emitted the late-`header()` warning.
-static mut LATE_HEADER_WARNED: bool = false;
-/// Whether this request already emitted the late-`http_response_code()` warning.
-static mut LATE_STATUS_WARNED: bool = false;
-
-/// Emits one PHP-style late-header diagnostic without allocating or panicking.
-unsafe fn warn_headers_already_sent_once(warned: *mut bool, message: &'static [u8]) {
-    if *warned {
-        return;
-    }
-    core::ptr::write(warned, true);
-    let _ = libc::write(2, message.as_ptr().cast(), message.len());
-}
-
 /// Terminates an isolated handler child whose worker-side response channel closed.
 unsafe fn abort_failed_response_stream() -> ! {
     core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STREAM_FAILED), true);
@@ -105,6 +91,7 @@ pub unsafe extern "C" fn elephc_web_write(ptr: *const u8, len: usize) {
     let bytes = core::slice::from_raw_parts(ptr, len);
     let fd = *core::ptr::addr_of!(RESPONSE_STREAM_FD);
     if fd < 0 {
+        apply_default_content_type();
         (*core::ptr::addr_of_mut!(RESPONSE_BODY)).extend_from_slice(bytes);
         return;
     }
@@ -126,6 +113,7 @@ unsafe fn commit_response_stream(fd: RawFd) {
         return;
     }
     core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), true);
+    apply_default_content_type();
     if crate::trans_sid::prepare_streaming_response(
         &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS),
     ) {
@@ -286,26 +274,124 @@ pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
 pub unsafe extern "C" fn elephc_web_set_status(code: i64) -> i64 {
     let prev = *core::ptr::addr_of!(RESPONSE_STATUS) as i64;
     if code > 0 {
-        if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-            warn_headers_already_sent_once(
-                core::ptr::addr_of_mut!(LATE_STATUS_WARNED),
-                b"Warning: http_response_code(): headers already sent\n",
-            );
-        } else {
+        // The runtime refuses a late change with php's warning before it gets here.
+        if !*core::ptr::addr_of!(RESPONSE_COMMITTED) {
             core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
         }
     }
     prev
 }
 
-/// Parses the status code from an `"HTTP/x.y NNN reason"` line (the 2nd token).
-fn status_from_http_line(line: &str) -> Option<i64> {
-    line.split_whitespace().nth(1).and_then(|t| t.parse::<i64>().ok())
+/// Value marking a stored line that has no colon: `headers_list()` reports such a line whole, as
+/// PHP does, and the client never gets it, because it is no header. A script cannot write this
+/// value, since a header line holding a NUL byte is refused.
+const NO_COLON: &str = "\0";
+
+/// Whether the response still gets PHP's default `Content-type` when its head is sent. Any
+/// explicit Content-Type, even an empty or a removed one, retires it for the rest of the request.
+static mut SEND_DEFAULT_CONTENT_TYPE: bool = false;
+/// The default `Content-type` value of this request, empty when `default_mimetype` is.
+static mut DEFAULT_CONTENT_TYPE: String = String::new();
+
+/// Opens the response as PHP's SAPI does when a request starts: `X-Powered-By` is the first
+/// header, unless `expose_php` (an INI boolean) turns it off, and a default `Content-type` stands
+/// ready for the moment the head is sent.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated string. Single-threaded per worker.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_response_start(
+    php_version: *const c_char,
+    expose_php: *const c_char,
+    mimetype: *const c_char,
+    charset: *const c_char,
+) {
+    if ini_bool(&ini_text(expose_php)) {
+        (*core::ptr::addr_of_mut!(RESPONSE_HEADERS))
+            .push(("X-Powered-By".to_string(), format!(" PHP/{}", ini_text(php_version))));
+    }
+    elephc_web_default_content_type(mimetype, charset);
+    core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), true);
 }
 
-/// Implements PHP `header($line, $replace, $response_code)` entirely in Rust:
-/// `HTTP/` and `Status:` status lines, `Location:`→302, replace-vs-append, and
-/// the 3rd-argument status override. All PHP `header()` semantics live here.
+/// Sets the value of the default `Content-type` from the live `default_mimetype` and
+/// `default_charset`; the charset only completes a `text/` type.
+///
+/// # Safety
+/// Every pointer is null or a NUL-terminated string. Single-threaded per worker.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_default_content_type(mimetype: *const c_char, charset: *const c_char) {
+    let (mut content_type, charset) = (ini_text(mimetype), ini_text(charset));
+    let is_text = content_type.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("text/"));
+    if is_text && !charset.is_empty() {
+        content_type.push_str("; charset=");
+        content_type.push_str(&charset);
+    }
+    *core::ptr::addr_of_mut!(DEFAULT_CONTENT_TYPE) = content_type;
+}
+
+/// Copies an INI value handed over by the prelude; a null pointer reads as empty.
+unsafe fn ini_text(value: *const c_char) -> String {
+    if value.is_null() { String::new() } else { CStr::from_ptr(value).to_string_lossy().into_owned() }
+}
+
+/// Reads an INI boolean as `zend_ini_parse_bool()` does: a word for true, or a nonzero number.
+fn ini_bool(value: &str) -> bool {
+    ["true", "yes", "on"].iter().any(|word| value.eq_ignore_ascii_case(word)) || leading_number(value) != 0
+}
+
+/// Adds the default `Content-type` to the headers when the head is about to be sent and no
+/// explicit one retired it. It joins the list itself, so `headers_list()` shows it from then on.
+///
+/// # Safety
+/// Single-threaded per worker.
+unsafe fn apply_default_content_type() {
+    if !*core::ptr::addr_of!(SEND_DEFAULT_CONTENT_TYPE) {
+        return;
+    }
+    core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), false);
+    let value = &*core::ptr::addr_of!(DEFAULT_CONTENT_TYPE);
+    if !value.is_empty() {
+        (*core::ptr::addr_of_mut!(RESPONSE_HEADERS)).push(("Content-type".to_string(), format!(" {value}")));
+    }
+}
+
+/// Reads the status code of an `HTTP/x.y NNN reason` line as PHP does: the number after the first
+/// run of spaces, and 200 for a line without one.
+fn status_from_http_line(line: &str) -> i64 {
+    line.split_once(' ').map_or(200, |(_, rest)| leading_number(rest.trim_start_matches(' ')))
+}
+
+/// Parses the leading decimal digits of `text`, zero without any.
+fn leading_number(text: &str) -> i64 {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    text[..digits].parse().unwrap_or(0)
+}
+
+/// The status a `Location` header implies, or `None` when the current one already redirects or
+/// answers 201. A method that changes state gets a 303 over HTTP/1.1, so the client follows with
+/// a GET.
+///
+/// # Safety
+/// Reads the current request. Single-threaded per worker.
+unsafe fn location_status() -> Option<i64> {
+    let current = *core::ptr::addr_of!(RESPONSE_STATUS);
+    if current == 201 || (300..=399).contains(&current) {
+        return None;
+    }
+    let bytes = |slot: *const Option<CString>| (*slot).as_ref().map_or(&b""[..], |text| text.as_bytes());
+    let method = bytes(core::ptr::addr_of!(REQ_METHOD));
+    let protocol = bytes(core::ptr::addr_of!(REQ_PROTOCOL));
+    let safe = method.is_empty() || method.eq_ignore_ascii_case(b"GET") || method.eq_ignore_ascii_case(b"HEAD");
+    Some(if !safe && protocol != b"HTTP/1.0" { 303 } else { 302 })
+}
+
+/// Implements PHP `header($line, $replace, $response_code)` after the runtime refused a late,
+/// multi-line or NUL-holding line: `HTTP/` status lines, the statuses `Location` and
+/// `WWW-Authenticate` imply, and replacing or appending. The runtime has already completed the
+/// charset of a `Content-Type` line.
+///
+/// A `Status:` line sets the status and is not listed, as under PHP's CGI and FPM.
 ///
 /// # Safety
 /// `ptr` must point to `len` valid bytes for the call. Single-threaded per worker.
@@ -316,67 +402,65 @@ pub unsafe extern "C" fn elephc_web_header(
     replace: i64,
     response_code: i64,
 ) {
-    if ptr.is_null() {
+    if ptr.is_null() || *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         return;
     }
-    if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
-        warn_headers_already_sent_once(
-            core::ptr::addr_of_mut!(LATE_HEADER_WARNED),
-            b"Warning: header(): headers already sent\n",
-        );
+    let bytes = core::slice::from_raw_parts(ptr, len);
+    if bytes.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) {
         return;
     }
-    let line = String::from_utf8_lossy(core::slice::from_raw_parts(ptr, len)).into_owned();
-
-    // 3rd arg: an explicit positive code forces the status.
-    if response_code > 0 {
-        elephc_web_set_status(response_code);
-    }
-
-    // "HTTP/x.y NNN ..." sets the status and adds no header.
-    if line.trim_start().starts_with("HTTP/") {
-        if let Some(code) = status_from_http_line(line.trim_start()) {
-            elephc_web_set_status(code);
-        }
+    let line = String::from_utf8_lossy(bytes);
+    let line = line.trim_end();
+    if line.is_empty() {
         return;
     }
 
-    // Split "Name: Value" on the first ':'. A line without ':' is ignored.
-    let Some(idx) = line.find(':') else {
+    // A status line sets the status and nothing else, whatever `$response_code` says.
+    if line.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("HTTP/")) {
+        elephc_web_set_status(status_from_http_line(line));
         return;
-    };
-    let name = line[..idx].trim().to_string();
-    let value = line[idx + 1..].trim_end().to_string();
-    if name.is_empty() {
-        return;
-    }
-
-    // "Status: NNN ..." sets the status and adds no header.
-    if name.eq_ignore_ascii_case("Status") {
-        if let Some(code) = value
-            .split_whitespace()
-            .next()
-            .and_then(|t| t.parse::<i64>().ok())
-        {
-            elephc_web_set_status(code);
-        }
-        return;
-    }
-
-    // "Location: ..." implies 302 unless an explicit code was given or the
-    // current status is already 201 or a 3xx.
-    if name.eq_ignore_ascii_case("Location") && response_code == 0 {
-        let cur = *core::ptr::addr_of!(RESPONSE_STATUS);
-        if !(cur == 201 || (300..=399).contains(&cur)) {
-            elephc_web_set_status(302);
-        }
     }
 
     let headers = &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS);
-    if replace != 0 {
-        headers.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+    let Some((name, value)) = line.split_once(':') else {
+        elephc_web_set_status(response_code);
+        headers.push((line.to_string(), NO_COLON.to_string()));
+        return;
+    };
+    let known = |wanted: &str| name.eq_ignore_ascii_case(wanted);
+    if known("Status") {
+        elephc_web_set_status(leading_number(value.trim_start()));
+        return;
     }
-    headers.push((name, value));
+    if known("Content-Type") {
+        core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), false);
+    } else if known("Location") {
+        if let Some(status) = location_status() {
+            elephc_web_set_status(status);
+        }
+    } else if known("WWW-Authenticate") {
+        elephc_web_set_status(401);
+    }
+    elephc_web_set_status(response_code);
+    if replace != 0 {
+        headers.retain(|(candidate, _)| !candidate.eq_ignore_ascii_case(name));
+    }
+    headers.push((name.to_string(), value.to_string()));
+}
+
+/// Drops the pending `Set-Cookie` headers of cookie `name`, as php's session module does before
+/// it sends its own: a response carries one session cookie. php compares the start of the line with
+/// `Set-Cookie: <name>=`, case included, and the list keeps the space after the colon.
+///
+/// # Safety
+/// `name` must be a valid NUL-terminated C string; each worker is single-threaded.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_remove_cookie(name: *const c_char) {
+    let headers = &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS);
+    let prefix = format!(" {}=", std::ffi::CStr::from_ptr(name).to_string_lossy());
+    headers.retain(|(header, value)| {
+        !(header == "Set-Cookie" && value.starts_with(&prefix))
+    });
 }
 
 /// `elephc_web_header_remove` result: the list was edited, or held nothing to remove.
@@ -440,8 +524,10 @@ pub unsafe extern "C" fn elephc_web_response_header_line(index: i64, out_len: *m
         let mut line = line.borrow_mut();
         line.clear();
         line.push_str(name);
-        line.push(':');
-        line.push_str(value);
+        if value != NO_COLON {
+            line.push(':');
+            line.push_str(value);
+        }
         if !out_len.is_null() {
             *out_len = line.len() as i64;
         }
@@ -457,8 +543,7 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), 200);
         (*core::ptr::addr_of_mut!(RESPONSE_HEADERS)).clear();
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_HEADER_WARNED), false);
-        core::ptr::write(core::ptr::addr_of_mut!(LATE_STATUS_WARNED), false);
+        core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
         core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
         core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), libc::getpid());
@@ -471,15 +556,21 @@ pub fn take_status() -> u16 {
     unsafe { *core::ptr::addr_of!(RESPONSE_STATUS) }
 }
 
-/// Drains and returns the response headers for the current request, as the client gets them.
+/// Drains and returns the response headers for the current request, as the client gets them:
+/// with the default `Content-type` when no output sent it already.
 pub fn take_headers() -> Vec<(String, String)> {
     // SAFETY: single-threaded per worker; replaced through a raw pointer.
-    wire_headers(&unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS)) })
+    wire_headers(&unsafe {
+        apply_default_content_type();
+        core::mem::take(&mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS))
+    })
 }
 
-/// Copies response headers with the outer whitespace of every value removed.
+/// Copies the response headers a client can be sent, with the outer whitespace of every name and
+/// value removed.
 fn wire_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
-    headers.iter().map(|(name, value)| (name.clone(), value.trim().to_string())).collect()
+    headers.iter().filter(|(name, value)| value != NO_COLON && !name.trim().is_empty())
+        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string())).collect()
 }
 
 /// Returns an owned request-header value using an ASCII-insensitive name match.
@@ -513,7 +604,7 @@ static mut REQ_REQUEST_SCHEME: Option<CString> = None;
 /// Whether `HTTPS=on` must be exposed for this request.
 static mut REQ_HTTPS: bool = false;
 /// Request start time in whole Unix seconds (backs `$_SERVER['REQUEST_TIME']`).
-static mut REQ_TIME: i64 = 0;
+static mut REQ_TIME: f64 = 0.0;
 
 /// Connection/server metadata passed to `set_request` alongside the HTTP fields.
 pub(crate) struct RequestMeta {
@@ -638,8 +729,7 @@ pub(crate) fn set_request(
 ) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0.0, |elapsed| elapsed.as_micros() as f64 / 1e6);
     unsafe {
         drop(core::ptr::replace(
             core::ptr::addr_of_mut!(REQ_METHOD),
@@ -810,6 +900,12 @@ pub unsafe extern "C" fn elephc_web_is_https() -> i64 {
 /// Returns the request start time in whole Unix seconds; backs `$_SERVER['REQUEST_TIME']`.
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_request_time() -> i64 {
+    *core::ptr::addr_of!(REQ_TIME) as i64
+}
+
+/// Returns the request start time with its microseconds; backs `$_SERVER['REQUEST_TIME_FLOAT']`.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_request_time_float() -> f64 {
     *core::ptr::addr_of!(REQ_TIME)
 }
 
@@ -880,11 +976,11 @@ unsafe fn uploads() -> &'static crate::uploads::Processed {
         let processed = crate::uploads::process(
             body,
             &content_type,
-            crate::uploads::max_file_uploads(),
+            &crate::uploads::Limits::for_post(crate::uploads::max_file_uploads()),
             &mut crate::uploads::spool_to_temp_file,
         );
         for warning in &processed.warnings {
-            eprintln!("PHP Warning:  {warning} in Unknown on line 0");
+            crate::input::log_startup_warning(warning);
         }
         core::ptr::write(slot, Some(processed));
     }
@@ -894,10 +990,21 @@ unsafe fn uploads() -> &'static crate::uploads::Processed {
     }
 }
 
+/// Returns the method and the raw body of the current request.
+pub(crate) fn method_and_body() -> (&'static [u8], &'static [u8]) {
+    // SAFETY: the request statics are set before the handler runs and replaced after it returned;
+    // one handler at a time reads them in every owning process.
+    unsafe {
+        let method = (*core::ptr::addr_of!(REQ_METHOD)).as_ref().map_or(&b""[..], |method| method.as_bytes());
+        (method, &*core::ptr::addr_of!(REQ_BODY))
+    }
+}
+
 /// Removes the temporary files spooled for the current request and drops its multipart
 /// cache. Called when the handler returns and again when the next request is installed;
 /// idempotent, and a no-op for a request that carried no upload.
 pub(crate) fn release_uploads() {
+    crate::parse_body::release();
     // SAFETY: request statics are touched by one handler at a time in every owning process.
     unsafe {
         if let Some(processed) = core::ptr::replace(core::ptr::addr_of_mut!(UPLOADS), None) {
@@ -942,6 +1049,12 @@ pub unsafe extern "C" fn elephc_web_files_depth() -> i64 {
 mod tests {
     use super::*;
 
+    /// Serializes the tests that touch the process-wide request and response state.
+    fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Returns every pending header as `headers_list()` reads it through the C ABI.
     fn listed_headers() -> Vec<String> {
         let mut lines = Vec::new();
@@ -960,6 +1073,7 @@ mod tests {
     /// reports a colon or an already sent head without touching the list.
     #[test]
     fn header_remove_edits_the_list_headers_list_reads() {
+        let _state = exclusive();
         /// Adds one header line, keeping earlier ones of the same name.
         fn add(line: &str) {
             unsafe { elephc_web_header(line.as_ptr(), line.len(), 0, 0) }
@@ -1008,6 +1122,7 @@ mod tests {
     /// set, clears the flag, and a later real failure is a 500 again.
     #[test]
     fn exit_keeps_the_status_and_a_later_failure_is_a_500() {
+        let _state = exclusive();
         reset_response();
         assert_eq!(elephc_web_exit_pending(), 0);
         unsafe {
@@ -1026,7 +1141,7 @@ mod tests {
     /// Verifies set_request round-trips through the C-ABI getters.
     #[test]
     fn request_getters_round_trip() {
-        use std::ffi::CStr;
+        let _state = exclusive();
         set_server_addr("127.0.0.1", 8080);
         set_request(
             cstring(b"POST"),
@@ -1063,7 +1178,64 @@ mod tests {
             assert_eq!(CStr::from_ptr(elephc_web_request_scheme()).to_str().unwrap(), "https");
             assert_eq!(elephc_web_is_https(), 1);
             assert!(elephc_web_request_time() > 0);
+            assert_eq!(elephc_web_request_time_float() as i64, elephc_web_request_time());
         }
+    }
+
+    /// Opens a response as the prelude does, for PHP 8.5.0 with the default ini values.
+    fn start_response(mimetype: &str, charset: &str) {
+        reset_response();
+        let [version, expose, mimetype, charset] =
+            ["8.5.0", "1", mimetype, charset].map(|text| cstring(text.as_bytes()));
+        unsafe {
+            elephc_web_response_start(version.as_ptr(), expose.as_ptr(), mimetype.as_ptr(), charset.as_ptr())
+        }
+    }
+
+    /// The default Content-Type is only added when the head leaves, only without an explicit one,
+    /// and takes the charset of a `text/` type alone; `X-Powered-By` opens the list.
+    #[test]
+    fn default_headers_follow_sapi_rules() {
+        let _state = exclusive();
+        for (mimetype, charset, sent) in [
+            ("text/html", "UTF-8", Some("text/html; charset=UTF-8")),
+            ("TEXT/plain", "latin1", Some("TEXT/plain; charset=latin1")),
+            ("text/html", "", Some("text/html")),
+            ("application/json", "UTF-8", Some("application/json")),
+            ("", "UTF-8", None),
+        ] {
+            start_response(mimetype, charset);
+            assert_eq!(listed_headers(), ["X-Powered-By: PHP/8.5.0"]);
+            unsafe { apply_default_content_type() };
+            let expected: Vec<String> = ["X-Powered-By: PHP/8.5.0".to_string()].into_iter()
+                .chain(sent.map(|value| format!("Content-type: {value}"))).collect();
+            assert_eq!(listed_headers(), expected);
+        }
+        // Any explicit Content-Type retires the default, even once removed.
+        for line in ["content-type: image/png", "Content-Type:"] {
+            start_response("text/html", "UTF-8");
+            unsafe {
+                elephc_web_header(line.as_ptr(), line.len(), 1, 0);
+                elephc_web_header_remove(core::ptr::null(), -1);
+            }
+            assert!(take_headers().is_empty(), "{line}");
+        }
+        // A default changed while the script runs is the one sent, and `expose_php` is a boolean.
+        for (expose, sent) in [("0", false), ("Off", false), ("", false), ("On", true), ("yes", true), ("2", true)] {
+            assert_eq!(ini_bool(expose), sent, "{expose}");
+        }
+        let (mimetype, charset) = (cstring(b"text/plain"), cstring(b"latin1"));
+        start_response("text/html", "UTF-8");
+        unsafe {
+            elephc_web_default_content_type(mimetype.as_ptr(), charset.as_ptr());
+            apply_default_content_type();
+        }
+        assert_eq!(listed_headers()[1], "Content-type: text/plain; charset=latin1");
+        // Removing a Content-Type nobody set leaves the default in place.
+        start_response("text/html", "UTF-8");
+        unsafe { elephc_web_header_remove(core::ptr::null(), -1) };
+        assert_eq!(take_headers(), [("Content-type".into(), "text/html; charset=UTF-8".into())]);
+        reset_response();
     }
 
     /// Verifies cstring preserves every byte except an interior NUL.
@@ -1107,7 +1279,9 @@ mod tests {
     /// Verifies the bridge response logic matches PHP header()/http_response_code().
     #[test]
     fn response_control_matches_php() {
+        let _state = exclusive();
         unsafe {
+            *core::ptr::addr_of_mut!(REQ_METHOD) = None;
             reset_response();
             assert_eq!(take_status(), 200); // default
 
@@ -1145,6 +1319,21 @@ mod tests {
                 vec![("Location".into(), "http://h/p:8080/x".into())]
             );
 
+            // A state-changing method is redirected with a 303, unless HTTP/1.0 carries it.
+            for (method, protocol, status) in [
+                ("POST", "HTTP/1.1", 303),
+                ("delete", "HTTP/2.0", 303),
+                ("HEAD", "HTTP/1.1", 302),
+                ("GET", "HTTP/1.1", 302),
+                ("POST", "HTTP/1.0", 302),
+            ] {
+                reset_response();
+                *core::ptr::addr_of_mut!(REQ_METHOD) = Some(cstring(method.as_bytes()));
+                *core::ptr::addr_of_mut!(REQ_PROTOCOL) = Some(cstring(protocol.as_bytes()));
+                elephc_web_header(l.as_ptr(), l.len(), 1, 0);
+                assert_eq!(take_status(), status, "{method} {protocol}");
+            }
+
             // HTTP status line sets status, adds no header.
             reset_response();
             let h = b"HTTP/1.1 404 Not Found";
@@ -1164,6 +1353,30 @@ mod tests {
             let r = b"Location: /perm";
             elephc_web_header(r.as_ptr(), r.len(), 1, 301);
             assert_eq!(take_status(), 301);
+
+            // An `HTTP/` line ignores the explicit code; without a number it means 200.
+            for (line, status) in [("http/1.1 204", 204), ("HTTP/1.0  410 Gone", 410), ("HTTP/1.1", 200)] {
+                reset_response();
+                elephc_web_set_status(500);
+                elephc_web_header(line.as_ptr(), line.len(), 1, 418);
+                assert_eq!(take_status(), status, "{line}");
+            }
+
+            // `WWW-Authenticate` asks for a login unless an explicit code says otherwise.
+            let auth = b"WWW-Authenticate: Basic";
+            for (code, status) in [(0, 401), (407, 407)] {
+                reset_response();
+                elephc_web_header(auth.as_ptr(), auth.len(), 1, code);
+                assert_eq!(take_status(), status);
+            }
+
+            // A line without a colon is listed, and never sent.
+            reset_response();
+            let bare = b"X-Bare";
+            elephc_web_header(bare.as_ptr(), bare.len(), 1, 202);
+            assert_eq!(listed_headers(), ["X-Bare"]);
+            assert_eq!(take_status(), 202);
+            assert!(take_headers().is_empty());
 
             // Location does NOT downgrade an already-3xx status to 302.
             reset_response();

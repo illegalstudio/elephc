@@ -11,7 +11,8 @@
 //! - Backend execution hooks do not belong in this catalog.
 
 use crate::{
-    Area, BuiltinContract, BuiltinId, BuiltinKind, DefaultSpec, ParamSpec, PhpModule, TypeSpec,
+    Area, BuiltinContract, BuiltinId, BuiltinKind, DefaultSpec, ParamSpec, PhpModule, PhpVersion,
+    TypeSpec,
 };
 
 /// This group's contracts, sorted by canonical lowercase PHP name.
@@ -429,6 +430,36 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         examples: &[
         ],
         php_manual: Some("function.php-ini-scanned-files"),
+        deprecation: None,
+        extension: false,
+        internal: false,
+        requirements: &[],
+    },
+    BuiltinContract {
+        id: BuiltinId::from_canonical_name("request_parse_body"),
+        name: "request_parse_body",
+        area: Area::Web,
+        module: PhpModule::Standard,
+        since: Some(PhpVersion::Php84),
+        kind: BuiltinKind::PreludeProvided,
+        params: &[
+            ParamSpec {
+                name: "options",
+                ty: TypeSpec::Nullable(&TypeSpec::Array),
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+        ],
+        variadic: None,
+        variadic_by_ref: false,
+        min_args: None,
+        max_args: None,
+        arity_error: None,
+        returns: TypeSpec::Array,
+        by_ref_return: false,
+        summary: "Reads the form fields and the files of a request body, whatever the method.",
+        examples: &[],
+        php_manual: Some("function.request-parse-body"),
         deprecation: None,
         extension: false,
         internal: false,

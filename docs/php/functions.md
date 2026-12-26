@@ -66,12 +66,12 @@ against the measured stack floor on entry; when it is exhausted the program
 writes
 
 ```
-Fatal error: Maximum call stack size reached. Infinite recursion?
+Fatal error: Uncaught Error: Maximum call stack size of 8339456 bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in app.php:3
 ```
 
-to stderr and exits with status 255 — the same class of controlled diagnostic
-PHP 8.3+ produces for runaway recursion, and the same exit status PHP uses for
-an uncaught fatal error.
+with its stack trace, where `display_errors` sends fatal errors, and exits with
+status 255. The text and the status are those of PHP 8.3+. PHP throws that `Error`,
+so a program can catch it; elephc ends the program after the shutdown functions.
 
 The floor comes from `getrlimit(RLIMIT_STACK)` minus a small reserve, so the
 usable depth follows the process stack limit: roughly 50 000 frames of a small

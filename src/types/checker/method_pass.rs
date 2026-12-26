@@ -16,7 +16,8 @@ use crate::types::{traits::FlattenedClass, FunctionSig, PhpType, TypeEnv};
 use super::Checker;
 
 impl Checker {
-    /// Gives untyped source interface parameters one boxed ABI in every implementing class.
+    /// Gives untyped source interface parameters one boxed ABI in every implementing class, and
+    /// boxes an untyped parameter that implements a declared one.
     ///
     /// Interface callers have no implementation-specific call-site types. Keep their untyped
     /// parameters and the matching physical parameters as `Mixed`, including inherited copies,
@@ -34,13 +35,10 @@ impl Checker {
                         .get(method_name)
                         .map(String::as_str)
                         .unwrap_or(interface_name);
-                    if self
+                    let source_declared = self
                         .interfaces
                         .get(source_owner)
-                        .is_none_or(|owner| owner.declaration_span.line == 0)
-                    {
-                        continue;
-                    }
+                        .is_some_and(|owner| owner.declaration_span.line != 0);
                     let Some(impl_class) = class_info.method_impl_classes.get(method_name) else {
                         continue;
                     };
@@ -59,7 +57,19 @@ impl Checker {
                         .take(regular_params)
                         .enumerate()
                     {
-                        if !is_declared
+                        // An internal interface that takes `mixed` keeps its own call protocol.
+                        let boxes = if *is_declared {
+                            !interface_sig.ref_params.get(index).copied().unwrap_or(false)
+                                && !physical.ref_params.get(index).copied().unwrap_or(false)
+                                && (source_declared
+                                    || interface_sig.params[index].1.codegen_repr()
+                                        != PhpType::Mixed)
+                                && physical.variadic.as_deref()
+                                    != physical.params.get(index).map(|(name, _)| name.as_str())
+                        } else {
+                            source_declared
+                        };
+                        if boxes
                             && !physical.declared_params.get(index).copied().unwrap_or(false)
                         {
                             boxed.insert((format!("{}::{}", impl_class, method_name), index));

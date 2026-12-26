@@ -1280,7 +1280,7 @@ pub(crate) fn cli_ini_get_decl() -> Stmt {
         .param("option", TypeExpr::Str)
         .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
         .body(vec![
-            crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_GET),
+            crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_GET, false),
             crate::shared_ini_prelude::memory_limit_get(),
             s_assign(
                 "__elephc_oc",
@@ -1343,7 +1343,7 @@ pub(crate) fn cli_ini_set_decl() -> Stmt {
         // The zip prelude observes `open_basedir` through this reserved global; the shared
         // INI sync arm writes it and a nested `global` declaration would bind a local.
         s_global("__elephc_zip_open_basedir"),
-        crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_SET),
+        crate::shared_ini_prelude::directive(elephc_builtin_contract::mbstring_abi::ini::INI_SET, false),
         crate::shared_ini_prelude::memory_limit_set(false),
     ];
     body.extend(opcache_ini_set_arms());

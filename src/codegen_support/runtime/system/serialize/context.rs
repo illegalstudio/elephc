@@ -10,6 +10,8 @@
 //! - Each call owns a growable output stream (`_ser_stream`, see `stream.rs`) whose descriptor
 //!   lives in this frame, so a `serialize()` inside a hook gets its own stream. The enclosing
 //!   stream is reinstated on every exit, and a grown buffer is freed when a hook throws.
+//! - `__elephc_session_root_unnumbered()` lets the `--web` session prelude number the values of a
+//!   session as php-src does, where the array holding the entries takes no reference slot.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::emit_guarded_cleanup_call;
@@ -28,8 +30,24 @@ const TAG: usize = 80;
 const STREAM: usize = 120; // 32-byte `__rt_strbuf_*` descriptor owned by this call (spans 120 down to 89)
 const OUTER: usize = 128; // the enclosing call's `_ser_stream`, reinstated on every exit
 
+/// Emits `__elephc_session_root_unnumbered(encode, decode)`, a C-ABI entry that marks the root
+/// array of the next `serialize()` (when `encode` is 1) or `unserialize()` (when `decode` is 1)
+/// as taking no reference slot.
+fn emit_session_numbering(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: session reference numbering ---");
+    let symbol = emitter.target.extern_symbol("__elephc_session_root_unnumbered");
+    emitter.label_global(&symbol);
+    for (index, mark) in ["_ser_root_unnumbered", "_unser_root_unnumbered"].into_iter().enumerate() {
+        let value = abi::int_arg_reg_name(emitter.target, index);
+        abi::emit_store_reg_to_symbol(emitter, value, mark, 0);
+    }
+    abi::emit_return(emitter);
+}
+
 /// Emits an exception-safe public entry and its unary guarded dispatch adapter.
 pub(super) fn emit(emitter: &mut Emitter) {
+    emit_session_numbering(emitter);
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
     // -- preserve public operands and select shared or isolated references --
@@ -58,6 +76,15 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emit_reference_copy(emitter, false);
     abi::emit_call_label(emitter, "__rt_serialize_begin");
     emitter.label("__rt_serialize_context_ready");
+    // -- a root array left out of the numbering starts the counter one step back --
+    abi::emit_load_symbol_to_reg(emitter, scratch, "_ser_root_unnumbered", 0);
+    abi::emit_load_symbol_to_reg(emitter, result, "_ser_value_counter", 0);
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("sub {result}, {result}, {scratch}")), // step back when the mark is set
+        Arch::X86_64 => emitter.instruction(&format!("sub {result}, {scratch}")), // step back when the mark is set
+    }
+    abi::emit_store_reg_to_symbol(emitter, result, "_ser_value_counter", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_ser_root_unnumbered", 0);
     // -- guard callback execution, then restore state before returning or rethrowing --
     abi::emit_frame_slot_address(emitter, result, TAG);
     emit_guarded_cleanup_call(emitter, "__rt_serialize_guarded_dispatch", result, PENDING);

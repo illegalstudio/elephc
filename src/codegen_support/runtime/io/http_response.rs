@@ -91,7 +91,7 @@ pub fn emit_http_response_code(emitter: &mut Emitter, web: bool) {
 /// `$response_code`) are already in the integer argument registers when this is called. A call
 /// made after the headers were sent warns and changes nothing. Mbstring builds then validate
 /// response metadata before optional web publication; other builds forward to the web bridge.
-/// Outside `--web` only an explicit status is remembered, for `http_response_code()`.
+/// Outside `--web` the line is checked and its status remembered, for `http_response_code()`.
 pub fn emit_header(emitter: &mut Emitter, web: bool, mbstring: bool) {
     emitter.blank();
     emitter.comment("--- runtime: header ---");
@@ -102,25 +102,38 @@ pub fn emit_header(emitter: &mut Emitter, web: bool, mbstring: bool) {
     branch_if_zero(emitter, scratch, "__rt_header_open");
     abi::emit_jump(emitter, "__rt_headers_sent_warning");
     emitter.label("__rt_header_open");
-    if !web {
-        // -- remember the explicit status of a nonempty line --
-        let length = abi::int_arg_reg_name(emitter.target, 1);
-        let status = abi::int_arg_reg_name(emitter.target, 3);
-        branch_if_zero(emitter, length, "__rt_header_no_status");
-        branch_if_zero(emitter, status, "__rt_header_no_status");
-        abi::emit_store_reg_to_symbol(emitter, status, CLI_STATUS, 0);
-        emitter.label("__rt_header_no_status");
-    }
     if mbstring {
         super::response_metadata::emit_header(emitter, web);
+        if !web {
+            super::header_line::emit_status(emitter);
+        }
         return;
     }
     if web {
         abi::emit_frame_prologue(emitter, 16);
         emitter.bl_c("elephc_web_header");
         abi::emit_frame_restore(emitter, 16);
+        abi::emit_return(emitter);
+        return;
     }
+    // -- check the line, then remember the status it sets --
+    let [pointer, length, status, code] = [0, 1, 2, 3].map(|index| abi::int_arg_reg_name(emitter.target, index));
+    abi::emit_frame_prologue(emitter, 48);
+    branch_if_zero(emitter, length, "__rt_header_done");
+    for (register, offset) in [(pointer, 0), (length, 8), (code, 16)] {
+        abi::emit_store_to_sp(emitter, register, offset);
+    }
+    abi::emit_call_label(emitter, "__rt_header_check");
+    branch_if_zero(emitter, abi::int_result_reg(emitter), "__rt_header_done");
+    for (register, offset) in [(pointer, 0), (length, 8), (status, 16)] {
+        abi::emit_load_temporary_stack_slot(emitter, register, offset);
+    }
+    abi::emit_call_label(emitter, "__rt_header_status");
+    emitter.label("__rt_header_done");
+    abi::emit_frame_restore(emitter, 48);
     abi::emit_return(emitter);
+    super::header_line::emit_check(emitter);
+    super::header_line::emit_status(emitter);
 }
 
 /// Emits the `__rt_flush` runtime helper behind PHP `flush()`.

@@ -51,6 +51,13 @@ pub(super) fn lower_list_unpack(ctx: &mut LoweringContext<'_, '_>, vars: &[Strin
             get_op.default_effects(),
             Some(span),
         );
+        // A superglobal is raw hash storage, as `contextualize_local_assignment` says.
+        if ctx.stores_superglobal_hash(var) {
+            let storage = crate::superglobals::superglobal_type();
+            let item = coerce_typed_assign_value(ctx, item, &storage, span);
+            ctx.store_local(var, item, storage, Some(span));
+            continue;
+        }
         ctx.store_local(var, item, item_type.clone(), Some(span));
     }
     crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));

@@ -1,5 +1,5 @@
 //! Purpose:
-//! Owns the raw and parsed Core INI values used by mbstring query parsing.
+//! Owns the raw and parsed Core INI values used by mbstring query parsing and the response.
 //!
 //! Called from:
 //! - Shared request initialization, Core INI operations, and the V5 query provider.
@@ -9,9 +9,9 @@
 //! - Runtime changes respect access masks and preserve leased PHP string identities.
 //! - Request reset restores the configured global values, including display_errors.
 
-use elephc_builtin_contract::mbstring_abi::ini::core::{lookup, Key, DIRECTIVES, REGISTRATION_ORDER};
+use elephc_builtin_contract::mbstring_abi::ini::core::{lookup, response_default_is_valid, Key, DIRECTIVES, REGISTRATION_ORDER};
 use crate::{arrays::{ArrayGraph, Key as ArrayKey, Value}, coercion::Diagnostic};
-use super::{IniString, ini::numeric};
+use super::{CoreEncodingDefaults, IniString, ini::numeric};
 
 /// One request's raw Core settings and their already-validated parser values.
 #[derive(Clone)]
@@ -24,9 +24,9 @@ pub struct CoreIni {
 }
 
 impl Default for CoreIni {
-    /// Installs the catalog's non-null PHP defaults before any startup overrides.
+    /// Installs the catalog's PHP defaults before any startup overrides; an unset one reads as empty.
     fn default() -> Self {
-        let global = std::array::from_fn(|index| IniString::interned(DIRECTIVES[index].default.unwrap().as_bytes()));
+        let global = std::array::from_fn(|index| IniString::interned(DIRECTIVES[index].default.unwrap_or_default().as_bytes()));
         let max_variables = numeric::quantity(&global[Key::MaxVariables as usize]).0;
         let max_nesting = numeric::quantity(&global[Key::MaxNesting as usize]).0;
         let display_errors = numeric::display_errors(&global[Key::DisplayErrors as usize]);
@@ -49,6 +49,9 @@ impl CoreIni {
                 // `open_basedir`: any string is a legal value (php validates the paths only
                 // against real file access); empty means "no restriction" and stays valid.
                 Key::OpenBaseDir => true,
+                Key::DefaultCharset | Key::DefaultMimetype => response_default_is_valid(value),
+                Key::InputEncoding | Key::InternalEncoding | Key::OutputEncoding | Key::OutputBuffering
+                    | Key::ExposePhp => true,
                 Key::MaxNesting | Key::MaxVariables => {
                     let (parsed, warning) = numeric::quantity(value);
                     if let Some(warning) = warning {
@@ -77,6 +80,9 @@ impl CoreIni {
     pub fn set(&mut self, name: &[u8], value: IniString) -> Option<IniString> {
         let key = lookup(name)?;
         if DIRECTIVES[key as usize].access & 1 == 0 { return None; }
+        if matches!(key, Key::DefaultCharset | Key::DefaultMimetype) && !response_default_is_valid(&value) {
+            return None;
+        }
         // Only display_errors derives a parsed mode; every other Core directive stores its
         // raw string as given.
         if key == Key::DisplayErrors {
@@ -94,6 +100,22 @@ impl CoreIni {
     pub fn reset(&mut self) {
         self.local = self.global.clone();
         self.display_errors = numeric::display_errors(&self.local[Key::DisplayErrors as usize]);
+    }
+
+    /// Returns the live `default_mimetype` and `default_charset`, in this order.
+    pub fn response_defaults(&self) -> [&[u8]; 2] {
+        [&self.local[Key::DefaultMimetype as usize], &self.local[Key::DefaultCharset as usize]]
+    }
+
+    /// Resolves the internal, input, and output encodings mbstring inherits, as
+    /// `php_get_internal_encoding()` and its two siblings do: the direction's own directive when
+    /// it holds a value, `default_charset` otherwise, and UTF-8 when that one is empty too.
+    pub fn encoding_defaults(&self) -> CoreEncodingDefaults {
+        let c_string = |key: Key| self.local[key as usize].split(|byte| *byte == 0).next().unwrap();
+        let resolve = |key: Key| [c_string(key), c_string(Key::DefaultCharset)].into_iter()
+            .find(|value| !value.is_empty()).unwrap_or(b"UTF-8").to_vec();
+        CoreEncodingDefaults { internal: resolve(Key::InternalEncoding), input: resolve(Key::InputEncoding),
+            output: resolve(Key::OutputEncoding) }
     }
 
     /// Borrows the C-string separator bytes until the next request mutation or reset.
@@ -116,6 +138,8 @@ impl CoreIni {
         let mut strings = Vec::new();
         for (index, directive) in DIRECTIVES.iter().enumerate() {
             let mut raw = |value: &IniString, array, entry| {
+                // PHP lists an unset directive as null, although ini_get() answers "".
+                if directive.default.is_none() && value.is_empty() { return Value::Null; }
                 strings.push((array, entry, value.clone()));
                 Value::String(value.to_vec())
             };

@@ -21,6 +21,13 @@ fn object_owners() -> &'static Mutex<HashMap<u64, Vec<usize>>> {
     OBJECT_OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Forgets every closure edge of a finished web request; its heap is about to be reused.
+pub(crate) fn reset_object_owners() {
+    if let Ok(mut owners) = object_owners().lock() {
+        owners.clear();
+    }
+}
+
 /// Acquires one owner for every child and transfers those owners into the native object's lifetime.
 pub(super) fn retain_object_children(
     values: &mut ElephcRuntimeOps,

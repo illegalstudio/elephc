@@ -21,7 +21,9 @@ mod input;
 mod isolated_worker;
 mod listener;
 mod multipart;
+mod parse_body;
 mod probe_route;
+mod request_env;
 mod request_state;
 mod server;
 mod session;
@@ -51,15 +53,21 @@ pub use request_state::{
     elephc_web_exit_hook, elephc_web_files_depth, elephc_web_files_json,
     elephc_web_method, elephc_web_multipart_query, elephc_web_path, elephc_web_protocol, elephc_web_query_string,
     elephc_web_remote_addr, elephc_web_remote_port, elephc_web_request_scheme,
-    elephc_web_request_time, elephc_web_server_addr, elephc_web_server_port, elephc_web_is_https,
+    elephc_web_request_time, elephc_web_request_time_float, elephc_web_server_addr,
+    elephc_web_server_port, elephc_web_is_https,
     elephc_web_uri,
+};
+
+// Re-exported for the injected `request_parse_body()`.
+pub use parse_body::{
+    elephc_web_parse_body, elephc_web_parse_body_len, elephc_web_parse_body_option, elephc_web_parse_body_ptr,
 };
 
 // Re-exported so the compiled `--web` runtime routines (`__rt_header`,
 // `__rt_http_response_code`, `__rt_flush`) can link against the response-control setters.
 pub use request_state::{
-    elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_flush,
-    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_header_remove,
+    elephc_web_default_content_type, elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_flush,
+    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_header_remove, elephc_web_remove_cookie, elephc_web_response_start,
     elephc_web_response_header_line, elephc_web_set_status,
 };
 
@@ -69,7 +77,9 @@ pub use request_state::{
 // breakdown). ⚠️ Every new `#[no_mangle]` session symbol must be added here —
 // a miss is invisible until a `--web` link fails.
 pub use session::{
-    elephc_web_session_abort, elephc_web_session_count_entries,
+    elephc_web_session_abort, elephc_web_session_array_to_wire, elephc_web_session_count_entries,
+    elephc_web_session_file_warning, elephc_web_session_wire_complete,
+    elephc_web_session_wire_to_array,
     elephc_web_session_count_entries_bin, elephc_web_session_count_entries_bin_bytes,
     elephc_web_session_count_entries_bytes, elephc_web_session_create_id,
     elephc_web_session_data_len, elephc_web_session_data_stage,
@@ -96,7 +106,9 @@ pub use session::{
     elephc_web_session_get_upload_progress_prefix, elephc_web_session_get_use_cookies,
     elephc_web_session_get_use_only_cookies, elephc_web_session_get_use_trans_sid,
     elephc_web_session_last_read_ok, elephc_web_session_read, elephc_web_session_read_bytes,
-    elephc_web_session_clear_id, elephc_web_session_reset,
+    elephc_web_session_clear_id, elephc_web_session_reset, elephc_web_session_bool_text_get,
+    elephc_web_session_publish_id, elephc_web_session_sid, elephc_web_session_sid_defined,
+    elephc_web_session_bool_text_has, elephc_web_session_bool_text_set,
     elephc_web_session_set_auto_start, elephc_web_session_set_cache_expire,
     elephc_web_session_set_cache_limiter, elephc_web_session_set_cookie_params,
     elephc_web_session_set_gc_divisor, elephc_web_session_set_gc_maxlifetime,

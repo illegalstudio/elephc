@@ -24,8 +24,8 @@ pub(crate) const MAX_PART_HEADER_BYTES: usize = 16 * 1024;
 
 /// One parsed multipart part, borrowing its content from the request body.
 pub(crate) struct Part<'a> {
-    /// The `name="…"` from Content-Disposition.
-    pub name: String,
+    /// The `name="…"` from Content-Disposition, if present.
+    pub name: Option<String>,
     /// The `filename="…"` from Content-Disposition, if present (file upload).
     pub filename: Option<String>,
     /// The part's `Content-Type`, or empty.
@@ -40,6 +40,8 @@ pub(crate) struct Scan<'a> {
     pub parts: Vec<Part<'a>>,
     /// True when the scan stopped because more than `max_parts` parts followed.
     pub truncated: bool,
+    /// php's message when the content type names no usable boundary.
+    pub error: Option<&'static str>,
 }
 
 /// Scans `body` as `multipart/form-data` using the boundary in `content_type`,
@@ -49,9 +51,17 @@ pub(crate) fn parse<'a>(body: &'a [u8], content_type: &str, max_parts: usize) ->
     let mut scan = Scan {
         parts: Vec::new(),
         truncated: false,
+        error: None,
     };
-    let Some(boundary) = extract_boundary(content_type) else {
+    if !content_type.to_ascii_lowercase().contains("multipart/form-data") {
         return scan;
+    }
+    let boundary = match boundary(content_type) {
+        Ok(boundary) => boundary,
+        Err(message) => {
+            scan.error = Some(message);
+            return scan;
+        }
     };
     let delim = format!("--{}", boundary).into_bytes();
     let mut positions = memchr::memmem::find_iter(body, &delim);
@@ -78,24 +88,25 @@ pub(crate) fn parse<'a>(body: &'a [u8], content_type: &str, max_parts: usize) ->
     scan
 }
 
-/// Extracts the `boundary=…` value from a multipart Content-Type, unquoting it.
-fn extract_boundary(content_type: &str) -> Option<String> {
-    if !content_type.to_ascii_lowercase().contains("multipart/form-data") {
-        return None;
+/// Reads the boundary out of a multipart content type, as `rfc1867_post_handler()` does: a quoted
+/// value runs to the closing quote, any other one to the next `,` or `;`.
+fn boundary(content_type: &str) -> Result<&str, &'static str> {
+    let value = content_type
+        .to_ascii_lowercase()
+        .find("boundary")
+        .and_then(|at| content_type[at..].split_once('='))
+        .map(|(_, value)| value)
+        .ok_or("Missing boundary in multipart/form-data POST data")?;
+    match value.strip_prefix('"') {
+        Some(quoted) => quoted
+            .split_once('"')
+            .map(|(boundary, _)| boundary)
+            .ok_or("Invalid boundary in multipart/form-data POST data"),
+        None => Ok(value.split([',', ';']).next().unwrap_or(value)),
     }
-    for attr in content_type.split(';') {
-        let attr = attr.trim();
-        if let Some(rest) = attr.strip_prefix("boundary=").or_else(|| attr.strip_prefix("boundary =")) {
-            let v = rest.trim().trim_matches('"');
-            if !v.is_empty() {
-                return Some(v.to_string());
-            }
-        }
-    }
-    None
 }
 
-/// Parses one part (its header block + body) into a `Part`.
+/// Parses one part (its header block + body) into a `Part`, unless it has no `Content-Disposition`.
 fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
     let split = find(seg, b"\r\n\r\n")?;
     if split > MAX_PART_HEADER_BYTES {
@@ -104,20 +115,19 @@ fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
     let header_bytes = &seg[..split];
     let content = &seg[split + 4..];
     let headers = String::from_utf8_lossy(header_bytes);
-    let mut name: Option<String> = None;
-    let mut filename: Option<String> = None;
+    let mut disposition: Option<(Option<String>, Option<String>)> = None;
     let mut content_type = String::new();
     for line in headers.split("\r\n") {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("content-disposition:") {
-            name = extract_quoted(line, "name");
-            filename = extract_quoted(line, "filename");
+            disposition = Some((extract_quoted(line, "name"), extract_quoted(line, "filename")));
         } else if lower.starts_with("content-type:") {
             content_type = line[line.find(':').map(|i| i + 1).unwrap_or(0)..].trim().to_string();
         }
     }
+    let (name, filename) = disposition?;
     Some(Part {
-        name: name?,
+        name,
         filename,
         content_type,
         content,
@@ -240,13 +250,23 @@ mod tests {
         let body = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nFILEDATA\r\n--X--\r\n";
         let parts = parse(body, ct, usize::MAX).parts;
         assert_eq!(parts.len(), 2);
-        assert_eq!(parts[0].name, "a");
+        assert_eq!(parts[0].name.as_deref().unwrap(), "a");
         assert!(parts[0].filename.is_none());
         assert_eq!(parts[0].content, b"hello");
-        assert_eq!(parts[1].name, "f");
+        assert_eq!(parts[1].name.as_deref().unwrap(), "f");
         assert_eq!(parts[1].filename.as_deref(), Some("x.txt"));
         assert_eq!(parts[1].content_type, "text/plain");
         assert_eq!(parts[1].content, b"FILEDATA");
+    }
+
+    /// The boundary follows php's rules, quoted or not, and its absence is php's message.
+    #[test]
+    fn boundary_follows_php() {
+        assert_eq!(boundary("multipart/form-data; boundary=a b,c"), Ok("a b"));
+        assert_eq!(boundary("multipart/form-data; Boundary=\"a;b\"; x"), Ok("a;b"));
+        assert_eq!(boundary("multipart/form-data"), Err("Missing boundary in multipart/form-data POST data"));
+        assert_eq!(boundary("multipart/form-data; boundary"), Err("Missing boundary in multipart/form-data POST data"));
+        assert_eq!(boundary("multipart/form-data; boundary=\"a"), Err("Invalid boundary in multipart/form-data POST data"));
     }
 
     /// Verifies a non-multipart content type yields no parts.
@@ -284,7 +304,7 @@ mod tests {
         );
         let parts = parse(body.as_bytes(), ct, usize::MAX).parts;
         assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].name, "b");
+        assert_eq!(parts[0].name.as_deref().unwrap(), "b");
     }
 
     /// Matches php-src's `php_ap_getword_conf`: quoted values unescape `\\` and
@@ -297,20 +317,20 @@ mod tests {
         let body = b"--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\\\"b\\\\c.txt\"\r\n\r\nDATA\r\n--X\r\nContent-Disposition: form-data; filename=x.txt; name=f2\r\n\r\nDATA2\r\n--X\r\nContent-Disposition: form-data; name=\"description filename=notes\"\r\n\r\nTEXT\r\n--X\r\nContent-Disposition: form-data; name=\"a; filename=b\"\r\n\r\nTEXT2\r\n--X--\r\n";
         let parts = parse(body, ct, usize::MAX).parts;
         assert_eq!(parts.len(), 4);
-        assert_eq!(parts[0].name, "f");
+        assert_eq!(parts[0].name.as_deref().unwrap(), "f");
         assert_eq!(
             parts[0].filename.as_deref(),
             Some("a\"b\\c.txt"),
             "escaped quote and backslash must be unescaped"
         );
-        assert_eq!(parts[1].name, "f2", "name= must not match inside filename=");
+        assert_eq!(parts[1].name.as_deref().unwrap(), "f2", "name= must not match inside filename=");
         assert_eq!(parts[1].filename.as_deref(), Some("x.txt"));
-        assert_eq!(parts[2].name, "description filename=notes");
+        assert_eq!(parts[2].name.as_deref().unwrap(), "description filename=notes");
         assert_eq!(
             parts[2].filename, None,
             "filename= inside a quoted name is not an attribute"
         );
-        assert_eq!(parts[3].name, "a; filename=b");
+        assert_eq!(parts[3].name.as_deref().unwrap(), "a; filename=b");
         assert_eq!(
             parts[3].filename, None,
             "a semicolon inside a quoted name is not a separator"

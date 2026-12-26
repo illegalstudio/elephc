@@ -18,6 +18,8 @@ mod ops;
 #[cfg(not(test))]
 mod object_owners;
 #[cfg(not(test))]
+pub(crate) use object_owners::reset_object_owners;
+#[cfg(not(test))]
 mod tags;
 pub(crate) mod owner_frames;
 #[cfg(not(test))]
