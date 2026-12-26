@@ -285,3 +285,60 @@ var_dump((new C())->f());
     );
     assert_eq!(out, "int(3)\nint(13)\nint(10)\n");
 }
+
+/// Verifies that an ancestor caller reads the box of an untyped override that infers `mixed` alone.
+///
+/// `Circle::tag()` returns an int or a string. The abstract declaration kept its syntactic `int`
+/// guess because only a member whose own type changed widened the family, so `viaThis()` read the
+/// box as an integer. Static families were never unified, so `static::tag()` read a descendant's
+/// result in the ancestor's representation. `Kept` has a declared override, which a static slot
+/// cannot adapt, so its family keeps its unboxed results.
+#[test]
+fn test_untyped_override_family_with_boxed_member_reaches_every_caller() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class Shape {
+    abstract function tag($n);
+    function viaThis($n) { return $this->tag($n); }
+}
+class Circle extends Shape {
+    function tag($n) { if ($n > 1) { return "circle"; } return $n; }
+}
+class Base {
+    static function tag($n) { return "base"; }
+    static function viaStatic($n) { return static::tag($n); }
+}
+class Child extends Base {
+    static function tag($n) { if ($n > 1) { return "child"; } return $n; }
+}
+class Other extends Base {
+    static function tag($n) { return 2.5; }
+}
+class Kept {
+    static function tag(int $n) { return 1; }
+    static function viaStatic(int $n) { return static::tag($n); }
+}
+class KeptDeclared extends Kept { static function tag(int $n): int { return 7; } }
+class KeptUntyped extends Kept { static function tag(int $n) { return "u"; } }
+$c = new Circle();
+var_dump($c->viaThis(1), $c->viaThis(2));
+var_dump(Base::viaStatic(1), Child::viaStatic(1), Child::viaStatic(2), Other::viaStatic(1));
+var_dump(Kept::viaStatic(1), KeptDeclared::viaStatic(1), KeptUntyped::tag(1));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"int(1)
+string(6) "circle"
+string(4) "base"
+int(1)
+string(5) "child"
+float(2.5)
+int(1)
+int(7)
+string(1) "u"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

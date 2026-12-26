@@ -442,9 +442,10 @@ impl Checker {
     /// - a body containing `yield` always produces a `Generator`, whatever the annotation says;
     /// - otherwise an explicit return hint is trusted verbatim;
     /// - an unhinted function keeps the historical `Int` placeholder. That placeholder is not
-    ///   observable for a function with a base case, because the final unhinted return type is
-    ///   the `wider_type` merge of every `return` and the base case's real type absorbs it. It
-    ///   only survives for a function whose *only* return is the recursive call, which is
+    ///   observable at run time for a function with a base case: the final unhinted return type is
+    ///   the `wider_type` join of every `return`, so `return f($n - 1)` beside a string base case
+    ///   infers `mixed` and beside a float one `int|float`, whose boxes carry the real value. It
+    ///   only survives alone for a function whose *only* return is the recursive call, which is
     ///   unconditional infinite recursion and cannot produce a value anyway.
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the

@@ -71,7 +71,7 @@ impl ClassBuildState {
 /// keep the slot. By-reference returns keep their own cell protocol and are left alone.
 ///
 /// An undeclared parent return is only inferred, and body inference may still widen it to
-/// `mixed` when the override family disagrees (`Checker::unify_untyped_override_returns`), so
+/// `mixed` when the override family disagrees (`Checker::widen_untyped_override_family`), so
 /// its final shape is unknown here. A declared override of it always takes the adapter, which
 /// converts through whatever the parent's final return type turns out to be; an undeclared
 /// override is unified with the parent instead.
