@@ -408,3 +408,76 @@ string(1) "e"
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A caller that omits a source variadic's optional arguments reaches a retyped override with the
+/// same argument count, and the override applies its own defaults.
+#[test]
+fn test_retyped_override_sees_only_the_arguments_its_caller_passed() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class P {
+    public static function f($x = 0, ...$r): mixed { return func_num_args(); }
+    public static function none() { return static::f(); }
+    public static function one() { return static::f(3); }
+    public static function many() { return static::f(3, "a", [5]); }
+    public function m(string $s, $x = [0], ...$r): mixed { return func_num_args(); }
+    public function short() { return $this->m("s"); }
+    public function long() { return $this->m("s", [3], "a"); }
+}
+class C extends P {
+    public static function f($x = 7, ...$r): int { return func_num_args() * 10 + $x; }
+    public function m(string $s, $x = [1, 2], ...$r): string { return $s . count($x) . func_num_args(); }
+}
+echo P::none(), " ", P::one(), " ", P::many(), "\n";
+echo C::none(), " ", C::one(), " ", C::many(), "\n";
+foreach ([new P, new C] as $o) { echo $o->short(), " ", $o->long(), "\n"; }
+"##,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"0 1 3
+7 13 33
+1 3
+s21 s13
+"##
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The adapter that converts a retyped override's result is not a PHP frame, neither in
+/// `debug_backtrace()` nor in an exception's trace.
+#[test]
+fn test_retyped_override_adapter_is_absent_from_backtraces() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function trace() {
+    $names = [];
+    foreach (debug_backtrace() as $f) { $names[] = ($f['class'] ?? '') . ($f['type'] ?? '') . $f['function']; }
+    return implode(" ", $names);
+}
+class P {
+    public static function f(int $x): mixed { return $x; }
+    public static function call() { return static::f(1); }
+    public function m(int $x): mixed { return $x; }
+    public function run() { return $this->m(1); }
+}
+class C extends P {
+    public static function f(int $x): string { return trace(); }
+    public function m(int $x): string { return trace(); }
+}
+echo C::call(), "\n", (new C)->run(), "\n";
+class D extends P { public static function f(int $x): int { throw new Exception("e"); } }
+try { D::call(); } catch (Exception $e) { echo substr_count($e->getTraceAsString(), "#"), "\n"; }
+"##,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"trace C::f P::call
+trace C->m P->run
+3
+"##
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

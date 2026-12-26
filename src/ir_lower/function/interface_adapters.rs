@@ -105,12 +105,16 @@ pub(super) fn lower_method_adapter(
         body = vec![Stmt::new(StmtKind::If {
             condition, then_body, elseif_clauses: branches, else_body: Some(body),
         }, span)];
+    } else if let Some(branches) = omitted_argument_branches(caller, &call, span) {
+        body.splice(0..0, branches);
     }
     let return_type = signature.return_type.clone();
     let mut function = Function::new(name.to_string(), return_ir_type(&return_type), return_type.clone());
     function.params = function_params(&signature);
     function.signature = Some(signature.clone());
     function.flags.is_internal = true;
+    // Not a PHP frame: backtraces go from the override straight to its caller.
+    function.flags.is_synthetic = true;
     function.flags.by_ref_return = signature.by_ref_return;
     let closures = lower_body_into_function(
         &mut function, None, &mut module.data, &body,
@@ -150,6 +154,41 @@ pub(super) fn lower_method_adapter(
     );
     debug_assert!(closures.is_empty(), "interface defaults must not create closures");
     function
+}
+
+/// Returns early calls that leave out the optional arguments a source variadic's caller omitted.
+///
+/// Such a caller passes its argument count next to default-filled parameters. Forwarding only the
+/// supplied ones keeps `func_num_args()` and lets the override apply its own defaults. A tail that
+/// is not empty then holds names only, and takes the ordinary call that forwards everything.
+fn omitted_argument_branches(caller: &FunctionSig, call: &Expr, span: Span) -> Option<Vec<Stmt>> {
+    let variadic = caller.variadic.as_ref()?;
+    if !caller.params.iter().any(|(name, _)| name == crate::func_args::HIDDEN_ARGC_PARAM) { return None; }
+    let variable = |name: &str| Expr::new(ExprKind::Variable(name.to_string()), span);
+    let visible: Vec<_> = caller.params.iter().enumerate()
+        .filter(|(_, (name, _))| name != crate::func_args::HIDDEN_ARGC_PARAM && name != variadic)
+        .map(|(index, _)| caller.defaults.get(index).is_some_and(Option::is_some))
+        .collect();
+    let required = visible.iter().rposition(|optional| !optional).map_or(0, |last| last + 1);
+    let branches = (required..visible.len()).map(|supplied| {
+        let mut supplied_call = call.clone();
+        let (ExprKind::MethodCall { args, .. } | ExprKind::StaticMethodCall { args, .. }) =
+            &mut supplied_call.kind else { unreachable!() };
+        args.truncate(supplied);
+        Stmt::new(StmtKind::If {
+            condition: Expr::new(ExprKind::BinaryOp {
+                left: Box::new(variable(crate::func_args::HIDDEN_ARGC_PARAM)),
+                op: crate::parser::ast::BinOp::Eq,
+                right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
+            }, span),
+            then_body: adapter_return_body(caller, supplied_call, span),
+            elseif_clauses: Vec::new(), else_body: None,
+        }, span)
+    }).collect();
+    Some(vec![Stmt::new(StmtKind::If {
+        condition: variable(variadic), then_body: Vec::new(),
+        elseif_clauses: Vec::new(), else_body: Some(branches),
+    }, span)])
 }
 
 /// Returns one concrete call through the adapter's existing value or managed-reference contract.
