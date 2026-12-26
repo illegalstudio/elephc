@@ -265,7 +265,14 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
         }
         return;
     }
+    // An object append can throw, so the unwinder must own the value while it runs.
+    let append_pins = if op == Op::RuntimeCall {
+        crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span)
+    } else {
+        Vec::new()
+    };
     emit_array_append_operation(ctx, op, array_value, value, span);
+    crate::ir_lower::expr::unpin_in_flight_owners(ctx, append_pins, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
     if op == Op::RuntimeCall {
         // An object's `offsetSet()` borrows its argument like any other call.
@@ -302,7 +309,9 @@ fn emit_array_append_operation(
     } else {
         vec![array.value, value.value]
     };
-    ctx.emit_void(op, operands, None, op.default_effects(), Some(span));
+    // `Bool(true)` tells the backend this null offset is `[]`, not a written `[null]`.
+    let immediate = user_array_access.then_some(crate::ir::Immediate::Bool(true));
+    ctx.emit_void(op, operands, immediate, op.default_effects(), Some(span));
 }
 
 /// Extracts an admitted value into a declared builder's scalar or callable element storage.

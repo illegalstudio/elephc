@@ -307,3 +307,81 @@ wv
 "##,
     );
 }
+
+/// Verifies `[]` on a fixed array raises PHP's error unless the object's own class overrides `offsetSet()`.
+#[test]
+fn test_spl_container_subclass_append_error_follows_the_object() {
+    assert_clean_output(
+        r##"<?php
+class F extends SplFixedArray { public function offsetSet($i, $v): void { echo "set:", $i ?? "null", "\n"; } }
+class P extends SplFixedArray { public $n = 1; }
+class L extends SplStack { public string $__elephc_spl_mode = "m"; }
+function add(ArrayAccess $a) { try { $a[] = [3]; echo count($a), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+function nul(SplFixedArray $a) { try { $a[null] = [3]; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+add(new SplFixedArray(2)); add(new P(1)); add(new F(2)); add(new SplQueue); add(new L); add(new ArrayObject([]));
+nul(new F(2)); nul(new P(2));
+function js(SplFixedArray $a) { return json_encode($a->jsonSerialize()); }
+class J extends SplFixedArray { public function jsonSerialize(): array { return ["j" => parent::jsonSerialize()]; } }
+$j = new J(1); $j[0] = "x"; echo js($j), js(new P(2)), js(new SplFixedArray(1)), json_encode($j), "\n";
+$l = new L; $l[] = 1; $l[] = 2; echo $l->__elephc_spl_mode, $l->pop(), "\n";
+"##,
+        r##"Error: [] operator not supported for SplFixedArray
+Error: [] operator not supported for SplFixedArray
+set:null
+2
+1
+1
+1
+set:null
+TypeError: Cannot access offset of type null on SplFixedArray
+{"j":["x"]}[null,null][null]{"j":["x"]}
+m2
+"##,
+    );
+}
+
+/// Verifies a direct `jsonSerialize()` call reads the inherited result, and overrides still run.
+#[test]
+fn test_spl_container_subclass_inherited_json_serialize() {
+    assert_clean_output(
+        r##"<?php
+class F extends SplFixedArray {}
+class G extends F { public $z=1; }
+class O extends SplFixedArray { public function jsonSerialize(): array { return ["o"=>count($this)]; } }
+$f = new F(2); $f[0] = 7; $a = $f->jsonSerialize(); echo count($a), $a[0], json_encode($a), "\n";
+foreach ($f->jsonSerialize() as $k => $v) { echo $k, "=", $v ?? "null", ","; }
+$g = new G(1); $g[0]="s"; $b=$g->jsonSerialize(); echo $b[0], json_encode($g), "\n";
+$o = new O(3); $r=$o->jsonSerialize(); echo $r["o"], json_encode($o), "\n";
+"##,
+        r##"27[7,null]
+0=7,1=null,s["s"]
+3{"o":3}
+"##,
+    );
+}
+
+/// Verifies user properties named like the compiler's storage slots keep their declared types.
+#[test]
+fn test_spl_container_subclass_same_named_user_property() {
+    assert_clean_output(
+        r##"<?php
+class C { public string $__elephc_spl_index = ''; public string $__elephc_spl_storage = 'q'; }
+$c = new C; $c->__elephc_spl_index = "abc"; echo $c->__elephc_spl_index, $c->__elephc_spl_storage, "\n";
+"##,
+        r##"abcq
+"##,
+    );
+}
+
+/// Verifies a container subclass may declare a property named like an inherited storage slot.
+#[test]
+fn test_spl_container_subclass_shadowed_storage_name() {
+    assert_clean_output(
+        r##"<?php
+class C extends SplStack { public string $__elephc_spl_index = 'z'; }
+$c = new C; $c->__elephc_spl_index = "abc"; $c[]=1; echo $c->__elephc_spl_index, count($c), "\n";
+"##,
+        r##"abc1
+"##,
+    );
+}

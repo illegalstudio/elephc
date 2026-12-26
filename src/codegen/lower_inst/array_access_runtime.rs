@@ -224,6 +224,16 @@ pub(super) fn try_lower_array_access_runtime_call(
     } else {
         inst
     };
+    if method_name == "offsetSet" && matches!(inst.immediate, Some(Immediate::Bool(true))) {
+        let static_class = match &dispatch {
+            ArrayAccessRuntimeDispatch::Concrete(class_name) => Some(Some(class_name.as_str())),
+            ArrayAccessRuntimeDispatch::Interface { boxed_receiver: false } => Some(None),
+            ArrayAccessRuntimeDispatch::Interface { boxed_receiver: true } => None,
+        };
+        if let Some(static_class) = static_class {
+            guard_native_fixed_array_append(ctx, receiver, static_class)?;
+        }
+    }
     match dispatch {
         ArrayAccessRuntimeDispatch::Concrete(class_name) => {
             if method_name == "append"
@@ -275,6 +285,52 @@ pub(super) fn try_lower_array_access_runtime_call(
         }
     }
     Ok(Some(()))
+}
+
+/// Throws PHP's `[]` error when an appended object runs `SplFixedArray`'s own `offsetSet()`.
+///
+/// The static type cannot decide it once some subclass overrides the method, so the object's
+/// class id is compared with every class that inherits the native body. `static_class` limits
+/// those candidates to its descendants; `None` stands for an `ArrayAccess` receiver.
+fn guard_native_fixed_array_append(
+    ctx: &mut FunctionContext<'_>,
+    receiver: ValueId,
+    static_class: Option<&str>,
+) -> Result<()> {
+    let class_ids = crate::types::builtin_classes::native_fixed_array_append_class_ids(
+        static_class,
+        &ctx.module.class_infos,
+    );
+    if class_ids.is_empty() {
+        return Ok(());
+    }
+    let reject = ctx.next_label("fixed_array_append_reject");
+    let dispatch = ctx.next_label("fixed_array_append_dispatch");
+    let object_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(receiver, object_reg)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("ldr x9, [{object_reg}]"));        // load the receiver class id
+            for class_id in class_ids {
+                abi::emit_load_int_immediate(ctx.emitter, "x10", class_id as i64);
+                ctx.emitter.instruction("cmp x9, x10");                         // does this class keep the native offsetSet()?
+                ctx.emitter.instruction(&format!("b.eq {reject}"));             // native fixed arrays reject the append operator
+            }
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov r11, QWORD PTR [{object_reg}]")); // load the receiver class id
+            for class_id in class_ids {
+                abi::emit_load_int_immediate(ctx.emitter, "r10", class_id as i64);
+                ctx.emitter.instruction("cmp r11, r10");                        // does this class keep the native offsetSet()?
+                ctx.emitter.instruction(&format!("je {reject}"));               // native fixed arrays reject the append operator
+            }
+        }
+    }
+    abi::emit_jump(ctx.emitter, &dispatch);
+    ctx.emitter.label(&reject);
+    super::exceptions::emit_error(ctx, "[] operator not supported for SplFixedArray");
+    ctx.emitter.label(&dispatch);
+    Ok(())
 }
 
 /// Returns true when a concrete class uses the SPL doubly-linked-list append helper.

@@ -168,6 +168,37 @@ pub(crate) fn appends_to_native_fixed_array(
         && !descendant_overrides_method(name, "offsetset", classes)
 }
 
+/// Lists, in id order, the classes whose `$object[] = $value` reaches the native fixed-array handler.
+///
+/// `static_class` keeps only that class and its descendants; `None` keeps every such class.
+pub(crate) fn native_fixed_array_append_class_ids(
+    static_class: Option<&str>,
+    classes: &HashMap<String, super::ClassInfo>,
+) -> Vec<u64> {
+    let within = |name: &str| {
+        let Some(root) = static_class else { return true };
+        let mut current = Some(name);
+        for _ in 0..=classes.len() {
+            match current.map(|class| class.trim_start_matches('\\')) {
+                Some(class) if class == root => return true,
+                Some(class) => current = classes.get(class).and_then(|info| info.parent.as_deref()),
+                None => return false,
+            }
+        }
+        false
+    };
+    let mut ids: Vec<u64> = classes
+        .iter()
+        .filter(|(name, info)| {
+            info.method_impl_classes.get("offsetset").is_some_and(|class| class == "SplFixedArray")
+                && within(name)
+        })
+        .map(|(_, info)| info.class_id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// Recognizes non-null object sinks which can receive a nullable native XML property read.
 pub(crate) fn native_object_sink_needs_null_guard(
     ty: &super::PhpType, classes: &HashMap<String, super::ClassInfo>,
