@@ -13,6 +13,7 @@ mod function_fallbacks;
 mod generic_calls;
 mod names;
 mod promoted_attributes;
+mod settype;
 mod declarations;
 mod statements;
 mod symbols;

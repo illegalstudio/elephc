@@ -714,7 +714,7 @@ pub(super) fn promote_leading_packed_sort_receiver(
     }
     let Some(receiver) = args.first() else { return; };
     if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
-        let _ = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver);
+        let _ = promote_indexed_array_ref_arg(ctx, sig, 0, receiver);
     }
 }
 
@@ -739,7 +739,7 @@ pub(super) fn promote_named_key_sort_receiver(
         return;
     };
     if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
-        let _ = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver);
+        let _ = promote_indexed_array_ref_arg(ctx, sig, 0, receiver);
     }
 }
 
@@ -826,13 +826,112 @@ pub(super) fn is_indexed_array_ref_arg(
             && !ctx.local_uses_global_storage(name))
 }
 
+/// Promotes, before a conditional expression branches, the receivers of the key sorts in it.
+///
+/// The checker typed each of those receivers as a hash from this point on, on the path that
+/// skips the sort too, so the storage must be a hash before the paths split.
+pub(in crate::ir_lower::expr) fn promote_guarded_key_sort_receivers(
+    ctx: &mut LoweringContext<'_, '_>,
+    expr: &Expr,
+) {
+    let conditional = matches!(
+        expr.kind,
+        ExprKind::Ternary { .. }
+            | ExprKind::ShortTernary { .. }
+            | ExprKind::NullCoalesce { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::BinaryOp { op: BinOp::And | BinOp::Or | BinOp::NullCoalesce, .. }
+    );
+    if !conditional || ctx.array_layout_change_sites.is_empty() {
+        return;
+    }
+    let mut pending = vec![expr];
+    while let Some(next) = pending.pop() {
+        if let ExprKind::FunctionCall { name, args } = &next.kind {
+            promote_recorded_key_sort_receiver(ctx, name.as_str(), args, next.span);
+        }
+        crate::types::checker::loop_storage::visit_child_expressions(next, &mut |child| {
+            pending.push(child);
+        });
+    }
+}
+
+/// Converts the packed receiver of one recorded key sort, and retypes the names sharing it.
+fn promote_recorded_key_sort_receiver(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+    span: crate::span::Span,
+) {
+    let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+    if !matches!(
+        key.as_str(),
+        "asort" | "arsort" | "uasort" | "uksort" | "natsort" | "natcasesort" | "ksort" | "krsort"
+    ) {
+        return;
+    }
+    let Some(members) = ctx.array_layout_change_members(span) else {
+        return;
+    };
+    let receiver = args.iter().find_map(|arg| {
+        let value = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        match &value.kind {
+            ExprKind::Variable(local) if members.contains(local) => Some(local.clone()),
+            _ => None,
+        }
+    });
+    let Some(receiver) = receiver else {
+        return;
+    };
+    let PhpType::Array(element_ty) = ctx.local_type(&receiver).codegen_repr() else {
+        return;
+    };
+    let assoc_ty = PhpType::AssocArray { key: Box::new(PhpType::Int), value: element_ty };
+    let array = ctx.load_local(&receiver, Some(span));
+    let hash = ctx.emit_value(
+        Op::ArrayToHash,
+        vec![array.value],
+        None,
+        assoc_ty.clone(),
+        Op::ArrayToHash.default_effects(),
+        Some(span),
+    );
+    ctx.store_retyped_container_local(&receiver, hash, assoc_ty.clone(), Some(span));
+    for member in members {
+        if member != receiver {
+            ctx.set_local_logical_type(&member, assoc_ty.clone());
+        }
+    }
+}
+
 /// Converts one packed by-reference local argument into key-preserving associative storage.
+///
+/// Returns the call operand read from the converted local. Use
+/// `promote_indexed_array_ref_arg` when the operand is lowered later, since a read that no
+/// call consumes keeps a reference to a boxed local.
 pub(super) fn lower_indexed_array_ref_arg_to_hash(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
     arg: &Expr,
 ) -> Option<crate::ir::ValueId> {
+    promote_indexed_array_ref_arg(ctx, sig, index, arg)?;
+    let ExprKind::Variable(name) = &arg.kind else {
+        return None;
+    };
+    Some(ctx.load_local(name, Some(arg.span)).value)
+}
+
+/// Converts the storage of one packed by-reference local, or returns `None` for another shape.
+fn promote_indexed_array_ref_arg(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> Option<()> {
     if !sig.ref_params.get(index).copied().unwrap_or(false) {
         return None;
     }
@@ -871,5 +970,5 @@ pub(super) fn lower_indexed_array_ref_arg_to_hash(
             ctx.set_local_logical_type(&member, assoc_ty.clone());
         }
     }
-    Some(ctx.load_local(name, Some(arg.span)).value)
+    Some(())
 }

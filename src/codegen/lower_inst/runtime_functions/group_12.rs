@@ -19,8 +19,17 @@ pub(super) fn lower(
     target: RuntimeFnId,
 ) -> Option<Result<()>> {
     match target {
-        RuntimeFnId::ArrayPtrSeek => Some({
-            crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_seek(ctx, inst)
+        RuntimeFnId::ArrayPtrReset => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_seek(ctx, inst, 0, "reset")
+        }),
+        RuntimeFnId::ArrayPtrEnd => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_seek(ctx, inst, 1, "end")
+        }),
+        RuntimeFnId::ArrayPtrNext => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_seek(ctx, inst, 2, "next")
+        }),
+        RuntimeFnId::ArrayPtrPrev => Some({
+            crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_seek(ctx, inst, 3, "prev")
         }),
         RuntimeFnId::ArrayPtrKey => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_ptr_key(ctx, inst)

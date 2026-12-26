@@ -32,6 +32,7 @@ HIDDEN void *bins[256] __asm__("_heap_small_bins");
 /* One bin mark per 16-byte granule of the heap above. */
 HIDDEN unsigned char bin_marks[16384 / 16 + 2] __asm__("_heap_bin_marks");
 HIDDEN uint32_t object_handles[1024] __asm__("_obj_handle_index");
+HIDDEN uint32_t array_cursors[1024] __asm__("_array_cursor_index");
 HIDDEN void *array_reference_retire __asm__("_elephc_eval_array_reference_retire_fn");
 HIDDEN uint64_t active __asm__("_mbstring_ini_native_active");
 HIDDEN _Alignas(16) unsigned char snapshots[2][672] __asm__("_ini_register_snapshots");

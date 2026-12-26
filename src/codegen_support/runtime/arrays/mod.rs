@@ -54,6 +54,9 @@ mod array_free_deep;
 mod array_get_mixed_key;
 mod array_grow;
 mod array_hash_union;
+mod array_cursor;
+mod cursor_links;
+mod cursor_positions;
 mod array_internal_pointer;
 mod array_intersect;
 mod array_intersect_hash;
@@ -74,6 +77,7 @@ mod array_merge_into_refcounted;
 mod array_merge_recursive;
 mod array_merge_refcounted;
 mod array_multisort;
+mod multisort_boxed;
 mod array_new;
 mod array_pad;
 mod array_pad_refcounted;
@@ -188,6 +192,7 @@ mod hash_entry_reference;
 mod hash_flip;
 mod hash_slice;
 mod hash_insert_owned;
+mod array_permute_by_keys;
 mod hash_reindex_dense;
 mod hash_map;
 mod hash_iter;
@@ -259,10 +264,12 @@ mod sort_str;
 mod undefined_array_key_warning;
 mod float_compare_slots;
 mod float_sort;
+mod sort_throw;
 mod merge_sort;
 mod php_compare_slots;
 mod usort;
 mod usort_str;
+mod usort_zend;
 pub(super) mod value_error;
 
 pub use array_chunk::emit_array_chunk;
@@ -298,6 +305,9 @@ pub use array_edge_key::emit_array_edge_key;
 /// Emit array first/last key helper (array_key_first / array_key_last).
 pub use array_edge_value::emit_array_edge_value;
 /// Emit array first/last value helper (array_first / array_last).
+pub use array_cursor::emit_array_cursor;
+pub(crate) use array_cursor::{emit_cursor_reset, CURSOR_TABLE, LINK_TABLE};
+pub(crate) use cursor_links::emit_branch_if_cursor_links;
 pub use array_internal_pointer::emit_array_ptr_key;
 /// Emit the internal-array-pointer key boxing helper (key()).
 pub use array_internal_pointer::emit_array_ptr_seek;
@@ -373,6 +383,8 @@ pub use array_merge_refcounted::emit_array_merge_refcounted;
 pub use array_merge_recursive::{emit_amr_box_value, emit_array_merge_recursive};
 /// Emit recursive array merge helpers (array_merge_recursive + scalar-to-list box helper).
 pub use array_multisort::emit_array_multisort;
+/// Emit the boxed tandem sorter and its row comparator.
+pub use multisort_boxed::emit_array_multisort_boxed;
 /// Emit array multisort helper (tandem in-place sort of two parallel arrays).
 pub use array_new::emit_array_new;
 /// Emit new empty array helper.
@@ -554,6 +566,7 @@ pub use hash_new::emit_hash_new;
 /// Emit new hash helper.
 pub use hash_set::emit_hash_set;
 /// Emit hash set helper.
+pub use array_permute_by_keys::emit_array_permute_by_keys;
 pub use hash_sort::emit_hash_sort;
 pub use hash_reindex_dense::emit_hash_reindex_dense;
 /// Emit the hash key/value insertion-order sort helpers.
@@ -668,13 +681,16 @@ pub use float_key_to_int::emit_float_key_to_int;
 pub use float_compare_slots::emit_float_compare_slots;
 /// Emit PHP-compatible sorting for raw float arrays.
 pub use float_sort::emit_float_sort;
+pub use sort_throw::emit_sort_throw;
 /// Emit the shared stable merge sort behind `sort()`, `rsort()` and `usort()`.
 pub use merge_sort::emit_merge_sort;
 /// Emit user-defined sort helper.
-pub use php_compare_slots::{emit_hash_sort_require_scalars, emit_php_compare_slots};
+pub use php_compare_slots::{emit_hash_sort_require_orderable, emit_php_compare_slots};
 pub use usort::emit_usort;
 /// Emit user-defined string-array sort helper.
 pub use usort_str::emit_usort_str;
+/// Emit the `zend_sort()`-scheduled engine behind `usort()`.
+pub use usort_zend::emit_usort_zend;
 
 pub use gc_frame_children::emit_gc_frame_children;
 pub use gc_frame_slots::emit_gc_frame_slots;

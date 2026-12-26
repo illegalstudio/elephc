@@ -108,10 +108,12 @@ pub(super) fn lower_stream_socket_accept_timeout(
         emit_fd_result(ctx, -1);
         return Ok(());
     }
-    require_int(
-        ctx.load_value_to_result(timeout)?.codegen_repr(),
-        "stream_socket_accept timeout",
-    )?;
+    let ty = ctx.load_value_to_result(timeout)?.codegen_repr();
+    if ty == PhpType::Float {
+        emit_float_seconds_to_microseconds(ctx);
+        return Ok(());
+    }
+    require_int(ty, "stream_socket_accept timeout")?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x9, #0x4240");                         // load low bits of 1_000_000 microseconds per second
@@ -123,6 +125,26 @@ pub(super) fn lower_stream_socket_accept_timeout(
         }
     }
     Ok(())
+}
+
+/// Converts the loaded float timeout in seconds to whole microseconds in the integer result.
+fn emit_float_seconds_to_microseconds(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- scale seconds to microseconds --
+            ctx.emitter.instruction("mov x9, #0x4240");                         // load low bits of 1_000_000 microseconds per second
+            ctx.emitter.instruction("movk x9, #0xF, lsl #16");                  // complete the 1_000_000 multiplier
+            ctx.emitter.instruction("scvtf d1, x9");                            // widen the multiplier to double precision
+            ctx.emitter.instruction("fmul d0, d0, d1");                         // convert timeout seconds to microseconds
+            ctx.emitter.instruction("fcvtzs x0, d0");                           // truncate to whole microseconds
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, 1000000");                        // load the microseconds-per-second multiplier
+            ctx.emitter.instruction("cvtsi2sd xmm1, rax");                      // widen the multiplier to double precision
+            ctx.emitter.instruction("mulsd xmm0, xmm1");                        // convert timeout seconds to microseconds
+            ctx.emitter.instruction("cvttsd2si rax, xmm0");                     // truncate to whole microseconds
+        }
+    }
 }
 
 /// Stores `_accept_peer_*` into a local string slot while preserving the result.

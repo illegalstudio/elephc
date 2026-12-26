@@ -107,6 +107,10 @@ pub fn emit_array_to_hash(emitter: &mut Emitter) {
     emitter.instruction("str x10, [sp, #16]");                                  // save the advanced index
     emitter.instruction("b __rt_array_to_hash_loop");                           // continue converting elements
     emitter.label("__rt_array_to_hash_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // source array
+    emitter.instruction("ldr x1, [sp, #8]");                                    // its new storage
+    emitter.instruction("bl __rt_array_cursor_copy");                           // carry the position over
     emitter.instruction("ldr x0, [sp, #8]");                                    // x0 = result hash pointer
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // deallocate the stack frame
@@ -196,6 +200,10 @@ fn emit_array_to_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the advanced index
     emitter.instruction("jmp __rt_array_to_hash_loop");                         // continue converting elements
     emitter.label("__rt_array_to_hash_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // source array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // its new storage
+    emitter.instruction("call __rt_array_cursor_copy");                         // carry the position over
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // rax = result hash pointer
     emitter.instruction("add rsp, 64");                                         // release the local slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

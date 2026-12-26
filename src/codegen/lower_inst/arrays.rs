@@ -84,6 +84,61 @@ pub(super) fn lower_array_len(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     store_if_result(ctx, inst)
 }
 
+/// Calls a preparatory boxing helper on the live container in the first argument register.
+///
+/// These conversions run ahead of branches and loops, where PHP has not separated the array yet.
+/// A shared container is separated by `helper`, and the copy keeps the exact internal pointer,
+/// the two staying linked until one of them is written. A sole owner goes through `in_place`,
+/// which skips the copy-on-write boundary so an existing link survives. Write paths call the
+/// runtime helpers directly and keep ordinary copy-on-write. A null or null-sentinel container
+/// has no header to inspect and goes straight to `helper`, which passes it through.
+pub(super) fn emit_conversion_keeping_cursor(
+    ctx: &mut FunctionContext<'_>,
+    helper: &str,
+    in_place: &str,
+) {
+    let shared = ctx.next_label("conversion_shared");
+    let done = ctx.next_label("conversion_done");
+    let null = ctx.next_label("conversion_null");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            crate::codegen_support::sentinels::emit_branch_if_null_container(ctx.emitter, "x0", "x9", &null);
+            ctx.emitter.instruction("ldr w9, [x0, #-12]");                      // reference count of the source
+            ctx.emitter.instruction("cmp w9, #1");                              // does another holder share it?
+            ctx.emitter.instruction(&format!("b.hi {shared}"));                 // yes, separate and link
+            abi::emit_call_label(ctx.emitter, in_place);
+            ctx.emitter.instruction(&format!("b {done}"));                      // nothing was separated
+            ctx.emitter.label(&shared);
+            abi::emit_push_reg(ctx.emitter, "x0");
+            abi::emit_call_label(ctx.emitter, helper);
+            abi::emit_pop_reg(ctx.emitter, "x9");
+            ctx.emitter.instruction("mov x1, x0");                              // the converted container
+            ctx.emitter.instruction("mov x0, x9");                              // the container it was built from
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_link");
+            ctx.emitter.instruction("mov x0, x1");                              // return the converted container
+        }
+        Arch::X86_64 => {
+            crate::codegen_support::sentinels::emit_branch_if_null_container(ctx.emitter, "rdi", "r10", &null);
+            ctx.emitter.instruction("cmp DWORD PTR [rdi - 12], 1");             // does another holder share the source?
+            ctx.emitter.instruction(&format!("ja {shared}"));                   // yes, separate and link
+            abi::emit_call_label(ctx.emitter, in_place);
+            ctx.emitter.instruction(&format!("jmp {done}"));                    // nothing was separated
+            ctx.emitter.label(&shared);
+            abi::emit_push_reg(ctx.emitter, "rdi");
+            abi::emit_call_label(ctx.emitter, helper);
+            abi::emit_pop_reg(ctx.emitter, "r10");
+            ctx.emitter.instruction("mov rsi, rax");                            // the converted container
+            ctx.emitter.instruction("mov rdi, r10");                            // the container it was built from
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_link");
+            ctx.emitter.instruction("mov rax, rsi");                            // return the converted container
+        }
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null);
+    abi::emit_call_label(ctx.emitter, helper);
+    ctx.emitter.label(&done);
+}
+
 /// Lowers typed indexed-array widening to boxed Mixed slots.
 ///
 /// Null and in-band null-container-sentinel inputs (missed array reads that a
@@ -130,10 +185,10 @@ pub(super) fn lower_array_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruc
                     crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE,
                 );
             }
-            abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
+            emit_conversion_keeping_cursor(ctx, "__rt_array_to_mixed", "__rt_array_to_mixed_shared");
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the promoted-hash conversion
             ctx.emitter.label(&promoted);
-            abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+            emit_conversion_keeping_cursor(ctx, "__rt_hash_to_mixed", "__rt_hash_to_mixed_in_place");
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(array, "rdi")?;
@@ -157,10 +212,10 @@ pub(super) fn lower_array_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruc
                     crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE,
                 );
             }
-            abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
+            emit_conversion_keeping_cursor(ctx, "__rt_array_to_mixed", "__rt_array_to_mixed_shared");
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the promoted-hash conversion
             ctx.emitter.label(&promoted);
-            abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+            emit_conversion_keeping_cursor(ctx, "__rt_hash_to_mixed", "__rt_hash_to_mixed_in_place");
         }
     }
     ctx.emitter.label(&done);
@@ -275,7 +330,7 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             ctx.emitter.label(&already_hash);
             abi::emit_pop_reg(ctx.emitter, "x0");
             if result_value_ty == PhpType::Mixed {
-                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+                emit_conversion_keeping_cursor(ctx, "__rt_hash_to_mixed", "__rt_hash_to_mixed_in_place");
             }
             ctx.emitter.instruction(&format!("b {}", done));                    // finish after reusing an existing hash payload
             ctx.emitter.label(&convert);
@@ -294,7 +349,15 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_push_reg(ctx.emitter, "x0");
             abi::emit_push_reg(ctx.emitter, "x1");
             abi::emit_call_label(ctx.emitter, "__rt_array_hash_union");
+            // -- widen the fresh table before it is linked, so the widening leaves no link --
+            if result_value_ty == PhpType::Mixed {
+                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+            }
             abi::emit_push_reg(ctx.emitter, "x0");
+            // -- the converted table keeps the list's internal pointer; PHP may still share them --
+            ctx.emitter.instruction("ldr x0, [sp, #32]");                       // source list
+            ctx.emitter.instruction("ldr x1, [sp]");                            // converted table
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_link");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the empty temporary hash from the stack
             abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             ctx.emitter.instruction("ldr x0, [sp, #32]");                       // reload the temporary source indexed array from the stack
@@ -302,9 +365,6 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_pop_reg(ctx.emitter, "x1");
             abi::emit_pop_reg(ctx.emitter, "x1");
-            if result_value_ty == PhpType::Mixed {
-                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-            }
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
@@ -322,7 +382,7 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_pop_reg(ctx.emitter, "rax");
             if result_value_ty == PhpType::Mixed {
                 ctx.emitter.instruction("mov rdi, rax");                        // pass the existing hash to the Mixed-entry conversion helper
-                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+                emit_conversion_keeping_cursor(ctx, "__rt_hash_to_mixed", "__rt_hash_to_mixed_in_place");
             }
             ctx.emitter.instruction(&format!("jmp {}", done));                  // finish after reusing an existing hash payload
             ctx.emitter.label(&convert);
@@ -341,7 +401,16 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_push_reg(ctx.emitter, "rdi");
             abi::emit_push_reg(ctx.emitter, "rsi");
             abi::emit_call_label(ctx.emitter, "__rt_array_hash_union");
+            // -- widen the fresh table before it is linked, so the widening leaves no link --
+            if result_value_ty == PhpType::Mixed {
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the promoted hash to the Mixed-entry conversion helper
+                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+            }
             abi::emit_push_reg(ctx.emitter, "rax");
+            // -- the converted table keeps the list's internal pointer --
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");           // source list
+            ctx.emitter.instruction("mov rsi, rax");                            // converted table
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_link");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the empty temporary hash from the stack
             abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 32]");           // reload the temporary source indexed array from the stack
@@ -349,10 +418,6 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_pop_reg(ctx.emitter, "rax");
             abi::emit_pop_reg(ctx.emitter, "rsi");
             abi::emit_pop_reg(ctx.emitter, "rsi");
-            if result_value_ty == PhpType::Mixed {
-                ctx.emitter.instruction("mov rdi, rax");                        // pass the promoted hash to the Mixed-entry conversion helper
-                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-            }
             ctx.emitter.label(&done);
         }
     }
@@ -3402,6 +3467,7 @@ fn emit_array_push_int_fast_path_aarch64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("ldr w9, [x0, #-12]");                              // load the indexed-array refcount
     ctx.emitter.instruction("cmp w9, #1");                                      // can this owner append without a COW split?
     ctx.emitter.instruction(&format!("b.hi {slow}"));                           // shared arrays still need ensure_unique
+    crate::codegen_support::runtime::emit_branch_if_cursor_links(ctx.emitter, "x9", &slow);
     ctx.emitter.instruction("ldr x9, [x0]");                                    // load the current logical length
     ctx.emitter.instruction(&format!("cbz x9, {slow}"));                        // the first append still specializes the empty-array shape
     ctx.emitter.instruction("ldr x10, [x0, #8]");                               // load the current capacity
@@ -3432,6 +3498,7 @@ fn emit_array_push_int_fast_path_x86_64(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.instruction("mov r10d, DWORD PTR [rdi - 12]");                  // load the indexed-array refcount
     ctx.emitter.instruction("cmp r10d, 1");                                     // can this owner append without a COW split?
     ctx.emitter.instruction(&format!("ja {slow}"));                             // shared arrays still need ensure_unique
+    crate::codegen_support::runtime::emit_branch_if_cursor_links(ctx.emitter, "r10", &slow);
     ctx.emitter.instruction("mov r10, QWORD PTR [rdi]");                        // load the current logical length
     ctx.emitter.instruction("test r10, r10");                                   // is this the first append into an empty array?
     ctx.emitter.instruction(&format!("jz {slow}"));                             // the first append still specializes the empty-array shape

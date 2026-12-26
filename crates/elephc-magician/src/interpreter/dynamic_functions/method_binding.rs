@@ -897,10 +897,16 @@ pub(in crate::interpreter) fn eval_string_context_value(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if values.type_tag(value)? != EVAL_TAG_OBJECT {
-        return Ok(value);
+    match values.type_tag(value)? {
+        EVAL_TAG_OBJECT => eval_dynamic_object_string_context_value(value, context, values),
+        // A compiled closure has no `__toString()`, and its native string cast gives "".
+        EVAL_TAG_CALLABLE => eval_throw_error(
+            "Object of class Closure could not be converted to string",
+            context,
+            values,
+        ),
+        _ => Ok(value),
     }
-    eval_dynamic_object_string_context_value(value, context, values)
 }
 
 /// Applies an internal class scalar-cast adapter when the object's native hierarchy declares

@@ -147,9 +147,10 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
                 .with_may_throw()
                 .with_writes_globals(),
         )),
-        ExprKind::BinaryOp { left, right, .. } => {
-            expr_invalidation(left).union(expr_invalidation(right))
-        }
+        // A comparison or concatenation can run `__toString()` or an error handler.
+        ExprKind::BinaryOp { left, right, .. } => expr_invalidation(left)
+            .union(expr_invalidation(right))
+            .union(top_level_globals_guard(expr_effect(expr))),
         ExprKind::InstanceOf { value, target } => {
             let target_inv = match target {
                 InstanceOfTarget::Name(_) => Invalidation::none(),

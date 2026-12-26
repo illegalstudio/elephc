@@ -107,6 +107,9 @@ pub(crate) struct FunctionContext<'a> {
     /// publication of the same line is skipped; `None` means no such site is known to be live.
     pub(super) alloc_site_line: Option<u32>,
     pub(super) epilogue_emitted: bool,
+    /// Set when the current instruction released a sort hold, which already rewound the
+    /// sorted array while it was alive.
+    pub(super) sort_source_rewound: bool,
     /// Set once a `--web` handler epilogue defined the shutdown resume label; the epilogue is
     /// emitted at every return point, and the cleanup after the shutdown call is identical in
     /// each copy, so the first copy is the resume target for the exit landing.
@@ -281,6 +284,7 @@ impl<'a> FunctionContext<'a> {
             backtrace_enabled: module_runtime.backtrace,
             alloc_site_line: None,
             epilogue_emitted: false,
+            sort_source_rewound: false,
             web_shutdown_resume_defined: false,
             web_cleanup_resume_defined: false,
             instr_id: None,
@@ -1158,6 +1162,22 @@ impl<'a> FunctionContext<'a> {
         self.store_value_to_local_as(slot, value, RefCellStorePrevious::Keep)
     }
 
+    /// Whether `value` is a concrete container that `LoadLocal` unboxed out of a raw Mixed
+    /// slot, and therefore owns a reference of its own.
+    pub(super) fn value_is_unboxed_local_load(
+        &self, slot: LocalSlotId, value: ValueId,
+    ) -> Result<bool> {
+        let loaded = self.function.value(value).and_then(|value| match value.def {
+            ValueDef::Instruction { inst, .. } => self.function.instruction(inst),
+            _ => None,
+        }).is_some_and(|inst| inst.op == Op::LoadLocal);
+        Ok(loaded
+            && self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+            && matches!(self.local_php_type(slot)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+            && matches!(self.value_php_type(value)?.codegen_repr(),
+                PhpType::Array(_) | PhpType::AssocArray { .. }))
+    }
+
     /// Identifies a borrowed concrete container read from an unpromoted boxed reference local.
     pub(super) fn needs_borrowed_container_lease(
         &self, slot: LocalSlotId, value: ValueId,
@@ -1193,6 +1213,11 @@ impl<'a> FunctionContext<'a> {
                 return self.store_receiver_value_to_local(slot, value);
             }
             return self.store_owned_container_to_raw_local(slot, value);
+        }
+        // EIR releases the unboxed load after this publish, so the slot's new box takes a
+        // reference of its own instead of the value's.
+        if self.value_is_unboxed_local_load(slot, value)? && self.value_is_released_later(value) {
+            return self.store_receiver_value_to_local(slot, value);
         }
         self.store_container_writeback_to_local(slot, value)
     }

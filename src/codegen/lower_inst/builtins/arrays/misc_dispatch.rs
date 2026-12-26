@@ -165,18 +165,32 @@ pub(crate) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
 
 /// Lowers `sort()`, rebuilding a hash receiver re-keyed from zero the way PHP does.
 pub(crate) fn lower_sort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if sort_receiver_is_hash(ctx, inst)? {
-        return lower_hash_reindexing_sort(ctx, inst, "sort", "__rt_sort_int", "__rt_sort_str");
-    }
-    lower_indexed_array_sort(ctx, inst, "sort", "__rt_sort_int", Some("__rt_sort_str"))
+    super::sort_flags::lower_value_sort(
+        ctx,
+        inst,
+        |ctx, inst| {
+            if sort_receiver_is_hash(ctx, inst)? {
+                return lower_hash_reindexing_sort(ctx, inst, "sort", "__rt_sort_int", "__rt_sort_str");
+            }
+            lower_indexed_array_sort(ctx, inst, "sort", "__rt_sort_int", Some("__rt_sort_str"))
+        },
+        |ctx, inst, flags| lower_flagged_reindexing_sort(ctx, inst, "sort", flags),
+    )
 }
 
 /// Lowers `rsort()`, rebuilding a hash receiver re-keyed from zero the way PHP does.
 pub(crate) fn lower_rsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if sort_receiver_is_hash(ctx, inst)? {
-        return lower_hash_reindexing_sort(ctx, inst, "rsort", "__rt_rsort_int", "__rt_rsort_str");
-    }
-    lower_indexed_array_sort(ctx, inst, "rsort", "__rt_rsort_int", Some("__rt_rsort_str"))
+    super::sort_flags::lower_value_sort(
+        ctx,
+        inst,
+        |ctx, inst| {
+            if sort_receiver_is_hash(ctx, inst)? {
+                return lower_hash_reindexing_sort(ctx, inst, "rsort", "__rt_rsort_int", "__rt_rsort_str");
+            }
+            lower_indexed_array_sort(ctx, inst, "rsort", "__rt_rsort_int", Some("__rt_rsort_str"))
+        },
+        |ctx, inst, flags| lower_flagged_reindexing_sort(ctx, inst, "rsort", flags),
+    )
 }
 
 /// Lowers `asort()` for indexed integer arrays through the value-sort runtime wrapper.
@@ -186,21 +200,47 @@ pub(crate) fn lower_rsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
 /// order changes, which `__rt_hash_asort` implements by relinking the table's chain.
 /// Indexed arrays have no separate key storage, so they keep using the slot permuter.
 pub(crate) fn lower_asort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "asort", 1)?;
-    if sort_receiver_is_hash(ctx, inst)? {
-        return lower_hash_link_sort(ctx, inst, "__rt_hash_asort");
-    }
-    lower_indexed_array_sort(ctx, inst, "asort", "__rt_asort", None)
+    super::sort_flags::lower_value_sort(
+        ctx,
+        inst,
+        |ctx, inst| {
+            super::super::ensure_arg_count(inst, "asort", 1)?;
+            if sort_receiver_is_hash(ctx, inst)? {
+                return lower_hash_link_sort(ctx, inst, "__rt_hash_asort");
+            }
+            lower_indexed_array_sort(ctx, inst, "asort", "__rt_asort", None)
+        },
+        |ctx, inst, flags| {
+            if sort_receiver_is_hash(ctx, inst)? {
+                let order = HashSortFlags::Compare { descending: false, flags };
+                return lower_hash_link_sort_with_flags(ctx, inst, "asort", order);
+            }
+            lower_flagged_list_value_sort(ctx, inst, "asort", false, flags)
+        },
+    )
 }
 
 /// Lowers `arsort()` for indexed integer arrays through the descending value-sort wrapper.
 /// Lowers `arsort()`, routing hash receivers to the descending insertion-order value sorter.
 pub(crate) fn lower_arsort(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "arsort", 1)?;
-    if sort_receiver_is_hash(ctx, inst)? {
-        return lower_hash_link_sort(ctx, inst, "__rt_hash_arsort");
-    }
-    lower_indexed_array_sort(ctx, inst, "arsort", "__rt_arsort", None)
+    super::sort_flags::lower_value_sort(
+        ctx,
+        inst,
+        |ctx, inst| {
+            super::super::ensure_arg_count(inst, "arsort", 1)?;
+            if sort_receiver_is_hash(ctx, inst)? {
+                return lower_hash_link_sort(ctx, inst, "__rt_hash_arsort");
+            }
+            lower_indexed_array_sort(ctx, inst, "arsort", "__rt_arsort", None)
+        },
+        |ctx, inst, flags| {
+            if sort_receiver_is_hash(ctx, inst)? {
+                let order = HashSortFlags::Compare { descending: true, flags };
+                return lower_hash_link_sort_with_flags(ctx, inst, "arsort", order);
+            }
+            lower_flagged_list_value_sort(ctx, inst, "arsort", true, flags)
+        },
+    )
 }
 
 /// Lowers `ksort()` through the key-sort helper surface.

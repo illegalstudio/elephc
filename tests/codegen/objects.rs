@@ -62,3 +62,7 @@ mod mixed_injected_class_params;
 
 #[path = "objects/computed_incdec.rs"]
 mod computed_incdec;
+#[path = "objects/container_ordering.rs"]
+mod container_ordering;
+#[path = "objects/string_comparison.rs"]
+mod string_comparison;

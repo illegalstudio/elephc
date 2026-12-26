@@ -120,6 +120,40 @@ macro_rules! impl_construction_raw_ops {
         usize::try_from(len).map_err(|_| EvalStatus::RuntimeFatal)
     }
 
+    /// Reads the internal array pointer the compiled runtime keeps for this array.
+    fn array_cursor(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus> {
+        let ordinal = unsafe { __elephc_eval_value_array_cursor(array.as_ptr()) };
+        usize::try_from(ordinal).map_err(|_| EvalStatus::RuntimeFatal)
+    }
+
+    /// Moves the internal array pointer through the generated runtime wrapper.
+    fn set_array_cursor(&mut self, array: RuntimeCellHandle, ordinal: usize) -> Result<(), EvalStatus> {
+        unsafe { __elephc_eval_value_array_cursor_set(array.as_ptr(), ordinal as u64) };
+        Ok(())
+    }
+
+    /// Separates the array without moving its pointer: the setter ignores an all-ones ordinal
+    /// once it has split the storage.
+    fn separate_array_cursor(&mut self, array: RuntimeCellHandle) -> Result<(), EvalStatus> {
+        unsafe { __elephc_eval_value_array_cursor_set(array.as_ptr(), u64::MAX) };
+        Ok(())
+    }
+
+    /// Reads the u32 owner count each managed block keeps 12 bytes before its payload.
+    fn owner_counts(&mut self, value: RuntimeCellHandle) -> Result<(u32, u32), EvalStatus> {
+        let mut cell = value.as_ptr().cast::<u8>();
+        // SAFETY: a boxed array is a live managed-heap cell whose second word is its array's
+        // managed storage, and both blocks start with the uniform heap header. A reference
+        // wrapper (tag 7) holds its boxed value in the same word.
+        Ok(unsafe {
+            while cell.cast::<u64>().read() == 7 {
+                cell = cell.add(8).cast::<*const u8>().read().cast_mut();
+            }
+            let storage = cell.add(8).cast::<*const u8>().read();
+            (cell.sub(12).cast::<u32>().read(), storage.sub(12).cast::<u32>().read())
+        })
+    }
+
     /// Reads automatic-key history without executing PHP or unwinding through Rust.
     fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus> {
         unsafe extern "C" {

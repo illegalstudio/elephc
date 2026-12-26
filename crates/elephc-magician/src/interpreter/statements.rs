@@ -65,6 +65,8 @@ use super::*;
 use property_write_receivers::{prepare_property_write_receiver, finish_property_write_receiver,
     eval_write_property_get_result, with_eval_property_write_operands, with_eval_named_property_write_operands,
     with_eval_named_property_write_result};
+pub(in crate::interpreter) use dimension_writes::attaches_spl_storage;
+pub(in crate::interpreter) use property_append_fetch::served_by_get as property_served_by_get;
 pub(in crate::interpreter) use property_update_expressions::{
     eval_property_compound_expression, eval_property_inc_dec_expression,
 };

@@ -43,7 +43,7 @@ pub fn emit_hash_ensure_unique(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x10, [x0, #{PINS_OFFSET}]"));             // count the internal roots that do not own a PHP value
     emitter.instruction("sub x9, x9, x10");                                     // exclude lifetime pins from copy-on-write ownership
     emitter.instruction("cmp x9, #1");                                          // is there more than one logical PHP owner of this hash?
-    emitter.instruction("b.ls __rt_hash_ensure_unique_done");                   // refcount <= 1 means the hash can be mutated in place
+    emitter.instruction("b.ls __rt_hash_ensure_unique_owned");                  // refcount <= 1 means the hash can be mutated in place
 
     // -- clone the shared hash and release this mutator's old owner slot --
     emitter.instruction("sub sp, sp, #32");                                     // allocate a small stack frame for the split path
@@ -57,6 +57,11 @@ pub fn emit_hash_ensure_unique(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // return the new unique container
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // deallocate the split-path stack frame
+    emitter.instruction("ret");                                                 // the clone already has a valid pointer
+
+    // -- a sole owner is about to write: unlink it from arrays PHP still shares --
+    emitter.label("__rt_hash_ensure_unique_owned");
+    emitter.instruction("b __rt_array_cursor_leave");                           // returns x0 to the caller
 
     emitter.label("__rt_hash_ensure_unique_done");
     emitter.instruction("ret");                                                 // return with x0 = a unique hash pointer
@@ -83,7 +88,7 @@ fn emit_hash_ensure_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10d, DWORD PTR [rdi - 12]");                      // load the current associative-array refcount from the uniform heap header
     emitter.instruction(&format!("sub r10, QWORD PTR [rdi + {PINS_OFFSET}]"));  // exclude lifetime pins from copy-on-write ownership
     emitter.instruction("cmp r10, 1");                                          // does the associative array have more than one logical PHP owner?
-    emitter.instruction("jbe __rt_hash_ensure_unique_done");                    // refcount <= 1 means the associative array can be mutated in place
+    emitter.instruction("jbe __rt_hash_ensure_unique_owned");                   // refcount <= 1 means the associative array can be mutated in place
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving copy-on-write spill space
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved shared associative-array pointer
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned spill slot for the shared associative-array pointer across the clone call
@@ -95,6 +100,12 @@ fn emit_hash_ensure_unique_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the new unique container
     emitter.instruction("add rsp, 16");                                         // release the aligned copy-on-write spill slot before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after the copy-on-write split
+    emitter.instruction("ret");                                                 // the clone already has a valid pointer
+
+    // -- a sole owner is about to write: unlink it from arrays PHP still shares --
+    emitter.label("__rt_hash_ensure_unique_owned");
+    emitter.instruction("jmp __rt_array_cursor_leave");                         // returns rax to the caller
+
     emitter.label("__rt_hash_ensure_unique_done");
     emitter.instruction("ret");                                                 // return to the caller with rax holding the unique associative-array pointer
 }

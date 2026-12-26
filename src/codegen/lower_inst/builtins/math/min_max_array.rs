@@ -24,14 +24,18 @@
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
 use crate::ir::Instruction;
 use crate::types::PhpType;
 
 use super::super::super::super::context::FunctionContext;
 use super::super::expect_operand;
+use crate::codegen::lower_inst::callable_guards;
 
 /// Byte offset of the first payload slot inside an indexed-array allocation.
 const ARRAY_DATA_OFFSET: i64 = 24;
+/// Bytes of the temporary stack slot that saves one register.
+const SAVED_CONTAINER_BYTES: usize = 16;
 
 /// Selects the runtime reduction that matches a container's element storage.
 #[derive(Clone, Copy)]
@@ -229,7 +233,33 @@ fn lower_container_min_max(
     let (message_label, message_len) = ctx.data.add_string(message.as_bytes());
     let direction = i64::from(want_max);
 
+    // Comparing an object element with a string runs a user `__toString()`. It may throw or
+    // replace the variable holding the container, so this call keeps its own reference to it.
+    let array_ty = ctx.value_php_type(array)?.codegen_repr();
+    let boxed_elements = match &array_ty {
+        PhpType::Array(value) | PhpType::AssocArray { value, .. } => {
+            matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        }
+        _ => false,
+    };
+    let runs_callback = boxed_elements
+        && matches!(result_ty, PhpType::Mixed | PhpType::Union(_))
+        && ctx.module.compares_through_user_string_conversion();
+    let owned = ctx.value_ownership(array)? == crate::ir::Ownership::Owned;
+
+    if runs_callback {
+        abi::emit_reserve_temporary_stack(ctx.emitter, EXCEPTION_GUARD_SLOT_SIZE);
+    }
     ctx.load_value_to_result(array)?;
+    if runs_callback {
+        let result = abi::int_result_reg(ctx.emitter);
+        if !owned {
+            abi::emit_incref_if_refcounted(ctx.emitter, &array_ty);
+        }
+        abi::emit_push_reg(ctx.emitter, result);
+        callable_guards::guard_saved_owner(ctx.emitter, SAVED_CONTAINER_BYTES, 0);
+        abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction(&format!("mov x1, #{}", direction));        // pass 1 for max() and 0 for min() as the reduction direction
@@ -251,6 +281,21 @@ fn lower_container_min_max(
         }
     }
     materialize_container_result(ctx, &result_ty, name)?;
+    if runs_callback {
+        // The boxed result is independent, so the container's extra reference can go first.
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result);
+        callable_guards::unguard_saved_owner(ctx.emitter, 2 * SAVED_CONTAINER_BYTES);
+        if !owned {
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, SAVED_CONTAINER_BYTES);
+            abi::emit_decref_if_refcounted(ctx.emitter, &array_ty);
+        }
+        abi::emit_pop_reg(ctx.emitter, result);
+        abi::emit_release_temporary_stack(
+            ctx.emitter,
+            SAVED_CONTAINER_BYTES + EXCEPTION_GUARD_SLOT_SIZE,
+        );
+    }
     // The reduction materializes an independent result for scalars and boxed Mixed
     // values. Retire the owned container there instead of leaving it to the conservative
     // MayAliasArguments contract, which leaks one array per call. A static string/object/
@@ -270,7 +315,7 @@ fn lower_container_min_max(
     // exit retires it. Releasing it here would free the caller's local after the first
     // min()/max(), so only an actually owned temporary (the array_values copy created for a
     // property or element place) is retired.
-    if releasable && ctx.value_ownership(array)? == crate::ir::Ownership::Owned {
+    if releasable && owned {
         abi::emit_push_result_value(ctx.emitter, &result_ty);
         crate::codegen::lower_inst::ownership::release_value_if_owned(ctx, array)?;
         match result_ty.codegen_repr() {

@@ -111,6 +111,8 @@ pub fn emit_array_grow(emitter: &mut Emitter) {
     // -- free the previous unique storage and return the grown array pointer --
     emitter.label("__rt_array_grow_done");
     emitter.instruction("ldr x0, [sp, #0]");                                    // x0 = previous unique array pointer
+    emitter.instruction("ldr x1, [sp, #24]");                                   // new array
+    emitter.instruction("bl __rt_array_cursor_copy");                           // the grown array keeps the internal pointer
     emitter.instruction("bl __rt_heap_free");                                   // release the old array storage now that the grown copy is live
     emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = new array pointer
 
@@ -200,7 +202,11 @@ fn emit_array_grow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rcx, 1");                                          // decrement the number of live payload bytes that still need to be copied
     emitter.instruction("jmp __rt_array_grow_copy");                            // continue copying the live payload region into the grown indexed-array storage
     emitter.label("__rt_array_grow_done");
+    // -- carry the pointer to the new storage, then free the old one --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the previous unique indexed-array pointer before releasing its backing storage
+    emitter.instruction("mov rdi, rax");                                        // old array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // new array
+    emitter.instruction("call __rt_array_cursor_copy");                         // the grown array keeps the internal pointer
     emitter.instruction("call __rt_heap_free");                                 // release the previous unique indexed-array storage now that the grown copy is live
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // return the grown indexed-array pointer after releasing the previous storage
     emitter.label("__rt_array_grow_return");

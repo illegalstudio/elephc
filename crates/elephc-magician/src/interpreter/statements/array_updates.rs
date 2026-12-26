@@ -358,6 +358,7 @@ pub(super) fn eval_array_without_key_result(
     let len = values.array_len(array)?;
     // Unset can leave a hole in a dense array, so preserve keys and append history in a hash.
     let mut result = builtins::collection_builder::EvalArrayBuilder::assoc(values, len.saturating_sub(1))?;
+    let mut removed = None;
     for position in 0..len {
         let key = result.values().array_iter_key(array, position)?;
         let copied = (|| {
@@ -366,7 +367,9 @@ pub(super) fn eval_array_without_key_result(
             let released = result.values().release(equal);
             let matches = matches?;
             released?;
-            if !matches {
+            if matches {
+                removed = Some(position);
+            } else {
                 result.entry(|values| values.array_get_preserving_references(array, key), |values, _| values.retain(key))?;
             }
             Ok(())
@@ -376,7 +379,10 @@ pub(super) fn eval_array_without_key_result(
         released?;
     }
     let rebuilt = result.finish();
-    if let Err(status) = values.array_copy_index_history(array, rebuilt) {
+    let carried = values
+        .array_copy_index_history(array, rebuilt)
+        .and_then(|()| builtins::carry_array_pointer(array, rebuilt, removed, values));
+    if let Err(status) = carried {
         let _ = values.release(rebuilt);
         return Err(status);
     }
@@ -451,5 +457,10 @@ pub(super) fn eval_array_set_target_for_index(
         inserted?;
         released?;
     }
-    Ok(assoc.finish())
+    let promoted = assoc.finish();
+    if let Err(status) = builtins::carry_array_pointer(array, promoted, None, values) {
+        let _ = values.release(promoted);
+        return Err(status);
+    }
+    Ok(promoted)
 }

@@ -1265,7 +1265,7 @@ foreach ($a as $key => $value) { echo $key, " "; }
     assert_eq!(out, "0 1 10 11 2 3 4 5 6 7 8 9 ");
 }
 
-/// Verifies a comparator exception does not leave the hash chain cyclic.
+/// Verifies a comparator exception leaves the chain PHP leaves: partly sorted and not cyclic.
 #[test]
 fn test_uasort_exception_leaves_a_readable_chain() {
     let out = compile_and_run(
@@ -1287,7 +1287,7 @@ foreach ($a as $key => $value) { echo $key, "=", $value, " "; $seen = $seen + 1;
 echo $seen;
 "#,
     );
-    assert_eq!(out, "caught 0=3 1=2 2=1 3=4 4=5 5");
+    assert_eq!(out, "caught 1=2 0=3 2=1 3=4 4=5 5");
 }
 
 /// Verifies `array_chunk` after `asort` reads the sorted values as packed lists.

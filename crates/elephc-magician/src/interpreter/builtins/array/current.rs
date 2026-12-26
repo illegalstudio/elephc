@@ -46,13 +46,13 @@ pub(in crate::interpreter) fn eval_current_declared_values_result(
 /// Returns the value at the array's internal pointer, or PHP false when invalidated.
 pub(in crate::interpreter) fn eval_current_result(
     array: RuntimeCellHandle,
-    context: &ElephcEvalContext,
+    _context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if !matches!(values.type_tag(array)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let Some(position) = super::array_pointer::eval_array_pointer_position(array, context, values)?
+    let Some(position) = super::array_pointer::eval_array_pointer_position(array, values)?
     else {
         return values.bool_value(false);
     };

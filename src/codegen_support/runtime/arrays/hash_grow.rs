@@ -96,6 +96,9 @@ pub fn emit_hash_grow(emitter: &mut Emitter) {
 
     // Transfer only the six value-layout words, preserving the original lifetime pins.
     emitter.label("__rt_hash_grow_free");
+    emitter.instruction("mov x0, x20");                                         // the table being rebuilt
+    emitter.instruction("mov x1, x19");                                         // its replacement
+    emitter.instruction("bl __rt_hash_cursor_carry");                           // keep PHP's entry positions across the move
     emitter.instruction("ldr x0, [x20, #40]");                                  // retire the original raw entry allocation
     emitter.instruction("bl __rt_heap_free");                                   // release storage after moving all key/value owners
     emitter.instruction("ldp x9, x10, [x19]");                                  // recover replacement count and capacity
@@ -194,6 +197,9 @@ fn emit_hash_grow_linux_x86_64(emitter: &mut Emitter) {
 
     // Transfer only the six value-layout words, preserving the original lifetime pins.
     emitter.label("__rt_hash_grow_free_x");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // the table being rebuilt
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // its replacement
+    emitter.instruction("call __rt_hash_cursor_carry");                         // keep PHP's entry positions across the move
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // recover the original stable header
     emitter.instruction("mov rax, QWORD PTR [rax + 40]");                       // retire its original raw entry allocation
     emitter.instruction("call __rt_heap_free");                                 // release storage after moving all key/value owners

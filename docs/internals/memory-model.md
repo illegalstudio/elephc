@@ -1804,6 +1804,16 @@ This is what lets PHP-style code such as `$b = $a; $b[0] = 9;` leave `$a` unchan
 
 Copy-on-write splitting and indexed-array growth can relocate the container, so a mutating builtin must publish the returned pointer back into the place its receiver was read from. A plain local is its own frame slot; a **by-reference parameter** is read through a reference cell and must be republished through that cell. Hash growth preserves the separated header and replaces its entry allocation, but callers must still publish the result because the initial copy-on-write split may have changed the header.
 
+### Internal pointers of arrays separated early
+
+A boxing or list-to-hash conversion emitted ahead of a branch or loop separates a shared
+array even when nothing ends up being written, while PHP still shares it. Only a pointer
+past the end can show the difference, so the two arrays of such a split keep the same
+pointer and are recorded as linked. The first write or pointer move of either one rewinds
+it, as PHP's duplication would, as long as the other is still alive; freeing an array drops
+its record. Each linked array has one 16-byte heap record, found through a table indexed by
+the array's address, and programs with nothing linked pay one load on the hooked paths.
+
 ## Hash table layout (associative arrays)
 
 Associative arrays use a separate heap-allocated structure: an open-addressing hash table for lookup plus an insertion-order linked list threaded through the entries.

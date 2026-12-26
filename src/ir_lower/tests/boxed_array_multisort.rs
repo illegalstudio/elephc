@@ -185,7 +185,7 @@ sortRows($primary, $secondary);
             "{name}"
         );
         assert_eq!(
-            assembly.matches("__rt_mixed_sort_require_scalars").count(),
+            assembly.matches("__rt_mixed_sort_require_orderable").count(),
             2,
             "{name}"
         );

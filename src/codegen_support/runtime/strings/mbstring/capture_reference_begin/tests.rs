@@ -63,4 +63,8 @@ fn adapters(emitter: &mut Emitter) {
         emitter.label_global(symbol);
         emitter.instruction(&format!("{} fixture_unsupported", if arm { "b" } else { "jmp" }));// reject unexpected string or resource boxing in this fixture
     }
+    // The header clears its tracking word only for heap pointers; an empty extent skips it.
+    for symbol in ["_heap_buf", "_heap_off", "_array_cursor_index"] {
+        emitter.raw(&crate::codegen_support::data_section::comm_directive(symbol, 8, emitter.target));
+    }
 }

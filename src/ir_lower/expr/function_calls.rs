@@ -14,7 +14,7 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
-    let value = lower_function_call_unviewed(ctx, name, args, expr);
+    let value = lower_value_sort_call(ctx, name, args, expr);
     // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
     // the code that stored it binds to a descriptor right away.
     let value = super::assert_callback::bind_after_call(ctx, name.as_str(), value, expr.span);
@@ -37,6 +37,26 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
             Some(expr.span),
         );
     }
+    value
+}
+
+/// Lowers a call, and raises the exception a value sort kept once its array is stored.
+///
+/// PHP finishes a sort whose comparison threw and keeps the result. Some receivers sort a hidden
+/// local that the lowering writes back afterwards, so the rethrow follows the whole call. The
+/// rewrites of that call lower the same expression again and leave the rethrow to the outer one.
+fn lower_value_sort_call(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    let canonical = php_symbol_key(name.as_str().trim_start_matches('\\'));
+    if !matches!(canonical.as_str(), "sort" | "rsort" | "asort" | "arsort" | "usort" | "uasort" | "uksort")
+        || ctx.functions.contains_key(name.as_str())
+        || ctx.sort_call == Some(expr.span)
+    {
+        return lower_function_call_unviewed(ctx, name, args, expr);
+    }
+    let outer = ctx.sort_call.replace(expr.span);
+    let value = lower_function_call_unviewed(ctx, name, args, expr);
+    ctx.sort_call = outer;
+    ctx.emit_void(Op::SortRethrow, Vec::new(), None, Op::SortRethrow.default_effects(), Some(expr.span));
     value
 }
 

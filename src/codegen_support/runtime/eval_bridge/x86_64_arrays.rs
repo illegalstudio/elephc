@@ -342,6 +342,12 @@ pub(super) fn emit_x86_64_arrays(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
 
+    // -- the internal array pointer is the compiled runtime's own --
+    label_c_global(emitter, "__elephc_eval_value_array_cursor");
+    emitter.instruction("jmp __rt_array_cursor_get");                           // read it for eval
+    label_c_global(emitter, "__elephc_eval_value_array_cursor_set");
+    emitter.instruction("jmp __rt_array_cursor_set");                           // move it for eval
+
     label_c_global(emitter, "__elephc_eval_value_array_len");
     emitter.instruction("push rbp");                                            // preserve linkage and align borrowed dereferencing
     emitter.instruction("mov rax, rdi");                                        // pass the potentially referenced array

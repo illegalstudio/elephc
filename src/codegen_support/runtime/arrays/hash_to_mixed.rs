@@ -36,11 +36,18 @@ pub fn emit_hash_to_mixed(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_to_mixed ---");
     emitter.label_global("__rt_hash_to_mixed");
+    emitter.instruction("mov x9, #0");                                          // ordinary conversions cross the copy-on-write boundary
+    emitter.instruction("b __rt_hash_to_mixed_entry");                          // share the conversion
+    emitter.label_global("__rt_hash_to_mixed_in_place");
+    emitter.instruction("mov x9, #1");                                          // the caller holds the only owner and writes nothing PHP sees
+    emitter.label_shared("__rt_hash_to_mixed_entry");
 
     emitter.instruction("sub sp, sp, #96");                                     // reserve conversion frame slots and saved return state
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish a stable conversion frame
+    emitter.instruction("cbnz x9, __rt_hash_to_mixed_ready");                   // an in-place conversion keeps the internal pointer links
     emitter.instruction("bl __rt_hash_ensure_unique");                          // split shared hashes before rewriting entry payloads
+    emitter.label("__rt_hash_to_mixed_ready");
     emitter.instruction("str x0, [sp, #0]");                                    // save the unique hash pointer
     emit_branch_if_null_container(
         emitter,
@@ -173,11 +180,20 @@ fn emit_hash_to_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_to_mixed ---");
     emitter.label_global("__rt_hash_to_mixed");
+    emitter.instruction("xor r10d, r10d");                                      // ordinary conversions cross the copy-on-write boundary
+    emitter.instruction("jmp __rt_hash_to_mixed_x86_entry");                    // share the conversion
+    emitter.label_global("__rt_hash_to_mixed_in_place");
+    emitter.instruction("mov r10d, 1");                                         // the caller holds the only owner and writes nothing PHP sees
+    emitter.label("__rt_hash_to_mixed_x86_entry");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before converting entries
     emitter.instruction("mov rbp, rsp");                                        // establish a stable conversion frame
     emitter.instruction("sub rsp, 64");                                         // reserve slots for hash pointer, cursor, payload, and entry address
+    emitter.instruction("mov rax, rdi");                                        // an in-place conversion returns the same hash
+    emitter.instruction("test r10, r10");                                       // does the caller hold the only owner?
+    emitter.instruction("jnz __rt_hash_to_mixed_x86_ready");                    // yes, keep the internal pointer links
     emitter.instruction("call __rt_hash_ensure_unique");                        // split shared hashes before rewriting entry payloads
+    emitter.label("__rt_hash_to_mixed_x86_ready");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the unique hash pointer
     emit_branch_if_null_container(
         emitter,

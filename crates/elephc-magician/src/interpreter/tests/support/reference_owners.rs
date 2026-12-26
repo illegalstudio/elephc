@@ -12,6 +12,12 @@ use super::*;
 use std::collections::HashSet;
 
 impl FakeOps {
+    /// Keys a fake internal pointer by the value a reference holds, as the runtime does.
+    pub(super) fn cursor_key(&self, array: RuntimeCellHandle) -> usize {
+        let key = array.as_ptr() as usize;
+        self.references.get(&key).map_or(key, |value| value.as_ptr() as usize)
+    }
+
     /// Counts explicit owners plus stored edges reachable from live fake activation owners.
     pub(in crate::interpreter::tests) fn reference_owner_count(&self, reference: RuntimeCellHandle) -> usize {
         let sought = reference.as_ptr() as usize;

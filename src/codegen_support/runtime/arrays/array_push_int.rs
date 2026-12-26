@@ -11,6 +11,7 @@
 //!   `__rt_array_ensure_unique` call, and no growth call. Shared, empty, or full arrays keep the
 //!   original COW/shape/growth path unchanged.
 
+use super::cursor_links::emit_branch_if_cursor_links;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -42,6 +43,7 @@ pub fn emit_array_push_int(emitter: &mut Emitter) {
     emitter.instruction("ldr w9, [x0, #-12]");                                  // load the current array refcount from the uniform heap header
     emitter.instruction("cmp w9, #1");                                          // can this owner append without a COW split?
     emitter.instruction("b.hi __rt_array_push_int_slow");                       // shared arrays still need the cloning path
+    emit_branch_if_cursor_links(emitter, "x9", "__rt_array_push_int_slow");
     emitter.instruction("ldr x9, [x0]");                                        // load the current logical length
     emitter.instruction("cbz x9, __rt_array_push_int_slow");                    // the first append still needs shape specialization
     emitter.instruction("ldr x10, [x0, #8]");                                   // load the current capacity
@@ -135,6 +137,7 @@ fn emit_array_push_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10d, DWORD PTR [rdi - 12]");                      // load the current indexed-array refcount from the uniform heap header
     emitter.instruction("cmp r10d, 1");                                         // can this owner append without a COW split?
     emitter.instruction("ja __rt_array_push_int_x86_slow");                     // shared arrays still need the cloning path
+    emit_branch_if_cursor_links(emitter, "r10", "__rt_array_push_int_x86_slow");
     emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the current logical length
     emitter.instruction("test r10, r10");                                       // is this the first append into a freshly empty array?
     emitter.instruction("jz __rt_array_push_int_x86_slow");                     // the first append still needs shape specialization

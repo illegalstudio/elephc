@@ -259,6 +259,12 @@ pub fn emit_heap_alloc(emitter: &mut Emitter) {
 
     emitter.label("__rt_heap_alloc_count");
     super::heap_live_bases::emit_update(emitter, true);
+    // -- a reused address must not inherit a pointer or entry position --
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_heap_buf");
+    emitter.instruction("sub x13, x0, x12");                                    // heap-relative payload offset
+    emitter.instruction("lsr x13, x13, #4");                                    // 16-byte granule index
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", super::array_cursor::CURSOR_TABLE);
+    emitter.instruction("str wzr, [x12, x13, lsl #2]");                         // the new block starts rewound
     // -- increment gc_allocs counter --
     crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_gc_allocs");
     emitter.instruction("ldr x13, [x12]");                                      // load current count
@@ -673,6 +679,13 @@ fn emit_heap_alloc_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_heap_alloc_count");
     super::heap_live_bases::emit_update(emitter, true);
+    // -- a reused address must not inherit a pointer or entry position --
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_heap_buf");
+    emitter.instruction("mov r9, rax");                                         // payload address
+    emitter.instruction("sub r9, r8");                                          // heap-relative payload offset
+    emitter.instruction("shr r9, 4");                                           // 16-byte granule index
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", super::array_cursor::CURSOR_TABLE);
+    emitter.instruction("mov DWORD PTR [r8 + r9 * 4], 0");                      // the new block starts rewound
     crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_gc_allocs");
     emitter.instruction("mov r9, QWORD PTR [r8]");                              // load the current allocation counter before recording this heap allocation
     emitter.instruction("add r9, 1");                                           // count the newly allocated or reused heap block

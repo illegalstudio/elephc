@@ -8,6 +8,7 @@
 //! - The outer cell is separated and published before its packed/hash payload is mutated.
 //! - Pop/shift return an independently owned Mixed value; key sorts preserve key/value ownership.
 
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 use super::*;
 
 /// Separates the caller's boxed cell, publishes it, then removes the selected edge value.
@@ -121,12 +122,47 @@ pub(super) fn prepare_boxed_array_receiver(
 ) -> Result<()> {
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable(name)?;
+    // Refuse a non-array before any owner is taken, so the throw has nothing to give back.
+    require_boxed_array_cell(ctx, array, name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
     ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
     abi::emit_call_label(ctx.emitter, "__rt_array_cell_ensure_unique");
-    require_valid_array_result(ctx, name);
     ctx.store_result_value(array)?;
     receiver.store_back_after_consuming_split(ctx, array)
+}
+
+/// Throws a `TypeError` unless the boxed cell holds an indexed array or a hash.
+fn require_boxed_array_cell(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+    name: &str,
+) -> Result<()> {
+    let invalid = ctx.next_label("array_mutation_invalid");
+    let valid = ctx.next_label("array_mutation_cell");
+    ctx.load_value_to_result(array)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {invalid}"));             // a null pointer is not a boxed array
+            ctx.emitter.instruction("ldr x9, [x0]");                            // read the cell's runtime tag
+            ctx.emitter.instruction("sub x9, x9, #4");                          // array and hash tags become zero and one
+            ctx.emitter.instruction("cmp x9, #1");                              // only those two layouts can be mutated
+            ctx.emitter.instruction(&format!("b.ls {valid}"));                  // continue with a validated cell
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // a null pointer is not a boxed array
+            ctx.emitter.instruction(&format!("jz {invalid}"));                  // reject it before reading a tag
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // read the cell's runtime tag
+            ctx.emitter.instruction("sub r10, 4");                              // array and hash tags become zero and one
+            ctx.emitter.instruction("cmp r10, 1");                              // only those two layouts can be mutated
+            ctx.emitter.instruction(&format!("jbe {valid}"));                   // continue with a validated cell
+        }
+    }
+    ctx.emitter.label(&invalid);
+    crate::codegen::lower_inst::exceptions::emit_type_error(
+        ctx, &format!("{name}(): Argument #1 ($array) must be of type array"),
+    );
+    ctx.emitter.label(&valid);
+    Ok(())
 }
 
 /// Loads the hash payload installed in a prepared boxed array cell into the result register.
@@ -188,8 +224,11 @@ pub(super) fn lower_boxed_array_sort(
     inst: &Instruction,
     array: ValueId,
     name: &str,
+    flags: Option<ValueId>,
 ) -> Result<()> {
     prepare_boxed_array_receiver(ctx, array, name)?;
+    // A comparison can overwrite the variable: keep the cell alive until it is written below.
+    super::sort_hold::emit_hold_sort_source(ctx, array)?;
     let hash_path = ctx.next_label("boxed_sort_hash");
     let indexed_path = ctx.next_label("boxed_sort_indexed");
     let done = ctx.next_label("boxed_sort_done");
@@ -232,22 +271,36 @@ pub(super) fn lower_boxed_array_sort(
     // The promotion installs a unique hash in the cell; reload it because the link sorter
     // answers a boolean and the dense rebuild replaces the table with a fresh allocation.
     load_boxed_hash_payload(ctx, array)?;
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rdi, rax");                                // the value-sort guard reads its table from the first argument register
+    // Held too, so a write through the variable splits this table instead of growing it.
+    let hash_ty = PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    };
+    super::sort_hold::emit_hold_result(ctx, &hash_ty);
+    // -- a flagged sort relinks the hash through its comparator --
+    if let Some(flags) = flags {
+        load_boxed_hash_payload(ctx, array)?;
+        if ctx.emitter.target.arch == Arch::X86_64 {
+            ctx.emitter.instruction("mov rdi, rax");                            // the flagged sorter reads its table from the first argument register
+        }
+        super::sort_flags::emit_flagged_hash_call(ctx, name == "rsort", flags)?;
+    } else {
+        load_boxed_hash_payload(ctx, array)?;
+        if ctx.emitter.target.arch == Arch::X86_64 {
+            ctx.emitter.instruction("mov rdi, rax");                            // the value-sort guard reads its table from the first argument register
+        }
+        abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_orderable");
+        load_boxed_hash_payload(ctx, array)?;
+        if ctx.emitter.target.arch == Arch::X86_64 {
+            ctx.emitter.instruction("mov rdi, rax");                            // the link sorter reads its table from the first argument register
+        }
+        abi::emit_call_label(ctx.emitter, helper);
     }
-    abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_scalars");
-    load_boxed_hash_payload(ctx, array)?;
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rdi, rax");                                // the link sorter reads its table from the first argument register
-    }
-    abi::emit_call_label(ctx.emitter, helper);
-    load_boxed_hash_payload(ctx, array)?;
-    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    install_boxed_array_payload(ctx, array, 5)?;
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
-    store_if_result(ctx, inst)?;
+    // Renumbered in the table itself, which stays the cell's payload unless a comparison
+    // replaced it.
+    super::sort_hold::emit_load_held(ctx);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense_in_place");
+    super::sort_hold::emit_release_sort_source(ctx);
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&indexed_path);
@@ -263,13 +316,21 @@ pub(super) fn lower_boxed_array_sort(
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     abi::emit_push_reg(ctx.emitter, result);
     install_boxed_array_payload(ctx, array, 4)?;
-    abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, 0);
-    super::sort_dispatch::emit_mixed_slot_sort(ctx, name)?;
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    super::sort_hold::emit_hold_result(ctx, &PhpType::Array(Box::new(PhpType::Mixed)));
+    if let Some(flags) = flags {
+        super::sort_hold::emit_load_held(ctx);
+        super::sort_flags::emit_flagged_list_sort(ctx, name == "rsort", flags)?;
+    } else {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, arg0, EXCEPTION_GUARD_OWNER_OFFSET);
+        super::sort_dispatch::emit_mixed_slot_sort(ctx, name)?;
+    }
+    super::sort_hold::emit_release_sort_source(ctx);
     abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
-    store_if_result(ctx, inst)?;
     ctx.emitter.label(&done);
-    Ok(())
+    super::sort_hold::emit_release_sort_source(ctx);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    store_if_result(ctx, inst)
 }
 
 /// Promotes the published unique cell to hash storage and relinks keys without moving values.
@@ -300,6 +361,9 @@ pub(super) fn lower_boxed_array_key_sort(
         }
         super::HashSortFlags::Value(flags) => {
             ctx.load_value_to_reg(flags, flags_arg_reg)?;
+        }
+        super::HashSortFlags::Compare { .. } => {
+            return Err(CodegenIrError::unsupported(format!("{name} with a value comparator")));
         }
     }
     let helper = match order {

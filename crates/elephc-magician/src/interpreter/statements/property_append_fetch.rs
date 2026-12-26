@@ -54,6 +54,43 @@ pub(super) fn select(
     Ok(Some(current))
 }
 
+/// Returns true when reading `property` of `object` runs a by-value `__get()`, of an
+/// eval class or a compiled one.
+pub(in crate::interpreter) fn served_by_get(
+    object: RuntimeCellHandle, property: &str, context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    let Ok(identity) = values.object_identity(object) else { return Ok(false); };
+    let dynamic = context.dynamic_object_class(identity).map(|class| class.name().to_string());
+    let class = match &dynamic {
+        Some(class) => class.clone(), None => eval_runtime_object_class_name(object, values)?,
+    };
+    let mut inaccessible = false;
+    if let Some((owner, declared)) = eval_dynamic_property_for_access(&class, property, context) {
+        if validate_eval_member_access(&owner, declared.visibility(), context).is_ok() {
+            return Ok(false);
+        }
+        inaccessible = true;
+    } else {
+        let native = if dynamic.is_some() {
+            eval_dynamic_class_native_property_metadata(&class, property, context, values)?
+        } else { eval_native_instance_property_metadata_for_access(&class, &class, property, context, values)? };
+        if let Some((owner, read, _, _)) = native {
+            if validate_eval_member_access(&owner, read, context).is_ok() { return Ok(false); }
+            inaccessible = true;
+        }
+    }
+    if !inaccessible && values.object_dynamic_property_exists(object, property)? {
+        return Ok(false);
+    }
+    if let Some((_, getter)) = context.class_method(&class, "__get") {
+        return Ok(!getter.returns_by_ref());
+    }
+    let native = context.class_native_parent_name(&class).unwrap_or(class);
+    Ok(values.reflection_method_flags(&native, "__get")?
+        .is_some_and(|flags| flags & EVAL_REFLECTION_METHOD_FLAG_RETURNS_REFERENCE == 0))
+}
+
 /// Checks creation before reading a possibly handler-created dynamic entry.
 fn prepare_creation(
     class: &str, property: &str,

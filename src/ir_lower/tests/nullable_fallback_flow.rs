@@ -275,25 +275,15 @@ fn test_nullable_fallback_flow_r45_structural_all_targets() {
     }
 }
 
-/// An unsupported nested native array sort retains its compile-time diagnostic on every target.
+/// A nested native array sort goes through the heap-slot sorter on every target.
 #[test]
-fn test_nullable_fallback_flow_r45_nested_sort_refusal() {
-    use crate::codegen::platform::Target;
-    use crate::ir_lower::LoweringError;
-    use std::path::Path;
+fn test_nullable_fallback_flow_r45_nested_sort_lowering() {
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let result = super::try_lower_source_at_for_target("<?php $a = [[2, 'b'], [1, 'a']]; sort($a);",
-            Path::new("main.php"), Path::new("."), Target::parse(name).unwrap());
-        let error = match result {
-            Err(LoweringError::Unsupported(error)) => error.message,
-            Err(other) => panic!("{name}: expected source refusal, got {other:?}"),
-            Ok(module) => {
-                let error = crate::codegen::generate_user_asm_from_ir(&module, false, false)
-                    .err().unwrap_or_else(|| panic!("{name}: nested array sort must be refused before execution"));
-                format!("{error:?}")
-            }
-        };
-        assert!(error.contains("sort indexed-array element PHP type"), "{name}: {error}");
+        let target = crate::codegen::platform::Target::parse(name).unwrap();
+        let module = super::lower_source_at_for_target("<?php $a = [[2, 'b'], [1, 'a']]; sort($a);",
+            std::path::Path::new("main.php"), std::path::Path::new("."), target);
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        assert!(assembly.contains("__rt_sort_heap"), "{name}");
     }
 }
 

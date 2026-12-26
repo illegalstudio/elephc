@@ -45,8 +45,8 @@ pub(crate) fn publish_value_incdec(
         borrowed
     } else { previous };
     let previous = crate::ir_lower::ownership::copy_assignment_value(ctx, previous, Some(span));
-    ctx.store_call_argument_local(locals.old, previous, ty, Some(span));
+    ctx.store_local(locals.old, previous, ty, Some(span));
     let stepped = crate::ir_lower::ownership::acquire_if_refcounted(ctx, stepped, Some(span));
     let ty = ctx.builder.value_php_type(stepped.value);
-    ctx.store_call_argument_local(locals.next, stepped, ty, Some(span));
+    ctx.store_local(locals.next, stepped, ty, Some(span));
 }

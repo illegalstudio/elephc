@@ -245,7 +245,7 @@ fn canonicalize_array_locals(
             if array_storage_conversion(Some(&ctx.local_type(name)), target).is_some() {
                 let array = ctx.load_local(name, Some(span));
                 let boxed = ctx.box_value_as_mixed(array, target.clone(), Some(span));
-                ctx.store_call_argument_local(name, boxed, target.clone(), Some(span));
+                ctx.store_local(name, boxed, target.clone(), Some(span));
             }
             continue;
         }

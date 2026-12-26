@@ -69,12 +69,14 @@ mod rsort;
 mod shuffle;
 mod sizeof;
 mod sort;
+mod sort_entries;
 mod uasort;
 mod uksort;
 mod usort;
 mod values_dispatch;
+mod zend_sort;
 
-pub(in crate::interpreter) use array_pointer::eval_array_pointer_move;
+pub(in crate::interpreter) use array_pointer::{carry_array_pointer, eval_array_pointer_move};
 pub(in crate::interpreter) use array_pop::eval_array_pop_shift_replacement;
 pub(in crate::interpreter) use array_push::{
     eval_array_push_unshift_count_result, eval_array_push_unshift_replacement,
@@ -84,5 +86,6 @@ pub(in crate::interpreter) use array_walk::eval_array_walk_ref_result;
 pub(in crate::interpreter) use direct_dispatch::eval_builtin_array_declared_call;
 pub(in crate::interpreter) use mutating_dispatch::eval_builtin_array_mutating_declared_call;
 pub(in crate::interpreter) use sort::eval_array_sort_replacement;
+pub(in crate::interpreter) use sort_entries::EvalSorted;
 pub(in crate::interpreter) use usort::eval_user_sort_replacement;
 pub(in crate::interpreter) use values_dispatch::eval_array_declared_values_result;

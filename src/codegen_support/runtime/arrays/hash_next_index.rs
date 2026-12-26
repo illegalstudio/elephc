@@ -16,6 +16,7 @@ use super::hash_layout::NEXT_INDEX_OFFSET;
 /// ARM uses x13-x15; x86 uses r11/r13/r14. The caller supplies a unique branch-label prefix.
 pub(super) fn record_insert(emitter: &mut Emitter, hash: &str, entry: &str, prefix: &str) {
     let done = format!("{prefix}_next_index_done");
+    record_layout(emitter, hash, entry);
     if emitter.target.arch == Arch::AArch64 {
         emitter.instruction(&format!("ldr x13, [{entry}, #16]"));               // inspect the normalized key length
         emitter.instruction("cmn x13, #1");                                     // integer keys carry the negative-one length sentinel
@@ -39,6 +40,29 @@ pub(super) fn record_insert(emitter: &mut Emitter, hash: &str, entry: &str, pref
         emitter.instruction(&format!("mov QWORD PTR [{hash} + {NEXT_INDEX_OFFSET}], r14")); // publish the persistent next index
     }
     emitter.label(&done);
+}
+
+/// Tells the internal-pointer layout about the entry just linked, preserving every register.
+fn record_layout(emitter: &mut Emitter, hash: &str, entry: &str) {
+    if emitter.target.arch == Arch::AArch64 {
+        // -- hand the header and the entry to the layout helper --
+        emitter.instruction("stp x0, x1, [sp, #-32]!");                         // preserve both argument registers
+        emitter.instruction("str x30, [sp, #16]");                              // preserve the return address
+        emitter.instruction(&format!("mov x0, {hash}"));                        // the table that grew
+        emitter.instruction(&format!("mov x1, {entry}"));                       // its new tail entry
+        emitter.instruction("bl __rt_hash_cursor_insert");                      // follow PHP's capacity and positions
+        emitter.instruction("ldr x30, [sp, #16]");                              // restore the return address
+        emitter.instruction("ldp x0, x1, [sp], #32");                           // restore both argument registers
+    } else {
+        // -- hand the header and the entry to the layout helper --
+        emitter.instruction("push rdi");                                        // preserve the first argument register
+        emitter.instruction("push rsi");                                        // preserve the second argument register
+        emitter.instruction(&format!("mov rdi, {hash}"));                       // the table that grew
+        emitter.instruction(&format!("mov rsi, {entry}"));                      // its new tail entry
+        emitter.instruction("call __rt_hash_cursor_insert");                    // follow PHP's capacity and positions
+        emitter.instruction("pop rsi");                                         // restore the second argument register
+        emitter.instruction("pop rdi");                                         // restore the first argument register
+    }
 }
 
 /// Rewinds the append counter only when pop removes its integer predecessor.
