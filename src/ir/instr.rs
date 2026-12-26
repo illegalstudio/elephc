@@ -1529,6 +1529,8 @@ pub enum Op {
     DynamicObjectNewWithoutConstructorMixed,
     /// Reinterprets one runtime callable descriptor as an opaque bridge pointer.
     CallablePtr,
+    /// Borrows the object captured by a descriptor known to be a bound instance method.
+    CallableReceiver,
     /// Normalizes any supported PHP callable form into an owned descriptor.
     /// Bool selects scoped factory validation: true throws Error, false throws TypeError.
     NormalizeCallable,
@@ -1983,6 +1985,7 @@ impl Op {
             | HashGetSilent
             | ArrayIsset
             | HashIsset
+            | CallableReceiver
             | DescriptorArgKeyExists => E::READS_HEAP,
             ArrayGet | HashGet => E::READS_HEAP | E::MAY_WARN,
             // Not a pure read despite the name: the copy-on-write split rewrites the receiver's
@@ -2469,6 +2472,7 @@ impl Op {
                 "dynamic_object_new_without_constructor_mixed"
             }
             CallablePtr => "callable_ptr",
+            CallableReceiver => "callable_receiver",
             NormalizeCallable => "normalize_callable",
             PdoAdapterAddr => "pdo_adapter_addr",
             DynamicClassHasConstructor => "dynamic_class_has_constructor",

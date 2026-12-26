@@ -1359,6 +1359,7 @@ fn validate_opcode_rules(
         // between the two, and the count is what pins it.
         DynamicPropUnset => check_count(inst_id, inst, 2, "2"),
         CallablePtr
+        | CallableReceiver
         | NormalizeCallable
         | PdoAdapterAddr
         | DynamicClassHasConstructor
