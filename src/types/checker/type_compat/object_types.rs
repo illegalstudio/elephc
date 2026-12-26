@@ -66,7 +66,16 @@ impl Checker {
         let mut current = self
             .classes
             .get(class_name)
-            .and_then(|class| class.parent.clone());
+            .and_then(|class| class.parent.clone())
+            .or_else(|| {
+                self.syntactic_classes
+                    .get(class_name)
+                    .and_then(|c| c.extends.clone())
+                    .or_else(|| {
+                        crate::types::checker::builtin_spl_classes::builtin_spl_class(class_name)
+                            .and_then(|c| c.extends.clone())
+                    })
+            });
         while let Some(parent_name) = current {
             if parent_name == ancestor_name {
                 return true;
@@ -74,29 +83,45 @@ impl Checker {
             current = self
                 .classes
                 .get(&parent_name)
-                .and_then(|class| class.parent.clone());
+                .and_then(|class| class.parent.clone())
+                .or_else(|| {
+                    self.syntactic_classes
+                        .get(parent_name.as_str())
+                        .and_then(|c| c.extends.clone())
+                        .or_else(|| {
+                            crate::types::checker::builtin_spl_classes::builtin_spl_class(&parent_name)
+                                .and_then(|c| c.extends.clone())
+                        })
+                });
         }
         false
     }
 
     /// Returns true if `class_name` directly implements `interface_name` (not via inheritance).
     pub(crate) fn class_implements_interface(&self, class_name: &str, interface_name: &str) -> bool {
-        let mut current = Some(class_name);
+        let mut current: Option<String> = Some(class_name.to_string());
         let mut seen = std::collections::HashSet::new();
         while let Some(name) = current {
-            if !seen.insert(name) {
+            if !seen.insert(name.clone()) {
                 return false;
             }
-            let Some(info) = self.classes.get(name) else {
-                return false;
+            let (interfaces, parent) = match self.classes.get(name.as_str()) {
+                Some(info) => (info.interfaces.clone(), info.parent.clone()),
+                None => {
+                    let builtin = crate::types::checker::builtin_spl_classes::builtin_spl_class(&name);
+                    match self.syntactic_classes.get(name.as_str()).or(builtin.as_ref()) {
+                        Some(c) => (c.implements.clone(), c.extends.clone()),
+                        None => return false,
+                    }
+                }
             };
-            if info.interfaces.iter().any(|interface| {
+            if interfaces.iter().any(|interface| {
                 interface == interface_name
                     || self.interface_extends_interface(interface, interface_name)
             }) {
                 return true;
             }
-            current = info.parent.as_deref();
+            current = parent;
         }
         false
     }

@@ -133,6 +133,7 @@ pub(super) fn check_types_impl(
     }
     let mut interface_map: HashMap<String, InterfaceDeclInfo> = HashMap::new();
     checker.declared_classes = class_map.keys().cloned().collect();
+    checker.syntactic_classes = class_map.clone();
     for stmt in program {
         if let StmtKind::InterfaceDecl {
             name,

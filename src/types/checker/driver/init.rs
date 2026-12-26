@@ -46,6 +46,7 @@ impl Checker {
         }
 
         Self {
+            syntactic_classes: HashMap::new(),
             target,
             fn_decls: HashMap::new(),
             function_variant_groups: HashMap::new(),

@@ -137,9 +137,11 @@ impl Checker {
                     )),
                     _ if self.classes.contains_key(name_str)
                         || self.declared_classes.contains(name_str)
+                        || self.syntactic_classes.contains_key(name_str)
                         || self.interfaces.contains_key(name_str)
                         || self.declared_interfaces.contains(name_str)
-                        || self.extern_classes.contains_key(name_str) =>
+                        || self.extern_classes.contains_key(name_str)
+                        || crate::types::checker::builtin_spl_classes::builtin_spl_class(name_str).is_some() =>
                     {
                         Ok(PhpType::Object(name_str.to_string()))
                     }

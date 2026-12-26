@@ -147,6 +147,9 @@ pub(crate) struct Checker {
     pub interfaces: HashMap<String, InterfaceInfo>,
     /// Class definitions collected during the first pass, keyed by canonical name.
     pub classes: HashMap<String, ClassInfo>,
+    /// Flattened user/synthetic class declarations captured before `classes` is fully populated;
+    /// type-compat checks consult it when a name is not in `classes` yet.
+    pub syntactic_classes: HashMap<String, crate::types::traits::FlattenedClass>,
     /// Canonical class names declared in the program, available for forward references
     /// before the full class definitions are available.
     pub declared_classes: HashSet<String>,

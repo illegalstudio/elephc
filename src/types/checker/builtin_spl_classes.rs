@@ -39,6 +39,21 @@ mod regex;
 mod registry;
 
 pub(crate) use registry::program_may_reference_spl;
+
+/// Returns the synthetic SPL class metadata for `name`, building the full builtin map once.
+/// Used as a fallback by type-compat checks that run before builtin injection registers these
+/// classes into `Checker::classes`.
+pub(crate) fn builtin_spl_class(name: &str) -> Option<FlattenedClass> {
+    use std::sync::OnceLock;
+    static MAP: OnceLock<HashMap<String, FlattenedClass>> = OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let mut class_map = HashMap::new();
+        let mut interface_map = HashMap::new();
+        let _ = inject_builtin_spl_classes(&mut interface_map, &mut class_map, true);
+        class_map
+    });
+    map.get(name).cloned()
+}
 mod storage;
 
 /// Injects builtin SPL classes into the compiler metadata registry.
