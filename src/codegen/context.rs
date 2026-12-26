@@ -1593,6 +1593,16 @@ impl<'a> FunctionContext<'a> {
         let symbol = crate::names::ir_global_symbol(&name);
         let ty = self.value_php_type(value)?;
         self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+        if super::lower_inst::globals_constants::global_may_hold_reference(self, &name, &ty) {
+            // The box may live behind a PHP reference wrapper, which must stay in the symbol.
+            super::lower_inst::globals_constants::global_value_address(self, &symbol);
+            let address = abi::symbol_scratch_reg(self.emitter);
+            abi::emit_push_reg(self.emitter, address);
+            self.load_value_to_result(value)?;
+            abi::emit_pop_reg(self.emitter, address);
+            abi::emit_store_to_address(self.emitter, abi::int_result_reg(self.emitter), address, 0);
+            return Ok(());
+        }
         self.load_value_to_result(value)?;
         abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
         Ok(())

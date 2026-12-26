@@ -9,13 +9,14 @@
 //! Key details:
 //! - Owned runtime cells are released when a scope is freed or overwritten.
 //! - Global aliases store source-target names rather than copying values.
+//! - Program globals of the compiled module are bound, not copied: see `scope::native_globals`.
 
 use super::util::{
     abi_name_to_string, release_owned_scope_cells, release_scope_cell, scope_entry_abi_flags,
 };
 use crate::abi::{ElephcEvalScope, SCOPE_FLAG_NATIVE_DETACHED, SCOPE_FLAG_NATIVE_SNAPSHOT, SCOPE_FLAG_OWNED};
 use crate::errors::EvalStatus;
-use crate::scope::ScopeCellOwnership;
+use crate::scope::{NativeGlobalRow, ScopeCellOwnership};
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
 /// Installs or clears the type of a native reference snapshot before interpreted assignments.
@@ -45,6 +46,29 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
 #[no_mangle]
 pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {
     Box::into_raw(Box::new(ElephcEvalScope::new()))
+}
+
+/// Binds a global scope to the compiled module's own program-global storage.
+///
+/// Generated code calls this before every interpreted fragment; only the first call per scope
+/// does any work.
+///
+/// # Safety
+/// `scope` must be a valid eval scope handle. `table` must address `count` rows of static module
+/// data, `{name pointer, name length, value slot, written marker}`, with UTF-8 names.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_scope_bind_native_globals_v1(
+    scope: *mut ElephcEvalScope, table: *const NativeGlobalRow, count: u64,
+) -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        let Some(scope) = scope.as_mut() else { return EvalStatus::RuntimeFatal.code(); };
+        if count == 0 { return EvalStatus::Ok.code(); }
+        let Ok(count) = usize::try_from(count) else { return EvalStatus::RuntimeFatal.code(); };
+        if table.is_null() || !scope.bind_native_globals(table, count) {
+            return EvalStatus::RuntimeFatal.code();
+        }
+        EvalStatus::Ok.code()
+    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }
 
 /// Frees an activation scope completely and transfers any accumulated Throwable to native code.

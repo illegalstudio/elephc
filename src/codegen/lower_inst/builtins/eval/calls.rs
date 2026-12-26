@@ -42,7 +42,10 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     ensure_eval_global_scope(ctx)?;
     let sync_locals = eval_sync_locals(ctx);
     let sync_globals = eval_sync_globals(ctx);
+    bind_eval_native_globals(ctx, &sync_globals);
     prepare_dynamic_eval_scope_access_mask(ctx, &sync_locals, &sync_globals)?;
+    // Boxed globals are read and written in place; only typed `--web` request storage is copied.
+    let sync_globals = copied_eval_globals(sync_globals);
     let catalog = prepare_eval_scope_flush(ctx)?;
     let global_aliases = eval_global_aliases(ctx);
     flush_dynamic_eval_scope_locals(ctx, &sync_locals)?;

@@ -22,6 +22,7 @@ mod invoker_sharing;
 mod json_enums;
 mod literal_catalog;
 mod native_false_returns;
+mod native_global_writes;
 mod reflection_class_members;
 mod reflection_constant_collections;
 mod reflection_default_properties;

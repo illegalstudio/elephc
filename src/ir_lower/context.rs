@@ -3874,6 +3874,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .unwrap_or(LocalKind::PhpLocal);
             let clears_global = self.uses_global_storage(name, kind)
                 && !crate::superglobals::is_superglobal(name);
+            if clears_global {
+                // Leave a PHP reference set before the null store can write through it.
+                self.clear_global_written(name, span);
+            }
             let value = self.store_local(name, null, PhpType::Void, span);
             if clears_global {
                 self.clear_global_written(name, span);

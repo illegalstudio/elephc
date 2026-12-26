@@ -266,6 +266,9 @@ pub(in crate::interpreter) fn set_reference_alias(
         scope.mark_global_alias_to(target.to_string(), source.to_string());
         return Ok(Vec::new());
     }
+    if target != source && (scope.is_native_global(target) || scope.is_native_global(source)) {
+        return bind_native_global_reference(context, scope, target, source, values);
+    }
     let (cell, ownership) = scope_entry(context, scope, source)
         .filter(|entry| entry.flags().is_visible())
         .map_or_else(
@@ -274,6 +277,23 @@ pub(in crate::interpreter) fn set_reference_alias(
         )?;
     if values.is_reference(cell)? { context.bind_local_reference_types(cell, &types); }
     Ok(scope.set_reference(target.to_string(), source.to_string(), cell, ownership))
+}
+
+/// Aliases two names of a scope when compiled code owns the storage of at least one of them.
+///
+/// The scope's own alias groups share one lease that only this crate moves around, so the binding
+/// goes through a persistent reference cell both names own. Compiled stores follow such a cell.
+fn bind_native_global_reference(
+    context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope, target: &str, source: &str,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
+    let reference = eval_persistent_variable_reference(source, context, scope, values)?
+        .ok_or(EvalStatus::UnsupportedConstruct)?;
+    let reference = values.retain(reference)?;
+    // Leave the target's previous reference set before joining the new one.
+    let mut replaced: Vec<_> = scope.unset_respecting_references(target).into_iter().collect();
+    replaced.extend(scope.set(target, reference, ScopeCellOwnership::Owned));
+    Ok(replaced)
 }
 
 /// Unsets a variable, removing only the local alias when the name is a `global` alias.

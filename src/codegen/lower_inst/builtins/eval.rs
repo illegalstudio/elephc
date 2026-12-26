@@ -22,7 +22,8 @@ use crate::codegen::{
     abi, callable_descriptor, emit_box_current_value_as_mixed, CodegenIrError, Result,
 };
 use crate::ir::{Function, Immediate, Instruction, LocalKind, LocalSlotId, Module, Op, ValueId};
-use crate::names::{function_symbol, ir_global_symbol, php_symbol_key};
+use crate::codegen_support::data_section::DataWord;
+use crate::names::{function_symbol, ir_global_symbol, ir_global_written_symbol, php_symbol_key};
 use crate::parser::ast::{Expr, ExprKind, StaticReceiver, TypeExpr, Visibility};
 use crate::types::{
     AttrArgEntry, AttrArgValue, AttrKey, ClassInfo, FunctionSig, InterfaceInfo, PhpType,
@@ -281,6 +282,8 @@ mod property_attribute_registration;
 mod constructor_params;
 mod function_params;
 mod scope_context;
+#[cfg(test)]
+mod native_globals_tests;
 #[cfg(test)]
 mod scope_native_snapshot_tests;
 mod sync_inventory;
