@@ -489,7 +489,10 @@ pub(crate) fn validate_signature_compatibility(
             .zip(&child.declared_params)
             .enumerate()
         {
-            if !parent_declared && child_declared && child.param_types[index] != PhpType::Mixed {
+            // A collector is compared by its element, so `mixed ...$xs` may replace `...$xs`.
+            if !parent_declared && child_declared
+                && child.parameter_at(index).is_some_and(|(ty, _)| *ty != PhpType::Mixed)
+            {
                 return Err(CompileError::new(
                     span,
                     &format!(
@@ -511,7 +514,10 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    if child.variadic != parent.variadic {
+    // PHP lets the collector be renamed: only its presence is part of the shape. Whether its
+    // element type still accepts the inherited one is decided once every class is registered,
+    // by `classes::validate_variadic_contracts`.
+    if child.variadic.is_some() != parent.variadic.is_some() {
         return Err(CompileError::new(
             span,
             &format!(
@@ -569,6 +575,23 @@ pub(crate) fn validate_abstract_trait_signature(
         }
     }
     Ok(())
+}
+
+/// Returns whether the child's declared collector element refuses a value the parent's admits.
+///
+/// False when either signature is not variadic. An undeclared element is `mixed`. Class metadata
+/// must be complete, because an object element is compared through the class hierarchy.
+pub(super) fn narrows_variadic_element(
+    checker: &Checker, span: crate::span::Span, child: &FunctionSig, parent: &FunctionSig,
+) -> Result<bool, CompileError> {
+    let child = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, child)?);
+    let parent = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, parent)?);
+    if child.variadic.is_none() || parent.variadic.is_none() { return Ok(false); }
+    Ok(child.parameter_at(child.regular_param_count())
+        .zip(parent.parameter_at(parent.regular_param_count()))
+        .is_some_and(|((actual, _), (required, _))| {
+            !super::class_constants::strict_type_accepts(checker, actual, required, false)
+        }))
 }
 
 /// `build_method_sig` leaves a by-reference variadic as `array<mixed>`, its reference storage,
@@ -648,7 +671,7 @@ pub(crate) fn late_static_return_compatible(
 ///
 /// Unknown owners stay strict. Only a symbol proven compiler-injected may suppress comparison of
 /// the generated `func_args` ABI slots.
-pub(super) fn declaration_is_source(checker: &Checker, owner: &str) -> bool {
+pub(crate) fn declaration_is_source(checker: &Checker, owner: &str) -> bool {
     checker
         .classes
         .get(owner)

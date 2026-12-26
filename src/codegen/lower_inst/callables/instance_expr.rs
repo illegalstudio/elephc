@@ -9,6 +9,7 @@
 //! - The descriptor already retains the captured receiver; this lowering
 //!   statically recovers that receiver and reuses the normal method-call ABI
 //!   for both `expr_call` and variable-call `closure_call` opcodes.
+//! - A method that a subclass overrides is called through the vtable, like `$object->method()`.
 
 use crate::codegen::abi;
 use crate::ir::{BlockId, Immediate, Instruction, Op, ValueDef, ValueId};
@@ -18,14 +19,17 @@ use crate::types::PhpType;
 use super::super::super::context::FunctionContext;
 use super::super::{
     class_method_already_emitted, direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups,
-    emit_ref_arg_writebacks_guarding_result,
-    materialize_method_call_args_with_receiver_reg_and_refs, store_compiled_call_result,
+    emit_ref_arg_writebacks_guarding_result, emit_resolved_method_call,
+    materialize_method_call_args_with_receiver_reg_and_refs, method_overrides,
+    resolve_method_call_target, store_compiled_call_result, MethodCallTarget,
 };
 use crate::codegen::{CodegenIrError, Result};
 
 /// Resolved receiver-bound first-class callable target for `($callable)(...)`.
 struct InstanceMethodExprCallTarget {
     entry_label: String,
+    /// Vtable target used instead of `entry_label` when a subclass overrides the method.
+    overridden: Option<MethodCallTarget>,
     receiver: ValueId,
     receiver_ty: PhpType,
     param_types: Vec<PhpType>,
@@ -87,7 +91,10 @@ fn lower_instance_method_callable_call(
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
-    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    match &target.overridden {
+        Some(method) => emit_resolved_method_call(ctx, method)?,
+        None => abi::emit_call_label(ctx.emitter, &target.entry_label),
+    }
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     store_compiled_call_result(ctx, inst, &target.return_ty, target.by_ref_return)?;
@@ -172,7 +179,12 @@ fn instance_method_expr_call_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized_class);
-    if !class_method_already_emitted(ctx, impl_class, &method_key, false) {
+    let overridden = if method_overrides(ctx, normalized_class, &method_key).is_empty() {
+        None
+    } else {
+        Some(resolve_method_call_target(ctx, normalized_class, method_name, sig.params.len() + 1)?)
+    };
+    if overridden.is_none() && !class_method_already_emitted(ctx, impl_class, &method_key, false) {
         return Err(CodegenIrError::unsupported(format!(
             "{} receiver-bound callable '{}' without emitted EIR method body",
             owner,
@@ -187,6 +199,7 @@ fn instance_method_expr_call_target(
     ref_params.extend(sig.ref_params.iter().copied());
     Ok(InstanceMethodExprCallTarget {
         entry_label: method_symbol(impl_class, &method_key),
+        overridden,
         receiver,
         receiver_ty,
         param_types,

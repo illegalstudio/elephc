@@ -49,6 +49,12 @@ mod intersection_types;
 mod dynamic_dispatch;
 #[path = "oop/optional_parameter_widening.rs"]
 mod optional_parameter_widening;
+#[path = "oop/keyed_method_variadics.rs"]
+mod keyed_method_variadics;
+#[path = "oop/overridden_method_callables.rs"]
+mod overridden_method_callables;
+#[path = "oop/renamed_variadics.rs"]
+mod renamed_variadics;
 #[path = "oop/return_representation_override.rs"]
 mod return_representation_override;
 #[path = "oop/misc.rs"]

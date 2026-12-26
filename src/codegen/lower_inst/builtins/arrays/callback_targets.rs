@@ -22,6 +22,8 @@ pub(super) struct StaticMethodCallbackTarget {
 /// Resolved instance-method callback metadata for sort runtime wrappers.
 pub(super) struct InstanceMethodCallbackTarget {
     pub(super) entry_label: String,
+    /// Source-ABI vtable target used instead of `entry_label` when a subclass overrides the method.
+    pub(super) overridden: Option<MethodCallTarget>,
     pub(super) receiver: ValueId,
     pub(super) param_types: Vec<PhpType>,
     pub(super) return_ty: PhpType,
@@ -310,7 +312,15 @@ pub(super) fn instance_method_sort_callback_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized);
-    if !instance_method_already_emitted(ctx, impl_class, &method_key) {
+    let overridden = if method_overrides(ctx, normalized, &method_key).is_empty() {
+        None
+    } else {
+        let mut call =
+            resolve_method_call_target(ctx, normalized, method, source_sig.params.len() + 1)?;
+        call.source_abi = true;
+        Some(call)
+    };
+    if overridden.is_none() && !instance_method_already_emitted(ctx, impl_class, &method_key) {
         return Err(CodegenIrError::unsupported(format!(
             "{} '{}' without emitted EIR method body",
             owner, callback.name
@@ -324,6 +334,7 @@ pub(super) fn instance_method_sort_callback_target(
             crate::codegen_support::source_method_adapters::MethodKind::Instance,
         )
         .map_err(CodegenIrError::unsupported)?,
+        overridden,
         receiver,
         param_types: source_sig
             .params

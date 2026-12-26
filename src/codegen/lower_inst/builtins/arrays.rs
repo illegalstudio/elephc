@@ -24,7 +24,10 @@ use crate::types::{array_key_type_from_value_type, PhpType};
 
 use super::super::super::context::FunctionContext;
 use super::super::callables::runtime_string_descriptor_cases;
-use super::super::{expect_operand, resolve_int_operand_to_result, store_if_result};
+use super::super::{
+    emit_resolved_method_call, expect_operand, method_overrides, resolve_int_operand_to_result,
+    resolve_method_call_target, store_if_result, MethodCallTarget,
+};
 
 mod internal_pointer;
 mod range_size;

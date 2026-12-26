@@ -35,7 +35,7 @@ pub(super) fn lower_bound_method_args(
     span: Span,
 ) -> Vec<crate::ir::ValueId> {
     let previous_description = ctx.call_description.take();
-    // The bound callable's method is resolved from the receiver's static class (#2466), so its
+    // The callable was bound earlier and its receiver is not an operand of this call, so the
     // selection stays unknown and an override that binds differently leaves it unchecked.
     let previous_dispatch = ctx.call_guard_dispatch.take();
     let previous_call_site = ctx.call_site_span;
