@@ -64,7 +64,15 @@ pub(super) fn lower_null_coalesce(
     ctx.builder.position_at_end(default_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span);
+    // The default runs only for null values; under a known non-null literal value side it
+    // never runs, and under a known null literal it always does.
+    if crate::codegen_support::const_is_null(&value_expr.kind) {
+        store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span);
+    } else {
+        ctx.lower_conditional(|ctx| {
+            store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span)
+        });
+    }
     release_discarded_branch_value(ctx, value, expr.span);
     let default_reachable = !ctx.builder.insertion_block_is_terminated();
     let default_initialized = ctx.initialized_slots_snapshot();
@@ -444,6 +452,7 @@ pub(super) fn lower_short_ternary(
     expr: &Expr,
 ) -> LoweredValue {
     let condition_span = value.span;
+    let value_kind = value.kind.clone();
     let result_type = short_ternary_merge_result_type(ctx, value, default);
     let value = lower_array_value_for_merge(ctx, value).unwrap_or_else(|| lower_expr(ctx, value));
     // A retained constant-null branch uses the raw I64 null sentinel. It is PHP-falsy,
@@ -485,7 +494,15 @@ pub(super) fn lower_short_ternary(
     ctx.builder.position_at_end(default_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     join.enter_arm(ctx);
-    store_expr_into_temp(ctx, &temp_name, result_type, default, expr.span);
+    // The default runs only for falsy values; under a known truthy literal value side it
+    // never runs, and under a known falsy literal it always does.
+    if crate::codegen_support::const_truthiness(&value_kind) == Some(false) {
+        store_expr_into_temp(ctx, &temp_name, result_type, default, expr.span);
+    } else {
+        ctx.lower_conditional(|ctx| {
+            store_expr_into_temp(ctx, &temp_name, result_type, default, expr.span)
+        });
+    }
     release_discarded_branch_value(ctx, value, expr.span);
     let default_reachable = !ctx.builder.insertion_block_is_terminated();
     let default_initialized = ctx.initialized_slots_snapshot();

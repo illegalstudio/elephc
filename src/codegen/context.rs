@@ -1937,12 +1937,12 @@ impl<'a> FunctionContext<'a> {
 
     /// Returns true when the EIR module has interned a matching global name.
     pub(super) fn has_global_name(&self, name: &str) -> bool {
-        let normalized = name.trim_start_matches('\\');
+        let normalized = elephc_builtin_contract::constant_lookup_key(name);
         self.module
             .data
             .global_names
             .iter()
-            .any(|candidate| candidate.trim_start_matches('\\') == normalized)
+            .any(|candidate| elephc_builtin_contract::constant_lookup_key(candidate) == normalized)
     }
 
     /// Returns the lexical class scope used for `defined('Class::CONST')` visibility.

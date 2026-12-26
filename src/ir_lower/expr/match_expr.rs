@@ -38,7 +38,8 @@ pub(super) fn lower_match(
             (conditions.len() > 1).then(|| crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx));
         for condition in conditions {
             let next_test = ctx.builder.create_named_block("match.next", Vec::new());
-            let condition = lower_expr(ctx, condition);
+            // Arm conditions run only when no earlier arm matched.
+            let condition = ctx.lower_conditional(|ctx| lower_expr(ctx, condition));
             let matched = ctx.emit_value(
                 Op::StrictEq,
                 vec![subject.value, condition.value],
@@ -70,7 +71,10 @@ pub(super) fn lower_match(
             Some(hits) => hits.finish(ctx, result_block, expr.span),
             None => ctx.builder.position_at_end(result_block),
         }
-        store_expr_into_temp(ctx, &temp_name, result_type.clone(), result, expr.span);
+        // A result arm runs only when its conditions matched.
+        ctx.lower_conditional(|ctx| {
+            store_expr_into_temp(ctx, &temp_name, result_type.clone(), result, expr.span)
+        });
         join.leave_arm(ctx);
         dispatch.enter_arm(ctx);
         if let Some(fallthrough) = fallthrough {
@@ -78,7 +82,10 @@ pub(super) fn lower_match(
         }
     }
     if let Some(default) = default {
-        store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span);
+        // The default arm runs only when no arm matched.
+        ctx.lower_conditional(|ctx| {
+            store_expr_into_temp(ctx, &temp_name, result_type.clone(), default, expr.span)
+        });
         join.leave_arm(ctx);
     } else if !ctx.builder.insertion_block_is_terminated() {
         let message = ctx.intern_string("Fatal error: unhandled match case\n");

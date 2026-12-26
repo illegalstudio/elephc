@@ -82,7 +82,13 @@ fn lower_if_chain(
     ctx.restore_local_types(split_types.clone());
     ctx.restore_static_callable_locals(split_static_callables.clone());
     ctx.restore_reflection_bindings(split_reflection.clone());
-    lower_block(ctx, then_body);
+    // The then arm runs only when the condition holds; under a known truthy constant it
+    // always runs and its defines may join the read map.
+    if crate::codegen_support::const_truthiness(&condition.kind) == Some(true) {
+        lower_block(ctx, then_body);
+    } else {
+        ctx.lower_conditional(|ctx| lower_block(ctx, then_body));
+    }
     let then_initialized = ctx.initialized_slots_snapshot();
     let mut merge_reachable = false;
     let then_reachable = !ctx.builder.insertion_block_is_terminated();
@@ -102,18 +108,29 @@ fn lower_if_chain(
     ctx.restore_reference_marker_array_locals(split_reference_marker_arrays);
     let else_reachable =
         if let Some(((next_condition, next_body), rest)) = elseif_clauses.split_first() {
-            lower_if_chain(
-                ctx,
-                next_condition,
-                next_body,
-                rest,
-                else_body,
-                merge,
-                arms,
-                span,
-            )
+            // An elseif chain runs only when every earlier condition failed.
+            ctx.lower_conditional(|ctx| {
+                lower_if_chain(
+                    ctx,
+                    next_condition,
+                    next_body,
+                    rest,
+                    else_body,
+                    merge,
+                    arms,
+                    span,
+                )
+            })
         } else if let Some(else_body) = else_body {
-            lower_block(ctx, else_body);
+            // The else arm runs only when no condition held; under a known falsy constant
+            // condition with no elseif clauses it always runs.
+            let else_always_runs = elseif_clauses.is_empty()
+                && crate::codegen_support::const_truthiness(&condition.kind) == Some(false);
+            if else_always_runs {
+                lower_block(ctx, else_body);
+            } else {
+                ctx.lower_conditional(|ctx| lower_block(ctx, else_body));
+            }
             if !ctx.builder.insertion_block_is_terminated() {
                 record_if_arm_exit(ctx, arms);
                 true

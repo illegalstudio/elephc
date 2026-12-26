@@ -85,7 +85,9 @@ pub use eval_profile::{
     eval_signature, eval_signature_profile, EvalSignatureOverrideReason, EvalSignatureProfile,
 };
 pub use class_spec::{interface_is_php_visible, ClassContract, ClassKind, ClassRoute};
-pub use constant_spec::{ConstType, ConstValue, ConstantContract, ConstantRoute};
+pub use constant_spec::{
+    constant_definition_key, constant_lookup_key, ConstType, ConstValue, ConstantContract, ConstantRoute,
+};
 pub use constant_deprecation::{
     class_constant_deprecation, global_constant_deprecation, is_deprecated_class_constant_name,
     ConstantDeprecation,

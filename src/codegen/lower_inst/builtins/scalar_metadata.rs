@@ -10,52 +10,119 @@
 use super::*;
 
 /// Lowers `define("NAME", value)` with the duplicate-name runtime guard.
+///
+/// A top-level `const NAME = value;` lowers to the same call, so both spellings share one
+/// guard: whichever runs second warns and keeps the first value. A constant PHP itself defines
+/// (`NAN`, `PHP_EOL`, `E_ALL`) is already defined before the program starts, so redefining it
+/// always warns and returns false.
 pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "define", 2)?;
     let name_value = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
     let constant_name = const_string_operand(ctx, name_value)?;
-    let flag_symbol = ctx.data.add_comm(define_seen_symbol(&constant_name), 8);
-    let global_symbol = ir_global_symbol(&constant_name);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    // Compiler-injected prelude surfaces (Intl, locale) declare their catalog constants as
+    // `const` statements, which lower to this same define() call. Those declarations are not
+    // user redefinitions — PHP registers the extension's constants before any user code runs —
+    // so the duplicate guards stay silent for synthetic spans while keeping first-wins.
+    let synthetic = inst.span.is_some_and(|span| {
+        span.line == 0 || span.line >= crate::span::SYNTHETIC_LINE_BASE
+    });
+    if !synthetic
+        && !constant_name.starts_with('\\')
+        && crate::types::predefined_constants::is_predefined_under_profile(
+            &constant_name,
+            crate::codegen_support::compile_php_version(),
+        )
+    {
+        emit_duplicate_define_warning(ctx, &constant_name);
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+        return store_if_result(ctx, inst);
+    }
+    let flag_symbol = ctx.data.add_request_local_word(define_seen_symbol(&constant_name));
+    let global_symbol = ir_global_symbol(&crate::names::constant_storage_name(&constant_name));
     let value_ty = ctx.value_php_type(value)?;
     ctx.data
         .add_comm(global_symbol.clone(), value_ty.codegen_repr().stack_size().max(8));
 
     let first_label = ctx.next_label("define_first");
     let done_label = ctx.next_label("define_done");
-    let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag_symbol, 0);
     abi::emit_branch_if_int_result_zero(ctx.emitter, &first_label);
-    emit_duplicate_define_warning(ctx);
+    if !synthetic {
+        emit_duplicate_define_warning(ctx, &constant_name);
+    }
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&first_label);
     ctx.load_value_to_result(value)?;
+    // Only runtime-arbitrated (conditional) names read the slot through the flag-tag
+    // dispatch, and only those slots must own their payload: the call frame releases its
+    // operand owner after the call, so without a retain a temporary array, object or string
+    // drops its last owner there and the slot keeps a dangling pointer that later
+    // allocations reuse. Unconditional slots keep the historical borrow semantics (their
+    // fetches re-evaluate prescanned initializers or read while the owner is in scope), which
+    // also keeps heap-debug leak summaries clean. Constants live until shutdown, so the
+    // retained reference is never released early.
+    let arbitrated = ctx
+        .module
+        .conditional_constant_names
+        .contains(&elephc_builtin_contract::constant_definition_key(&constant_name));
+    if arbitrated {
+        if value_ty.codegen_repr() == PhpType::Str {
+            // Persist into an independent block: the post-call release frees the operand's
+            // original storage, and a slot pointing at it would read reused memory.
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+        } else {
+            abi::emit_incref_if_refcounted(ctx.emitter, &value_ty);
+        }
+    }
     abi::emit_store_result_to_symbol(ctx.emitter, &global_symbol, &value_ty, false);
+    // The flag carries the stored value's type tag, not a bare 1: every reader so far only
+    // tested zero vs nonzero (the duplicate guard, defined() probes, eval fetches), and
+    // conditional-constant fetches dispatch on the tag to reload the slot with the type the
+    // winning declaration actually stored. The tag goes through a scratch register so the
+    // define() call still returns bool(true) — PHP's define() answers true on success,
+    // whatever the stored value's type.
+    let tag_reg = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        tag_reg,
+        crate::codegen_support::define_flag::constant_storage_tag(&value_ty),
+    );
+    abi::emit_store_reg_to_symbol(ctx.emitter, tag_reg, &flag_symbol, 0);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 1);
-    abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, &flag_symbol, 0);
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
 
-/// Emits the PHP warning for a repeated `define()` call.
-pub(in crate::codegen::lower_inst) fn emit_duplicate_define_warning(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.adrp("x1", "_diag_define_already_defined_msg");
-            ctx.emitter.add_lo12("x1", "x1", "_diag_define_already_defined_msg");
-            let length = format!("mov x2, #{}", DEFINE_ALREADY_DEFINED_WARNING.len());
-            ctx.emitter.instruction(&length);                                   // pass the duplicate-define warning byte length
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("lea rdi, [rip + _diag_define_already_defined_msg]"); // pass the duplicate-define warning pointer
-            let length = format!("mov esi, {}", DEFINE_ALREADY_DEFINED_WARNING.len());
-            ctx.emitter.instruction(&length);                                   // pass the duplicate-define warning byte length
-        }
-    }
+/// Emits the PHP warning for redefining the constant `name`, from `define()` or `const`.
+pub(in crate::codegen::lower_inst) fn emit_duplicate_define_warning(ctx: &mut FunctionContext<'_>, name: &str) {
+    let message = duplicate_constant_warning(name);
+    let (label, len) = ctx.data.add_string(message.as_bytes());
+    let (pointer, length) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, pointer, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length, len as i64);
     abi::emit_call_label(ctx.emitter, "__rt_diag_warning");
+}
+
+/// Returns PHP's warning line for redefining the constant `name`. PHP 8.5 adds that it will
+/// become an error in PHP 9; earlier profiles print the bare sentence. The namespace part of a
+/// namespaced name prints lowercased, as PHP stores it (`app\X`); the constant's own name keeps
+/// its case.
+pub(crate) fn duplicate_constant_warning(name: &str) -> String {
+    let suffix = if crate::codegen_support::compile_php_version().version_id() >= 80500 {
+        ", this will be an error in PHP 9"
+    } else {
+        ""
+    };
+    let shown = elephc_builtin_contract::constant_definition_key(name);
+    format!("Warning: Constant {shown} already defined{suffix}\n")
 }
 
 /// Lowers `gettype(value)` for statically concrete PHP types.

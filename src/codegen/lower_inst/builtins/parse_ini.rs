@@ -342,7 +342,7 @@ fn classify(ctx: &FunctionContext<'_>, value: &ExprKind, depth: usize) -> Option
             if elephc_builtin_contract::canonical_constant_name(name.as_str()) == "PHP_BINARY" {
                 return Some(IniConstant::Binary);
             }
-            let (value, _) = ctx.module.global_constants.get(name.as_str())?;
+            let (value, _) = crate::ir::lookup_global_constant(&ctx.module.global_constants, name.as_str())?;
             classify(ctx, value, depth + 1)
         }
         other => {

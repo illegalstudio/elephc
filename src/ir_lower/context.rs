@@ -627,6 +627,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Function-like scope key paired with loop spans for storage-contract lookup.
     pub loop_storage_scope: String,
     pub constants: HashMap<String, (ExprKind, PhpType)>,
+    /// Depth of conditional positions being lowered (ternary arms, short-circuit right
+    /// sides, match arms, nullsafe arguments, loop updates, ...). A `define()` lowered at
+    /// depth > 0 may never run, so it claims only its definition identity instead of
+    /// joining the read map.
+    pub conditional_depth: u32,
     pub top_level_env: TypeEnv,
     pub current_class: Option<String>,
     pub loop_stack: Vec<LoopFrame>,
@@ -903,7 +908,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope,
-            constants: constants.clone(),
+            constants: constants.iter().map(|(name, value)| {
+                (elephc_builtin_contract::constant_definition_key(name), value.clone())
+            }).collect(),
+            conditional_depth: 0,
             top_level_env,
             current_class,
             loop_stack: Vec::new(),
@@ -1372,10 +1380,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Returns the prescanned value and PHP type for a global constant name.
     pub(crate) fn constant_value(&self, name: &str) -> Option<(ExprKind, PhpType)> {
-        self.constants
-            .get(name)
-            .or_else(|| self.constants.get(elephc_builtin_contract::canonical_constant_name(name)))
-            .cloned()
+        crate::ir::lookup_global_constant(&self.constants, name).cloned()
     }
 
     /// Returns a class or interface constant expression resolved with PHP lookup order.
@@ -1485,7 +1490,25 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Records a constant discovered while lowering source-order `define()` calls.
     pub(crate) fn register_constant(&mut self, name: String, value: ExprKind, ty: PhpType) {
-        self.constants.entry(name).or_insert((value, ty));
+        let key = elephc_builtin_contract::constant_definition_key(&name);
+        if crate::ir_lower::program_eval::is_conditional_constant(&name) {
+            // A conditional-position define claimed this identity first: keep reads on the
+            // runtime flag arbitration instead of folding the later declaration's value — but
+            // record this declaration's type too, since it may be the one that wins the
+            // runtime guard and sets the flag with its own type tag.
+            crate::ir_lower::program_eval::record_conditional_constant(&name, ty);
+            return;
+        }
+        self.constants.entry(key).or_insert((value, ty));
+    }
+
+    /// Runs `f` with the conditional-position depth raised, so `define()` calls lowered
+    /// inside positions that may not run claim only their definition identity.
+    pub(crate) fn lower_conditional<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.conditional_depth += 1;
+        let result = f(self);
+        self.conditional_depth -= 1;
+        result
     }
 
     /// Updates the current known PHP type for a local.

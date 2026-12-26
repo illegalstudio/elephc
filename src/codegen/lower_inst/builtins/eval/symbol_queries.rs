@@ -140,9 +140,11 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch_or_glo
     let done_label = ctx.next_label("eval_constant_done");
     // The compiled `define()` may sit in a function the optimizer removed, so this read
     // cannot rely on that lowering to declare the flag symbol.
+    // The flag was set under the definition key; a fetch removes one separator and folds
+    // the namespace, so check it under the lookup key (definition_key is idempotent over it).
     let flag_symbol = ctx
         .data
-        .add_comm(crate::names::define_seen_symbol(&constant_name), 8);
+        .add_comm(crate::names::define_seen_symbol(&elephc_builtin_contract::constant_lookup_key(&constant_name)), 8);
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag_symbol, 0);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &native_label);

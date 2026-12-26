@@ -54,8 +54,8 @@ pub struct ElephcEvalContext {
     pub(super) enum_cases: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) enum_case_values: HashMap<(String, String), RuntimeCellHandle>,
     pub(super) constants: HashMap<String, RuntimeCellHandle>,
-    /// Original spelling of each eval-defined constant, keyed by its folded lookup key.
-    pub(super) constant_names: HashMap<String, String>,
+    /// Original spelling of each registered constant, keyed by its definition key.
+    pub(super) constant_declared_names: HashMap<String, String>,
     pub(super) native_global_constants: SharedNative<HashMap<String, EvalNativeGlobalConstant>>,
     pub(super) native_user_constants: SharedNative<HashMap<String, EvalNativeUserConstant>>,
     pub(super) generic_templates: HashMap<String, crate::eval_ir::EvalGenericTemplate>,
@@ -175,7 +175,7 @@ impl ElephcEvalContext {
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
-            constant_names: HashMap::new(),
+            constant_declared_names: HashMap::new(),
             native_global_constants: SharedNative::default(),
             native_user_constants: SharedNative::default(),
             generic_templates: HashMap::new(),
@@ -284,7 +284,7 @@ impl ElephcEvalContext {
             enum_cases: HashMap::new(),
             enum_case_values: HashMap::new(),
             constants: HashMap::new(),
-            constant_names: HashMap::new(),
+            constant_declared_names: HashMap::new(),
             native_global_constants: SharedNative::default(),
             native_user_constants: SharedNative::default(),
             generic_templates: HashMap::new(),

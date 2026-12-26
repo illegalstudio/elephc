@@ -131,7 +131,7 @@ fn native_value(value: &Expr, class: &str, ty: &PhpType, constants: &HashMap<Str
 /// Combines checked source constants with lexical bindings for class constant references.
 pub(super) fn context(program: &Program, target: Target) -> HashMap<String, (ExprKind, PhpType)> {
     // Top-level statements never run when PHP loads the module, so define() is not a source.
-    let mut constants = crate::codegen_support::collect_constants(&Vec::new(), target);
+    let mut constants = crate::codegen_support::collect_constants(&Vec::new(), target).0;
     for statement in program {
         if let StmtKind::ConstDecl { name, value } = &statement.kind {
             constants.entry(name.clone()).or_insert((value.kind.clone(), PhpType::Mixed));

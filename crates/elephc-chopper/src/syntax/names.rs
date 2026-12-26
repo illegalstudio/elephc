@@ -896,8 +896,26 @@ pub fn function_variant_active_symbol(name: &str) -> String {
 /// Format: `_eir_global_<mangled_fqn>`. Used by the IR backend for `LoadGlobal`
 /// and `StoreGlobal` storage that is distinct from user function labels.
 pub fn ir_global_symbol(name: &str) -> String {
-    format!("_eir_global_{}", mangle_fqn(name.trim_start_matches('\\')))
+    format!("_eir_global_{}", mangle_fqn(name.strip_prefix('\\').unwrap_or(name)))
 }
+
+/// Root-anchors a PHP constant registration key without discarding literal separators.
+///
+/// The anchor carries TWO separators: the ordinary global-symbol helper removes exactly one,
+/// so the surviving separator mangles into the symbol (`_N_`) and constant storage can never
+/// collide with an ordinary global variable's `_eir_global_` slot. Registration keeps literal
+/// leading separators (zend_register_constant), so `FOO` and `\FOO` stay distinct constants.
+pub fn constant_storage_name(name: &str) -> String {
+    format!("\\\\{}", elephc_builtin_contract::constant_definition_key(name))
+}
+
+/// Root-anchors a PHP constant FETCH key the same way [`constant_storage_name`] anchors a
+/// registration key. A fetch removes exactly one leading separator (zend_get_constant_ex),
+/// so reading `\FOO` lands on the slot `define("FOO", ...)` wrote.
+pub fn constant_fetch_storage_name(name: &str) -> String {
+    format!("\\\\{}", elephc_builtin_contract::constant_lookup_key(name))
+}
+
 /// Returns the written-marker symbol that records whether a program global was assigned.
 ///
 /// A separate symbol keeps the value slot's ABI unchanged while `$GLOBALS` projection and
@@ -912,7 +930,7 @@ pub fn ir_global_written_symbol(name: &str) -> String {
 /// sentinel names across compiler versions.
 pub fn define_seen_symbol(name: &str) -> String {
     let mut symbol = String::from("_define_seen");
-    for byte in name.bytes() {
+    for byte in elephc_builtin_contract::constant_definition_key(name).bytes() {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' => symbol.push(byte as char),
             b'_' => symbol.push_str("_u"),
@@ -1242,5 +1260,34 @@ mod written_type_argument_tests {
         assert_eq!(base.clone().with_written_type_arguments(&[argument.clone()]).as_str(),
             "keep<\\Lib\\Wrapper<\\Thing>>");
         assert_eq!(base.with_type_arguments(&[argument]).as_str(), "keep<Lib\\Wrapper<Thing>>");
+    }
+}
+
+#[cfg(test)]
+mod constant_identity_tests {
+    use super::*;
+
+    /// Constant flags/storage fold namespaces without folding globals or literal separators,
+    /// and constant slots never collide with an ordinary global variable's slot.
+    #[test]
+    fn constant_storage_and_guards_share_php_definition_identity() {
+        let storage = |name| ir_global_symbol(&constant_storage_name(name));
+        let fetch = |name| ir_global_symbol(&constant_fetch_storage_name(name));
+        assert_eq!(storage(r"App\X"), storage(r"app\X"));
+        assert_eq!(define_seen_symbol(r"App\X"), define_seen_symbol(r"app\X"));
+        assert_ne!(storage(r"App\X"), storage(r"app\x"));
+        assert_ne!(define_seen_symbol(r"App\X"), define_seen_symbol(r"app\x"));
+        assert_ne!(storage("FOO"), storage(r"\FOO"));
+        assert_ne!(storage(r"\FOO"), storage(r"\\FOO"));
+        assert_ne!(define_seen_symbol("FOO"), define_seen_symbol(r"\FOO"));
+        assert_ne!(ir_global_symbol(r"App\X"), ir_global_symbol(r"app\X"));
+        // A fetch removes one separator: reading \FOO finds the FOO slot, reading \\FOO
+        // finds the \FOO slot, and neither touches the variable $FOO slot.
+        assert_eq!(fetch(r"\FOO"), storage("FOO"));
+        assert_eq!(fetch("FOO"), storage("FOO"));
+        assert_eq!(fetch(r"\\FOO"), storage(r"\FOO"));
+        assert_eq!(fetch(r"APP\X"), storage(r"App\X"));
+        assert_ne!(storage("FOO"), ir_global_symbol("FOO"));
+        assert_ne!(storage(r"App\X"), ir_global_symbol(r"App\X"));
     }
 }

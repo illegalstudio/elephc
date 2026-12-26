@@ -173,7 +173,8 @@ pub(super) fn lower_dynamic_switch_dispatch(
     for (case_exprs, _) in cases {
         let mut edges = Vec::with_capacity(case_exprs.len());
         for case_expr in case_exprs {
-            let case_value = lower_expr(ctx, case_expr);
+            // A case label runs only when no earlier case matched.
+            let case_value = ctx.lower_conditional(|ctx| lower_expr(ctx, case_expr));
             // PHP keeps a simple variable subject live across label evaluation and
             // comparison callbacks. Reload its storage without reevaluating expressions.
             let subject = match live_subject {
@@ -362,14 +363,16 @@ pub(super) fn lower_switch_bodies(
             let edge = default_edge.take().expect("the default edge is entered once");
             enter_switch_body(ctx, vec![edge], fallthrough.take(), span);
             if let Some(default) = default {
-                lower_block(ctx, default);
+                // The default body runs only when no case matched.
+                ctx.lower_conditional(|ctx| lower_block(ctx, default));
             }
             fallthrough = leave_switch_body(ctx);
         }
         if let Some((_, body)) = cases.get(index) {
             let edges = case_edges.next().expect("the dispatch left edges for every case");
             enter_switch_body(ctx, edges, fallthrough.take(), span);
-            lower_block(ctx, body);
+            // A case body runs only when its label matched (or fallthrough reached it).
+            ctx.lower_conditional(|ctx| lower_block(ctx, body));
             fallthrough = leave_switch_body(ctx);
         }
     }

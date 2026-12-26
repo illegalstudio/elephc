@@ -117,12 +117,15 @@ fn lower_on_compiler_stack(
         &check_result.keyed_variadic_closures,
     );
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
+    let (mut constants, conditional_constant_types) = crate::codegen::collect_constants(program, target);
+    let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target).0;
     // A program that runs dynamic `eval()` code can define constants after schema creation.
     // Declared initializers must ask the eval runtime for those names instead of reading native
     // global storage, which never receives them.
     let _program_eval = crate::ir_lower::program_eval::install(
         check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
         &check_result.native_defined_constants,
+        &conditional_constant_types,
     );
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
@@ -136,8 +139,6 @@ fn lower_on_compiler_stack(
         .map(|(id, path)| (id, crate::source::canonical_source_path(Path::new(&path))))
         .collect();
     module.web = web;
-    let constants = crate::codegen::collect_constants(program, target);
-    let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
     module.user_defined_constants = constants
         .keys()
         .filter(|name| !builtin_constants.contains_key(*name))
@@ -145,6 +146,12 @@ fn lower_on_compiler_stack(
         .collect();
     module.user_defined_constants.sort();
     module.global_constants = constants.clone();
+    // Reads of a conditionally-defined constant must arbitrate at runtime through the
+    // `define()` flag instead of folding whatever declaration the prescan recorded (a skipped
+    // branch's define must not shadow a later `const`, and a taken branch must not fold a
+    // value the runtime guard may not have written). Drop those names from the read map
+    // threaded to lowering; the module inventory above keeps them.
+    constants.retain(|name, _| !crate::ir_lower::program_eval::is_conditional_constant(name));
     let fiber_return_sigs = crate::ir_lower::fibers::collect_fiber_return_sigs(program);
     populate_metadata(&mut module, program, check_result);
     lower_function_declarations(
@@ -260,6 +267,10 @@ fn lower_on_compiler_stack(
         return Err(LoweringError::Unsupported(error));
     }
     module.erase_declared_callable_types();
+    // Freeze the conditional-constant inventory into the module while the lowering-scope
+    // facts are still installed: codegen runs after this scope drops, and lower_define
+    // needs the set to retain payloads only for slots the tag dispatch actually reads.
+    module.conditional_constant_names = crate::ir_lower::program_eval::conditional_constant_names();
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
     Ok(module)
 }
