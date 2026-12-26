@@ -1382,6 +1382,16 @@ pieces must stay in agreement:
    callable (`$x->m(...)`) whose receiver's runtime class can select an override
    is invoked through its descriptor, whose invoker checks the selected method's
    own parameters.
+   The user sorts and `array_walk()` take a `[$o, 'm']` array the same way
+   (`callable_array_callbacks.rs`): they enter a method label chosen at compile
+   time, so an array whose method depends on the receiver, or whose method does
+   not declare exactly the arguments they pass, reaches them as a
+   `CallableArrayNew` descriptor. An array whose method is not tracked, or that
+   the calling scope may not call, goes through `NormalizeCallable` with the
+   `builtin_callback` immediate, which resolves it at run time and throws
+   `TypeError` when it names no callable method. The other `array_*` builtins
+   always resolve the array at run time; inside a class it is boxed first, so
+   that the lookup sees the calling scope.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose

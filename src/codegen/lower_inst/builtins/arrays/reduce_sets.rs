@@ -191,9 +191,13 @@ fn array_walk_passes_key(ctx: &FunctionContext<'_>, callback: ValueId) -> Result
     let Some(sig) = info.methods.get(&key).or_else(|| info.static_methods.get(&key)) else {
         return Ok(true);
     };
+    // A variadic method collects the key; its source ABI has no fixed parameter list to count.
+    if sig.variadic.is_some() {
+        return Ok(true);
+    }
     let source = crate::codegen_support::source_method_adapters::source_visible_signature(sig)
         .map_err(CodegenIrError::unsupported)?;
-    Ok(source.variadic.is_some() || source.params.len() >= 2)
+    Ok(source.params.len() >= 2)
 }
 
 /// Merges boxed PHP arrays through layout dispatch, retaining the concrete indexed fast path.

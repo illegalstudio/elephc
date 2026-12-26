@@ -195,6 +195,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::DeclaredCallableFactory(dynamic) => {
             let _ = write!(out, " declared_callable_factory {}", dynamic);
         }
+        Immediate::BuiltinCallback => {
+            let _ = write!(out, " builtin_callback");
+        }
         Immediate::Data(id) => {
             let _ = write!(out, " data[{}]", id.as_raw());
         }

@@ -175,13 +175,16 @@ pub(super) fn lower_builtin_call_args(
     let rewritten = builtin_string_callbacks_as_first_class(sig, args, &callback_positions);
     let args = rewritten.as_deref().unwrap_or(args);
     let normalized =
-        declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
+        callable_callbacks_as_descriptors(ctx, name, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
+    let operands = callable_array_callbacks::box_scoped_operands(
+        ctx, &canonical, &callback_positions, args, operands,
+    );
     let def = crate::builtins::registry::lookup(&canonical);
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
     // Chunks that keep their keys read them from the hash view below, not from the value list.
@@ -250,16 +253,18 @@ fn validate_array_chunk_element_layout(
     }
 }
 
-/// Wraps a declared-`callable` value at a builtin callback position in
-/// `__elephc_normalize_callable()`.
+/// Wraps a callback that needs a runtime descriptor in `__elephc_normalize_callable()`: a
+/// declared-`callable` value, or a callable array whose method only the run time knows (see
+/// `callable_array_callbacks::needs_descriptor`).
 ///
 /// A declared callable is stored as the PHP value the caller passed (see
 /// `declared_callables`), while the builtin callback runtimes take a descriptor whose signature
 /// gives the callback result its static type. Normalizing at the call keeps that contract; the
 /// stored value itself is unchanged. Spreads are left alone, as in
 /// `builtin_string_callbacks_as_first_class`.
-fn declared_callable_callbacks_as_descriptors(
+fn callable_callbacks_as_descriptors(
     ctx: &LoweringContext<'_, '_>,
+    name: &str,
     sig: Option<&FunctionSig>,
     args: &[Expr],
     callback_positions: &[usize],
@@ -275,6 +280,7 @@ fn declared_callable_callbacks_as_descriptors(
                     || ty.codegen_repr() == PhpType::Callable
             })
     };
+    let binds_statically = callable_array_callbacks::binds_statically(name);
     let mut changed = false;
     let rewritten = args
         .iter()
@@ -288,7 +294,8 @@ fn declared_callable_callbacks_as_descriptors(
                 _ => (Some(index), arg),
             };
             if !position.is_some_and(is_callable_param)
-                || !super::declared_callables::expr_is_declared_callable(ctx, value)
+                || !(super::declared_callables::expr_is_declared_callable(ctx, value)
+                    || (binds_statically && callable_array_callbacks::needs_descriptor(ctx, name, value)))
             {
                 return arg.clone();
             }

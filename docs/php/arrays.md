@@ -626,6 +626,27 @@ currently accepts one source array, not the multi-array zip form.
 > When a parameter is declared only as `array`, its element type is initially unknown. Array-callback checking preserves explicit callback parameter declarations and uses them to type the closure body instead of fabricating an `int` element. Known element types are still checked normally, and this contextual rule does not make `mixed` globally compatible with object, array, or other refcounted declarations. `array_map()` currently rejects known object-element arrays because its callback runtime does not yet support that input layout.
 > `call_user_func_array()` also accepts dynamic indexed and associative argument arrays for callbacks with a known signature, including userland variadic callbacks. When a callable value has no single static signature at the call site, elephc emits an AOT runtime dispatch over user functions and closure/FCC wrappers available in that codegen context, then applies the matched target's descriptor metadata: parameter names, defaults, by-reference flags, variadic position, return shape, captures, hidden receiver arguments, and callable shape. Runtime string callback names dispatch over user functions, supported builtins, and public static-method strings by case-insensitive name matching, materialize the matched descriptor, and invoke its generated descriptor invoker. Descriptor invokers receive a temporary boxed Mixed clone of the argument container and inspect its runtime tag to handle indexed arrays and associative hashes through the same signature-level wrapper, so the source `$args` remains usable with its original static layout after the call. String keys bind named parameters; unconsumed string and numeric keys are copied into `...$rest` for variadic callbacks. Dynamic arrays passed to by-reference callback parameters use temporary reference cells, so callback writes do not mutate the source argument array.
 
+A `[$object, "method"]` callback runs the method of the object's runtime class, as in PHP. When the variable is declared with a parent class, an abstract class or an interface, an override runs with its own parameters, and optional parameters it adds take their defaults. Inside a class, a private method of that class wins over a same-named method of a subclass. A method that does not exist or that the calling scope may not call throws a catchable `TypeError`.
+
+```php
+<?php
+class Ascending {
+    public function compare(int $a, int $b): int { return $a <=> $b; }
+}
+
+class Descending extends Ascending {
+    public function compare(int $a, int $b, int $sign = -1): int { return $sign * ($a <=> $b); }
+}
+
+function sorted(array $values, Ascending $order): string {
+    usort($values, [$order, "compare"]);
+    return implode(",", $values);
+}
+
+echo sorted([2, 3, 1], new Ascending());  // 1,2,3
+echo sorted([2, 3, 1], new Descending()); // 3,2,1
+```
+
 Unannotated callback parameters are typed from the array in every array builtin that takes a callback: `array_all()`, `array_any()`, `array_filter()`, `array_find()`, `array_find_key()`, `array_map()`, `array_reduce()`, `array_udiff()`, `array_uintersect()`, `array_walk()`, `array_walk_recursive()`, `uasort()`, `uksort()` and `usort()`. Value parameters get the element type and key parameters get the key type, so `array_filter($words, fn($v) => strlen($v) > 3)`, `uksort($byName, fn($a, $b) => strlen($a) <=> strlen($b))` and `array_walk($byName, function ($v, $k) { echo strlen($k); })` all check without hand-written type hints. Explicit hints stay authoritative.
 
 ### Walking boxed PHP arrays

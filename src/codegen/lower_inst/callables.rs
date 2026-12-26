@@ -603,14 +603,18 @@ pub(in crate::codegen) fn emit_runtime_mixed_callable_descriptor_value_with_stri
 }
 
 /// Acquires a boxed callback descriptor and throws the supplied TypeError on every invalid shape.
+///
+/// Like every PHP callback, it resolves in the calling scope: a class may name its own private
+/// method, which wins over a same-named method of the receiver's subclass.
 pub(super) fn emit_runtime_mixed_callable_descriptor_value_with_type_error(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
     op_name: &str,
     message: &'static str,
 ) -> Result<()> {
+    let scoped = ctx.lexical_class().is_some();
     emit_runtime_mixed_callable_descriptor_value_impl(
-        ctx, callable, op_name, true, Some(CallableConversionError::Type(message)), Some(CallableConversionError::Type(message)), None, false, false,
+        ctx, callable, op_name, true, Some(CallableConversionError::Type(message)), Some(CallableConversionError::Type(message)), None, scoped, false,
     )
 }
 

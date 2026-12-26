@@ -279,6 +279,9 @@ pub enum Immediate {
     /// factory when `true`) whose source is a value declared `callable`: its runtime names are
     /// limited exactly like `DeclaredCallableNames`, so the conversion and `$callable()` agree.
     DeclaredCallableFactory(bool),
+    /// Marks `NormalizeCallable` on a boxed callback argument of an array builtin: a value that
+    /// names no callable method throws `TypeError` instead of ending the program.
+    BuiltinCallback,
     Data(DataId),
     /// The declared `int` a checked integer result binds to: `Op::TypedLocalCheckedToInt` and
     /// the `IChecked*ToInt` producer a declared return or typed local was fused into.

@@ -212,6 +212,15 @@ pub(crate) fn lower_elephc_normalize_callable(
         lowered?;
         return store_if_result(ctx, inst);
     }
+    if inst.immediate == Some(Immediate::BuiltinCallback) {
+        super::super::callables::emit_runtime_mixed_callable_descriptor_value_with_type_error(
+            ctx,
+            value,
+            "__elephc_normalize_callable",
+            "Argument must be a valid callback",
+        )?;
+        return store_if_result(ctx, inst);
+    }
     match ctx.value_php_type(value)? {
         PhpType::Callable => {
             ctx.load_value_to_result(value)?;

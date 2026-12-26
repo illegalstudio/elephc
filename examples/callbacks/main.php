@@ -502,3 +502,25 @@ function format_all(ValueFormatter $formatter): string {
 }
 
 echo "bound methods: " . format_all(new Plain()) . ", " . format_all(new Bracketed()) . "\n";
+
+// `[$object, 'method']` callbacks also run the method of the object's own class.
+class PriceOrder {
+    public function compare(int $a, int $b): int {
+        return $a <=> $b;
+    }
+}
+
+class DescendingPriceOrder extends PriceOrder {
+    public function compare(int $a, int $b, int $sign = -1): int {
+        return $sign * ($a <=> $b);
+    }
+}
+
+function sorted_prices(PriceOrder $order): string {
+    $prices = [250, 1999, 100];
+    usort($prices, [$order, 'compare']);
+    return implode(", ", $prices);
+}
+
+echo "ascending prices: " . sorted_prices(new PriceOrder()) . "\n";
+echo "descending prices: " . sorted_prices(new DescendingPriceOrder()) . "\n";
