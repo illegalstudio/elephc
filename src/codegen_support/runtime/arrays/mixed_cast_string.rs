@@ -13,6 +13,9 @@
 //!   (resource) all format into the SHARED `_concat_buf` scratch and return a BORROWED
 //!   pointer; tags 4 and 5 return the borrowed fixed `Array` literal after warning. Tag
 //!   3-false and other unsupported tags return a null pointer with length 0.
+//!   The split is also PUBLISHED: `x15` / `r11` returns 1 for an owned block and 0 for a borrowed
+//!   pointer, on every arm. `abi::emit_owned_mixed_string` reads it to avoid persisting an
+//!   already owned `__toString` result a second time, which would strand the first block.
 //!   `__rt_implode` is the one caller that releases the result, and it does so through
 //!   `__rt_heap_free`, which by contract ignores anything that is not a live heap block
 //!   (AArch64 range-checks `_heap_buf`, x86_64 checks the heap magic marker), precisely so
@@ -408,7 +411,7 @@ mod tests {
         }
     }
 
-    /// Publishes owned status only for the tag-1 branch that persists a string payload.
+    /// Publishes owned status for the string and `__toString` arms, the two that persist a payload.
     #[test]
     fn test_mixed_cast_string_publishes_per_tag_ownership_on_both_targets() {
         for target in [
@@ -428,6 +431,18 @@ mod tests {
                 string_arm.contains("mixed_cast_string_owned"),
                 "{target:?}: {asm}"
             );
+            // The object arm leaves only through a status-publishing label: jumping straight to
+            // the epilogue would return whatever `__toString` left in the status register.
+            let object_arm = asm
+                .split("__rt_mixed_cast_string_from_object:\n")
+                .nth(1)
+                .expect("object arm must be emitted")
+                .split("__rt_mixed_cast_string_from_array:\n")
+                .next()
+                .expect("object arm must precede array arm");
+            assert!(object_arm.contains(" __rt_mixed_cast_string_owned\n"), "{target:?}: {asm}");
+            assert!(object_arm.contains(" __rt_mixed_cast_string_borrowed\n"), "{target:?}: {asm}");
+            assert!(!object_arm.contains("__rt_mixed_cast_string_done"), "{target:?}: {asm}");
             match target.arch {
                 Arch::AArch64 => {
                     assert!(asm.contains("mov x15, xzr"), "{target:?}: {asm}");
