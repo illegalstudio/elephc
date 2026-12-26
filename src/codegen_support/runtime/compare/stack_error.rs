@@ -30,7 +30,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
 pub(crate) const GUARD_OBJECT_SYMBOL: &str = "_cmp_guard_obj";
 
 /// Recursion depth at which the remembered object was seeded.
-const GUARD_DEPTH_SYMBOL: &str = "_cmp_guard_depth";
+pub(super) const GUARD_DEPTH_SYMBOL: &str = "_cmp_guard_depth";
 
 /// Distance above `_stack_limit` at which a comparison level raises its `Error`.
 ///

@@ -138,6 +138,33 @@ for loose equality as statically typed strings.
 
 Direct object values and boxed `mixed` / nullable / union values are checked at runtime; scalar, array, and null payloads return `false` after the dynamic target has been validated. Dynamic string targets are matched case-insensitively against class/interface names; unknown class strings return `false`. Dynamic object targets use the target object's runtime class. If a dynamic target is neither a string nor an object, the program exits with a fatal runtime diagnostic.
 
+### Comparing an object with a string
+
+An object whose class has `__toString()` (declared, inherited or built in) is converted, and the
+two strings compare like any other pair, numeric strings included. This applies to `==`, `!=`,
+`<`, `<=`, `>`, `>=` and `<=>` in either operand order, to `mixed` operands, to elements and
+properties inside compared arrays and objects, and to everything built on those rules: `switch`,
+loose `in_array()` / `array_search()`, `min()` and `max()`.
+
+```php
+<?php
+class Version {
+    public function __construct(private string $text) {}
+    public function __toString(): string { return $this->text; }
+}
+$v = new Version("1.10");
+var_dump($v == "1.10");   // true
+var_dump($v > "1.9");     // false: both are numeric, and 1.1 is below 1.9
+var_dump($v === "1.10");  // false: strict operators never convert
+```
+
+The method runs once per comparison, even when the result is unused, and an exception it throws
+propagates from the operator. An object without `__toString()`, including an enum case and a
+`Closure`, is never equal to a string and ranks above it: `$object > "text"` is `true`.
+
+Ordering an object against a value that is statically a number, an array or another object
+without an ordering handler is still a compile-time error.
+
 ### Loose equality for arrays and objects
 
 `==` follows PHP 8's comparison table for non-scalar operands as well.

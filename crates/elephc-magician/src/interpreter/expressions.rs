@@ -22,9 +22,11 @@ pub(in crate::interpreter) use closures::eval_closure_object_expr;
 
 pub(in crate::interpreter) use calls::*;
 mod evaluation;
+mod object_comparison;
 mod owned;
 
 use owned::*;
+pub(in crate::interpreter) use object_comparison::eval_comparison_result;
 pub(in crate::interpreter) use owned::{copy_scope_value, eval_output_expr, eval_output_value};
 
 pub(in crate::interpreter) use evaluation::{

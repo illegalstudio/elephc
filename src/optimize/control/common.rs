@@ -162,11 +162,69 @@ pub(crate) fn normalize_switch_cases(cases: Vec<(Vec<Expr>, Vec<Stmt>)>) -> Vec<
     normalized
 }
 
+/// Returns whether a `switch` may skip comparing `subject` with `pattern` when the outcome is
+/// not needed: evaluating the label is unobservable, and the comparison cannot call a
+/// `__toString()`.
+pub(crate) fn switch_comparison_is_discardable(subject: &Expr, pattern: &Expr) -> bool {
+    !expr_is_observable(pattern) && !switch_label_may_call_to_string(subject, pattern)
+}
+
+/// Returns whether every comparison of a `switch` may be skipped, so that a switch without any
+/// body reduces to its subject.
+pub(crate) fn switch_comparisons_are_discardable(
+    subject: &Expr,
+    cases: &[(Vec<Expr>, Vec<Stmt>)],
+) -> bool {
+    cases
+        .iter()
+        .flat_map(|(patterns, _)| patterns)
+        .all(|pattern| switch_comparison_is_discardable(subject, pattern))
+}
+
+/// Returns whether a `switch` may hold the last reference to an object through its subject.
+///
+/// PHP destroys such a subject when the switch ends. A rewrite that evaluates the subject on its
+/// own, or that moves the statements after the switch into its bodies, would run `__destruct()`
+/// before or after the wrong statements. A variable is read again for every label instead of
+/// being held, and the other forms listed here never yield an object with a destructor.
+pub(crate) fn switch_subject_may_own_object(subject: &Expr) -> bool {
+    match &subject.kind {
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::Variable(_)
+        | ExprKind::This
+        | ExprKind::Not(_)
+        | ExprKind::Negate(_)
+        | ExprKind::BitNot(_)
+        | ExprKind::Print(_)
+        | ExprKind::InstanceOf { .. }
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostDecrement(_)
+        | ExprKind::MagicConstant(_)
+        | ExprKind::ObjectClassName { .. } => false,
+        ExprKind::Cast { target, .. } => {
+            !matches!(target, CastType::Int | CastType::Float | CastType::String | CastType::Bool)
+        }
+        // An array union keeps the elements of its operands.
+        ExprKind::BinaryOp { op, .. } => matches!(op, BinOp::Add | BinOp::NullCoalesce),
+        ExprKind::ErrorSuppress(inner) => switch_subject_may_own_object(inner),
+        _ => true,
+    }
+}
+
 /// Drops switch patterns that have already been seen, merging their body into
 /// the previous case if that case falls through. If a pattern is a duplicate of
 /// an earlier pattern, it is removed and its body is appended to the previous
 /// case's body (only if that case's terminal effect is `FallsThrough`).
+/// A duplicate whose comparison is observable stays: an object's `__toString()` may return
+/// another string the second time.
 pub(crate) fn drop_shadowed_switch_patterns(
+    subject: &Expr,
     cases: Vec<(Vec<Expr>, Vec<Stmt>)>,
 ) -> Vec<(Vec<Expr>, Vec<Stmt>)> {
     let mut normalized: Vec<(Vec<Expr>, Vec<Stmt>)> = Vec::new();
@@ -175,7 +233,7 @@ pub(crate) fn drop_shadowed_switch_patterns(
     for (mut patterns, body) in cases {
         patterns.retain(|pattern| {
             if seen_patterns.iter().any(|seen| seen == pattern) {
-                false
+                !switch_comparison_is_discardable(subject, pattern)
             } else {
                 seen_patterns.push(pattern.clone());
                 true

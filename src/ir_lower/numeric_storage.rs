@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ir::{BlockId, Function, Immediate, InstId, IrType, LocalKind, LocalSlotId,
     MixedNumericOp, Op, RuntimeCallTarget, RuntimeFnId, ValueDef, ValueId};
+use crate::ir_passes::numeric_domain::NumericInputs;
 use crate::parser::ast::Stmt;
 use crate::types::PhpType;
 use super::context::LoweringContext;
@@ -112,16 +113,59 @@ fn numeric_writer(function: &Function, writers: &HashMap<LocalSlotId, Vec<ValueI
     false
 }
 
+/// Lowers a body with its final numeric storage and leaves numeric comparisons unprotected.
+///
+/// Checked arithmetic is typed `mixed`, so a `min()`/`max()` over it looks as if it could meet an
+/// object beside a string and call a `__toString()`. Each trial first takes such selections for
+/// numeric, then checks that assumption against the operands it actually lowered; a refuted one
+/// is lowered with protection by the next trial. The last trial leaves none refuted.
+pub(crate) fn lower_body(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+    let checkpoint = ctx.snapshot();
+    lower_storage(ctx, body);
+    let mut sites: HashSet<_> = ctx.object_string_selections.iter().map(|(span, _)| *span).collect();
+    while !sites.is_empty() {
+        ctx.restore(checkpoint.clone());
+        ctx.numeric_selection_sites = sites.clone();
+        lower_storage(ctx, body);
+        let mut numeric = NumericInputs::new(ctx.builder.function());
+        let refuted: HashSet<_> = ctx.object_string_selections.iter()
+            .filter(|(_, operands)| !numeric.prove(operands))
+            .map(|(span, _)| *span)
+            .collect();
+        let assumed = sites.len();
+        sites.retain(|span| !refuted.contains(span));
+        if sites.len() == assumed { break; }
+        if sites.is_empty() {
+            ctx.restore(checkpoint.clone());
+            ctx.numeric_selection_sites.clear();
+            lower_storage(ctx, body);
+        }
+    }
+    relax_numeric_comparisons(ctx);
+}
+
+/// Restores the default effects of loose and ordering comparisons proven to see only numbers.
+fn relax_numeric_comparisons(ctx: &mut LoweringContext<'_, '_>) {
+    let function = ctx.builder.function();
+    let mut numeric = NumericInputs::new(function);
+    let relaxed: Vec<_> = function.instructions.iter().enumerate()
+        .filter(|(_, inst)| matches!(inst.op, Op::LooseEq | Op::LooseNotEq | Op::PhpRelCmp | Op::Spaceship)
+            && inst.effects == crate::ir::Effects::all()
+            && numeric.prove(&inst.operands))
+        .map(|(index, _)| InstId::from_raw(index as u32))
+        .collect();
+    for inst in relaxed {
+        ctx.builder.reset_default_effects(inst);
+    }
+}
+
 /// Replays numeric loop reads and admitted closure calls against their final Mixed storage.
 ///
 /// The proof is sealed from the discovery pass, whose entry seeds are still the
 /// proven `I64`/`F64` types. Replaying must not re-seed those locals from the Mixed
 /// label it is about to force. Parameter and reference cases keep descriptor calls;
 /// by-value parameters can separately acquire Mixed frame storage through their prologue.
-pub(crate) fn lower_body(
-    ctx: &mut LoweringContext<'_, '_>,
-    body: &[Stmt],
-) {
+fn lower_storage(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
     let checkpoint = ctx.snapshot();

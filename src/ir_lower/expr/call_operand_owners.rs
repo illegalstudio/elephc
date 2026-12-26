@@ -544,7 +544,27 @@ pub(super) fn root_non_aliasing_callback_operands(
             def.spec.semantics.result_ownership,
             BuiltinResultOwnership::NonHeap | BuiltinResultOwnership::Fresh | BuiltinResultOwnership::Independent
         );
-    if !needs_unwind_roots || !independent_result {
+    let arg_types = operands
+        .iter()
+        .map(|operand| ctx.builder.value_php_type(*operand))
+        .collect::<Vec<_>>();
+    let has_gmp = ctx.classes.keys().any(|class| class.eq_ignore_ascii_case("GMP"));
+    let selects_operand = crate::builtins::math::returns_detached_selection(
+        def.name, &arg_types, result_type, has_gmp,
+    );
+    let compares_operands =
+        selects_operand || independent_result && matches!(def.name, "in_array" | "array_search");
+    let mut holds_borrowed = compares_operands && any_pair_may_call_to_string(&arg_types);
+    if holds_borrowed && selects_operand {
+        // Checked arithmetic is typed `mixed` too: the storage replay proves which of these
+        // selections see only numbers, and those need no protection.
+        ctx.object_string_selections.push((span, operands.to_vec()));
+        holds_borrowed = !ctx.numeric_selection_sites.contains(&span);
+    }
+    holds_borrowed |= crate::builtins::math::reduces_stringable_elements(
+        def.name, &arg_types, result_type, has_gmp,
+    );
+    if !holds_borrowed && (!needs_unwind_roots || !independent_result) {
         return Vec::new();
     }
     let mut roots = Vec::new();
@@ -552,11 +572,24 @@ pub(super) fn root_non_aliasing_callback_operands(
         if def.ref_params.get(index).copied().unwrap_or(false) { continue; }
         if ctx.has_call_argument_guard(*operand) { continue; }
         let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
-        let (value, root) = root_owned_call_operand(ctx, value, span);
+        // A comparison can call `__toString()`, which may overwrite the variable an array or
+        // boxed operand is borrowed from while the builtin still reads it.
+        let (value, root) = if holds_borrowed {
+            root_call_operand(ctx, value, span)
+        } else {
+            root_owned_call_operand(ctx, value, span)
+        };
         *operand = value.value;
         if let Some(slot) = root { roots.push((index, slot)); }
     }
     roots
+}
+
+/// Returns whether comparing any two of these operands can run a user `__toString()`.
+fn any_pair_may_call_to_string(types: &[PhpType]) -> bool {
+    types.iter().enumerate().any(|(index, left)| {
+        types[index + 1..].iter().any(|right| Op::comparison_may_call_to_string(left, right))
+    })
 }
 
 /// Roots value arguments and fresh container defaults before the callee may unwind.
@@ -1306,7 +1339,12 @@ pub(super) fn pin_throwing_builtin_operands(
         crate::builtins::semantics::BuiltinResultOwnership::NonHeap
             | crate::builtins::semantics::BuiltinResultOwnership::Fresh
             | crate::builtins::semantics::BuiltinResultOwnership::Independent
-    ) || !Ownership::php_type_needs_lifetime_tracking(result_type);
+    ) || !Ownership::php_type_needs_lifetime_tracking(result_type)
+        || !ctx.numeric_selection_sites.contains(&span)
+            && crate::builtins::math::returns_detached_selection(
+                def.name, &arg_types, result_type,
+                ctx.classes.keys().any(|class| class.eq_ignore_ascii_case("GMP")),
+            );
     if !independent_result {
         return Vec::new();
     }

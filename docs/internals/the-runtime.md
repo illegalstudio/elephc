@@ -1318,6 +1318,7 @@ fallback boxes both operands and calls the first one.
 | `__rt_mixed_loose_eq` | PHP `==` between two boxed mixed values, entering at recursion depth 0 | `x0`/`x1` = mixed pointers | `x0` = 0/1 |
 | `__rt_mixed_loose_eq_d` | Same, carrying an explicit recursion depth so the walkers stay reentrant | `x0`/`x1` = mixed pointers, `x2` = depth | `x0` = 0/1 |
 | `__rt_mixed_array_loose_eq` | Equal counts plus, for every key of the left array, the same key on the right with a loosely equal value (order-independent) | `x0`/`x1` = boxed arrays, `x2` = depth | `x0` = 0/1 |
+| `__rt_object_string_operand` | Object-against-string conversion shared with `__rt_php_compare`: probes for `__toString()` (eval-declared classes first), copies the borrowed string, retains the receiver, and calls the method | `x0` = object, `x1`/`x2` = string | `x0` = converted flag, `x1`/`x2` = owned text, `x3` = owned copy of the string |
 | `__rt_obj_loose_eq` | Same instance, or same runtime class id with every descriptor property loosely equal | `x0`/`x1` = object pointers, `x2` = depth | `x0` = 0/1 |
 
 An object operand first enters the program-specific
@@ -1340,6 +1341,18 @@ Both operands stay borrowed. The array walker reads elements through
 after each comparison. Key presence is probed (`__rt_hash_get`, or the list bounds
 for tag-4 arrays) before a value is read, because a missing key and a stored
 `null` are otherwise indistinguishable.
+
+An object against a string calls user code through `__rt_object_string_operand`. The method can
+overwrite any variable, so nothing the comparison still needs may stay borrowed: the helper
+compares a copy of the string, and the outermost array or object walk retains both containers.
+Exception guards release all of these when the method throws. Without `__toString()` the pair is
+unequal, and `__rt_php_compare` ranks the object above the string.
+
+`Op::comparison_may_call_to_string` answers from the static operand types whether a pair can
+reach that call. When it can, `LooseEq`, `LooseNotEq`, `PhpRelCmp`, `Spaceship` and `MixedMinMax`
+carry `Effects::all()` instead of their default effects, and `in_array()` / `array_search()`
+report the same user-code surface as `implode()`; those two and `min()` / `max()` also hold
+their borrowed operands for the call.
 
 Every nested level checks the stack floor first (`compare/stack_error.rs`): within
 16 KiB of `_stack_limit`, `__rt_mixed_loose_eq_common` and `__rt_array_strict_eq`

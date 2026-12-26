@@ -45,9 +45,11 @@ pub(in crate::optimize::control::dce) fn clear_guards_for_name(guards: &mut Guar
         .retain(|known| !known.names.iter().any(|known_name| known_name == name));
 }
 
-/// Removes any facts recreated for roots whose surviving references make them volatile.
+/// Removes any facts recreated for roots whose surviving references make them volatile, and for
+/// program globals, which another body can rewrite without a visible local write.
 fn clear_reference_volatile_guard_facts(guards: &mut GuardState) {
-    let volatile_names = guards.reference_volatile_vars.clone();
+    let mut volatile_names = guards.reference_volatile_vars.clone();
+    volatile_names.extend(crate::optimize::binding_decisions::program_global_names());
     for name in volatile_names {
         clear_guards_for_name(guards, &name);
     }

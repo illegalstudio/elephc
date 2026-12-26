@@ -73,3 +73,16 @@ echo "implode: " . implode(", ", $mixed) . "\n";
 echo "interp:  {$mixed[2]}\n";
 echo "concat:  " . $mixed[2] . "\n";
 echo "cast:    " . (string) $mixed[2] . "\n";
+
+// Comparing with a string uses the converted text too, in either operand order.
+$name = "@" . "ada";
+echo "equal:   " . ($mixed[2] == $name ? "yes" : "no") . "\n";
+echo "ordered: " . ("@abe" <=> new User("ada")) . "\n";
+echo "found:   " . (in_array("@ada", [new User("bob"), new User("ada")]) ? "yes" : "no") . "\n";
+switch ($user) {
+    case "@nahime":
+        echo "switch:  matched\n";
+        break;
+    default:
+        echo "switch:  default\n";
+}
