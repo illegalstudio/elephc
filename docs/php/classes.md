@@ -903,6 +903,20 @@ echo fetch(new Container()); // svc:1
 
 An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
+An override without a declared return type may return another type than its parent. A call through the parent type returns the override's own value and type, and so does a callable bound to the object (`$o->m(...)`, `[$o, 'm']`), which runs the method of the object's runtime class:
+
+```php
+<?php
+class A { function m(int $x) { return $x; } }
+class B extends A { function m(int $x) { return "s$x"; } }
+function direct(A $o) { return $o->m(4); }
+function bound(A $o) { $c = $o->m(...); return $c(3); }
+var_dump(direct(new B)); // string(2) "s4"
+var_dump(bound(new B));  // string(2) "s3"
+```
+
+Known limits: an argument left out of a call through the parent type takes the parent's default value, where PHP uses the override's; and a late-static call (`static::m()`) of an untyped static method whose override declares another return type still reads the parent's inferred type.
+
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.
 

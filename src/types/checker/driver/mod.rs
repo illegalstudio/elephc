@@ -58,6 +58,7 @@ mod externs;
 mod functions;
 mod init;
 mod redeclarations;
+mod return_refresh;
 mod top_level;
 
 use declaration_metadata::{
@@ -664,7 +665,7 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    checker.type_check_methods_and_settle_function_returns(&methods_to_check, &mut errors)?;
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);

@@ -35,8 +35,9 @@ pub(super) fn lower_bound_method_args(
     span: Span,
 ) -> Vec<crate::ir::ValueId> {
     let previous_description = ctx.call_description.take();
-    // The bound callable's method is resolved from the receiver's static class (#2466), so its
-    // selection stays unknown and an override that binds differently leaves it unchecked.
+    // The callable runs the method of its receiver's runtime class, but that receiver is not an
+    // operand of this call, so the selection stays unknown to the checks and a parameter an
+    // override binds differently is left unchecked.
     let previous_dispatch = ctx.call_guard_dispatch.take();
     let previous_call_site = ctx.call_site_span;
     if let Some(description) = guard_description {
@@ -70,12 +71,11 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
         if let StaticCallableBinding::InstanceMethod { object, method, .. } = &target {
             instance_guard_description = instance_callable_guard_description(ctx, &target);
             if let Some(class_name) = instance_callable_object_class(ctx, object) {
-                instance_return_alias = class_method_return_arg_alias(
+                instance_return_alias = dispatched_method_return_arg_alias(
                     ctx,
                     &class_name,
                     &php_symbol_key(method),
-                )
-                .unwrap_or(ReturnArgAlias::Unknown);
+                );
             }
         }
         tracked_instance_descriptor_spread = matches!(

@@ -137,6 +137,8 @@ struct RuntimeInstanceMethodDescriptorCacheEntry {
     method_key: String,
     impl_class: String,
     signature: FunctionSig,
+    /// Whether the entry dispatches on the captured receiver's runtime class.
+    late_bound: bool,
     template: RuntimeInstanceMethodDescriptorTemplate,
 }
 
@@ -440,6 +442,7 @@ impl SharedCodegenState {
         method_key: &str,
         impl_class: &str,
         signature: &FunctionSig,
+        late_bound: bool,
     ) -> Option<RuntimeInstanceMethodDescriptorTemplate> {
         self.runtime_instance_method_descriptors
             .iter()
@@ -448,6 +451,7 @@ impl SharedCodegenState {
                     && entry.method_key == method_key
                     && entry.impl_class == impl_class
                     && entry.signature == *signature
+                    && entry.late_bound == late_bound
             })
             .map(|entry| entry.template.clone())
     }
@@ -459,6 +463,7 @@ impl SharedCodegenState {
         method_key: &str,
         impl_class: &str,
         signature: &FunctionSig,
+        late_bound: bool,
         template: RuntimeInstanceMethodDescriptorTemplate,
     ) {
         self.runtime_instance_method_descriptors
@@ -467,6 +472,7 @@ impl SharedCodegenState {
                 method_key: method_key.to_string(),
                 impl_class: impl_class.to_string(),
                 signature: signature.clone(),
+                late_bound,
                 template,
             });
     }

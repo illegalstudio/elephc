@@ -57,11 +57,15 @@ pub(in crate::codegen) fn emit_static_method_descriptor_entry_wrapper(
 }
 
 /// Emits an entry wrapper that receives visible args followed by the captured receiver.
+///
+/// It calls `class_name`'s own implementation, or, with `late_bound`, the one the captured
+/// receiver's runtime class selects.
 pub(super) fn emit_instance_method_descriptor_entry_wrapper(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     method_key: &str,
     sig: &FunctionSig,
+    late_bound: Option<&MethodCallTarget>,
 ) -> Result<String> {
     let visible_arg_types = descriptor_visible_arg_types(sig);
     let wrapper_label = ctx.next_label("callable_instance_method");
@@ -73,7 +77,8 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper(
         class_name,
         method_key,
         &visible_arg_types,
-    );
+        late_bound,
+    )?;
     ctx.emitter.label(&done_label);
     Ok(wrapper_label)
 }
@@ -89,7 +94,8 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
     class_name: &str,
     method_key: &str,
     visible_arg_types: &[PhpType],
-) {
+    late_bound: Option<&MethodCallTarget>,
+) -> Result<()> {
     let receiver_ty = descriptor_receiver_type(class_name);
     let incoming_types = descriptor_entry_incoming_types(visible_arg_types, &receiver_ty);
     let actual_types = descriptor_entry_actual_types(visible_arg_types, &receiver_ty);
@@ -139,13 +145,17 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper_body(
     }
     let padding = abi::outgoing_call_stack_pad_bytes(ctx.emitter.target, actual_overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, padding);
-    abi::emit_call_label(ctx.emitter, &method_symbol(class_name, method_key));
+    match late_bound {
+        Some(target) => emit_resolved_method_call(ctx, target)?,
+        None => abi::emit_call_label(ctx.emitter, &method_symbol(class_name, method_key)),
+    }
     abi::emit_release_temporary_stack(ctx.emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(ctx.emitter, actual_overflow_bytes);
     }
     abi::emit_frame_restore(ctx.emitter, frame_size);
     abi::emit_return(ctx.emitter);
+    Ok(())
 }
 
 /// Emits a static descriptor entry wrapper body by prepending a constant class id.

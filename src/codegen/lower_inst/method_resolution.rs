@@ -106,6 +106,39 @@ pub(super) fn resolve_method_call_target(
     })
 }
 
+/// Resolves the vtable call a receiver-bound callable needs when an override can answer for it.
+///
+/// PHP binds `$o->m(...)` to the method of the receiver's runtime class. `class_name` is the
+/// receiver's static class; the result is `None` when every class it can hold runs the same
+/// implementation, so the caller keeps its direct call.
+pub(super) fn late_bound_instance_method_target(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    method_key: &str,
+) -> Result<Option<MethodCallTarget>> {
+    let normalized = class_name.trim_start_matches('\\');
+    let Some(class_info) = ctx.module.class_infos.get(normalized) else {
+        return Ok(None);
+    };
+    let Some(sig) = class_info.methods.get(method_key) else {
+        return Ok(None);
+    };
+    if !class_info.vtable_slots.contains_key(method_key) {
+        return Ok(None);
+    }
+    let static_impl = class_info.method_impl_classes.get(method_key);
+    let overridden = !crate::generics::dispatch::has_fixed_instantiation(normalized)
+        || ctx.module.class_infos.iter().any(|(name, info)| {
+            info.method_impl_classes.get(method_key) != static_impl
+                && class_is_same_or_subclass(ctx, name, normalized)
+        });
+    if !overridden {
+        return Ok(None);
+    }
+    let target = resolve_method_call_target(ctx, normalized, method_key, sig.params.len() + 1)?;
+    Ok(target.dynamic_slot.is_some().then_some(target))
+}
+
 /// Reports whether literal guards need a runtime signature or declaring-class diagnostic.
 ///
 /// Object-only variance preserves final literal parameters, but the actual generic

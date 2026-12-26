@@ -8,6 +8,7 @@
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
 use super::*;
+use crate::codegen::lower_inst::{late_bound_instance_method_target, MethodCallTarget};
 
 /// Resolved static-method callback metadata for a small runtime helper wrapper.
 pub(super) struct StaticMethodCallbackTarget {
@@ -22,6 +23,8 @@ pub(super) struct StaticMethodCallbackTarget {
 /// Resolved instance-method callback metadata for sort runtime wrappers.
 pub(super) struct InstanceMethodCallbackTarget {
     pub(super) entry_label: String,
+    /// The vtable call to make when an override can answer for the receiver's static class.
+    pub(super) late_bound: Option<MethodCallTarget>,
     pub(super) receiver: ValueId,
     pub(super) param_types: Vec<PhpType>,
     pub(super) return_ty: PhpType,
@@ -310,7 +313,11 @@ pub(super) fn instance_method_sort_callback_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized);
-    if !instance_method_already_emitted(ctx, impl_class, &method_key) {
+    // Runtime callbacks pass source-visible arguments, so an override is entered through the
+    // source-ABI vtable whatever hidden parameters its physical body takes.
+    let late_bound = late_bound_instance_method_target(ctx, normalized, &method_key)?
+        .map(|target| MethodCallTarget { source_abi: true, ..target });
+    if late_bound.is_none() && !instance_method_already_emitted(ctx, impl_class, &method_key) {
         return Err(CodegenIrError::unsupported(format!(
             "{} '{}' without emitted EIR method body",
             owner, callback.name
@@ -324,6 +331,7 @@ pub(super) fn instance_method_sort_callback_target(
             crate::codegen_support::source_method_adapters::MethodKind::Instance,
         )
         .map_err(CodegenIrError::unsupported)?,
+        late_bound,
         receiver,
         param_types: source_sig
             .params

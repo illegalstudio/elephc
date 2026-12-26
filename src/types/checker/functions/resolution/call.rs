@@ -1080,7 +1080,7 @@ impl Checker {
     /// refreshed signature; a failed one restores the previous signature and completion, so a
     /// function that already checked is never failed by a later assignment. Each callee is
     /// refreshed once per re-walk, and outside one this does nothing.
-    fn refresh_completed_inferred_callee(&mut self, name: &str) {
+    pub(in crate::types::checker) fn refresh_completed_inferred_callee(&mut self, name: &str) {
         let Some(refreshed) = self.refreshed_inferred_callees.as_ref() else {
             return;
         };
