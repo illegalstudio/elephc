@@ -29,11 +29,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
 /// into the same register before the engine sees it.
 fn emit_entry_points(emitter: &mut Emitter) {
     for (label, mode, description) in super::value_entry_points() {
-        emitter.blank();
-        emitter.comment(&format!("--- runtime: {} ({}) ---", label, description));
-        emitter.label_global(label);
-        emitter.instruction(&format!("mov x1, #{}", mode));                     // select the sort mode
-        emitter.instruction("b __rt_hash_sort_links");                          // enter the shared relinking engine
+        super::emit_user_sort_entry(emitter, label, mode | super::MODE_STAGED, description);
     }
     for (label, mode, description) in super::key_entry_points() {
         emitter.blank();
@@ -106,10 +102,10 @@ fn emit_key_sort_entry(emitter: &mut Emitter) {
 
 /// Emits the bottom-up merge sort over a hash table's order links.
 ///
-/// Native comparators relink each entry as it is selected, with no allocation. A user
-/// comparator can throw or read the table mid-pass, so it records each pass's order in the
-/// buffer its entry passes in the third argument, and publishes the links only once the pass
-/// is complete. The entry owns and frees that buffer.
+/// Key comparisons relink each entry as it is selected, with no allocation. A value comparison
+/// or a user comparator can throw or read the table mid-pass, so those sorts record each pass's
+/// order in the buffer their entry passes in the third argument, and publish the links only once
+/// the pass is complete. The entry owns and frees that buffer.
 ///
 /// Input `x0` is the table and `x1` is the mode. The 128-byte frame stores the table,
 /// entries base, mode, run width, merge cursors and sizes, output head/tail, and merge
@@ -139,10 +135,11 @@ fn emit_sort_links(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #16]");                                   // save direction and key/value mode bits
     emitter.instruction("mov x9, #1");                                          // seed the first pass with one-entry runs
     emitter.instruction("str x9, [sp, #24]");                                   // save the current run width
-    emitter.instruction("str xzr, [sp, #96]");                                  // native comparators relink in place, with no order buffer
-    emitter.instruction("tst x1, #4");                                          // bit 2 selects a user comparator
-    emitter.instruction("b.eq __rt_hsort_pass");                                // only user code can throw or read the table mid-pass
-    emitter.instruction("str x2, [sp, #96]");                                   // the user entry owns the order buffer and frees it, even on a throw
+    emitter.instruction("str xzr, [sp, #96]");                                  // key sorts relink in place, with no order buffer
+    emitter.instruction("tbnz x1, #2, __rt_hsort_staging");                     // a user comparator stages its passes
+    emitter.instruction("tbz x1, #5, __rt_hsort_pass");                         // a key comparison neither throws nor reads the table
+    emitter.label("__rt_hsort_staging");
+    emitter.instruction("str x2, [sp, #96]");                                   // the staged entry owns the order buffer and frees it on a throw
 
     emitter.label("__rt_hsort_pass");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the hash-table pointer
@@ -380,7 +377,7 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #40]");                                   // pass the right runtime tag
     emitter.instruction("ldr x4, [sp, #48]");                                   // pass the right low payload word
     emitter.instruction("ldr x5, [sp, #56]");                                   // pass the right high payload word
-    emitter.instruction("bl __rt_php_compare");                                 // apply PHP's general value comparison table
+    emitter.instruction("bl __rt_php_sort_compare");                            // apply PHP's sorting order
     emitter.instruction("b __rt_hsort_cmp_done");                               // value comparison is complete
     emitter.label("__rt_hsort_cmp_nat");
     emitter.instruction("ldr x9, [sp, #24]");                                   // load the left integer value

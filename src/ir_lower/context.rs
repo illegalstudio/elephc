@@ -6466,6 +6466,12 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .any(|class| class.eq_ignore_ascii_case(name))
     }
 
+    /// Any class with a string conversion counts, as does a program that can declare one in eval.
+    fn compares_through_user_string_conversion(&self) -> bool {
+        crate::ir_lower::program_eval::contains_eval()
+            || crate::ir::classes_declare_string_conversion(self.classes)
+    }
+
     /// Reports whether the compiled program declares the named userland function.
     fn has_function(&self, name: &str) -> bool {
         self.functions

@@ -61,6 +61,7 @@ mod mixed_array_argument_guard;
 mod callback_builtins;
 mod multisort;
 mod sort_dispatch;
+mod sort_hold;
 mod type_validation;
 mod callback_binding;
 mod callback_sources;
@@ -589,6 +590,7 @@ fn lower_hash_link_sort_with_flags(
 ) -> Result<()> {
     let array = expect_operand(inst, 0)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
+    let mut retain_owed = false;
     if !hash_sort_source_is_published_mixed_cell(ctx, array)? {
         // A miss-read receiver holds the in-band null-container sentinel; PHP raises a TypeError
         // for it rather than relinking a null table.
@@ -600,7 +602,17 @@ fn lower_hash_link_sort_with_flags(
         receiver.require_writable("hash link sort")?;
         receiver.prepare_consuming_storeback(ctx, array)?;
         ensure_unique_hash_sort_source(ctx, array)?;
-        receiver.store_back_after_consuming_split(ctx, array)?;
+        if matches!(flags, HashSortFlags::None) {
+            retain_owed = sort_hold::publish_before_comparisons(ctx, &receiver, array)?;
+        } else {
+            receiver.store_back_after_consuming_split(ctx, array)?;
+        }
+    }
+    // Only a value sort runs user code (`__toString()`), which can drop the sorted table.
+    let holds_source = matches!(flags, HashSortFlags::None)
+        && !hash_sort_source_is_published_mixed_cell(ctx, array)?;
+    if holds_source {
+        sort_hold::emit_hold_sort_source(ctx, array)?;
     }
     let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
     ctx.load_value_to_reg(array, array_arg_reg)?;
@@ -615,6 +627,12 @@ fn lower_hash_link_sort_with_flags(
         }
     }
     abi::emit_call_label(ctx.emitter, helper);
+    if holds_source {
+        sort_hold::emit_release_sort_source(ctx);
+    }
+    if retain_owed {
+        ctx.retain_receiver_after_callback(array)?;
+    }
     let result = if inst.result_php_type.codegen_repr() == PhpType::Bool {
         1
     } else {

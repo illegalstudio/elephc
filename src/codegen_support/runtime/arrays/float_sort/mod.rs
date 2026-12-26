@@ -1,5 +1,5 @@
 //! Purpose:
-//! Emits PHP-compatible sorting for raw float and boxed scalar array slots.
+//! Emits PHP-compatible sorting for raw float, boxed, object and array element slots.
 //!
 //! Called from:
 //! - `runtime::emitters::managed` and the typed array sort backend.
@@ -16,6 +16,7 @@ mod small;
 mod tests;
 
 use asm::{Asm, Cond};
+use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_OWNER_OFFSET, EXCEPTION_GUARD_SLOT_SIZE};
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// Emits the float-sort entry point and its private comparison and partition helpers.
@@ -23,7 +24,9 @@ pub fn emit_float_sort(emitter: &mut Emitter) {
     let mut a = Asm { emitter };
     emit_entry(&mut a, "__rt_sort_float", "__rt_float_compare_slots", "__rt_float_compare_slots_desc");
     emit_entry(&mut a, "__rt_sort_mixed", "__rt_php_compare_slots", "__rt_php_compare_slots_desc");
+    emit_entry(&mut a, "__rt_sort_heap", "__rt_heap_compare_slots", "__rt_heap_compare_slots_desc");
     emit_compare(&mut a);
+    emit_free_ordinals(&mut a);
     emit_swap(&mut a);
     small::emit_small(&mut a);
     range::emit_range(&mut a);
@@ -53,6 +56,11 @@ fn emit_entry(a: &mut Asm<'_>, label: &str, ascending: &str, descending: &str) {
     a.cmp_result(Cond::Ne, &format!("{label}_allocated"));
     a.jump("__rt_heap_allocation_failed");
     a.label(&format!("{label}_allocated"));
+    // -- a comparison can run PHP and throw: let the unwinder free the sidecar --
+    abi::emit_reserve_temporary_stack(a.emitter, EXCEPTION_GUARD_SLOT_SIZE);
+    let owner = abi::int_result_reg(a.emitter);
+    abi::load_at_offset(a.emitter, owner, 32);
+    abi::emit_guard_owned_at_stack(a.emitter, owner, "__rt_exception_free_sort_ordinals", 0);
     // -- build the shared context and initialize each element's original ordinal --
     a.load(0, 8);
     a.offset(0, 24);
@@ -73,10 +81,27 @@ fn emit_entry(a: &mut Asm<'_>, label: &str, ascending: &str, descending: &str) {
     a.load(2, 16);
     abi::emit_call_label(a.emitter, "__rt_float_sort_range");
     // -- dispose the sidecar after every element has reached its final position --
+    abi::emit_unguard_owned_at_stack(a.emitter, 0);
+    abi::emit_release_temporary_stack(a.emitter, EXCEPTION_GUARD_SLOT_SIZE);
     a.load(0, 32);
     a.emitter.bl_c("free");                                                     // release the independently allocated original-position sidecar
     a.label(&format!("{label}_done"));
     abi::emit_load_int_immediate(a.emitter, abi::int_result_reg(a.emitter), 1);
+    a.ret();
+}
+
+/// Emits the unwinder's cleanup for a sort abandoned by a throwing comparison.
+///
+/// The callback receives the guard record in the first C argument register, takes the
+/// ordinal sidecar out of it and frees it.
+fn emit_free_ordinals(a: &mut Asm<'_>) {
+    a.begin("__rt_exception_free_sort_ordinals");
+    let record = abi::int_arg_reg_name(a.emitter.target, 0);
+    let owner = abi::temp_int_reg(a.emitter.target);
+    abi::emit_load_from_address(a.emitter, owner, record, EXCEPTION_GUARD_OWNER_OFFSET);
+    abi::emit_reg_move(a.emitter, abi::int_result_reg(a.emitter), owner);
+    abi::emit_reg_move(a.emitter, record, abi::int_result_reg(a.emitter));
+    a.emitter.bl_c("free");                                                     // release the abandoned original-position sidecar
     a.ret();
 }
 

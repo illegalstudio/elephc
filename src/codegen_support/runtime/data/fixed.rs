@@ -13,7 +13,7 @@ use super::{
     DIRNAME_LEVELS_MSG, HASH_COPY_FINALIZED_CTX_MSG, HASH_FINAL_FINALIZED_CTX_MSG,
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
     HASH_UNKNOWN_ALGO_MSG, HASH_UPDATE_FINALIZED_CTX_MSG, ICONV_STRPOS_OFFSET_MSG,
-    MIXED_SORT_NON_SCALAR_MSG,
+    MIXED_SORT_RESOURCE_MSG,
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_FATAL_IN_HANDLER, OB_FATAL_PREFIX,
     OB_NTC_CREATE_FAIL, OB_START_NAME,
     OB_NTC_G_CLEAN, OB_NTC_G_END_CLEAN, OB_NTC_G_END_FLUSH, OB_NTC_G_FLUSH, OB_NTC_G_GET_CLEAN,
@@ -27,6 +27,7 @@ use super::{
     OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,
     PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_MSG,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
+    COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
     SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_OVERFLOW_MSG,
     STR_REPEAT_TIMES_MSG, UNSER_ALLOWED_CLASSES_ENTRY_PREFIX,
@@ -334,6 +335,9 @@ pub(crate) fn emit_runtime_data_fixed(
     }
     out.push_str(&format!(
         ".globl _diag_sprintf_array_to_string\n_diag_sprintf_array_to_string:\n    .ascii {SPRINTF_ARRAY_TO_STRING_WARNING:?}\n"
+    ));
+    out.push_str(&format!(
+        ".globl _diag_compare_object_numeric_prefix\n_diag_compare_object_numeric_prefix:\n    .ascii {COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX:?}\n"
     ));
     out.push_str(&format!(
         ".globl _diag_sprintf_object_numeric_prefix\n_diag_sprintf_object_numeric_prefix:\n    .ascii {SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX:?}\n"
@@ -751,6 +755,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // request on demand instead of every request or none.
     out.push_str(&comm_directive(&target.extern_symbol("elephc_instr_request_fn"), 8, target));
     out.push_str(&comm_directive("_rt_diag_suppression", 8, target));
+    // Nonzero while a failed eval sort finishes: comparisons then run no __toString().
+    out.push_str(&comm_directive("_rt_compare_skip_to_string", 8, target));
     // display_errors display-copy mode read by __rt_diag_write: 0 off, 1 the output layer,
     // 2 stderr. The main prologue installs the compiled mode before any startup diagnostic
     // runs; the word starts at php's CLI default (1) so a diagnostic emitted even earlier
@@ -1039,8 +1045,8 @@ pub(crate) fn emit_runtime_data_fixed(
         super::COMPARE_CYCLE_ERROR_MSG
     ));
     out.push_str(&format!(
-        ".globl _mixed_sort_non_scalar_msg\n_mixed_sort_non_scalar_msg:\n    .ascii {:?}\n",
-        MIXED_SORT_NON_SCALAR_MSG
+        ".globl _mixed_sort_resource_msg\n_mixed_sort_resource_msg:\n    .ascii {:?}\n",
+        MIXED_SORT_RESOURCE_MSG
     ));
     out.push_str(&format!(
         ".globl _range_size_err_msg\n_range_size_err_msg:\n    .ascii {:?}\n",

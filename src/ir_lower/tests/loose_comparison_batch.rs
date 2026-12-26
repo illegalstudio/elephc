@@ -74,3 +74,38 @@ echo boolSwitch(true), boolLabels(2), iterableSwitch([1]), mixedSwitch(new stdCl
         assert!(asm.contains("__rt_mle_null_float"), "{target:?}: quiet float/null path");
     }
 }
+
+/// Object/string comparisons carry the effects of the `__toString()` they can run, and every
+/// target routes them through the boxed runtime comparators.
+#[test]
+fn object_string_comparisons_model_string_callbacks_on_all_targets() {
+    use crate::ir::{Effects, Op};
+    let comparisons = "function typed(C $c, string $s): int { return ($c == $s ? 1 : 0) + ($c < $s ? 1 : 0) + ($c <=> $s); }
+function boxed(mixed $c, mixed $s): int { return ($c == $s ? 1 : 0) + ($c < $s ? 1 : 0) + ($c <=> $s); }
+echo typed(new C(), 'x'), boxed(new C(), 'x');";
+    let throwing = "class C { public static int $n = 0;
+    public function __toString(): string { self::$n++; throw new Exception('x'); } }";
+    let cases = [(throwing, true), ("class C { public int $n = 1; }", false)];
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = crate::codegen::platform::Target::parse(target).unwrap();
+        for (class, runs_callback) in cases {
+            let module = super::lower_source_at_for_target(
+                &format!("<?php {class}\n{comparisons}"),
+                std::path::Path::new("main.php"), std::path::Path::new("."), target,
+            );
+            for name in ["typed", "boxed"] {
+                let function = module.functions.iter().find(|f| f.name == name).unwrap();
+                for op in [Op::LooseEq, Op::PhpRelCmp, Op::Spaceship] {
+                    let comparison = function.instructions.iter().find(|i| i.op == op)
+                        .unwrap_or_else(|| panic!("{target:?}: {name} lowers {op:?}"));
+                    assert_eq!(
+                        comparison.effects.contains(Effects::MAY_THROW | Effects::WRITES_GLOBAL),
+                        runs_callback, "{target:?}: {name} {op:?}",
+                    );
+                }
+            }
+            let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            assert!(asm.contains("__rt_mixed_loose_eq") && asm.contains("__rt_php_compare"), "{target:?}");
+        }
+    }
+}

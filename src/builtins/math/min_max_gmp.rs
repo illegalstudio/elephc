@@ -27,7 +27,7 @@ use crate::builtins::semantics::{
 };
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::ir::{Effects, Immediate, MinMaxRule, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{may_reach_object_string_comparison, Effects, Immediate, MinMaxRule, Op, RuntimeCallTarget, RuntimeFnId, ValueId};
 use crate::types::PhpType;
 
 /// Returns the checked result type of `min()` / `max()`.
@@ -246,14 +246,21 @@ fn finish_reducer_result(
 /// other representation (a string, a bool, null, a nullable scalar) is boxed for the call
 /// and released after it; the result is a detached copy of the winner.
 ///
-/// No operand can hold a GMP object here (`lower` keeps those calls on the reducer), so the
-/// comparison runs no PHP code and cannot throw between a box and its release.
+/// No operand can hold a GMP object here (`lower` keeps those calls on the reducer). An object
+/// beside a string still runs a user `__toString()`, so each box is then registered as an
+/// exceptional owner until the selection returns.
 fn lower_selection(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
     want_max: bool,
 ) -> LoweredBuiltinValue {
     let rule = MinMaxRule::for_call(want_max, call.operands.len());
+    let types: Vec<_> = call.operands.iter().map(|&operand| ctx.value_php_type(operand)).collect();
+    let runs_callback = ctx.compares_through_user_string_conversion()
+        && types.iter().enumerate().any(|(index, left)| {
+            types[index + 1..].iter().any(|right| may_reach_object_string_comparison(left, right))
+        });
+    let mut guard = None;
     let mut temporaries = Vec::new();
     let operands: Vec<_> = call
         .operands
@@ -274,7 +281,10 @@ fn lower_selection(
                 Op::MixedBox.default_effects(),
                 Some(call.span),
             );
-            temporaries.push(boxed.value);
+            if runs_callback {
+                guard = Some(guard_box(ctx, call, boxed.value, guard));
+            }
+            temporaries.push((boxed.value, guard));
             boxed.value
         })
         .collect();
@@ -286,7 +296,16 @@ fn lower_selection(
         Op::MixedMinMax.default_effects(),
         Some(call.span),
     );
-    for temporary in temporaries {
+    for (temporary, guard) in temporaries {
+        if let Some(guard) = guard {
+            ctx.emit_void(
+                Op::RuntimeCall,
+                vec![guard],
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExceptionUnguardOwned)),
+                Effects::WRITES_GLOBAL,
+                Some(call.span),
+            );
+        }
         ctx.emit_void(
             Op::Release,
             vec![temporary],
@@ -296,6 +315,35 @@ fn lower_selection(
         );
     }
     selected
+}
+
+/// Registers one operand box as an exceptional owner, after the previous box's record.
+fn guard_box(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+    boxed: ValueId,
+    previous: Option<ValueId>,
+) -> ValueId {
+    let anchor = previous.unwrap_or_else(|| {
+        ctx.emit_value(
+            Op::ConstI64,
+            Vec::new(),
+            Some(Immediate::I64(0)),
+            PhpType::Int,
+            Op::ConstI64.default_effects(),
+            Some(call.span),
+        )
+        .value
+    });
+    ctx.emit_value(
+        Op::RuntimeCall,
+        vec![boxed, anchor],
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ExceptionGuardOwned)),
+        PhpType::Int,
+        Effects::WRITES_GLOBAL,
+        Some(call.span),
+    )
+    .value
 }
 
 /// Lowers `min()` / `max()` to the scalar runtime, a `MixedMinMax` selection or the GMP reducer.

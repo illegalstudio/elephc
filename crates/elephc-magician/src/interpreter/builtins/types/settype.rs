@@ -28,15 +28,9 @@ pub(in crate::interpreter) fn eval_builtin_settype_call(
         let Some(converted) = eval_settype_cast_value(value, type_name, values)? else {
             return values.bool_value(false);
         };
-        if matches!(&target, EvalReferenceTarget::Variable { .. }) {
-            // Variable assignment consumes the converted owner on success and rejection.
-            eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
-            values.bool_value(true)
-        } else {
-            let result = eval_write_direct_ref_target(&target, converted, context, values, None)
-                .and_then(|()| values.bool_value(true));
-            finish_synthesized_method_arguments(result, vec![converted], context, values)
-        }
+        // The write consumes the converted owner on success and rejection.
+        eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
+        values.bool_value(true)
     })
 }
 

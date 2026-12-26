@@ -81,6 +81,49 @@ pub(super) fn literal_scalar_operand(expr: &Expr) -> bool {
         | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null)
 }
 
+/// Returns whether an ordering comparison may compare an object with a string.
+///
+/// A number, boolean or null literal rules that pair out, and so do two literals.
+pub(super) fn string_callback_ordering_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    let string = |expr: &Expr| matches!(expr.kind, ExprKind::StringLiteral(_));
+    matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship)
+        && (!literal_scalar_operand(left) || string(left))
+        && (!literal_scalar_operand(right) || string(right))
+        && !(string(left) && string(right))
+}
+
+/// Returns whether an ordering comparison may walk two arrays or objects, which throws an
+/// `Error` for a cyclic or too deeply nested structure. A literal scalar rules that pair out.
+pub(super) fn container_ordering_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship)
+        && !literal_scalar_operand(left)
+        && !literal_scalar_operand(right)
+}
+
+/// Reads whether some class of the program, or one added by eval, may declare `__toString()`.
+fn string_conversion_callbacks_available() -> bool {
+    with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| {
+        metadata.has_string_conversion_callbacks || metadata.has_dynamic_class_barrier
+    }))
+}
+
+/// Returns whether an ordering comparison may compare an object with a number, which raises a
+/// notice. A string, boolean or null literal rules that pair out, and so do two literals.
+pub(super) fn object_number_ordering_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+    let number = |expr: &Expr| matches!(expr.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_));
+    matches!(op, BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship)
+        && (!literal_scalar_operand(left) || number(left))
+        && (!literal_scalar_operand(right) || number(right))
+        && !(number(left) && number(right))
+}
+
+/// Reads whether the program, or code added by eval, may install an error handler.
+fn error_handlers_available() -> bool {
+    with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| {
+        metadata.has_error_handler || metadata.has_dynamic_class_barrier
+    }))
+}
+
 /// Reads the closed-world capability flag installed for callable summaries and DCE.
 fn internal_object_operators_available() -> bool {
     with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| metadata.has_internal_object_operators))
@@ -430,6 +473,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
             let operands = expr_effect(left).combine(expr_effect(right));
             if matches!(op, BinOp::Eq | BinOp::NotEq)
                 && (!literal_scalar_operand(left) || !literal_scalar_operand(right))
+                || string_callback_ordering_candidate(left, op, right)
+                    && string_conversion_callbacks_available()
+                || object_number_ordering_candidate(left, op, right) && error_handlers_available()
             {
                 // Object-to-number warnings can call a handler that mutates globals or throws.
                 operands.with_side_effects().with_may_throw().with_writes_globals()

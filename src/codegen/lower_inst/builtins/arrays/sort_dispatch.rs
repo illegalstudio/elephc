@@ -48,7 +48,7 @@ pub(super) fn lower_hash_reindexing_sort(
     // dereference and detach them, so relink the hash chain by value and renumber its keys
     // instead: `__rt_hash_asort` already dereferences tag-11 entries for comparison and moves
     // no payload, and the dense rebuild preserves each entry's runtime tag.
-    if value_ty == PhpType::Mixed {
+    if value_ty == PhpType::Mixed || is_heap_ordered_element(&value_ty) {
         return lower_hash_link_reindex_sort(ctx, inst, name);
     }
     let helper = match value_ty {
@@ -135,6 +135,12 @@ pub(super) fn lower_hash_reindexing_sort(
     store_if_result(ctx, inst)
 }
 
+/// Reports whether a statically typed element is an object or array slot that
+/// `__rt_sort_heap` orders through PHP's comparison of those values.
+fn is_heap_ordered_element(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Object(_) | PhpType::Array(_) | PhpType::AssocArray { .. })
+}
+
 /// Sorts a Mixed-valued hash by relinking its chain and then renumbers the keys from zero.
 ///
 /// `__rt_hash_asort`/`__rt_hash_arsort` order the insertion-order links in place: the entry
@@ -159,12 +165,12 @@ fn lower_hash_link_reindex_sort(
     lower_hash_relink_reindex(ctx, inst, name, Some(helper))
 }
 
-/// Relinks a Mixed-valued hash in place, rebuilds it under dense keys, and releases the shell.
+/// Relinks a Mixed-valued hash in place, then renumbers its keys without moving the table.
 ///
 /// `relink_helper` is `Some(__rt_hash_asort/arsort)` for a sort, or `None` for the shuffle
-/// helper (which also needs the random function pointers published). The table being replaced
-/// is parked before the rebuild because the dense helper moves its entries and leaves an
-/// emptied shell this call owns; publishing with a retiring store would drop it twice.
+/// helper (which also needs the random function pointers published). The renumbering keeps the
+/// table's address, so nothing is published afterwards: a `__toString()` that overwrote the
+/// variable during the sort keeps its value, and one that copied the array sees it sorted.
 fn lower_hash_relink_reindex(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -177,15 +183,17 @@ fn lower_hash_relink_reindex(
     receiver.require_writable(name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
     ensure_unique_hash_sort_source(ctx, array)?;
-    let result = abi::int_result_reg(ctx.emitter);
-    ctx.load_value_to_result(array)?;
-    abi::emit_push_reg(ctx.emitter, result);
+    // The sort can throw: the receiver has to own the split table before it runs.
+    let retain_owed = super::sort_hold::publish_before_comparisons(ctx, &receiver, array)?;
+    if relink_helper.is_some() {
+        super::sort_hold::emit_hold_sort_source(ctx, array)?;
+    }
     ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
     match relink_helper {
         Some(helper) => {
             // The value sorter compares every live entry; refuse containers before the
             // merge mutates the chain, exactly like the packed Mixed sorter does.
-            abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_scalars");
+            abi::emit_call_label(ctx.emitter, "__rt_hash_sort_require_orderable");
             ctx.load_value_to_reg(array, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
             abi::emit_call_label(ctx.emitter, helper);
         }
@@ -194,14 +202,17 @@ fn lower_hash_relink_reindex(
             abi::emit_call_label(ctx.emitter, "__rt_hash_shuffle_links");
         }
     }
+    let result = abi::int_result_reg(ctx.emitter);
     // The dense rebuild reads its table from the integer result register on both targets;
     // the first-argument register is only the same register on AArch64.
     ctx.load_value_to_result(array)?;
-    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
-    ctx.store_result_value(array)?;
-    receiver.store_back_after_consuming_split(ctx, array)?;
-    abi::emit_pop_reg(ctx.emitter, result);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
+    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense_in_place");
+    if retain_owed {
+        ctx.retain_receiver_after_callback(array)?;
+    }
+    if relink_helper.is_some() {
+        super::sort_hold::emit_release_sort_source(ctx);
+    }
     abi::emit_load_int_immediate(ctx.emitter, result, 1);
     store_if_result(ctx, inst)
 }
@@ -227,7 +238,14 @@ pub(super) fn lower_indexed_array_sort(
     receiver.require_writable(name)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
     ensure_unique_sort_source(ctx, array)?;
-    receiver.store_back_after_consuming_split(ctx, array)?;
+    // Only these element types reach PHP comparisons, which can run user code and throw.
+    let compares_values = elem_ty == PhpType::Mixed || is_heap_ordered_element(&elem_ty);
+    let retain_owed = if compares_values {
+        super::sort_hold::publish_before_comparisons(ctx, &receiver, array)?
+    } else {
+        receiver.store_back_after_consuming_split(ctx, array)?;
+        false
+    };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(array, "x0")?;
@@ -254,7 +272,26 @@ pub(super) fn lower_indexed_array_sort(
         // array is already in the first argument register; the stable sorter
         // keeps float values arriving through declared array receivers coherent
         // with the homogeneous float path above.
-        emit_mixed_slot_sort(ctx, name)?;
+        super::sort_hold::emit_held_slot_sort(ctx, array, |ctx| emit_mixed_slot_sort(ctx, name))?;
+        if retain_owed {
+            ctx.retain_receiver_after_callback(array)?;
+        }
+        abi::emit_load_int_immediate(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            1,
+        );
+        return store_if_result(ctx, inst);
+    }
+    if is_heap_ordered_element(&elem_ty) {
+        // Each slot is the heap pointer of an object or an array, ordered by the same stable
+        // sorter as the two cases above.
+        super::sort_hold::emit_held_slot_sort(ctx, array, |ctx| {
+            emit_slot_sort(ctx, name, "__rt_sort_heap")
+        })?;
+        if retain_owed {
+            ctx.retain_receiver_after_callback(array)?;
+        }
         abi::emit_load_int_immediate(
             ctx.emitter,
             abi::int_result_reg(ctx.emitter),
@@ -748,20 +785,25 @@ fn emit_float_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()>
 /// Sorts boxed scalar slots with the same stable PHP schedule as raw float slots.
 /// The guard rejects unsupported container, object, resource and callable comparisons first.
 pub(super) fn emit_mixed_slot_sort(ctx: &mut FunctionContext<'_>, name: &str) -> Result<()> {
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_orderable");
+    let array_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_reg_move(ctx.emitter, array_reg, result_reg);
+    emit_slot_sort(ctx, name, "__rt_sort_mixed")
+}
+
+/// Calls one of the stable slot sorters on the array in the first argument register.
+fn emit_slot_sort(ctx: &mut FunctionContext<'_>, name: &str, helper: &str) -> Result<()> {
     let descending = match name {
         "sort" => 0,
         "rsort" => 1,
         other => return Err(CodegenIrError::unsupported(format!(
-            "{other} over indexed-array elements of PHP type Mixed"
+            "{other} over indexed-array elements compared by PHP's ordering"
         ))),
     };
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_sort_require_scalars");
-    let array_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, array_reg, result_reg);
     let direction_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_load_int_immediate(ctx.emitter, direction_reg, descending);
-    abi::emit_call_label(ctx.emitter, "__rt_sort_mixed");
+    abi::emit_call_label(ctx.emitter, helper);
     Ok(())
 }
 
@@ -781,6 +823,7 @@ pub(super) fn indexed_sort_element_type(ty: PhpType, name: &str, allow_strings: 
             let elem = elem.codegen_repr();
             if matches!(elem, PhpType::Int | PhpType::Void | PhpType::Never)
                 || (allow_strings && matches!(elem, PhpType::Str | PhpType::Mixed | PhpType::Float))
+                || (allow_strings && is_heap_ordered_element(&elem))
             {
                 return Ok(elem);
             }

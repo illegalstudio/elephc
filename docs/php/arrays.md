@@ -661,25 +661,19 @@ resets the next append index, including for typed associative arrays. See
 [`examples/mixed_hash_array_builtins/main.php`](../../examples/mixed_hash_array_builtins/main.php)
 for a mixed-key example.
 
-### Sorting runtime-typed indexed arrays
+### Sorting mixed, object and array elements
 
-In compiled (AOT) code, [`sort()`](./builtins/array/sort.md) and
-[`rsort()`](./builtins/array/rsort.md) accept indexed arrays whose elements use
-boxed `mixed` storage (`Array(Mixed)` internally). Scalars (`bool`, `int`,
-`float`, and `string`) and `null` are supported and use the runtime's PHP scalar
-comparison helper.
+[`sort()`](./builtins/array/sort.md) and [`rsort()`](./builtins/array/rsort.md) order elements of
+boxed `mixed` storage, objects and nested arrays with the comparison that `<` and `<=>` use, in
+PHP's sorting schedule. Enum cases move behind the values they cannot be compared with, and an
+object with `__toString()` compares as its string beside a string.
 
-Before sorting, elephc checks every element. If any element is non-scalar, such
-as a nested array, object, resource, or boxed callable, execution terminates
-with:
+In compiled code, a resource element terminates the program before anything is reordered, because
+elephc cannot rank resources like PHP:
 
 ```text
-Fatal error: sorting Mixed arrays containing non-scalar values is not supported
+Fatal error: sorting arrays containing resources is not supported
 ```
-
-This is a deliberate AOT restriction: full PHP container ordering is not yet
-implemented, so these values produce an explicit fatal error instead of a
-silently incorrect order.
 
 ### Sorting an associative array
 

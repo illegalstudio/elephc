@@ -95,24 +95,21 @@ fn lower_compare_values(
     let string_ordering = lhs.ir_type == IrType::Str && rhs.ir_type == IrType::Str;
     // A value-class handler has already taken precedence above, so an object reaching this
     // point is a userland/internal object without an ordering adapter. PHP still orders it
-    // (class then properties, or object-versus-null) through the shared runtime comparator;
-    // the default integer fallback would try to cast it instead.
-    let object_ordering = matches!(lhs.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object))
-        || matches!(rhs.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object))
-        || matches!(
-            ctx.builder.value_php_type(lhs.value).codegen_repr(),
-            PhpType::Object(_)
-        )
-        || matches!(
-            ctx.builder.value_php_type(rhs.value).codegen_repr(),
-            PhpType::Object(_)
-        );
+    // (class then properties, or object-versus-null) through the shared runtime comparator,
+    // which orders arrays too; the default integer fallback would try to cast them instead.
+    let container_ordering = [lhs, rhs].iter().any(|operand| {
+        matches!(operand.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object))
+            || matches!(
+                ctx.builder.value_php_type(operand.value).codegen_repr(),
+                PhpType::Object(_) | PhpType::Array(_) | PhpType::AssocArray { .. }
+            )
+    });
     let uses_runtime_relational_compare = matches!(
         op,
         BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq
     )
         && (string_ordering
-            || object_ordering
+            || container_ordering
             || needs_runtime_ordering_dispatch(ctx, lhs.value)
             || needs_runtime_ordering_dispatch(ctx, rhs.value));
     let opcode = match op {
@@ -133,9 +130,9 @@ fn lower_compare_values(
     } else if matches!(opcode, Op::ICmp) {
         lhs = coerce_to_int(ctx, lhs, left);
         rhs = coerce_to_int(ctx, rhs, right);
-    } else if matches!(opcode, Op::PhpRelCmp) && object_ordering {
-        // The shared ordering helper dispatches on runtime tags. A plain object slot and a
-        // null slot are not tagged; box them so `__rt_php_compare` sees their runtime kinds
+    } else if matches!(opcode, Op::PhpRelCmp) && container_ordering {
+        // The shared ordering helper dispatches on runtime tags. A plain object or array slot and
+        // a null slot are not tagged; box them so `__rt_php_compare` sees their runtime kinds
         // instead of rejecting the operands.
         for operand in [&mut lhs, &mut rhs] {
             if !matches!(
@@ -152,11 +149,32 @@ fn lower_compare_values(
         None
     };
     let php_type = if matches!(op, BinOp::Spaceship) { PhpType::Int } else { PhpType::Bool };
-    let local_guards = if matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    let effects = if matches!(opcode, Op::LooseEq | Op::LooseNotEq | Op::PhpRelCmp | Op::Spaceship) {
+        // A checked arithmetic result is tagged but holds only an int or a float.
+        let [left_type, right_type] = [lhs.value, rhs.value].map(|value| {
+            match ctx.builder.value_defining_op(value) {
+                Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul) => PhpType::Float,
+                _ => ctx.builder.value_php_type(value),
+            }
+        });
+        opcode.loose_comparison_effects(&left_type, &right_type)
+    } else {
+        opcode.default_effects()
+    };
+    // Loose equality can reach a throwing warning handler, any loose comparison of an object
+    // with a string runs `__toString()`, and ordering two containers throws on a cyclic
+    // structure; all of that happens before operand cleanup.
+    let ordering_may_throw = matches!(opcode, Op::PhpRelCmp | Op::Spaceship)
+        && effects.contains(Effects::MAY_THROW);
+    let runs_callbacks = matches!(opcode, Op::LooseEq | Op::LooseNotEq)
+        || ordering_may_throw
+            && (container_ordering
+                || crate::ir_lower::program_eval::contains_eval()
+                || crate::ir::classes_declare_string_conversion(ctx.classes));
+    let local_guards = if runs_callbacks {
         ctx.guard_owned_local_views(&[lhs, rhs], expr.span)
     } else { Vec::new() };
-    // Numeric conversion can call a throwing warning handler before operand cleanup.
-    let comparison_pins = if pin_operands && matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    let comparison_pins = if pin_operands && (runs_callbacks || ordering_may_throw) {
         pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span)
     } else { Vec::new() };
     let result = ctx.emit_value(
@@ -164,7 +182,7 @@ fn lower_compare_values(
         vec![lhs.value, rhs.value],
         immediate,
         php_type,
-        opcode.default_effects(),
+        effects,
         Some(expr.span),
     );
     unpin_in_flight_owners(ctx, comparison_pins, expr.span);

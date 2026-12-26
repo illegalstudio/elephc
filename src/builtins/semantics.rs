@@ -383,6 +383,11 @@ pub trait BuiltinLoweringContext {
         false
     }
 
+    /// Reports whether comparing an object with a string can run a user `__toString()`.
+    fn compares_through_user_string_conversion(&self) -> bool {
+        false
+    }
+
     /// Reports whether the compiled program declares the named userland function.
     ///
     /// Builtin hooks use this before selecting a prelude helper that only exists when the

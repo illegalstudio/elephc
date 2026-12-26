@@ -10,8 +10,9 @@
 //! - Sorting relinks the insertion-order chain without moving hash buckets or payloads.
 //! - Both targets use the same stable bottom-up merge-sort contract and `O(n log n)`
 //!   comparison bound.
-//! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
-//!   staged in, installs an exception boundary around the engine, and frees the buffer on both
+//! - A user comparator can throw mid-pass, and so can a value comparison (`__toString()`, a
+//!   too deeply nested container). Both kinds of entry allocate the order buffer each pass is
+//!   staged in, install an exception boundary around the engine, and free the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
@@ -108,6 +109,10 @@ pub fn emit_hash_sort(emitter: &mut Emitter) {
     }
 }
 
+/// Mode bit making a native value sort stage each pass in an order buffer, as user sorts do,
+/// so a comparison that throws leaves a complete chain behind.
+pub(super) const MODE_STAGED: i64 = 32;
+
 /// Returns the value-sort entry points, whose mode word is fully known at emit time.
 pub(super) fn value_entry_points() -> [(&'static str, i64, &'static str); 2] {
     [
@@ -124,7 +129,7 @@ pub(super) fn key_entry_points() -> [(&'static str, i64, &'static str); 2] {
     ]
 }
 
-/// Frame of a user-comparator entry: the try handler plus nine bookkeeping words.
+/// Frame of a staged sort entry: the try handler plus nine bookkeeping words.
 const USER_FRAME: usize = TRY_HANDLER_SLOT_SIZE + 96;
 /// Frame offset of the try handler the entry installs around the engine.
 const USER_HANDLER: usize = USER_FRAME - 16;
@@ -146,7 +151,9 @@ const USER_BOXES: [usize; 2] = [64, 56];
 /// Frame offset of the caller's value of the box register.
 const USER_SAVED_BOX_REG: usize = 72;
 
-/// Emits a user-sort entry that runs the shared engine under an exception boundary.
+/// Emits a staged sort entry that runs the shared engine under an exception boundary.
+///
+/// Native value sorts use it too and ignore the comparator arguments.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
@@ -356,7 +363,13 @@ mod tests {
             let engine = section(&asm, "__rt_hash_sort_links:\n");
             assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
             assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
-            for label in ["__rt_hash_uasort", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
+            for label in [
+                "__rt_hash_asort",
+                "__rt_hash_arsort",
+                "__rt_hash_uasort",
+                "__rt_hash_uksort",
+                "__rt_hash_uksort_boxed",
+            ] {
                 let what = format!("{name} {label}");
                 let entry = section(&asm, &format!("{label}:\n"));
                 let caught_label = format!("{label}_caught:");

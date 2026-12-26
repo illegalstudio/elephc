@@ -20,6 +20,7 @@
 //!   preserving suppression and dynamic eval class names on every supported target.
 
 use crate::codegen_support::runtime::data::{
+    COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
     UNSER_OBJECT_STRING_ERROR_PREFIX, UNSER_OBJECT_STRING_ERROR_SUFFIX,
@@ -645,13 +646,20 @@ fn emit_sprintf_warnings_aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("mov x12, #6");                                         // byte length of the generic object spelling
     emitter.label("__rt_sprintf_numeric_warning_name_ready");
     emitter.instruction("stp x11, x12, [sp, #8]");                              // preserve class-name metadata across warning fragments
+    // -- a comparison passes OBJECT_NUMERIC_NOTICE, where a cast or a format warns --
     abi::emit_symbol_address(emitter, "x1", "_diag_sprintf_object_numeric_prefix");
     emitter.instruction(&format!("mov x2, #{}", SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX.len())); // warning prefix byte length
+    emitter.instruction("ldr x9, [sp]");                                        // reload the conversion kind
+    emitter.instruction("tbz x9, #8, __rt_sprintf_numeric_warning_prefix_ready"); // keep the warning severity
+    abi::emit_symbol_address(emitter, "x1", "_diag_compare_object_numeric_prefix");
+    emitter.instruction(&format!("mov x2, #{}", COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX.len())); // notice prefix byte length
+    emitter.label("__rt_sprintf_numeric_warning_prefix_ready");
     emitter.instruction("bl __rt_diag_warning_fragment");                       // emit or suppress the warning prefix
     emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload the class-name fragment
     emitter.instruction("bl __rt_diag_warning_fragment");                       // emit or suppress the resolved class name
     emitter.instruction("ldr x9, [sp]");                                        // reload integer-versus-float warning kind
-    emitter.instruction("cbnz x9, __rt_sprintf_numeric_warning_float");         // non-zero selects the float suffix
+    emitter.instruction("tst x9, #0xff");                                       // the low byte names the numeric type
+    emitter.instruction("b.ne __rt_sprintf_numeric_warning_float");             // non-zero selects the float suffix
     abi::emit_symbol_address(emitter, "x1", "_diag_sprintf_object_to_int_suffix");
     emitter.instruction(&format!("mov x2, #{}", SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX.len())); // integer warning suffix byte length
     emitter.instruction("b __rt_sprintf_numeric_warning_suffix_ready");         // join the final diagnostic call
@@ -731,11 +739,16 @@ fn emit_sprintf_warnings_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // preserve class-name byte length
     emitter.instruction("lea rdi, [rip + _diag_sprintf_object_numeric_prefix]"); // warning prefix pointer
     emitter.instruction(&format!("mov esi, {}", SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX.len())); // warning prefix byte length
+    emitter.instruction("test QWORD PTR [rbp - 8], 0x100");                     // does a comparison ask for a notice?
+    emitter.instruction("jz __rt_sprintf_numeric_warning_prefix_ready_x64");    // keep the warning severity
+    emitter.instruction("lea rdi, [rip + _diag_compare_object_numeric_prefix]"); // notice prefix pointer
+    emitter.instruction(&format!("mov esi, {}", COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX.len())); // notice prefix byte length
+    emitter.label("__rt_sprintf_numeric_warning_prefix_ready_x64");
     emitter.instruction("call __rt_diag_warning_fragment");                     // emit or suppress the warning prefix
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the class-name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the class-name byte length
     emitter.instruction("call __rt_diag_warning_fragment");                     // emit or suppress the resolved class name
-    emitter.instruction("cmp QWORD PTR [rbp - 8], 0");                          // integer or float warning wording?
+    emitter.instruction("cmp BYTE PTR [rbp - 8], 0");                           // integer or float warning wording?
     emitter.instruction("jne __rt_sprintf_numeric_warning_float_x64");          // non-zero selects the float suffix
     emitter.instruction("lea rdi, [rip + _diag_sprintf_object_to_int_suffix]"); // integer warning suffix pointer
     emitter.instruction(&format!("mov esi, {}", SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX.len())); // integer warning suffix byte length

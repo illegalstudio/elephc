@@ -7,7 +7,10 @@
 //! Key details:
 //! - Direct calls stay on the source-sensitive by-reference path.
 
+use std::cmp::Ordering;
+
 use super::super::super::*;
+use super::sort_entries::{EvalSortEntry, EvalSortKeys, EvalSorted, eval_sorted_array};
 
 eval_builtin! {
     contract: "usort",
@@ -37,131 +40,96 @@ pub(in crate::interpreter) fn eval_user_sort_value_result(
     if !matches!(values.type_tag(array)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let replacement = eval_user_sort_replacement(name, array, callback, context, values)?;
-    values.release(replacement)?;
+    let replacement = eval_user_sort_replacement(name, array, callback, None, context, values)?;
+    values.release(replacement.array)?;
+    EvalSorted::rethrow(replacement.threw)?;
     values.bool_value(true)
 }
 
-/// One source array entry used by eval user-comparator sort routines.
-pub(in crate::interpreter) struct EvalUserSortEntry {
-    source_key: RuntimeCellHandle,
-    value: RuntimeCellHandle,
-}
-
-/// Builds the sorted replacement array for user-comparator sort builtins.
-pub(in crate::interpreter) fn eval_user_sort_replacement(
-    name: &str,
-    array: RuntimeCellHandle,
-    callback: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_user_sort_replacement_from_scope(name, array, callback, None, context, values)
-}
-
 /// Builds the sorted replacement array with optional lexical scope for callback names.
-pub(in crate::interpreter) fn eval_user_sort_replacement_from_scope(
+pub(in crate::interpreter) fn eval_user_sort_replacement(
     name: &str,
     array: RuntimeCellHandle,
     callback: RuntimeCellHandle,
     lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
+) -> Result<EvalSorted, EvalStatus> {
     let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
-    callback.with_values(context, values, |callback, context, values| {
-        let mut entries = eval_user_sort_entries(array, values)?;
-        eval_user_sort_entries_in_place(name, &callback, &mut entries, context, values)?;
-        if name == "usort" {
-            return eval_user_sort_reindex_result(entries, values);
+    let mut threw = false;
+    let array = callback.with_values(context, values, |callback, context, values| {
+        let keys = if name == "usort" { EvalSortKeys::Reindex } else { EvalSortKeys::Preserve };
+        let mut comparator = EvalUserComparator { name, callback, warned: false };
+        let sorted = eval_sorted_array(array, keys, values, |left, right, threw, values| {
+            // A callback is not called once one call threw, which leaves positions to decide.
+            if threw { return Ok(Ordering::Equal); }
+            comparator.compare(left, right, context, values)
+        })?;
+        threw = sorted.threw;
+        Ok(sorted.array)
+    })?;
+    Ok(EvalSorted { array, threw })
+}
+
+/// A PHP comparator callback together with the state one sort keeps about it.
+struct EvalUserComparator<'a> {
+    /// Sorting function, which selects the compared operands and names the deprecation.
+    name: &'a str,
+    callback: &'a EvaluatedCallable,
+    /// Whether this sort already reported a boolean answer.
+    warned: bool,
+}
+
+impl EvalUserComparator<'_> {
+    /// Orders two entries through the callback, with PHP's fallback for a boolean answer.
+    ///
+    /// A callback written as `return $a > $b;` answers `false` for both "less" and "equal", so
+    /// PHP asks again with the operands swapped to tell them apart.
+    fn compare(
+        &mut self,
+        left: &EvalSortEntry,
+        right: &EvalSortEntry,
+        context: &mut ElephcEvalContext,
+        values: &mut impl RuntimeValueOps,
+    ) -> Result<Ordering, EvalStatus> {
+        let (left, right) =
+            if self.name == "uksort" { (left.key, right.key) } else { (left.value, right.value) };
+        let (order, boolean) = self.call(left, right, context, values)?;
+        if boolean && !self.warned {
+            self.warned = true;
+            values.warning(&format!(
+                "Deprecated: {}(): Returning bool from comparison function is deprecated, \
+                 return an integer less than, equal to, or greater than zero",
+                self.name
+            ))?;
         }
-        eval_user_sort_preserve_key_result(entries, values)
-    })
-}
-
-/// Collects source keys and values from one eval array for user sorting.
-pub(in crate::interpreter) fn eval_user_sort_entries(
-    array: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalUserSortEntry>, EvalStatus> {
-    let len = values.array_len(array)?;
-    let mut entries = Vec::with_capacity(len);
-    for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        entries.push(EvalUserSortEntry { source_key, value });
+        if !boolean || order == Ordering::Greater { return Ok(order); }
+        Ok(self.call(right, left, context, values)?.0.reverse())
     }
-    Ok(entries)
-}
 
-/// Sorts entries by repeatedly invoking the PHP comparator callback.
-pub(in crate::interpreter) fn eval_user_sort_entries_in_place(
-    name: &str,
-    callback: &EvaluatedCallable,
-    entries: &mut [EvalUserSortEntry],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    for pass in 0..entries.len() {
-        let upper = entries.len().saturating_sub(pass + 1);
-        for index in 0..upper {
-            let comparison = eval_user_sort_compare(
-                name,
-                callback,
-                &entries[index],
-                &entries[index + 1],
-                context,
-                values,
-            )?;
-            if comparison > 0 {
-                entries.swap(index, index + 1);
-            }
-        }
+    /// Calls back once and returns the sign of the answer and whether it was a boolean.
+    fn call(
+        &self,
+        left: RuntimeCellHandle,
+        right: RuntimeCellHandle,
+        context: &mut ElephcEvalContext,
+        values: &mut impl RuntimeValueOps,
+    ) -> Result<(Ordering, bool), EvalStatus> {
+        let answer =
+            eval_evaluated_callable_with_values(self.callback, vec![left, right], context, values)?;
+        let order = values.type_tag(answer).and_then(|tag| {
+            // An explicit `(int)` cast: a fractional float is truncated without a deprecation.
+            let word = values.cast_int(answer)?;
+            let order = values.raw_value_word(word).map(|word| (word as i64).cmp(&0));
+            values.release(word)?;
+            Ok((order?, tag == EVAL_TAG_BOOL))
+        });
+        let released =
+            if answer.is_borrowed() { Ok(()) } else { eval_release_value(context, values, answer) };
+        let order = order?;
+        released?;
+        Ok(order)
     }
-    Ok(())
-}
-
-/// Invokes one user-sort comparator and returns its integer ordering result.
-pub(in crate::interpreter) fn eval_user_sort_compare(
-    name: &str,
-    callback: &EvaluatedCallable,
-    left: &EvalUserSortEntry,
-    right: &EvalUserSortEntry,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<i64, EvalStatus> {
-    let args = if name == "uksort" {
-        vec![left.source_key, right.source_key]
-    } else {
-        vec![left.value, right.value]
-    };
-    let result = eval_evaluated_callable_with_values(callback, args, context, values)?;
-    eval_int_value(result, values)
-}
-
-/// Builds the reindexed result for `usort()`.
-pub(in crate::interpreter) fn eval_user_sort_reindex_result(
-    entries: Vec<EvalUserSortEntry>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(entries.len())?;
-    for (index, entry) in entries.into_iter().enumerate() {
-        let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
-        result = values.array_set(result, key, entry.value)?;
-    }
-    Ok(result)
-}
-
-/// Builds the key-preserving result for `uksort()` and `uasort()`.
-pub(in crate::interpreter) fn eval_user_sort_preserve_key_result(
-    entries: Vec<EvalUserSortEntry>,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.assoc_new(entries.len())?;
-    for entry in entries {
-        result = values.array_set(result, entry.source_key, entry.value)?;
-    }
-    Ok(result)
 }
 
 /// Evaluates direct by-reference user-comparator sort calls and writes back the array.
@@ -172,73 +140,9 @@ pub(in crate::interpreter) fn eval_user_sort_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, callback) = eval_user_sort_direct_args(args, context, scope, values)?;
-
-    let replacement = eval_user_sort_replacement_from_scope(
-        name,
-        array,
-        callback,
-        Some(scope),
-        context,
-        values,
-    )?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
-}
-
-/// Evaluates and binds direct user-sort arguments while preserving source order.
-pub(in crate::interpreter) fn eval_user_sort_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, RuntimeCellHandle), EvalStatus> {
-    let mut array = None;
-    let mut callback = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "callback",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "callback" => {
-                if callback.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, target) = array.ok_or(EvalStatus::RuntimeFatal)?;
-    let callback = callback.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, callback))
+    let modes = CallArgumentModes::for_builtin(name);
+    with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |args, context, scope, values| {
+        eval_dynamic_user_sort_call(name, &args, Some(scope), context, values)?
+            .ok_or(EvalStatus::RuntimeFatal)
+    })
 }

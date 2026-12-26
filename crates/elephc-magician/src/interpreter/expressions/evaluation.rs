@@ -43,9 +43,55 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::Lt
         | EvalBinOp::LtEq
         | EvalBinOp::Gt
-        | EvalBinOp::GtEq => values.compare(op, left, right),
-        EvalBinOp::Spaceship => values.spaceship(left, right),
+        | EvalBinOp::GtEq
+        | EvalBinOp::Spaceship => eval_comparison_result(op, left, right, context, values),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
+    }
+}
+
+/// Compares two borrowed values, first converting an object that PHP compares with a string.
+///
+/// The interpreter runs `__toString()` itself, so an exception the method throws stays an
+/// ordinary eval throw instead of unwinding out of the native comparison helper.
+pub(in crate::interpreter) fn eval_comparison_result(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let strict = matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq);
+    let object = match (values.type_tag(left)?, values.type_tag(right)?) {
+        (EVAL_TAG_OBJECT, EVAL_TAG_STRING) if !strict => Some(left),
+        (EVAL_TAG_STRING, EVAL_TAG_OBJECT) if !strict => Some(right),
+        _ => None,
+    };
+    let converted = match object {
+        Some(object)
+            if !super::super::runtime_ops::object_operators::has_comparison_handler(values, object)?
+                && eval_object_has_to_string(object, context, values)? =>
+        {
+            Some(eval_string_context_value(object, context, values)?)
+        }
+        _ => None,
+    };
+    let operand = |value| if Some(value) == object { converted.unwrap_or(value) } else { value };
+    let (left, right) = (operand(left), operand(right));
+    let result = if op == EvalBinOp::Spaceship {
+        values.spaceship(left, right)
+    } else {
+        values.compare(op, left, right)
+    };
+    let released = match converted {
+        Some(converted) => release_expr_result(converted, context, values),
+        None => Ok(()),
+    };
+    match (result, released) {
+        (Ok(value), Err(status)) => {
+            let _ = values.release(value);
+            Err(status)
+        }
+        (result, _) => result,
     }
 }
 
