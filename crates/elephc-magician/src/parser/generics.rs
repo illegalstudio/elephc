@@ -19,7 +19,8 @@ pub(crate) fn instantiate(template: &EvalGenericTemplate, bindings: &Bindings, n
     let parser = specialization_parser(template, bindings, name)?;
     let program = super::with_parser_stack(|| super::lower_shared_program(&parser))
         .map_err(|failure| failure.eval_error(&parser.tokens))?;
-    let mut declaration = program.statements().first().cloned().ok_or(EvalParseError::UnexpectedEof)?;
+    let mut declaration = program.statements().iter()
+        .find(|stmt| !matches!(stmt, EvalStmt::Line(_))).cloned().ok_or(EvalParseError::UnexpectedEof)?;
     match (&mut declaration, template.prototype.as_ref()) {
         (EvalStmt::FunctionDecl { attributes, .. }, EvalStmt::FunctionDecl { attributes: original, .. }) => *attributes = original.clone(),
         (EvalStmt::ClassDecl(class), EvalStmt::ClassDecl(original)) => *class = class.clone().with_attributes(original.attributes().to_vec()),
@@ -126,7 +127,8 @@ fn lower_specialized_method(
     wrapped.imports = parser.imports.clone();
     wrapped.strict_types = parser.strict_types;
     let program = super::lower_shared_program(&wrapped).ok()?;
-    let [EvalStmt::ClassDecl(class)] = program.statements() else { return None };
+    let mut declarations = program.statements().iter().filter(|stmt| !matches!(stmt, EvalStmt::Line(_)));
+    let (Some(EvalStmt::ClassDecl(class)), None) = (declarations.next(), declarations.next()) else { return None };
     let [method] = class.methods() else { return None };
     Some(method.clone())
 }

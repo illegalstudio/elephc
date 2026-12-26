@@ -80,7 +80,9 @@ pub(super) fn lower_eval_literal_eir_function(
     fragment: &str,
 ) -> Result<bool> {
     let strict_php = super::super::instruction_strict_php_profile(inst);
-    let function_name = crate::eval_aot::eir_function_name(fragment, strict_php);
+    let function_name = crate::eval_aot::name_at_call_site(
+        &crate::eval_aot::eir_function_name(fragment, strict_php), inst.span,
+    );
     if let Some(callee) = ctx.callable_function_by_name(&function_name) {
         if callee.params.is_empty() && callee.return_php_type.codegen_repr() == PhpType::Mixed {
             ctx.emitter
@@ -103,7 +105,9 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     fragment: &str,
 ) -> Result<bool> {
     let strict_php = super::super::instruction_strict_php_profile(inst);
-    let function_name = crate::eval_aot::eir_scope_function_name(fragment, strict_php);
+    let function_name = crate::eval_aot::name_at_call_site(
+        &crate::eval_aot::eir_scope_function_name(fragment, strict_php), inst.span,
+    );
     let Some(callee) = ctx.callable_function_by_name(&function_name) else {
         return Ok(false);
     };

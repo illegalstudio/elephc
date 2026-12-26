@@ -69,6 +69,7 @@ pub(super) fn emit_aarch64_runtime_builtin_dispatch(emitter: &mut Emitter, featu
     if features.mbstring || features.eval_bridge {
         super::mbstring::emit_aarch64_mbstring(emitter, features.mbregex);
     }
+    super::response_headers::emit_cases(emitter);
 
     emitter.label("__elephc_runtime_builtin_v1_result");
     emitter.instruction("cbz x0, __elephc_runtime_builtin_v1_fatal");           // null helper results report runtime failure
@@ -149,6 +150,7 @@ pub(super) fn emit_x86_64_runtime_builtin_dispatch(emitter: &mut Emitter, featur
     if features.mbstring || features.eval_bridge {
         super::mbstring::emit_x86_64_mbstring(emitter, features.mbregex);
     }
+    super::response_headers::emit_cases(emitter);
 
     emitter.label("__elephc_runtime_builtin_v1_result_x86");
     emitter.instruction("test rax, rax");                                       // null helper results report runtime failure
@@ -199,6 +201,10 @@ fn runtime_dispatch_labels() -> Vec<(RuntimeBuiltinId, String)> {
         (RuntimeBuiltinId::ObEndFlush, "__elephc_runtime_builtin_v1_ob_end_flush"),
         (RuntimeBuiltinId::Serialize, "__elephc_runtime_builtin_v1_serialize"),
         (RuntimeBuiltinId::Unserialize, "__elephc_runtime_builtin_v1_unserialize"),
+        (RuntimeBuiltinId::HeadersList, "__elephc_runtime_builtin_v1_headers_list"),
+        (RuntimeBuiltinId::HeaderRemove, "__elephc_runtime_builtin_v1_header_remove"),
+        (RuntimeBuiltinId::Header, "__elephc_runtime_builtin_v1_header"),
+        (RuntimeBuiltinId::HttpResponseCode, "__elephc_runtime_builtin_v1_http_response_code"),
     ];
     let mut labels: Vec<_> = labels.into_iter().map(|(id, label)| (id, label.to_owned())).collect();
     labels.extend(super::memory::OPERATIONS.iter().map(|(id, name)|

@@ -457,8 +457,8 @@ standalone server binary.
   and `error_log()` supports the stderr channel (`message_type` 0) and file appends
   (`message_type` 3); the mail channel (`message_type` 1) is unsupported and returns
   `false`. There is no `error_reporting`/`display_errors` layer, so these messages are
-  always written. PHP's "headers already sent" warning genuinely cannot occur because
-  output is buffered until the request completes.
+  always written. A session started after the first output raises PHP's "headers already
+  sent" warning when it sets its cookie.
 
 <!-- elephc:generated:symbols:begin -->
 

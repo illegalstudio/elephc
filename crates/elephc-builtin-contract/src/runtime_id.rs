@@ -209,6 +209,14 @@ pub enum RuntimeBuiltinId {
     Unserialize = 95,
     /// Internal byte-preserving query parser behind `parse_str()`.
     ParseStr = 96,
+    /// PHP `headers_list`, read from the web bridge the compiled `header()` fills.
+    HeadersList = 97,
+    /// PHP `header_remove` with no argument (clear all) or one header name.
+    HeaderRemove = 98,
+    /// PHP `header` with its optional replace flag and status code.
+    Header = 99,
+    /// PHP `http_response_code`, reading or setting the status of the response.
+    HttpResponseCode = 100,
 }
 
 /// Status returned by `__elephc_runtime_builtin_call_v1`.
@@ -240,7 +248,7 @@ impl RuntimeBuiltinStatus {
 
 impl RuntimeBuiltinId {
     /// Every version-one runtime builtin in stable ABI order.
-    pub const ALL: [Self; 96] = [
+    pub const ALL: [Self; 100] = [
         Self::Boolval,
         Self::Floatval,
         Self::Intval,
@@ -337,6 +345,10 @@ impl RuntimeBuiltinId {
         Self::MemoryResetPeakUsage,
         Self::Serialize,
         Self::Unserialize,
+        Self::HeadersList,
+        Self::HeaderRemove,
+        Self::Header,
+        Self::HttpResponseCode,
     ];
 
     /// Every operation currently implemented by the optional mbstring engine.
@@ -510,6 +522,10 @@ impl RuntimeBuiltinId {
             Self::MbEregi => "mb_eregi",
             Self::MbParseStr => "mb_parse_str",
             Self::ParseStr => "__elephc_parse_str",
+            Self::HeadersList => "headers_list",
+            Self::HeaderRemove => "header_remove",
+            Self::Header => "header",
+            Self::HttpResponseCode => "http_response_code",
             Self::SharedIni => "__elephc_shared_ini",
             Self::TokenizerErrorLocation => "__elephc_tokenizer_error_location",
             Self::MemoryGetAllocations => "memory_get_allocations",
@@ -633,6 +649,10 @@ impl RuntimeBuiltinId {
             94 => Some(Self::Serialize),
             95 => Some(Self::Unserialize),
             96 => Some(Self::ParseStr),
+            97 => Some(Self::HeadersList),
+            98 => Some(Self::HeaderRemove),
+            99 => Some(Self::Header),
+            100 => Some(Self::HttpResponseCode),
 
             _ => None,
         }
@@ -710,7 +730,10 @@ impl RuntimeBuiltinId {
             | Self::ObClean
             | Self::ObFlush
             | Self::ObEndClean
-            | Self::ObEndFlush => arg_count == 0,
+            | Self::ObEndFlush
+            | Self::HeadersList => arg_count == 0,
+            Self::HeaderRemove | Self::HttpResponseCode => arg_count <= 1,
+            Self::Header => arg_count >= 1 && arg_count <= 3,
         }
     }
 }
@@ -749,7 +772,8 @@ mod tests {
                 | RuntimeBuiltinId::ObClean
                 | RuntimeBuiltinId::ObFlush
                 | RuntimeBuiltinId::ObEndClean
-                | RuntimeBuiltinId::ObEndFlush => 0,
+                | RuntimeBuiltinId::ObEndFlush
+                | RuntimeBuiltinId::HeadersList => 0,
                 RuntimeBuiltinId::MbEncodeNumericentity | RuntimeBuiltinId::MbDecodeNumericentity | RuntimeBuiltinId::MbConvertEncoding => 2,
                 RuntimeBuiltinId::MbStrimwidth | RuntimeBuiltinId::MbSendMail | RuntimeBuiltinId::MbConvertVariables => 3,
                 RuntimeBuiltinId::MbSubstr => 2,

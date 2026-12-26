@@ -200,6 +200,18 @@ pub(super) fn lower_builtin_call_args(
         Some(crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { arg }) => {
             lower_weak_string_union_operand(ctx, args, operands, arg)
         }
+        // A header line or name may be a `Stringable`: convert it here, where a throwing
+        // `__toString()` still unwinds through the call's argument owners.
+        _ if matches!(canonical.as_str(), "header" | "header_remove")
+            && operands.first().is_some_and(|value| {
+                matches!(
+                    ctx.builder.value_php_type(*value).codegen_repr(),
+                    PhpType::Object(_) | PhpType::Mixed | PhpType::Union(_)
+                )
+            }) =>
+        {
+            lower_weak_string_union_operand(ctx, args, operands, 0)
+        }
         _ => operands,
     };
     // `array_chunk` without `preserve_keys` renumbers every chunk, and the checker types the

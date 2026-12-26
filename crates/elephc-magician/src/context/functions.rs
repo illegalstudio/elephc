@@ -200,12 +200,13 @@ impl ElephcEvalContext {
     pub fn define_function(
         &mut self,
         name: impl Into<String>,
-        function: EvalFunction,
+        mut function: EvalFunction,
     ) -> Result<(), EvalFunction> {
         let name = name.into();
         if self.functions.contains_key(&name) || self.native_functions.contains_key(&name) {
             return Err(function);
         }
+        function.declared_in(crate::diagnostic_site::current_file());
         self.functions.insert(name, function);
         Ok(())
     }

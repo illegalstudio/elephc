@@ -14,7 +14,7 @@ use crate::{
     eval_ir::{EvalBinOp, EvalConst, EvalExpr, EvalStmt},
 };
 
-use super::{Scope, lower_bin_op, lower_expression};
+use super::{Scope, lower_bin_op, lower_expression, lower_value};
 
 /// Lowers a source mutation without applying native assignment rewrites.
 pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) -> Option<EvalStmt> {
@@ -25,7 +25,7 @@ pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) 
                 Some(op) => Some(lower_bin_op(op)?),
                 None => None,
             };
-            let value = lower_expression(scope, value)?;
+            let value = lower_value(scope, value)?;
             if let EvalExpr::ArrayGet { array, index } = &target {
                 if let (EvalExpr::LoadVar(name), None) = (array.as_ref(), op) {
                     return Some(EvalStmt::ArraySetVar { name: name.clone(), index: *index.clone(), value });
@@ -34,7 +34,7 @@ pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) 
             property_assignment_stmt(target, op, value).ok()
         }
         RuntimeWrite::Append(value) => {
-            let value = lower_expression(scope, value)?;
+            let value = lower_value(scope, value)?;
             match target {
                 EvalExpr::LoadVar(name) => Some(EvalStmt::ArrayAppendVar { name, value }),
                 _ => property_array_append_stmt(target, value).ok(),
@@ -61,7 +61,7 @@ pub(super) fn lower_write_expression(
     Some(match write {
         RuntimeWrite::Assign { op: Some(op), value } => EvalExpr::PropertyCompoundAssign {
             object, property, dynamic, op: lower_bin_op(op)?,
-            value: Box::new(lower_expression(scope, value)?),
+            value: Box::new(lower_value(scope, value)?),
         },
         RuntimeWrite::IncDec { increment, prefix } => EvalExpr::PropertyIncDec {
             object, property, dynamic, increment, prefix,

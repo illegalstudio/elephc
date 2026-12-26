@@ -282,8 +282,8 @@ pub(crate) fn lower_hrtime(
 
 /// Lowers `http_response_code([$code])` to `__rt_http_response_code`. The code (or
 /// 0 = "read current" when omitted) goes into the first integer argument register;
-/// the routine returns the resulting status as an int. PHP semantics (read vs set,
-/// return-previous) live in the bridge's `elephc_web_set_status`.
+/// the routine returns a fresh boxed cell: the previous status, `true` for a first status set
+/// without a web response, or `false` when none is known or the headers are already sent.
 pub(crate) fn lower_http_response_code(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -291,7 +291,8 @@ pub(crate) fn lower_http_response_code(
     ensure_arg_count_between(inst, "http_response_code", 0, 1)?;
     match inst.operands.first().copied() {
         Some(code) => {
-            load_value_to_first_int_arg(ctx, code)?;
+            resolve_integer_arg_to_result(ctx, code, "http_response_code response code")?;
+            crate::codegen::lower_inst::call_operands::move_int_result_to_first_arg(ctx);
         }
         None => abi::emit_load_int_immediate(
             ctx.emitter,
@@ -335,7 +336,8 @@ pub(crate) fn lower_header(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     }
     emit_store_result_to_scratch(ctx, 8);
     // line string → string-result regs, then move ptr/len into arg0/arg1
-    super::io::load_string_to_result(ctx, line, "header line")?;
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    super::strings::load_value_as_string_to_regs(ctx, line, "header line", ptr_reg, len_reg)?;
     emit_move_string_result_to_first_two_args(ctx);
     // staged ints → arg2 ($replace) / arg3 ($response_code)
     emit_load_scratch_to_arg_reg(ctx, 2, 0);

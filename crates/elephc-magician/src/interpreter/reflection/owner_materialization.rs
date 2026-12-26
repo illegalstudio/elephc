@@ -232,7 +232,9 @@ fn eval_reflection_attach_lazy(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let program = crate::parser::parse_fragment(source.as_bytes()).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let Some(EvalStmt::Return(Some(expr))) = program.statements().first() else {
+    let Some(EvalStmt::Return(Some(expr))) = program.statements().iter()
+        .find(|stmt| !matches!(stmt, EvalStmt::Line(_)))
+    else {
         return Err(EvalStatus::RuntimeFatal);
     };
     let mut closure_scope = ElephcEvalScope::new();

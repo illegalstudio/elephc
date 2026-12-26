@@ -982,6 +982,15 @@ pub enum CoreBuiltinOp {
     /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
     /// with it when the flags are known only at run time.
     EchoIfFlagSet = 36,
+    /// Reads whether the response headers are sent, for `headers_sent()`.
+    HeadersSent = 37,
+    /// Reads the file the first output came from, or an empty string while it is unknown.
+    OutputStartFile = 38,
+    /// Reads the line the first output came from, or zero while it is unknown.
+    OutputStartLine = 39,
+    /// Compresses one part of a raw deflate stream, ended on a byte boundary so that the
+    /// next part continues it. `ob_gzhandler()` sends one for each flush.
+    DeflateSync = 40,
 }
 
 impl CoreBuiltinOp {
@@ -990,6 +999,7 @@ impl CoreBuiltinOp {
         use crate::builtins::semantics::BuiltinResultOwnership;
         match self {
             Self::DebugBacktrace
+            | Self::DeflateSync
             | Self::SetErrorHandler
             | Self::SetExceptionHandler
             | Self::GetDefinedConstants
@@ -1022,7 +1032,10 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
             | Self::AssertCallbackSettle
-            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
+            | Self::EchoIfFlagSet
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1071,6 +1084,10 @@ impl CoreBuiltinOp {
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
+            37 => Some(Self::HeadersSent),
+            38 => Some(Self::OutputStartFile),
+            39 => Some(Self::OutputStartLine),
+            40 => Some(Self::DeflateSync),
             _ => None,
         }
     }
@@ -1109,8 +1126,11 @@ impl CoreBuiltinOp {
             | Self::DiagnosticCallerFile
             | Self::DeprecatedOnceBegin
             | Self::AssertCallbackTake
-            | Self::AssertCallbackSettle => 0,
-            Self::PublishCallStrictness => 1,
+            | Self::AssertCallbackSettle
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine => 0,
+            Self::PublishCallStrictness | Self::DeflateSync => 1,
             Self::GetDefinedFunctions => 1,
             Self::EchoIfFlagSet => 3,
         }
@@ -1127,9 +1147,14 @@ impl CoreBuiltinOp {
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
             Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            Self::DeflateSync => Effects::from_bits_retain(E::READS_HEAP.bits() | E::ALLOC_HEAP.bits()),
             // Like `echo`: a hosted output handler can throw.
             Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
-            Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
+            Self::CallStrictTypes
+            | Self::DiagnosticCallerFile
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }

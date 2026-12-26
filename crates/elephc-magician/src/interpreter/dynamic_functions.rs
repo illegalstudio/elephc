@@ -65,6 +65,7 @@ fn evaluate_call_arguments(
     let mut saw_named = false;
 
     for arg in args {
+        let _site = argument_site(arg);
         if arg.is_spread() {
             if saw_named {
                 return Err(EvalStatus::RuntimeFatal);
@@ -161,6 +162,11 @@ fn eval_call_arg_value_with_mode(
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
     eval_call_arg_value_with_selection(expr,
         by_reference.then_some(elephc_builtin_contract::ObjectProperty::ReferenceSelect), context, caller_scope, values)
+}
+
+/// Reports diagnostics at an argument's own line until the returned guard is dropped.
+pub(in crate::interpreter) fn argument_site(arg: &EvalCallArg) -> Option<SiteGuard> {
+    arg.line().map(|line| SiteGuard::enter(None, line))
 }
 
 /// Keeps intermediate write receivers cached while the final reference view has one owner.

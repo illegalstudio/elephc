@@ -59,7 +59,8 @@ pub use request_state::{
 // `__rt_http_response_code`, `__rt_flush`) can link against the response-control setters.
 pub use request_state::{
     elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_flush,
-    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_set_status,
+    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_header_remove,
+    elephc_web_response_header_line, elephc_web_set_status,
 };
 
 // Re-exported so the compiled `--web` web prelude can link against all session

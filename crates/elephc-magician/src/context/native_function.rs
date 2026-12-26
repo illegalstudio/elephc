@@ -66,6 +66,12 @@ impl NativeFunction {
         }
     }
 
+    /// Returns this entry point reporting `name`, for a wrapper called in place of a builtin.
+    pub(crate) fn with_public_name(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
+    }
+
     /// Returns the lowercase name this callback was registered under, empty until registered.
     pub fn name(&self) -> &str {
         &self.name

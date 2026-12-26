@@ -31,14 +31,16 @@ pub(super) fn prepare_call(
     let fast = if source_dispatch { None } else {
         context.function(&key).and_then(|function| {
             let body = function.bytecode()?;
-            (body.fast_positional && body.params.len() == site.args.len()).then(|| Arc::clone(body))
+            (body.fast_positional && body.params.len() == site.args.len())
+                .then(|| (Arc::clone(body), function.source_file()))
         })
     };
-    if let Some(body) = fast {
-        vm.prepared_calls.push(body);
+    if let Some(callee) = fast {
+        vm.prepared_calls.push(callee);
     } else {
         let slot = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.scope_slot;
         let scope = frame_scope(slot, &mut vm.scopes, external);
+        let _site = SiteGuard::new();
         let result = eval_call(&site.name, &site.args, context, scope, values)?;
         let result = if result.is_borrowed() { copy_scope_value(result, context, values)? } else { result };
         vm.stack.push(result);
@@ -54,16 +56,17 @@ pub(super) fn call(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let body = vm.prepared_calls.pop().ok_or(EvalStatus::RuntimeFatal)?;
+    let (body, file) = vm.prepared_calls.pop().ok_or(EvalStatus::RuntimeFatal)?;
     let base = vm.stack.len().checked_sub(argc).ok_or(EvalStatus::RuntimeFatal)?;
     let args = vm.stack.split_off(base);
-    push_fast_call(vm, body, args, context, values)
+    push_fast_call(vm, body, file, args, context, values)
 }
 
 /// Binds positional arguments and pushes a frame the current loop will run.
 fn push_fast_call(
     vm: &mut Vm,
     body: Arc<CompiledBody>,
+    file: Option<&'static str>,
     args: Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -84,6 +87,8 @@ fn push_fast_call(
     let mut arguments = EvalFunctionArgsFrame::new(body.params.clone(), body.params.len(), Vec::new());
     arguments.bind_scope(&function_scope);
     context.push_function_args(arguments);
+    let caller = DiagnosticSite::current();
+    enter_body(file, body.source_location.map_or(1, |location| location.start_line()));
     let scope_slot = vm.scopes.len();
     vm.scopes.push(function_scope);
     let stack_base = vm.stack.len();
@@ -93,6 +98,7 @@ fn push_fast_call(
         stack_base,
         scope_slot: Some(scope_slot),
         pushed_activation: true,
+        caller,
     });
     Ok(())
 }
@@ -152,6 +158,7 @@ pub(super) fn leave_frame(
             }
         };
         context.pop_function();
+        frame.caller.publish();
         Some(finished?)
     } else {
         value
@@ -182,6 +189,7 @@ pub(super) fn unwind(vm: &mut Vm, baseline: usize, context: &mut ElephcEvalConte
                 let _ = finish_activation_scope(&mut function_scope, Err(EvalStatus::RuntimeFatal), context, values);
                 context.pop_function();
             }
+            frame.caller.publish();
         }
     }
     vm.prepared_calls.clear();

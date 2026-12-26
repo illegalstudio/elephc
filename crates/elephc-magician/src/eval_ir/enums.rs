@@ -186,6 +186,13 @@ impl EvalEnum {
         &self.constants
     }
 
+    /// Records the file that declared this enum on the methods that do not know theirs yet.
+    pub(crate) fn declared_in(&mut self, file: Option<&'static str>) {
+        for method in &mut self.methods {
+            method.declared_in(file);
+        }
+    }
+
     /// Returns methods declared directly by this eval enum.
     pub fn methods(&self) -> &[EvalClassMethod] {
         &self.methods

@@ -88,6 +88,18 @@ fn eval_null_coalesce_value(
     }
 }
 
+/// Reports whether evaluating the expression itself, not its operands, can run PHP code: a
+/// call, an autoload, a magic method, a property hook or a `__toString()`.
+fn enters_php_code(expr: &EvalExpr) -> bool {
+    !matches!(
+        expr,
+        EvalExpr::AtLine { .. } | EvalExpr::Const(_) | EvalExpr::LoadVar(_) | EvalExpr::Magic(_)
+            | EvalExpr::Assign { .. } | EvalExpr::Closure { .. } | EvalExpr::Array(_)
+            | EvalExpr::NullCoalesce { .. } | EvalExpr::Ternary { .. } | EvalExpr::Unary { .. }
+            | EvalExpr::Match { .. } | EvalExpr::DeferredDefaultError(_)
+    ) && !matches!(expr, EvalExpr::Binary { op, .. } if *op != EvalBinOp::Concat)
+}
+
 /// Preserves expression evaluation order while optionally owning the selected result.
 fn eval_expr_with_result_ownership(
     expr: &EvalExpr,
@@ -96,7 +108,15 @@ fn eval_expr_with_result_ownership(
     values: &mut impl RuntimeValueOps,
     own_result: bool,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // Compiled code publishes its own position, so take ours back once it returns.
+    let _site = enters_php_code(expr).then(SiteGuard::new);
     match expr {
+        EvalExpr::AtLine { line, keep, value } => {
+            let previous = diagnostic_site::set_line(*line);
+            let result = eval_expr_with_result_ownership(value, context, scope, values, own_result);
+            if !keep { diagnostic_site::set_line(previous); }
+            result
+        }
         EvalExpr::DeferredDefaultError(message) => throwables::eval_throw_error(message, context, values),
         EvalExpr::Array(elements) => {
             if elements
