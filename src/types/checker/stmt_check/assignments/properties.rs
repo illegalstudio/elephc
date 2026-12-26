@@ -821,6 +821,18 @@ fn updated_array_property_push_type(
         PhpType::Int | PhpType::Void if !property_has_declared_type => {
             Ok(PhpType::Array(Box::new(val_ty.clone())))
         }
+        // `$obj->prop[] = v` on an ArrayAccess object (e.g. ArrayObject) is php's append through
+        // `offsetSet(null, v)`; the property keeps its object type.
+        PhpType::Object(class_name) => {
+            if checker.object_type_implements_interface(class_name, "ArrayAccess") {
+                Ok(prop_ty.clone())
+            } else {
+                Err(CompileError::new(
+                    span,
+                    &format!("Array push requires an array property, got {}", prop_ty),
+                ))
+            }
+        }
         PhpType::Buffer(_) => Err(CompileError::new(
             span,
             "buffer<T> does not support push; allocate with buffer_new<T>(len)",
