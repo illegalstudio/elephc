@@ -979,6 +979,14 @@ pub fn narrowed_vtable_adapter_name(owner: &str, slot_key: &str, source_abi: boo
     join_php_symbol(prefix, &[owner, slot_key])
 }
 
+/// Returns the EIR function name of the adapter behind one retired static-vtable slot.
+///
+/// The adapter calls `static::method()` as `owner` does, and the backend reads the class of
+/// such a call from the `Class::` prefix of the function's name.
+pub fn narrowed_static_vtable_adapter_name(owner: &str, slot_key: &str, source_abi: bool) -> String {
+    format!("{owner}::{}", narrowed_vtable_adapter_name(owner, slot_key, source_abi))
+}
+
 /// Returns the interface method wrapper symbol for a class/interface/method triplet.
 ///
 /// Format: `_ifacewrap_<class_id>_<interface_id>_<method>`. Used by the runtime to route

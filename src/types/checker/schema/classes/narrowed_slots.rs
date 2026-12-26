@@ -1,11 +1,12 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters or
+//! Retires an inherited vtable slot when an override appends optional parameters or
 //! returns its value in a different physical representation than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
 //! Called from:
-//! - `crate::types::checker::schema::classes::methods::apply_instance_method()`.
+//! - `crate::types::checker::schema::classes::methods::apply_instance_method()` and
+//!   `apply_static_method()`; a static slot is retired only for its return representation.
 //!
 //! Key details:
 //! - The retired slot stays at the ancestor's index, so `assert_inherited_vtable_slots_aligned`
@@ -56,6 +57,35 @@ impl ClassBuildState {
         self.vtable_methods[slot] = key.clone();
         self.vtable_slots.insert(key.clone(), slot);
         self.narrowed_vtable_slots.insert(
+            key,
+            NarrowedVtableSlot {
+                method: method_key.to_string(),
+                signature: parent_sig.clone(),
+            },
+        );
+    }
+}
+
+impl ClassBuildState {
+    /// Moves the static `method_key` to a fresh slot when `child_sig` returns in another
+    /// representation than the inherited `parent_sig`, which a `static::` call in the ancestor
+    /// still reads. The inherited slot stays reachable under a generated key.
+    pub(super) fn retire_static_return_slot(
+        &mut self,
+        method_key: &str,
+        parent_sig: &FunctionSig,
+        child_sig: &FunctionSig,
+    ) {
+        if !return_representation_differs(parent_sig, child_sig) {
+            return;
+        }
+        let Some(slot) = self.static_vtable_slots.remove(method_key) else {
+            return;
+        };
+        let key = crate::names::narrowed_return_vtable_slot_key(method_key, slot);
+        self.static_vtable_methods[slot] = key.clone();
+        self.static_vtable_slots.insert(key.clone(), slot);
+        self.narrowed_static_vtable_slots.insert(
             key,
             NarrowedVtableSlot {
                 method: method_key.to_string(),

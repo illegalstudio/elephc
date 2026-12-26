@@ -33,7 +33,7 @@ pub(crate) fn lower_optional_interface_adapters(module: &mut Module) {
     }
     adapters.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, owner, method, caller) in adapters {
-        let function = lower_interface_adapter(module, &name, &owner, &method, &caller);
+        let function = lower_method_adapter(module, &name, &owner, &method, &caller, false);
         module.add_function(function);
     }
 }
@@ -41,23 +41,25 @@ pub(crate) fn lower_optional_interface_adapters(module: &mut Module) {
 /// Lowers one interface-to-concrete call with the interface's explicit parameters.
 ///
 /// `crate::ir_lower::function::narrowed_vtable_adapters` reuses it with a retired class-vtable
-/// slot's signature in place of the interface's.
-pub(super) fn lower_interface_adapter(
-    module: &mut Module, name: &str, owner: &str, method: &str, caller: &FunctionSig,
+/// slot's signature in place of the interface's. The adapter of a static slot receives the
+/// called class instead of an object and forwards it through a `static::` call.
+pub(super) fn lower_method_adapter(
+    module: &mut Module, name: &str, owner: &str, method: &str, caller: &FunctionSig, is_static: bool,
 ) -> Function {
     let span = Span::dummy();
-    let receiver_name = crate::names::generated_local_name("__elephc_interface_receiver");
+    let (receiver_name, receiver_type) = if is_static {
+        (crate::names::CALLED_CLASS_ID_LOCAL.to_string(), PhpType::Int)
+    } else {
+        (crate::names::generated_local_name("__elephc_interface_receiver"), PhpType::Object(owner.to_string()))
+    };
     let mut signature = caller.clone();
-    signature.params.insert(0, (receiver_name.clone(), PhpType::Object(owner.to_string())));
+    signature.params.insert(0, (receiver_name.clone(), receiver_type));
     signature.param_type_exprs.insert(0, None);
     signature.param_attributes.insert(0, Vec::new());
     signature.defaults.insert(0, None);
     signature.ref_params.insert(0, false);
     signature.declared_params.insert(0, true);
-    let call = Expr::new(ExprKind::MethodCall {
-        object: Box::new(Expr::new(ExprKind::Variable(receiver_name), span)),
-        method: method.to_string(),
-        args: caller.params.iter().filter(|(name, _)| name != crate::func_args::HIDDEN_ARGC_PARAM)
+    let forwarded = caller.params.iter().filter(|(name, _)| name != crate::func_args::HIDDEN_ARGC_PARAM)
             .map(|(name, _)| {
                 let value = Expr::new(ExprKind::Variable(name.clone()), span);
                 if caller.variadic.as_deref() != Some(name.as_str()) { return value; }
@@ -68,7 +70,16 @@ pub(super) fn lower_interface_adapter(
                     }, span)
                 } else { value };
                 Expr::new(ExprKind::Spread(Box::new(value)), span)
-            }).collect(),
+            }).collect();
+    let call = Expr::new(if is_static {
+        ExprKind::StaticMethodCall {
+            receiver: crate::parser::ast::StaticReceiver::Static, method: method.to_string(), args: forwarded,
+        }
+    } else {
+        ExprKind::MethodCall {
+            object: Box::new(Expr::new(ExprKind::Variable(receiver_name), span)),
+            method: method.to_string(), args: forwarded,
+        }
     }, span);
     let mut body = adapter_return_body(caller, call.clone(), span);
     if crate::func_args::sig_collects_optional_arg_count(caller) {
@@ -76,7 +87,7 @@ pub(super) fn lower_interface_adapter(
             array: Box::new(Expr::new(ExprKind::Variable(crate::func_args::HIDDEN_ARGS_PARAM.into()), span)),
             index: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
         }, span);
-        let ExprKind::MethodCall { args, .. } = &call.kind else { unreachable!() };
+        let (ExprKind::MethodCall { args, .. } | ExprKind::StaticMethodCall { args, .. }) = &call.kind else { unreachable!() };
         let regular = crate::types::call_args::regular_param_count(caller);
         let mut branches = Vec::new();
         for supplied in 0..=regular {
@@ -85,7 +96,8 @@ pub(super) fn lower_interface_adapter(
                 right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
             }, span);
             let mut supplied_call = call.clone();
-            let ExprKind::MethodCall { args: forwarded, .. } = &mut supplied_call.kind else { unreachable!() };
+            let (ExprKind::MethodCall { args: forwarded, .. } | ExprKind::StaticMethodCall { args: forwarded, .. }) =
+                &mut supplied_call.kind else { unreachable!() };
             *forwarded = args[..supplied].to_vec();
             branches.push((condition, adapter_return_body(caller, supplied_call, span)));
         }
@@ -93,12 +105,18 @@ pub(super) fn lower_interface_adapter(
         body = vec![Stmt::new(StmtKind::If {
             condition, then_body, elseif_clauses: branches, else_body: Some(body),
         }, span)];
+    } else if let Some(branches) =
+        omitted_argument_branches(caller, override_sig(module, owner, method, is_static), &call, span)
+    {
+        body.splice(0..0, branches);
     }
     let return_type = signature.return_type.clone();
     let mut function = Function::new(name.to_string(), return_ir_type(&return_type), return_type.clone());
     function.params = function_params(&signature);
     function.signature = Some(signature.clone());
     function.flags.is_internal = true;
+    // Not a PHP frame: backtraces go from the override straight to its caller.
+    function.flags.is_synthetic = true;
     function.flags.by_ref_return = signature.by_ref_return;
     let closures = lower_body_into_function(
         &mut function, None, &mut module.data, &body,
@@ -138,6 +156,72 @@ pub(super) fn lower_interface_adapter(
     );
     debug_assert!(closures.is_empty(), "interface defaults must not create closures");
     function
+}
+
+/// Returns the signature of the method an adapter forwards to.
+fn override_sig<'a>(
+    module: &'a Module, owner: &str, method: &str, is_static: bool,
+) -> Option<&'a FunctionSig> {
+    let class = module.class_infos.get(owner)?;
+    if is_static { &class.static_methods } else { &class.methods }.get(method)
+}
+
+/// Returns early calls that leave out the optional arguments a source variadic's caller omitted.
+///
+/// Such a caller passes its argument count next to default-filled parameters. Forwarding only the
+/// supplied ones keeps `func_num_args()` and lets the override apply its own defaults. A tail that
+/// is not empty then holds names only: the call spells out the defaults of `target`, the override,
+/// before it, and `FORWARDED_ARGC_LOCAL` keeps the names out of the forwarded count.
+fn omitted_argument_branches(
+    caller: &FunctionSig, target: Option<&FunctionSig>, call: &Expr, span: Span,
+) -> Option<Vec<Stmt>> {
+    let variadic = caller.variadic.as_ref()?;
+    let argc = crate::func_args::HIDDEN_ARGC_PARAM;
+    if !caller.params.iter().any(|(name, _)| name == argc) { return None; }
+    let variable = |name: &str| Expr::new(ExprKind::Variable(name.to_string()), span);
+    let visible: Vec<_> = caller.params.iter().enumerate()
+        .filter(|(_, (name, _))| name != argc && name != variadic)
+        .map(|(index, _)| caller.defaults.get(index).is_some_and(Option::is_some))
+        .collect();
+    let required = visible.iter().rposition(|optional| !optional).map_or(0, |last| last + 1);
+    let branch = |supplied: usize, supplied_call: Expr| Stmt::new(StmtKind::If {
+        condition: Expr::new(ExprKind::BinaryOp {
+            left: Box::new(variable(argc)),
+            op: crate::parser::ast::BinOp::Eq,
+            right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
+        }, span),
+        then_body: adapter_return_body(caller, supplied_call, span),
+        elseif_clauses: Vec::new(), else_body: None,
+    }, span);
+    let mut without_tail = Vec::new();
+    let mut with_names = Vec::new();
+    for supplied in required..visible.len() {
+        let mut short = call.clone();
+        let mut named = call.clone();
+        let (ExprKind::MethodCall { args: short_args, .. } | ExprKind::StaticMethodCall { args: short_args, .. },
+            ExprKind::MethodCall { args: named_args, .. } | ExprKind::StaticMethodCall { args: named_args, .. }) =
+            (&mut short.kind, &mut named.kind) else { unreachable!() };
+        short_args.truncate(supplied);
+        without_tail.push(branch(supplied, short));
+        let defaults: Option<Vec<Expr>> = target
+            .filter(|sig| crate::types::call_args::regular_param_count(sig)
+                == crate::types::call_args::regular_param_count(caller))
+            .and_then(|sig| (supplied..visible.len())
+                .map(|index| sig.defaults.get(index).cloned().flatten()).collect());
+        if let Some(defaults) = defaults {
+            named_args.splice(supplied..visible.len(), defaults);
+            with_names.push(branch(supplied, named));
+        }
+    }
+    Some(vec![
+        Stmt::new(StmtKind::Assign {
+            name: crate::func_args::FORWARDED_ARGC_LOCAL.to_string(), value: variable(argc),
+        }, span),
+        Stmt::new(StmtKind::If {
+            condition: variable(variadic), then_body: with_names,
+            elseif_clauses: Vec::new(), else_body: Some(without_tail),
+        }, span),
+    ])
 }
 
 /// Returns one concrete call through the adapter's existing value or managed-reference contract.
