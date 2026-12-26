@@ -152,7 +152,7 @@ Environment constants describe the compiled Elephc program:
 | `PHP_FD_SETSIZE` | `1024` |
 | `PHP_MAXPATHLEN` | `4096` on Linux, `1024` on Apple targets |
 | `PHP_SHLIB_SUFFIX` | `so` on Linux, `dylib` on Apple targets |
-| `PHP_CLI_PROCESS_TITLE` | Whether the target supplies the process-title facility |
+| `PHP_CLI_PROCESS_TITLE` | Whether `cli_set_process_title()` can set the title: `true` on every supported target, as for PHP's CLI on Linux and macOS |
 | `PHP_DEBUG`, `PHP_ZTS`, `ZEND_DEBUG_BUILD`, `ZEND_THREAD_SAFE` | `false`, since the program has no Zend debug or thread-safe engine |
 | `ZEND_VM_KIND` | `ZEND_VM_KIND_NONE`, since there is no Zend VM |
 | `PHP_PREFIX`, `PHP_BINDIR`, `PHP_SBINDIR`, `PHP_LIBDIR`, `PHP_DATADIR`, `PHP_SYSCONFDIR`, `PHP_LOCALSTATEDIR`, `PHP_MANDIR` | Empty strings, since a standalone program has no PHP installation |
