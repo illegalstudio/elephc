@@ -87,6 +87,7 @@ mod native_dimension_probes;
 mod unset_access_errors;
 use unset_access_errors::{is_unset_closure, require_unset_array_access, reject_unset_closure_property};
 mod native_xml_empty;
+mod runtime_dimension_probes;
 mod callable_probes;
 mod descriptor_invoke;
 pub(crate) mod call_operand_owners;

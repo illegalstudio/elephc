@@ -129,9 +129,10 @@ offset exists, evaluating the object and the key once, so `offsetGet()` runs on
 the object `offsetExists()` answered for even if that call replaced the variable
 or property holding it. This holds for variables, `$this`, instance and static
 properties declared with an `ArrayAccess` class type, and call results; a nullable
-receiver holding `null` is empty without either call. A nullable static
-property (`static ?Box $box`) is read as a plain value, so `empty()` on it goes
-straight to `offsetGet()`. `$obj[$key] ?? $default`, `$obj[$key] ??= $value` and
+receiver holding `null` is empty without either call. A receiver whose class is
+known only at run time (a `mixed` or untyped slot, or a union such as
+`Box|array`) follows the same rules when it holds an `ArrayAccess` object, and
+reads arrays and strings as usual otherwise. `$obj[$key] ?? $default`, `$obj[$key] ??= $value` and
 the inner subscripts of an `isset()`, `empty()` or `??` chain
 (`$obj['a']['b'] ?? $default`) read the offset the same way: `offsetExists()`
 first, and `offsetGet()` only when it answers `true`, so a missing `WeakMap` key

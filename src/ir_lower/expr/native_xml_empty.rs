@@ -13,7 +13,7 @@
 use super::*;
 
 /// One captured operand and its unwind-visible owner, when its type needs one.
-struct Capture { name: String, slot: crate::ir::LocalSlotId, rooted: bool }
+pub(super) struct Capture { pub(super) name: String, slot: crate::ir::LocalSlotId, rooted: bool }
 
 /// Selects native container probes only for accesses that can reach an XML object.
 pub(super) fn lower(
@@ -48,7 +48,11 @@ pub(super) fn lower(
     let key_first = !nullsafe && matches!(object.kind, ExprKind::Variable(_))
         && (dimension || !matches!(key.kind, ExprKind::StringLiteral(_)));
     let early_key = key_first.then(|| capture_key(ctx, &key, dimension));
-    let value = lower_subscript_receiver_silently(ctx, object);
+    let value = if dimension {
+        runtime_dimension_probes::lower_receiver_silently(ctx, object)
+    } else {
+        lower_subscript_receiver_silently(ctx, object)
+    };
     let receiver = capture(ctx, value, arg.span);
     let result = if nullsafe {
         let value = ctx.load_local(&receiver.name, Some(arg.span));
@@ -116,8 +120,15 @@ fn capture_key(ctx: &mut LoweringContext<'_, '_>, key: &Expr, dimension: bool) -
 }
 
 /// Holds a captured operand in a reusable hidden local, whose call-argument loads borrow it.
-fn capture(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> Capture {
+pub(super) fn capture(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> Capture {
     let ty = ctx.builder.value_php_type(value.value);
+    capture_as(ctx, value, ty, span)
+}
+
+/// Holds a captured operand under a type the caller has already checked it against.
+pub(super) fn capture_as(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, ty: PhpType, span: Span,
+) -> Capture {
     let rooted = Ownership::php_type_needs_lifetime_tracking(&ty);
     let name = ctx.declare_hidden_temp(ty.clone());
     store_value_into_temp(ctx, &name, ty, value, span);
@@ -127,7 +138,7 @@ fn capture(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -
 }
 
 /// Detaches the capture's exception record before clearing and releasing its local slot.
-fn retire(ctx: &mut LoweringContext<'_, '_>, captured: Capture, span: Span) {
+pub(super) fn retire(ctx: &mut LoweringContext<'_, '_>, captured: Capture, span: Span) {
     if captured.rooted { unregister_owned_call_operand(ctx, captured.slot, span); }
     ctx.emit_void(Op::ReleaseLocalSlot, vec![], Some(Immediate::LocalSlot(captured.slot)),
         Op::ReleaseLocalSlot.default_effects(), Some(span));
@@ -243,6 +254,10 @@ fn lower_regular(
     let object = Box::new(Expr::new(ExprKind::Variable(receiver.name.clone()), arg.span));
     let key = Box::new(Expr::new(ExprKind::Variable(key.name.clone()), arg.span));
     if is_isset(construct) {
+        let access = Expr::new(ExprKind::ArrayAccess { array: object.clone(), index: key.clone() }, arg.span);
+        if let Some(value) = runtime_dimension_probes::lower(ctx, construct, &access, expr) {
+            return value;
+        }
         let value = lower_array_access_with_missing_warning(ctx, &object, &key, arg, false);
         return lazy_isset::probe_value_is_set(ctx, value, arg);
     }
@@ -262,7 +277,7 @@ fn lower_regular(
 }
 
 /// Presence answers false where the empty construct answers true for a missing receiver.
-fn is_isset(construct: &str) -> bool {
+pub(super) fn is_isset(construct: &str) -> bool {
     php_symbol_key(construct.trim_start_matches('\\')) == "isset"
 }
 
