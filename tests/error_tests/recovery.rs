@@ -775,3 +775,120 @@ fn test_member_modifier_errors_do_not_cascade() {
         assert_eq!(parse_error_messages(src), vec![message.to_string()], "source: {src}");
     }
 }
+
+/// An error in an inferred function body is reported once when the first call to the function
+/// sits in a loop or behind `function_exists()`. Both infer the call with errors discarded
+/// before checking it, and the failed walk used to leave a provisional `int` return type for the
+/// checked call to read, so the program compiled and printed `0`.
+#[test]
+fn test_body_error_survives_speculative_call_inference() {
+    let helpers = "function ns(string ...$r) { return json_encode($r); } \
+        function go() { return ns('a', 5); }";
+    for call in [
+        "echo go();",
+        "foreach ([1] as $x) echo go();",
+        "for ($i = 0; $i < 1; $i++) { echo go(); }",
+        "$i = 0; while ($i < 1) { echo go(); $i++; }",
+        "do { $s = go(); } while (false); echo $s;",
+        "while (go() === '') { echo 1; }",
+        "foreach ([1] as $x) { foreach ([2] as $y) { echo go(); } }",
+        "foreach ([1] as $x) { eval('$z = 1;'); echo go(); }",
+        "function outer() { foreach ([1] as $x) { $s = go(); } return $s; } echo outer();",
+        "class K { function m() { foreach ([1] as $x) { echo go(); } } } (new K)->m();",
+        "if (function_exists('go')) { echo go(); }",
+        "if (function_exists('go')) { foreach ([1] as $x) echo go(); }",
+    ] {
+        let messages = checker_error_messages(&format!("<?php {helpers} {call}"));
+        assert_eq!(
+            messages,
+            ["Function 'ns' variadic parameter $r expects string, got int"],
+            "{call}"
+        );
+    }
+}
+
+/// A refused argument is also reported when the function declares its return type. The body used to
+/// compile with the raw argument in the callee's typed slot, so `go()` printed corrupt memory.
+#[test]
+fn test_refused_argument_survives_speculation_with_declared_return() {
+    for (helper, call, expected) in [
+        (
+            "function ns(string ...$r) { return json_encode($r); }",
+            "function go(): string { return ns('a', 5); }",
+            "Function 'ns' variadic parameter $r expects string, got int",
+        ),
+        (
+            "function ns(int ...$r) { return json_encode($r); }",
+            "function go(): string { return ns(1, 2.5); }",
+            "Function 'ns' variadic parameter $r expects int, got float",
+        ),
+        (
+            "function ns(int $r) { return $r; }",
+            "function go(): int { return ns('abc'); }",
+            "Function 'ns' parameter $r expects int, got string",
+        ),
+    ] {
+        let messages =
+            checker_error_messages(&format!("<?php {helper} {call} foreach ([1] as $x) echo go();"));
+        assert_eq!(messages.len(), 1, "{call}: {messages:?}");
+        assert!(messages[0].starts_with(expected), "{call}: {messages:?}");
+    }
+}
+
+/// A chain of failing functions that call each other from loops is walked again at each level
+/// without the work exploding, and the error is reported once.
+#[test]
+fn test_body_error_through_nested_loop_calls_is_reported_once() {
+    let mut source = String::from(
+        "<?php function ns(string ...$r) { return json_encode($r); } \
+         function f0() { return ns('a', 5); }",
+    );
+    for level in 1..6 {
+        source.push_str(&format!(
+            " function f{level}() {{ $o = ''; foreach ([1] as $x) {{ $o .= f{}(); }} return $o; }}",
+            level - 1
+        ));
+    }
+    source.push_str(" foreach ([1] as $x) echo f5();");
+    assert_eq!(
+        checker_error_messages(&source),
+        ["Function 'ns' variadic parameter $r expects string, got int"]
+    );
+}
+
+/// A scalar a declared variadic refuses is refused by the first call and by a call checked
+/// against the already resolved signature, with the same message.
+#[test]
+fn test_declared_scalar_variadic_refusal_matches_on_first_and_later_calls() {
+    for (declared, accepted, refused, got) in [
+        ("string", "'a'", "5", "int"),
+        ("string", "'a'", "2.5", "float"),
+        ("string", "'a'", "true", "bool"),
+        ("int", "1", "'x'", "string"),
+        ("int", "1", "2.5", "float"),
+        ("float", "1.5", "'x'", "string"),
+        ("bool", "true", "'x'", "string"),
+    ] {
+        let function = format!("function f({declared} ...$r) {{ return count($r); }}");
+        let expected =
+            format!("Function 'f' variadic parameter $r expects {declared}, got {got}");
+        for calls in [
+            format!("echo f({refused});"),
+            format!("echo f({accepted}); echo f({refused});"),
+        ] {
+            let messages = checker_error_messages(&format!("<?php {function} {calls}"));
+            assert_eq!(messages, [expected.as_str()], "{declared}: {calls}");
+        }
+    }
+}
+
+/// Only the replacement of a guarded `false` keeps its hidden refusal: a local whose storage
+/// cannot hold the new value is still reported from a loop, where it used to print `0`.
+#[test]
+fn test_incompatible_local_store_is_reported_through_a_loop() {
+    let messages = checker_error_messages(
+        "<?php function size($x) { if ($x > 3) { $x = 'big'; } return $x; } \
+         foreach ([1, 9] as $n) { echo size($n); }",
+    );
+    assert_eq!(messages, ["Type error: cannot reassign $x from int to string"]);
+}

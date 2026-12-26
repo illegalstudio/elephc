@@ -56,6 +56,7 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
+mod speculative_calls;
 mod stmt_check;
 mod type_compat;
 /// yield_validation
@@ -124,6 +125,9 @@ pub(crate) struct Checker {
     /// While a failed body is walked again, the completed callees with an inferred return
     /// already refreshed from the settled property types; `None` outside such a walk.
     pub refreshed_inferred_callees: Option<HashSet<String>>,
+    /// The functions walked while inference errors are being discarded, with their previous
+    /// state (`with_speculative_calls`); `None` outside such a scope.
+    pub(crate) speculative_walks: Option<speculative_calls::SpeculativeWalks>,
     /// Canonical function signatures indexed by fully-qualified name.
     pub functions: HashMap<String, FunctionSig>,
     function_name_indices: function_names::FunctionNameIndices,
@@ -498,6 +502,9 @@ pub(crate) struct Checker {
     /// flight, so the driver repeats the idempotent variadic-container promotion after all free
     /// functions have signatures.
     pub eval_native_callables_reachable: bool,
+    /// Functions that received an unpack which may hold names while their own body was being
+    /// checked; the driver moves their scalar variadic to named storage afterwards.
+    pub pending_spread_variadics: std::collections::BTreeSet<String>,
     /// Types recorded for `return <expr>;` statements at the moment each one was checked,
     /// keyed by the statement node's address in the AST plus its span.
     ///

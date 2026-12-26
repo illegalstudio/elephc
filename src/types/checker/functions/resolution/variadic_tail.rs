@@ -67,7 +67,8 @@ impl Checker {
     /// stored one, or `None` when the stored container already describes the call.
     ///
     /// A declared element type is a contract and never moves for a disagreeing value; only a
-    /// tail that carries string keys moves its container to `iterable`. The `array<int>`
+    /// tail that carries string keys moves its container to `iterable`, unless lowering converts
+    /// those elements to the declared scalar (`only_unpacked_names`). The `array<int>`
     /// placeholder of a function no call has filled yet is replaced once instead of joined.
     pub(super) fn widened_variadic_container(
         &mut self,
@@ -87,7 +88,7 @@ impl Checker {
             return Ok(None);
         };
         let declared = sig.declared_params.get(index).copied().unwrap_or(false);
-        if declared && incoming != PhpType::Iterable {
+        if declared && (incoming != PhpType::Iterable || only_unpacked_names(sig, plan)) {
             return Ok(None);
         }
         let first_tail = self.param_specialization_seen.insert((name.to_string(), index));
@@ -176,6 +177,18 @@ impl Checker {
         }
         Ok(())
     }
+}
+
+/// Returns whether every name that can reach the declared scalar variadic of `sig` comes from an
+/// unpacked runtime array. Lowering converts those elements, names included, so that collector
+/// keeps an array type.
+fn only_unpacked_names(sig: &FunctionSig, plan: &CallArgPlan) -> bool {
+    crate::types::param_binding::runtime_scalar_variadic_element(sig).is_some()
+        && !plan.possible_variadic_args().iter().any(|arg| match &arg.kind {
+            ExprKind::Spread(source) => matches!(source.kind, ExprKind::ArrayLiteralAssoc(_)),
+            ExprKind::NamedArg { .. } => true,
+            _ => false,
+        })
 }
 
 /// Maps one collected argument's type to an element type the collector can store.

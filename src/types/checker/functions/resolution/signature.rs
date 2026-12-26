@@ -62,6 +62,7 @@ impl Checker {
         decl: &FnDecl,
         mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        self.record_speculative_walk(name);
         self.completed_function_signatures.remove(name);
         // This walk replaces whatever a previous failed walk of the body recorded.
         self.failed_function_body_errors.remove(name);

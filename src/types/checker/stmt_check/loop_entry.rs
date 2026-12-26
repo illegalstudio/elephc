@@ -19,7 +19,25 @@ use super::super::Checker;
 /// cascading promotions, non-literal RHSs, and raw-to-raw element changes converge before any
 /// header/body read is checked. EIR lowering later consumes the recorded contract for the same
 /// loop span rather than repeating expression inference.
+///
+/// The analysis discards inference errors, so a function body that fails inside it is left for
+/// the real check of the loop to walk and report (`Checker::with_speculative_calls`).
 pub(super) fn stabilize_loop_storage(
+    checker: &mut Checker,
+    loop_span: crate::span::Span,
+    body: &[Stmt],
+    update: Option<&Stmt>,
+    condition: Option<&Expr>,
+    env: &mut TypeEnv,
+    packed_counter: Option<&str>,
+) {
+    checker.with_speculative_calls(|checker| {
+        analyze_loop_entry(checker, loop_span, body, update, condition, env, packed_counter)
+    });
+}
+
+/// Runs the loop analysis of `stabilize_loop_storage` inside its speculative scope.
+fn analyze_loop_entry(
     checker: &mut Checker,
     loop_span: crate::span::Span,
     body: &[Stmt],

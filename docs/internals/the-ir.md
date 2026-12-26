@@ -1343,6 +1343,20 @@ pieces must stay in agreement:
    after the call. A string converted after the last check that can throw stays
    the call's own owned operand, so an accepted check persists it once, like
    the unchecked conversion; an earlier one is published for the later checks.
+   A declared scalar variadic binds last: `variadic_scalar_args` evaluates and
+   publishes the collected arguments, checks and converts each one after the
+   regular parameters, and only then allocates the container. Its slot is
+   `GuardSlot::Variadic`, whose message carries the argument number and no name.
+   A runtime array unpacked into the variadic has no static argument numbers, so
+   `spread_scalar_tail` checks its elements in a loop and passes each number to
+   the guard as an operand; a nullable element branches around the guard on `null`.
+   Only positional elements advance the number, since PHP gives every name the
+   one after them. A source that may be a `Traversable` or hold names
+   goes through `dynamic_spreads`, which walks each source at its argument
+   position, refuses invalid keys there, and leaves the value checks for when
+   every argument was evaluated. When an override
+   declares another element type, `select_variadic_override` picks the binding
+   from the receiver before the loop.
 6. **Codegen** (`codegen::lower_inst::scalar_param_guard`). The hot path is a
    tag load and one compare-and-branch; the refusal (peeling a nested cell,
    the `Stringable` test, the class name lookup, building the message and

@@ -26,6 +26,22 @@ function average(int ...$nums): int {
 
 echo "average(2, 4, 6) = " . average(2, 4, 6) . "\n";
 
+// Values of unknown type are converted to the declared element type, as PHP does.
+function tag_list(string ...$tags): string {
+    return json_encode($tags);
+}
+
+function tag_with(mixed $value): string {
+    return tag_list("item", $value);
+}
+
+echo "tag_with(42) = " . tag_with(42) . "\n";
+try {
+    echo tag_with([1, 2]) . "\n";
+} catch (TypeError $e) {
+    echo "tag_with([1, 2]) refused\n";
+}
+
 // Typed variadic on a closure.
 $concat = function (string ...$parts): string {
     return implode("", $parts);

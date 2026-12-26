@@ -170,3 +170,107 @@ fn test_strict_union_argument_statement_keeps_guard() {
     );
     assert_eq!(out, "TypeError\n");
 }
+
+/// A scalar the checker accepts for a declared scalar variadic is stored converted, on the first
+/// call, on a later call, on a method, and once a first-class callable has moved the collector to
+/// boxed storage. `float ...$xs` used to hold the raw bits of an `int` (`fs(1)` read `4.9E-324`).
+#[test]
+fn test_declared_scalar_variadic_converts_accepted_scalars() {
+    let out = compile_and_run(
+        r#"<?php
+        function fs(float ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        function is(int ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        function bs(bool ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        class C { function m(float ...$xs) { foreach ($xs as $x) { var_dump($x); } } }
+        fs(1, 2.5, true, $argc, $argc + 1);
+        fs($argc > 0);
+        is(3, $argc > 0);
+        bs(7, 0, false);
+        (new C)->m(4, $argc);
+        "#,
+    );
+    assert_eq!(
+        out,
+        "float(1)\nfloat(2.5)\nfloat(1)\nfloat(1)\nfloat(2)\nfloat(1)\n\
+         int(3)\nint(1)\nbool(true)\nbool(false)\nbool(false)\nfloat(4)\nfloat(1)\n"
+    );
+}
+
+/// The same conversions when the collector is stored as `array<mixed>` for a descriptor call.
+#[test]
+fn test_declared_scalar_variadic_converts_in_descriptor_storage() {
+    let out = compile_and_run(
+        r#"<?php
+        function fs(float ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        function is(int ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        function bs(bool ...$xs) { foreach ($xs as $x) { var_dump($x); } }
+        $f = fs(...); $f(1.5);
+        $i = is(...); $i(2);
+        $b = bs(...); $b(true);
+        fs($argc, true);
+        is($argc > 0, false);
+        bs($argc, 0);
+        "#,
+    );
+    assert_eq!(
+        out,
+        "float(1.5)\nint(2)\nbool(true)\nfloat(1)\nfloat(1)\nint(1)\nint(0)\nbool(true)\nbool(false)\n"
+    );
+}
+
+/// Calls inferred speculatively still get their real return type once their body checks: a
+/// variadic helper reached from a loop, and a function whose body only fails for the `int`
+/// placeholder a `function_exists()` probe passes.
+#[test]
+fn test_speculatively_inferred_calls_keep_real_return_types() {
+    let out = compile_and_run(
+        r#"<?php
+        function ns(string ...$r) { return json_encode($r); }
+        function go() { return ns("a", "5"); }
+        foreach ([1] as $x) { echo go(), "\n"; }
+        if (function_exists('head')) {
+            foreach ([["x"], ["y"]] as $row) { echo head($row), "\n"; }
+        }
+        function head($row) { return $row[0]; }
+        "#,
+    );
+    assert_eq!(out, "[\"a\",\"5\"]\nx\ny\n");
+}
+
+/// A `mixed` value collected by a declared scalar variadic is converted to the element type, and
+/// the strings the conversion allocates are released.
+#[test]
+fn test_declared_scalar_variadic_converts_mixed_values() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+        function pick(int $i): mixed { return [7, "qq" . $i, 2.5][$i]; }
+        function ns(string ...$r) { return json_encode($r); }
+        function fs(float ...$r) { return json_encode($r); }
+        for ($i = 0; $i < 3; $i++) { echo ns("a", pick($i)), fs(pick(0), pick(2)), "\n"; }
+        "#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "[\"a\",\"7\"][7,2.5]\n[\"a\",\"qq1\"][7,2.5]\n[\"a\",\"2.5\"][7,2.5]\n"
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A function that replaces a guarded `false` by a string is valid PHP. The checker refuses the
+/// store in a direct call, but a call from a loop compiled and must keep compiling correctly.
+#[test]
+fn test_guarded_false_replacement_in_function_called_from_loop() {
+    let out = compile_and_run(
+        r#"<?php
+        function find(int $n): array|false { return $n > 5 ? false : ["a"]; }
+        function show($r) { if ($r === false) { $r = "none"; } return $r; }
+        function label($r) { if ($r === false) { $r = "none"; } return "abc"; }
+        foreach ([1, 9] as $n) {
+            $r = find($n);
+            echo json_encode(show($r)), label($r), strlen(label($r)), "\n";
+        }
+        "#,
+    );
+    assert_eq!(out, "[\"a\"]abc3\n\"none\"abc3\n");
+}
