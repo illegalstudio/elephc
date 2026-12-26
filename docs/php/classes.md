@@ -645,6 +645,22 @@ Binds to lexical class, not runtime child.
 ## static::method()
 Late static binding — resolves against called class at runtime.
 
+When the called class leaves the method abstract, the call throws
+`Error: Cannot call abstract method A::method()` before its arguments are evaluated, as in
+PHP. The message names the class or interface that declares the method. Creating the callable
+`static::method(...)` throws the same error.
+
+```php
+<?php
+abstract class Shape {
+    abstract static function name(): string;
+    static function describe() { return static::name(); }
+}
+class Circle extends Shape { static function name(): string { return "circle"; } }
+echo Circle::describe(), "\n"; // circle
+try { Shape::describe(); } catch (Error $e) { echo $e->getMessage(); } // Cannot call abstract method Shape::name()
+```
+
 When the method is a private static method of the class that contains the call, the
 called class's own `method` still decides, as in PHP: a subclass that does not redeclare
 it runs the private method, a public or protected redeclaration (or a class inheriting

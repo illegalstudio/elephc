@@ -435,33 +435,9 @@ fn lower_private_late_static_dispatch(
     let mut arm_blocks = Vec::new();
     for (arm, class_ids) in arms {
         let block = ctx.builder.create_named_block("private_static.arm", Vec::new());
-        for class_id in class_ids {
-            let class_id_value = ctx.emit_value(
-                Op::ConstI64,
-                Vec::new(),
-                Some(Immediate::I64(class_id as i64)),
-                PhpType::Int,
-                Op::ConstI64.default_effects(),
-                Some(span),
-            );
-            let is_called_class = ctx.emit_value(
-                Op::ICmp,
-                vec![called_class_id.value, class_id_value.value],
-                Some(Immediate::CmpPredicate(CmpPredicate::Eq)),
-                PhpType::Bool,
-                Op::ICmp.default_effects(),
-                Some(span),
-            );
-            let skip = ctx.builder.create_named_block("private_static.skip", Vec::new());
-            ctx.builder.terminate(Terminator::CondBr {
-                cond: is_called_class.value,
-                then_target: block,
-                then_args: Vec::new(),
-                else_target: skip,
-                else_args: Vec::new(),
-            });
-            ctx.builder.position_at_end(skip);
-        }
+        super::abstract_late_static_calls::branch_on_called_class(
+            ctx, called_class_id, &class_ids, block, "private_static.skip", span,
+        );
         arm_blocks.push((block, arm));
     }
     let mut reachable_initialized = Vec::new();
@@ -500,11 +476,10 @@ fn lower_private_late_static_dispatch(
                 continue;
             }
             PrivateLateStaticArm::AbstractError(class_name) => {
-                crate::ir_lower::stmt::lower_throw_access_error(
-                    ctx,
-                    &format!("Cannot call abstract method {class_name}::{method}()"),
-                    span,
+                let message = super::abstract_late_static_calls::abstract_method_message(
+                    ctx, class_name, method,
                 );
+                crate::ir_lower::stmt::lower_throw_access_error(ctx, &message, span);
                 continue;
             }
             PrivateLateStaticArm::Call(class_name) => {
