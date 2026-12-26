@@ -1988,6 +1988,28 @@ fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
             ))],
             None,
         ),
+        // A completely empty file still answers one blank record `[null]` (php's
+        // `php_bc_fgetcsv_empty_line`), unless SKIP_EMPTY is set; afterwards it is EOF.
+        if_stmt(
+            binary_expr(
+                binary_expr(file_line_number_expr(), BinOp::StrictEq, int_expr(0)),
+                BinOp::And,
+                binary_expr(
+                    binary_expr(count_expr(file_lines_expr()), BinOp::StrictEq, int_expr(0)),
+                    BinOp::And,
+                    not_expr(flag_mode_is_expr(
+                        file_object_flags_expr(),
+                        SPL_FILE_SKIP_EMPTY,
+                        SPL_FILE_SKIP_EMPTY,
+                    )),
+                ),
+            ),
+            vec![
+                property_assign_stmt(this_expr(), "lineNumber", int_expr(1)),
+                return_stmt(expr(ExprKind::ArrayLiteral(vec![null_expr()]))),
+            ],
+            None,
+        ),
         // `fgetcsv()` at end of file answers false.
         if_stmt(
             not_expr(file_object_valid_expr()),
