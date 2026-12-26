@@ -184,6 +184,37 @@ try {
     assert_eq!(out, "one is alive\nrefused\ntwo is alive\nrefused\nboom\n");
 }
 
+/// A refused `newInstance()` releases its arguments first to last, and a destructor that throws
+/// still leaves the later arguments to the unwinder, so they are gone before the `catch` in the
+/// same frame runs. PHP keeps the arguments in the exception's trace, which elephc does not
+/// record (`getTrace()` is empty), so this checks elephc's release order rather than PHP output.
+#[test]
+fn test_dir_object_reflection_refusal_releases_arguments_past_a_throwing_destructor() {
+    let out = compile_and_run(r#"<?php
+class Tracked {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo "destruct ", $this->name, "\n"; }
+}
+class Thrower {
+    public function __destruct() { echo "destruct thrower\n"; throw new LogicException("from destructor"); }
+}
+function run(): void {
+    $reflection = new ReflectionClass("Directory");
+    try {
+        $reflection->newInstance(new Tracked("first"), new Thrower(), new Tracked("third"));
+    } catch (Throwable $e) {
+        echo "caught ", $e->getMessage(), "\n";
+    }
+    echo "after catch\n";
+}
+run();
+"#);
+    assert_eq!(
+        out,
+        "destruct first\ndestruct thrower\ndestruct third\ncaught from destructor\nafter catch\n"
+    );
+}
+
 /// `new Directory` and a dynamic `new` (`\Directory` and any case included) throw before any
 /// argument is evaluated. `ReflectionClass::newInstance*()` evaluates its arguments first, and
 /// with any throws php-src's `ReflectionException` over the construction `Error`. An object made
