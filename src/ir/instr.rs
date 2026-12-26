@@ -1258,6 +1258,9 @@ pub enum Op {
     MarkGlobalWritten,
     /// Clears a program global's written marker after `unset` removes the binding.
     ClearGlobalWritten,
+    /// Drops a program global's share of a PHP reference set before `unset` stores null, so the
+    /// remaining aliases keep their value. Immediate: global name.
+    DetachGlobalReference,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1904,8 +1907,8 @@ impl Op {
             }
             AliasLocalRefCell => E::READS_LOCAL | E::WRITES_LOCAL,
             RetainLocalRefCell => E::READS_LOCAL | E::WRITES_LOCAL | E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP,
-            // The last cell owner can run an arbitrary payload destructor.
-            ReleaseLocalRefCell => E::all(),
+            // The last owner of the cell or reference wrapper can run a payload destructor.
+            ReleaseLocalRefCell | DetachGlobalReference => E::all(),
             // Retiring the slot can invoke an arbitrary PHP destructor after clearing its owner.
             ReleaseLocalSlot | ReleaseRawLocalSlot => E::all(),
             PushCallOperandOwner | PopCallOperandOwner => {
@@ -2317,6 +2320,7 @@ impl Op {
             GlobalWritten => "global_written",
             MarkGlobalWritten => "mark_global_written",
             ClearGlobalWritten => "clear_global_written",
+            DetachGlobalReference => "detach_global_reference",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",

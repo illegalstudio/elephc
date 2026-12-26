@@ -121,6 +121,9 @@ pub enum RuntimeCallTarget {
     /// runtime promotes it to a reference cell and then replaces that cell with the
     /// caller's cell, so repeated `[&$x]` elements share one storage.
     HashEntryBindReference,
+    /// Returns an owned managed cell that shares the PHP reference held by a boxed storage
+    /// address, turning that storage into a reference first when it still holds a plain value.
+    ReferenceCellShareStorage,
     /// Binds one associative-array entry to a managed reference cell, inserting the entry
     /// (at the end) when the key is absent and detaching any previous binding in place.
     HashEntrySetReference,
@@ -286,6 +289,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Hash)],
                 result: IrType::Heap(IrHeapKind::Hash),
             }),
+            RuntimeCallTarget::ReferenceCellShareStorage => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::I64],
+                result: IrType::I64,
+            }),
             RuntimeCallTarget::HashEntryBindReference
             | RuntimeCallTarget::HashEntrySetReference => Some(RuntimeCallSignature::Polymorphic {
                 min_operands: 3,
@@ -413,6 +420,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
             RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
             RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
+            RuntimeCallTarget::ReferenceCellShareStorage => "reference.cell_share_storage",
             RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",
             RuntimeCallTarget::StringWriteOffset => "string.write_offset",
             RuntimeCallTarget::MixedCellResolveForWrite => "array.mixed_cell_resolve_for_write",

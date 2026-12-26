@@ -28,6 +28,7 @@ mod borrowed_string_reads;
 mod shared_property_reads;
 mod foreach_hash_scalars;
 mod global_return_owners;
+mod global_array_references;
 mod xml_mixed_append;
 mod shared_property_writes;
 mod native_raw_property_guards;
