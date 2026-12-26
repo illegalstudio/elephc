@@ -155,6 +155,11 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "serialize"
+                | "unserialize"
+                | "__serialize"
+                | "__unserialize"
+                | "__debuginfo"
         ),
         "ArrayObject" => matches!(
             method_key,
@@ -187,6 +192,11 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "serialize"
+                | "unserialize"
+                | "__serialize"
+                | "__unserialize"
+                | "__debuginfo"
         ),
         "SplFixedArray" => matches!(
             method_key,

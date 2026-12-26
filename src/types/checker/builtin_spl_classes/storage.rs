@@ -296,6 +296,12 @@ fn spl_array_iterator_methods() -> Vec<ClassMethod> {
             ],
         ),
         method_with_body("count", Vec::new(), Some(TypeExpr::Int), array_count_body()),
+        method("serialize", Vec::new(), Some(TypeExpr::Str)),
+        method(
+            "unserialize",
+            vec![param("data", TypeExpr::Str)],
+            Some(TypeExpr::Void),
+        ),
         method_with_body("getFlags", Vec::new(), Some(TypeExpr::Int), return_body(flags_expr())),
         method_with_body(
             "setFlags",
@@ -452,6 +458,12 @@ fn spl_array_object_methods() -> Vec<ClassMethod> {
             is_nat_space_body(),
         ),
         method_with_body("count", Vec::new(), Some(TypeExpr::Int), array_count_body()),
+        method("serialize", Vec::new(), Some(TypeExpr::Str)),
+        method(
+            "unserialize",
+            vec![param("data", TypeExpr::Str)],
+            Some(TypeExpr::Void),
+        ),
         method_with_body("getFlags", Vec::new(), Some(TypeExpr::Int), return_body(flags_expr())),
         method_with_body(
             "setFlags",
