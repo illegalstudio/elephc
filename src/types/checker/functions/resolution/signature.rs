@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::errors::CompileError;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
-use super::super::super::{Checker, FnDecl};
+use super::super::super::{Checker, FailedFunctionWalk, FnDecl};
 
 impl Checker {
     /// Resolves a function's signature given its declaration, parameter types, and body.
@@ -50,8 +50,25 @@ impl Checker {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
+                if let Err(error) = &result {
+                    self.record_first_pass_failure(name, error);
+                }
                 return result;
             }
+        }
+    }
+
+    /// Records a failed walk made while method returns are still placeholders, so the driver can
+    /// walk the body again and retire the errors only a placeholder caused.
+    fn record_first_pass_failure(&mut self, name: &str, error: &CompileError) {
+        let Some(sig) = self.functions.get(name) else {
+            return;
+        };
+        if let Some(failures) = self.first_pass_function_failures.as_mut() {
+            failures.entry(name.to_string()).or_default().push(FailedFunctionWalk {
+                params: sig.params.clone(),
+                errors: error.flatten(),
+            });
         }
     }
 

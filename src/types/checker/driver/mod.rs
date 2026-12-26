@@ -58,6 +58,8 @@ mod externs;
 mod functions;
 mod init;
 mod redeclarations;
+mod settle;
+mod stale_members;
 mod top_level;
 
 use declaration_metadata::{
@@ -647,6 +649,7 @@ fn check_types_pass(
             class.extends.as_ref().map(|parent| (name.clone(), parent.clone()))).collect();
         checker.exception_analysis = Some(crate::optimize::CheckerExceptionAnalysis::new(program, &registered_parents));
     }
+    let classes_before_bodies = checker.classes.clone();
     let (_, initial_top_level_errors) = checker.check_top_level_program(program);
 
     checker.resolve_unchecked_functions(&mut errors);
@@ -664,29 +667,32 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
-    patch_builtin_spl_storage_signatures(&mut checker);
-    apply_implicit_stringable_interfaces(&mut checker.classes);
-    let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);
-
-    let (final_global_env, final_top_level_errors) = checker.check_top_level_program(program);
+    let settled = checker.settle_inferred_signatures(
+        program,
+        &methods_to_check,
+        &initial_top_level_errors,
+        classes_before_bodies,
+        &mut errors,
+    )?;
     for (initial_errors, final_errors) in initial_top_level_errors
         .into_iter()
-        .zip(final_top_level_errors.into_iter())
+        .zip(settled.top_level_errors.into_iter())
     {
         if !final_errors.is_empty() {
             errors.extend(final_errors);
             continue;
         }
+        let initial_errors: Vec<CompileError> = initial_errors
+            .into_iter()
+            .filter(|error| !settle::contains_error(&settled.retired_errors, error))
+            .collect();
         if !Checker::can_suppress_initial_top_level_errors(&initial_errors) {
             errors.extend(initial_errors);
         }
     }
     // A body error an unsuppressed initial statement already reported is not repeated.
-    for error in checker.unresolved_rechecked_body_errors(failed_body_errors) {
-        if !errors.iter().any(|seen| {
-            seen.span == error.span && seen.file == error.file && seen.message == error.message
-        }) {
+    for error in checker.unresolved_rechecked_body_errors(settled.failed_body_errors) {
+        if !settle::contains_error(&errors, &error) {
             errors.push(error);
         }
     }
@@ -696,7 +702,7 @@ fn check_types_pass(
         return Err(CompileError::from_many(errors));
     }
 
-    Ok(final_global_env)
+    Ok(settled.global_env)
 }
 
 /// Prints every class the checker registered, with its id, when `ELEPHC_CLASS_INVENTORY=1`.
