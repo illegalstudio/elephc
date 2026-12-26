@@ -704,6 +704,7 @@ fn eval_static_method_callable_cases(
                     );
                 RuntimeStaticMethodCallableCase {
                     class_name,
+                    receiver_class_id: Some(class_id),
                     method_name,
                     case: RuntimeCallableCase {
                         label: entry_label,
