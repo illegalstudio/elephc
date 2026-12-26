@@ -645,33 +645,32 @@ class MigratedSourceContractTests(unittest.TestCase):
         """Change the register prepared before each transfer and every publication table."""
         root = Path(__file__).resolve().parents[2]
         kinds = set()
+        seen = set()
         for path, rows in owner_operands().items():
             source = (root / path).read_text()
-            for row in rows:
-                move = re.search(r'mov (?:x0|rax), ([xr]\w+)"\); reference_count::', row)
-                table = re.search(r'emit_publish_fd_word\([^,]+, FdTable::(\w+)', row)
-                if move:
-                    before = move[0].split('");')[0]
-                    after = before.replace(", " + move[1], ", " + ("x14" if move[1].startswith("x") else "r10"))
+            expected = sum(bool(re.search(r'mov (?:x0|rax), [xr]\w+"\); reference_count::|emit_publish_fd_word\(', row))
+                           for row in rows)
+            pattern = (r'mov (?:x0|rax), (?P<reg>[xr]\w+)"\);\s*(?://[^\n]*)?\s*(?:\}\s*)*'
+                       r'(?:elephc_memoir::)?reference_count::|emit_publish_fd_word\([^,]+, FdTable::(?P<table>\w+)')
+            matches = list(re.finditer(pattern, without_cfg_test_items(source)))
+            self.assertEqual(len(matches), expected, path)
+            for match in matches:
+                field = "reg" if match["reg"] else "table"
+                before = match[field]
+                if field == "reg":
+                    after = "x14" if before.startswith("x") else "r10"
                     if after == before:
-                        after = before[:-1] + "1"
+                        after = "x13" if before.startswith("x") else "r11"
                     kinds.add("register")
-                elif table:
-                    before = table[0]
-                    after = before.replace(table[1], "DirHandles" if table[1] != "DirHandles" else "PopenFiles")
-                    kinds.add("table")
                 else:
-                    continue
-                with self.subTest(path=path, operand=before):
-                    # Only mutate a matching transfer, even when the same register move occurs earlier.
-                    if move:
-                        targets = list(re.finditer(re.escape(before) + r'"\);\s*(?://[^\n]*)?\s*'
-                                                   r'(?:elephc_memoir::)?reference_count::', source))
-                    else:
-                        targets = list(re.finditer(re.escape(before), source))
-                    self.assertTrue(targets)
-                    pos = targets[0].start()
-                    self.assertTrue(audit_owner_operands(path, source[:pos] + after + source[pos+len(before):]))
+                    after = "DirHandles" if before != "DirHandles" else "PopenFiles"
+                    kinds.add("table")
+                start, end = match.span(field)
+                with self.subTest(path=path, offset=start, operand=before):
+                    self.assertNotIn((path, start), seen)
+                    seen.add((path, start))
+                    self.assertEqual(source[start:end], before)
+                    self.assertTrue(audit_owner_operands(path, source[:start] + after + source[end:]))
         self.assertEqual(kinds, {"register", "table"})
 
     def test_ast_mutations_and_legitimate_io(self):
@@ -685,19 +684,38 @@ class MigratedSourceContractTests(unittest.TestCase):
             "std::mem::forget(owner);",
             "if true {} else { output.publish(p, n); }",
             "while false { retire(p); }",
+            "for _ in 0..0 { release(p); }",
             "if 1 == 2 { release(p); }",
             "if cfg!(debug_assertions) { cleanup(); }",
             "let _f = || retire(p);",
             "let _ = || retire(p);",
+            "drop(|| output.publish(p,n));",
+            'let f = || retire(p); log("f"); drop(f);',
+            "let _ = false && { release(p); true };",
+            "let _ = true || { release(p); false };",
+            "if true == false { release(p); }",
+            "if true { return; } release(p);",
+            "let inc = elephc_memoir::reference_count::retain; inc(e);",
+            "(elephc_memoir::reference_count::retain)(e);",
+            "std::mem::ManuallyDrop::new(owner);",
+            "let discard = std::mem::forget; discard(owner);",
+            "v.leak();",
+            "unsafe { *slot.offset(1) += 1; }",
+            "unsafe { (&mut *slot).clone_from(&x); }",
         ]
         sources = {f"{prefix}bad{i}.rs": "fn f() { " + src + " }" for i, src in enumerate(examples)}
         expected = set(sources)
-        good = "unsafe { file.read(&mut buf); let x = &mut n; *x = 1; }"
+        good = "unsafe { file.read(&mut buf); let x = &mut n; let b = 1; *x = b; }"
         sources[prefix + "valid.rs"] = "fn f() { *cell.borrow_mut() = x; " + good + " let f = || retire(p); f(); }"
-        sources[prefix + "literal.rs"] = 'fn f(){ if false { log("release(owner)"); /* cleanup() */ } }'
+        sources[prefix + "literal.rs"] = 'fn f(){ if false { release_notes(); log("release(owner)"); /* cleanup() */ } }'
         self.assertEqual({f.location for f in audit_rust_syntax(sources)}, expected)
         self.assertEqual(audit_raw_pointer_access(prefix + "valid.rs", good), [])
-        self.assertTrue(audit_raw_pointer_access(prefix + "bad.rs", "unsafe { (*p) = 0; }"))
+        io = "fn save(file: &mut std::fs::File) { unsafe { file.write(data); *cell.borrow_mut() = x; } }"
+        self.assertEqual(audit_raw_pointer_access(prefix + "valid.rs", io), [])
+        self.assertEqual(audit_rust_syntax({prefix + "valid.rs": io}), [])
+        for op in ("slot.replace(1)", "slot.swap(other)", "slot.write(&x)", "(*slot) = 0"):
+            raw = "fn f(slot: *mut i32) { unsafe { " + op + "; } }"
+            self.assertTrue(audit_raw_pointer_access(prefix + "bad.rs", raw), op)
 
     def test_memoir_internal_mutations(self):
         """Changing a typed helper internally must also break the boundary."""
@@ -710,6 +728,22 @@ class MigratedSourceContractTests(unittest.TestCase):
             ("buffers/owned_bytes", "a.store_word(length, record, 8)", "a.store_word(length, record, 0)"),
             ("buffers/owned_bytes", "self.block as u32", "self.guard as u32"),
             ("buffers/native_fd_owner", "FdTable::PopenFiles", "FdTable::DirHandles"),
+            ("buffers/native_fd_owner", "table, fd, source, address);", "table, source, fd, address);"),
+            ("buffers/native_fd_owner", "source, self.slot.bytes()", "source, 16"),
+            ("buffers/native_fd_owner", ' "pclose")', ' "closedir")'),
+            ("buffers/fd_tables", "emit_store_to_address(source, address, 0)", "emit_store_to_address(source, address, 8)"),
+            ("buffers/owned_bytes", "for slot in buffers {", "for slot in buffers.into_iter().take(1) {"),
+            ("buffers/reader_frames", "TAG_BLOCK = 24,", "TAG_BLOCK = 32,"),
+            ("buffers/reader_frames", "BUFFER = 72,", "BUFFER = 80,"),
+            ("buffers/reader_frames", "BUF = 64,", "BUF = 72,"),
+            ("buffers/highlight_owners", "[BUFFER, RESULT]", "[BUFFER, BUFFER]"),
+            ("buffers/highlight_owners", "a.load(scan, SCAN)", "a.load(scan, HOLD)"),
+            ("buffers/highlight_owners", "a.subi(t1, 1)", "a.addi(t1, 1)"),
+            ("buffers/output", 'emit_store_zero_to_symbol("_exc_value", 0)', 'emit_store_zero_to_symbol("_ob_held_exc", 0)'),
+            ("persistent_text", "a.mov(ret, t2)", "a.mov(ret, t1)"),
+            ("runtime_owner_out", "unsafe { slot.as_ptr().write(std::ptr::null_mut()); }", ""),
+            ("runtime_bytes", "*self.pointer = pointer;", "*self.pointer = pointer; *self.pointer = std::ptr::null();"),
+            ("reference_count", 'e.emit_call_label("__rt_incref");', 'e.emit_call_label("__rt_incref"); e.emit_call_label("__rt_decref_any");'),
             ("runtime_bytes", "*self.length = length", "*self.length = 0"),
             ("runtime_owner_out", "self.caught |= caught", "self.caught = caught"),
             ("runtime_owner_out", "assert!(owner.is_none_or", "debug_assert!(owner.is_none_or"),
@@ -721,6 +755,66 @@ class MigratedSourceContractTests(unittest.TestCase):
                 self.assertIn(before, source)
                 self.assertEqual(audit_migrated_source_contract(path, source, contract), [])
                 self.assertTrue(audit_migrated_source_contract(path, source.replace(before, after, 1), contract))
+
+    def test_disguised_production_transfers(self):
+        """Rotate inert, duplicated and indirect transfers through real compiler functions."""
+        root = Path(__file__).resolve().parents[2]
+        variants = (
+            "let _ = false && {{ {} true }};",
+            "let inc = elephc_memoir::reference_count::retain; inc(emitter); {}",
+            "(elephc_memoir::reference_count::retain)(emitter); {}",
+            "",
+            "for _ in 0..0 {{ {} }}",
+            "{} {}",
+            "macro_rules! unused {{ () => {{{}}} }}",
+            "let f = || {{ {} }}; drop(f);",
+        )
+        sources = {}
+        for path in owner_operands():
+            source = (root / path).read_text()
+            match = re.search(r"(?m)^[ \t]+(elephc_memoir::reference_count::(?:retain|release)\(emitter\);)", source)
+            if match:
+                replacement = variants[len(sources) % len(variants)].format(match[1], match[1])
+                sources[path] = source[:match.start(1)] + replacement + source[match.end(1):]
+        self.assertGreaterEqual(len(sources), len(variants))
+        detected = {f.location for f in audit_rust_syntax(sources)}
+        for path, changed in sources.items():
+            with self.subTest(path=path):
+                self.assertTrue(path in detected or audit_owner_operands(path, changed))
+
+    def test_host_transfer_paths(self):
+        """Mutate actual host decisions, including both target arms before a shared retain."""
+        root = Path(__file__).resolve().parents[2]
+        runtime = "src/codegen_support/runtime/"
+        for path, before, after in (
+            ("src/codegen/eval_argument_helpers.rs", "mov rax, QWORD PTR [rsp + {offset}]", "mov rax, QWORD PTR [rsp + 8]"),
+            ("src/codegen/eval_argument_helpers.rs", "ldr x0, [sp, #{offset}]", "ldr x0, [sp, #8]"),
+            (runtime + "pdo/pdo_call_agg_step.rs", "ldr x0, [sp, #248]", "ldr x0, [sp, #288]"),
+            (runtime + "pdo/pdo_call_agg_step.rs", "mov rax, QWORD PTR [rbp - 16]", "mov rax, QWORD PTR [rbp - 24]"),
+            (runtime + "io/popen.rs", "owner.emit_descriptor(emitter)", "emitter.bl_c(\"fileno\")"),
+            (runtime + "io/opendir.rs", "owner.emit_descriptor(emitter)", "emitter.bl_c(\"dirfd\")"),
+        ):
+            with self.subTest(path=path, before=before):
+                source = (root / path).read_text()
+                self.assertEqual(audit_owner_operands(path, source), [])
+                self.assertIn(before, source)
+                self.assertTrue(audit_owner_operands(path, source.replace(before, after, 1)))
+        for path, before, after in (
+            ("src/codegen/web.rs", 'abi::emit_call_label(emitter, "__rt_highlight_release");',
+             'if module.web_application { abi::emit_call_label(emitter, "__rt_highlight_release"); }'),
+            ("crates/elephc-magician/src/runtime_hooks/release.rs", "RuntimeOwnerInOut::new(pending)",
+             "RuntimeOwnerInOut::new(None)"),
+            ("crates/elephc-magician/src/runtime_hooks/release.rs", "thrown.record_caught(caught)",
+             "thrown.record_caught(!caught)"),
+        ):
+            source = (root / path).read_text()
+            contract = MIGRATED_SOURCE_CONTRACTS[path]
+            self.assertEqual(audit_migrated_source_contract(path, source, contract), [])
+            self.assertIn(before, source)
+            for match in re.finditer(re.escape(before), source):
+                with self.subTest(path=path, position=match.start()):
+                    changed = source[:match.start()] + after + source[match.end():]
+                    self.assertTrue(audit_migrated_source_contract(path, changed, contract))
 
     def test_formatting_does_not_change_physical_operands(self):
         path = "src/codegen_support/runtime/io/opendir.rs"
@@ -790,7 +884,7 @@ class MigratedSourceContractTests(unittest.TestCase):
         for code in ("type Owner = Box<u8>; Owner::into_raw(x);", "Box::leak(b);",
                      "Vec::into_raw_parts(v);", "CString::into_raw(c);"):
             self.assertTrue(audit_raw_ffi_box_ownership(path, code))
-        for code in ("p.read()", "p.write(x)", "p.copy_to(q,n)", "*slot = p", "System.dealloc(p,l)"):
+        for code in ("p.read()", "p.write(x)", "p.write(&x)", "p.copy_to(q,n)", "*slot = p", "System.dealloc(p,l)"):
             self.assertTrue(audit_raw_pointer_access(path, "unsafe { " + code + "; }"))
         binding = "let Value { slot, .. } = &mut value else { return 0; };"
         self.assertEqual(audit_raw_pointer_access(path, "unsafe { " + binding + "*slot = x; }"), [])
@@ -2081,7 +2175,7 @@ for symbol in [
 
     def test_contract_fields_and_production_requirements(self):
         """Reject ignored keys and ensure test-only code cannot satisfy any production contract."""
-        positive = {"required", "required_literals", "required_regex", "required_before_each", "function_sequences"}
+        positive = {"required", "required_literals", "required_regex", "required_before_each", "function_sequences", "exact_bodies"}
         known = positive | {"forbidden", "production_forbidden", "forbidden_regex"}
         root = Path(__file__).resolve().parents[2]
         for location, contract in MIGRATED_SOURCE_CONTRACTS.items():
@@ -2091,7 +2185,7 @@ for symbol in [
                 for key, entries in contract.items():
                     self.assertIsInstance(entries, tuple, key)
                     for entry in entries:
-                        if key in {"required_before_each", "function_sequences"}:
+                        if key in {"required_before_each", "function_sequences", "exact_bodies"}:
                             self.assertIsInstance(entry, tuple)
                             self.assertGreaterEqual(len(entry), 2)
                             self.assertTrue(all(isinstance(step, str) and step for step in entry))

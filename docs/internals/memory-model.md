@@ -241,14 +241,18 @@ its ownership calls in source order. Keep repeated entries for separate cleanup
 paths. The companion inventory in `scripts/ci/memoir_operands.txt` records the
 enclosing function, branch context and arguments for critical ownership calls.
 For reference-count helpers with an implicit argument, the audit also checks
-the adjacent register preparation when present. Memoir selects the descriptor
-table from the handle kind for directory streams and process pipes. It owns
-the two-word result of an include read, the persistent highlight directive rows
-and the temporary block that survives a throwing output callback.
+up to four preceding preparation statements, including formatted loads and
+null checks. This bounded check does not perform register dataflow analysis.
+Memoir loads a directory stream or process pipe from its guarded slot for both
+descriptor lookup and publication. It validates reader frame alignment and slot
+extents at compile time. It also owns the two-word include result, the persistent
+highlight directive rows, the scan destructor, held exceptions and temporary
+buffers on normal and exceptional exits.
 
 The audit invokes the standalone Rust parser in `scripts/ci/memoir-ast` using
-its own locked Cargo manifest. It checks imports, discarded closures, constant
-branches and computed pointer writes in Magician. The tool runs on the host
+its own locked Cargo manifest. It checks imports, indirect reference-count
+operations, discarded closures, constant branches and computed pointer writes
+in Magician. The tool runs on the host
 and adds no dependency to compiled PHP programs. It does not expand macros,
 resolve types or prove reachability across functions.
 When changing a lifetime, review each affected backend and exit before

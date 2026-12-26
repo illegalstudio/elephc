@@ -16,7 +16,7 @@
 //! - `__rt_highlight_colour(index)` borrows a directive's live text; `__rt_highlight_same(i, j)`
 //!   answers 1 when two directives hold equal text.
 
-use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::buffers::highlight_owners::TAG_OWNER;
 use super::{text_len, STARTUP_TEXTS};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
@@ -100,23 +100,10 @@ fn emit_puts(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
-// `__rt_highlight_tag` frame slots.
-const TAG_KIND: usize = 8;
-const TAG_INDEX: usize = 16;
-/// The same owner is retired on ordinary return and on a throwing callback.
-const TAG_OWNER: owned_bytes::GuardedBlock = owned_bytes::GuardedBlock::new(TAG_GUARD, TAG_BLOCK);
-
-/// The heap block being written, or zero; the cleanup callback frees it.
-const TAG_BLOCK: usize = 24;
-const TAG_LENGTH: usize = 32;
-const TAG_TEXT: usize = 40;
-const TAG_TEXT_LEN: usize = 48;
-const TAG_GUARD: usize = 112;
-const TAG_FRAME: usize = 128;
+use elephc_memoir::buffers::reader_frames::tag::*;
 
 /// Emits `__rt_highlight_tag(tag, colour)`: one `zend_printf()` of an opening tag.
 fn emit_tag(emitter: &mut Emitter) {
-    assert!(TAG_GUARD - 48 >= TAG_TEXT_LEN && TAG_FRAME - 16 >= TAG_GUARD);
     emitter.blank();
     emitter.comment("--- runtime: highlight_tag ---");
     emitter.label_global(TAG);

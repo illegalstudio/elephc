@@ -963,6 +963,10 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-memoir/src/buffers/fd_tables.rs": {
+        "exact_bodies": (
+            ("emit_publish_fd_word", "assert_word_table(table); emit_fd_slot_grow_address(emitter, table, fd, address); "
+             "emitter.emit_store_to_address(source, address, 0);"),
+        ),
         "required": (
             "pub enum FdTable",
             "pub fn emitted_table_count(",
@@ -1225,6 +1229,13 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-memoir/src/buffers/output.rs": {
+        "function_sequences": (
+            ("hold_exception", 'emit_load_symbol_to_reg("x0", "_exc_value", 0)',
+             'emit_store_zero_to_symbol("_exc_value", 0)', 'emit_load_symbol_to_reg("x9", "_ob_held_exc", 0)',
+             'emit_store_reg_to_symbol("x0", "_ob_held_exc", 0)', 'emit_load_symbol_to_reg("rax", "_exc_value", 0)',
+             'emit_store_zero_to_symbol("_exc_value", 0)', 'emit_load_symbol_to_reg("r9", "_ob_held_exc", 0)',
+             'emit_store_reg_to_symbol("rax", "_ob_held_exc", 0)'),
+        ),
         "required": (
             "pub const DEFAULT_CAPACITY",
             "pub const fn initial_capacity_for_chunk(",
@@ -1350,23 +1361,27 @@ MIGRATED_SOURCE_CONTRACTS = {
     "src/codegen_support/runtime/io/popen.rs": {
         "required": (
             "NativeHandleOwner::emit_adopt_at(",
+            "owner.emit_descriptor(",
             "owner.emit_close_at(",
             "owner.emit_transfer_at(",
             "owner.emit_cleanup(",
         ),
         "required_before_each": (
-            ("NativeHandleOwner::emit_adopt_at(", "owner.emit_transfer_at("),
+            ("NativeHandleOwner::emit_adopt_at(", "owner.emit_descriptor("),
+            ("owner.emit_descriptor(", "owner.emit_transfer_at("),
         ),
     },
     "src/codegen_support/runtime/io/opendir.rs": {
         "required": (
             "NativeHandleOwner::emit_adopt_at(",
+            "owner.emit_descriptor(",
             "owner.emit_close_at(",
             "owner.emit_transfer_at(",
             "owner.emit_cleanup(",
         ),
         "required_before_each": (
-            ("NativeHandleOwner::emit_adopt_at(", "owner.emit_transfer_at("),
+            ("NativeHandleOwner::emit_adopt_at(", "owner.emit_descriptor("),
+            ("owner.emit_descriptor(", "owner.emit_transfer_at("),
         ),
     },
     "src/codegen_support/runtime/io/opendir_glob.rs": {
@@ -2551,7 +2566,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("emit_static_symbol_value_cleanup(",),
     },
     "src/codegen/web.rs": {
-        "function_sequences": (("emit_web_reset", '"__rt_highlight_release"', "emit_heap_arena_reset("),),
+        "function_sequences": (("emit_web_reset", 'abi::emit_call_label(emitter, "__rt_assert_reset"); '
+                                 'abi::emit_call_label(emitter, "__rt_highlight_release");' , "emit_heap_arena_reset("),),
         "required": (
             "abi::emit_drain_static_owner(",
             "validation_pins::emit_clear_top(",
@@ -2983,6 +2999,12 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("StagedRuntimeOwners", "finish_eval_owner_batch("),
     },
     "crates/elephc-magician/src/runtime_hooks/release.rs": {
+        "function_sequences": (
+            ("release_native_owner_batch_with_status", "RuntimeOwnerInOut::new(pending)",
+             "thrown.record_caught(caught)", "thrown.finish()"),
+            ("release_reference_pin", "RuntimeOwnerInOut::new(pending)",
+             "thrown.record_caught(caught)", "thrown.finish()"),
+        ),
         "required": (
             "release_native_owner_batch", "RuntimeOwnerBatch", "retire_runtime_owner_batch(",
             "RuntimeOwnerInOut::new(pending)", "thrown.record_caught(", "thrown.finish()",
@@ -4080,12 +4102,15 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required": ("a.call(READ)", "mixed_boxing::emit_false("),
     },
     "src/codegen_support/runtime/system/highlight/mod.rs": {
+        "forbidden_regex": (r"\bconst\s+\w+\s*:\s*usize",),
         "required": ("owned_bytes::emit_reader_guard(", "owned_bytes::emit_detach_reader(",
-                     "persistent_text::highlight_bytes(", "persistent_text::HIGHLIGHT_TEXTS"),
+                     "persistent_text::highlight_bytes(", "persistent_text::HIGHLIGHT_TEXTS", "reader_frames::highlight::"),
     },
     "src/codegen_support/runtime/system/highlight/entry.rs": {
         "required": ("owned_bytes::emit_release_safe_result(", "mixed_boxing::emit_prepared(",
-                     "output::emit_control_address(", "output::emit_depth_address("),
+                     "output::emit_control_address(", "output::emit_depth_address(",
+                     "highlight_owners::begin_body(", "highlight_owners::end_body(",
+                     "highlight_owners::unwind_body(", "highlight_owners::unwind_bytes("),
     },
     "src/codegen_support/runtime/system/highlight/ini.rs": {
         "function_sequences": (("emit_set", "persistent_text::replace_highlight("),
@@ -4093,7 +4118,8 @@ MIGRATED_SOURCE_CONTRACTS = {
         "forbidden": ("store_word(", "load_word("),
     },
     "src/codegen_support/runtime/system/highlight/output.rs": {
-        "required": ("GuardedBlock::new(TAG_GUARD, TAG_BLOCK)",),
+        "required": ("highlight_owners::TAG_OWNER", "reader_frames::tag::"),
+        "forbidden_regex": (r"\bconst\s+TAG_\w+\s*:\s*usize",),
         "function_sequences": (
             ("emit_tag", "TAG_OWNER.guard(", "TAG_OWNER.allocate(", '"__rt_stdout_write"', "TAG_OWNER.release("),
             ("emit_tag_unwind", "TAG_OWNER.unwind("),
@@ -4101,11 +4127,37 @@ MIGRATED_SOURCE_CONTRACTS = {
         ),
     },
     "crates/elephc-memoir/src/reference_count.rs": {
+        "exact_bodies": (
+            ("retain", 'e.emit_call_label("__rt_incref");'),
+            ("release", 'e.emit_call_label("__rt_decref_any");'),
+            ("tail_retain", 'e.emit_jump("__rt_incref");'),
+            ("tail_release", 'e.emit_jump("__rt_decref_any");'),
+        ),
         "function_sequences": (
             ("retain", 'e.emit_call_label("__rt_incref")'),
             ("release", 'e.emit_call_label("__rt_decref_any")'),
             ("tail_retain", 'e.emit_jump("__rt_incref")'),
             ("tail_release", 'e.emit_jump("__rt_decref_any")'),
+        ),
+    },
+    "crates/elephc-memoir/src/buffers/reader_frames.rs": {
+        "required": ("const _: () = assert!(super::valid(", "BUF = 64, 8;", "BUFFER = 72, 8;", "TAG_BLOCK = 24, 8;"),
+    },
+    "crates/elephc-memoir/src/buffers/highlight_owners.rs": {
+        "required": ("GuardedBlock::new(tag::TAG_GUARD, tag::TAG_BLOCK)",),
+        "function_sequences": (
+            ("begin_body", "ControlField::Hold", "a.addi(t1, 1)", "a.store_word(t1, t0, 0)", "a.li(t1, 1)", "a.store(t1, HOLD)"),
+            ("end_body", "ControlField::Hold", "a.subi(t1, 1)", "a.store_word(t1, t0, 0)",
+             "a.li(t1, 0)", "a.store(t1, HOLD)", "release_held(a)", "release_scan(a, release_fn)"),
+            ("release_held", "ControlField::HeldException", "a.load_word(ret, t0, 0)", "a.li(t1, 0)",
+             "a.store_word(t1, t0, 0)", "reference_count::release(a.e)"),
+            ("release_scan", "a.load(t0, SCAN)", "a.symbol(t0, release_fn)", "a.load(scan, SCAN)",
+             "abi::emit_call_reg(a.e, t0)", "a.li(t0, 0)", "a.store(t0, SCAN)"),
+            ("unwind_body", "dead_slot(a, t1, SCAN)", "a.symbol(t0, release_fn)", "a.mov(scan, t1)",
+             "abi::emit_call_reg(a.e, t0)", "dead_slot(a, t0, HOLD)", "ControlField::Hold", "a.subi(t1, 1)",
+             "a.store_word(t1, t0, 0)", "release_held(a)"),
+            ("unwind_bytes", "for slot in [BUFFER, RESULT] {", "dead_slot(a, ret, slot)", "owned_bytes::emit_release_safe_result(a.e)"),
+            ("dead_slot", "a.load(dst, 8)", "a.subi(dst, slot as u32)", "a.load_word(dst, dst, 0)"),
         ),
     },
     "crates/elephc-memoir/src/buffers/owned_bytes.rs": {
@@ -4117,6 +4169,8 @@ MIGRATED_SOURCE_CONTRACTS = {
             "pub fn emit_grow_preserving_prefix(",
         ),
         "function_sequences": (
+            ("emit_reader_unwind", "for slot in buffers {", "a.subi(base, slot as u32)", "a.load_word(a.ret, base, 0)",
+             "emit_release_safe_result(a.e)", "a.subi(base, descriptor as u32)"),
             ("emit_reader_result", "a.load(record, out)", "a.load(pointer, buffer)", "a.load(length, size)",
              "a.store_word(pointer, record, 0)", "a.store_word(length, record, 8)"),
             ("guard", "a.store(scratch, self.block)", "emit_reader_guard(a.e, self.guard, callback)"),
@@ -4130,13 +4184,22 @@ MIGRATED_SOURCE_CONTRACTS = {
         "function_sequences": (
             ("highlight_bytes", "count * (1 << ROW_SHIFT)"),
             ("replace_highlight", "owned_bytes::emit_allocate(", "a.load_word(t2, t1, 0)",
-             "a.store_word(ret, t1, 0)", "a.store_word(t3, t1, 8)", "owned_bytes::emit_release_safe_result("),
+             "a.store_word(ret, t1, 0)", "a.store_word(t3, t1, 8)", "a.mov(ret, t2)", "owned_bytes::emit_release_safe_result("),
             ("clear_highlights", "a.load_word(ret, t1, 0)", "a.store_word(t0, t1, 0)",
              "a.store_word(t0, t1, 8)", "owned_bytes::emit_release_safe_result("),
         ),
     },
     "crates/elephc-memoir/src/buffers/native_fd_owner.rs": {
+        "function_sequences": (
+            ("cleanup", 'Self::PopenFile => ("__rt_native_popen_owner_cleanup", "pclose")',
+             'Self::DirectoryStream => ("__rt_native_dir_owner_cleanup", "closedir")'),
+            ("emit_descriptor", "emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), self.slot.bytes())",
+             'NativeHandleKind::PopenFile => "fileno"', 'NativeHandleKind::DirectoryStream => "dirfd"'),
+        ),
         "required": (
+            "emitter.emit_load_temporary_stack_slot(source, self.slot.bytes()); "
+            "fd_tables::emit_publish_fd_word(emitter, table, fd, source, address); "
+            "emit_unlink(emitter, self.slot.bytes());",
             'NativeHandleKind::PopenFile, Arch::AArch64) => (FdTable::PopenFiles, "x9", "x11", "x10")',
             'NativeHandleKind::PopenFile, Arch::X86_64) => (FdTable::PopenFiles, "r9", "r11", "r10")',
             'NativeHandleKind::DirectoryStream, Arch::AArch64) => (FdTable::DirHandles, "x0", "x10", "x9")',
@@ -4145,12 +4208,25 @@ MIGRATED_SOURCE_CONTRACTS = {
         "required_before_each": (("match (self.kind, emitter.arch())", "fd_tables::emit_publish_fd_word("),),
     },
     "crates/elephc-memoir/src/runtime_bytes.rs": {
+        "exact_bodies": (
+            ("prepare", "if pointer.is_null() || length.is_null() { return None; } "
+             "let output = Self { pointer: unsafe { &mut *pointer }, length: unsafe { &mut *length } }; "
+             "*output.pointer = std::ptr::null(); *output.length = 0; Some(output)"),
+            ("publish", "*self.pointer = pointer; *self.length = length;"),
+        ),
         "function_sequences": (("publish", "*self.pointer = pointer", "*self.length = length"),),
     },
     "src/codegen/lower_inst/builtins/highlight.rs": {
         "required": ("owned_bytes::emit_release_safe_result(",),
     },
     "crates/elephc-memoir/src/runtime_owner_out.rs": {
+        "exact_bodies": (
+            ("prepare", "let slot = NonNull::new(slot)?; unsafe { slot.as_ptr().write(std::ptr::null_mut()); } Some(Self { slot })"),
+            ("publish", 'assert!(!owner.is_null(), "an owned output cannot publish a null cell"); '
+             'assert!(!owner.is_borrowed(), "an owned output cannot publish a borrowed cell"); '
+             "unsafe { self.slot.as_ptr().write(owner.as_ptr()); }"),
+            ("record_caught", "self.caught |= caught;"),
+        ),
         "function_sequences": (
             ("new", "assert!(owner.is_none_or(|cell| !cell.is_null() && !cell.is_borrowed())"),
             ("record_caught", "self.caught |= caught"),
@@ -4165,8 +4241,10 @@ MIGRATED_SOURCE_CONTRACTS = {
                      "EvalResultWords::emit_release_stack_cell("),
     },
     "src/codegen_support/runtime/io/include_read.rs": {
+        "forbidden_regex": (r"\bconst\s+(?!UNWIND_FRAME\b)\w+\s*:\s*usize",),
         "function_sequences": (("done", "unlink_and_release(", "owned_bytes::emit_reader_result("),),
         "required": (
+            "reader_frames::include::",
             "owned_bytes::emit_double_full_buffer(", "owned_bytes::emit_allocate(",
             "owned_bytes::emit_release_safe_result(",
             "owned_bytes::emit_reader_guard(",
@@ -6155,8 +6233,10 @@ def function_bodies(tokens: tuple[Token, ...], name: str):
         if token.text != "fn" or tokens[index + 1].text != name:
             continue
         depth = 0
+        brackets = 0
         for item in tokens[index + 2:]:
-            if item.text == ";" and not depth:
+            brackets += (item.text == "[") - (item.text == "]")
+            if item.text == ";" and not depth and not brackets:
                 break
             if item.text == "{":
                 if not depth:
@@ -6279,7 +6359,8 @@ OWNER_OPERATION = re.compile(
     r"|(?:Native\w*Owner|frame_owners|incref|packed_slots|owned_bytes|native_words)::"
     r"emit_(?:adopt_at|close_at|transfer_at|retire_runtime_slot|retain_staged_pointer|"
     r"release_frame_vector|release_safe|release|retire_spill|reader_guard|reader_unwind|detach_reader|reader_result)"
-    r"|owner\.emit_(?:close_at|transfer_at|cleanup)"
+    r"|highlight_owners::(?:begin_body|end_body|unwind_body|unwind_bytes|dead_slot)"
+    r"|owner\.emit_(?:descriptor|close_at|transfer_at|cleanup)"
     r"|output::emit_hold_process_exception|EvalResultWords::emit_(?:borrow|release)_stack_cell"
     r"|iterator_storage::emit_change_key_owners)\s*\("
 )
@@ -6330,11 +6411,28 @@ def ownership_operations(source: str) -> list[str]:
         if call.startswith("reference_count"):
             # Most reference helpers receive the pointer implicitly in x0 or rax.
             # Bind the preceding load or move to the transfer that consumes it.
-            end = clean[:match.start()].rstrip().removesuffix("elephc_memoir::").rstrip()
-            if end.endswith(";"):
-                prev = end[:-1].rsplit(";", 1)[-1].rsplit("{", 1)[-1].strip()
-                if len(prev) < 210 and ("instruction(" in prev or "load_" in prev or "move(" in prev):
-                    call = " ".join(prev.split()) + "; " + call
+            # Walk Rust tokens so interpolated offsets and comments cannot split a load.
+            # Include both target arms and look past null checks on the return register.
+            start = next((lo for _, lo, hi, _ in spans if lo <= match.start() < hi), match.start())
+            prep = []
+            end = match.start()
+            for k in range(cursor - 1, -1, -1):
+                t = tokens[k]
+                if t.end < start or match.start() - t.start > 1600:
+                    break
+                if t.text not in (";", "{", "}"):
+                    continue
+                stmt = " ".join(clean[t.end:end].split())
+                end = t.start
+                if not stmt or stmt == "elephc_memoir::" or stmt.endswith("=>"):
+                    continue
+                if not ("instruction(" in stmt or "load_" in stmt or "move(" in stmt) or len(stmt) > 210:
+                    break
+                prep.append(stmt)
+                if len(prep) == 4 or not re.search(r'"(?:cbn?z|cmp|test|jz|jnz|je|jne|b\.\w+)\s|format!', stmt):
+                    break
+            if prep:
+                call = "; ".join([*reversed(prep), call])
         result.append(f"{name} | {guards} | {call}")
     return result
 
@@ -6442,8 +6540,21 @@ def audit_migrated_source_contract(
         """A delegation must start in Rust code, except for explicit literal contracts."""
         left = r"(?<!\w)" if fragment[0].isalnum() or fragment[0] == "_" else ""
         right = r"(?!\w)" if fragment[-1].isalnum() or fragment[-1] == "_" else ""
-        return [match.start() for match in re.finditer(left + re.escape(fragment) + right, source)
+        return [match.start() for match in re.finditer(left + re.escape(fragment).replace(r";\ ", r";\s*") + right, source)
                 if fragment.startswith('"') or in_code(match.start())]
+
+    def body_tokens(body: str) -> list[str]:
+        """Ignore trivia but retain the exact arguments, literals and control flow."""
+        syntax = scan_rust(body)
+        spans = [(t.start, t.end) for t in syntax.tokens] + list(syntax.literals)
+        return [body[i:j] for i, j in sorted(spans)]
+
+    if contract.get("exact_bodies"):
+        original = scan_rust(production)
+        for function, expected in contract["exact_bodies"]:
+            actual = [body_tokens(production[i:j]) for i, j in function_bodies(original.tokens, function)]
+            if actual != [body_tokens(expected)]:
+                findings.append(Finding("memoir-delegation", location, f"unexpected ownership body for {function}"))
 
     for function, *steps in contract.get("function_sequences", ()):
         bodies = list(function_bodies(parsed.tokens, function))
@@ -6646,8 +6757,17 @@ def audit_raw_pointer_access(location: str, source: str) -> list[Finding]:
                     method = tokens[i + 1].text
                     receiver = tokens[i - 1].text
                     args = [t.text for t in tokens[i + 3:i + 5]]
-                    file_io = args[:1] == ["&"] or (method == "read" and args[:1] != [")"])
+                    file_io = method == "read" and args[:1] != [")"]
+                    if method == "write" and any(unsafe) and receiver.isidentifier() and receiver not in pointer_names:
+                        declared_file = r"\b" + re.escape(receiver) + r"\s*:\s*(?:&\s*mut\s+)?(?:std::fs::)?File\b"
+                        # Only an actual File binding justifies write in an unsafe block.
+                        # Raw pointers to references also accept an argument beginning with &.
+                        scope = code[code.rfind("fn ", 0, token.start) + 1:token.start]
+                        binding = list(re.finditer(declared_file, scope))
+                        file_io = bool(binding and not re.search(
+                            r"\blet\s+(?:mut\s+)?" + re.escape(receiver) + r"\b", scope[binding[-1].end():]))
                     raw = (method in {"copy_to", "copy_from"} or
+                           (method in {"replace", "swap"} and receiver in pointer_names) or
                            (method in {"read", "write"} and (receiver in pointer_names or
                                                              (any(unsafe) and not file_io))) or
                            (method in {"alloc", "dealloc", "realloc", "alloc_zeroed"} and receiver == "System"))
@@ -6664,8 +6784,8 @@ def audit_raw_pointer_access(location: str, source: str) -> list[Finding]:
                     # A destructuring binding from &mut is already a Rust reference.
                     name = tokens[i + 1].text
                     prefix = code[max(0, token.start - 512):token.start].rstrip("( ")
-                    if re.search(r"\blet\s+(?:mut\s+)?" + re.escape(name)
-                                 + r"\s*=\s*&mut\s+\w+\s*;\s*$", prefix):
+                    bindings = list(re.finditer(r"\blet\s+(?:mut\s+)?" + re.escape(name) + r"\b", prefix))
+                    if bindings and re.match(r"\s*=\s*&mut\s+\w+\s*;[^{}]*$", prefix[bindings[-1].end():]):
                         continue
                     if re.search(r"\blet\s+[\w:]+\s*\{\s*" + re.escape(name)
                                  + r"\s*,\s*\.\.\s*\}\s*=\s*&mut\s+\w+\s+else\s*"
@@ -7412,7 +7532,7 @@ def audit_checkout(root: Path) -> list[Finding]:
             location = path.relative_to(root).as_posix()
             source = path.read_text()
             if location in MIGRATED_SOURCE_CONTRACTS or any(word in source for word in (
-                "unsafe", "reference_count", "fd_tables", "owned_bytes", "forget", "release",
+                "unsafe", "reference_count", "fd_tables", "owned_bytes", "forget", "ManuallyDrop", "leak", "release",
                 "retain", "publish", "cleanup", "retire", "emit_transfer",
             )):
                 syntax[location] = source

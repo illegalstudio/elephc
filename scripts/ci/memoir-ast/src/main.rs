@@ -26,8 +26,13 @@ fn constant(expr: &Expr) -> Option<bool> {
             match e.op {
                 And(_) if constant(&e.left) == Some(false) => Some(false),
                 Or(_) if constant(&e.left) == Some(true) => Some(true),
-                Eq(_) => Some(value(&e.left)? == value(&e.right)?),
-                Ne(_) => Some(value(&e.left)? != value(&e.right)?),
+                Eq(_) | Ne(_) => {
+                    let equal = match (value(&e.left), value(&e.right)) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => constant(&e.left)? == constant(&e.right)?,
+                    };
+                    Some(equal == matches!(e.op, Eq(_)))
+                }
                 _ => None,
             }
         }
@@ -63,10 +68,16 @@ impl OwnershipCalls {
     /// Recognize operation names in both qualified calls and method syntax.
     fn record(&mut self, ident: &syn::Ident) {
         let name = ident.to_string();
-        if ["release", "retain", "retire", "cleanup", "publish", "emit_transfer", "emit_close",
+        let owner = name.split('_').any(|p| matches!(p, "owner" | "owners" | "held" | "scan" | "body"
+            | "bytes" | "native" | "runtime" | "cell" | "cells" | "pending" | "result" | "pin"
+            | "resource" | "reference" | "buffer" | "exception" | "slot" | "handle"));
+        if ["begin_body", "end_body", "dead_slot", "emit_descriptor",
+            "release", "retain", "retire", "cleanup", "publish", "emit_transfer", "emit_close",
             "emit_detach", "emit_reader", "incref", "decref", "emit_adopt", "emit_allocate",
             "emit_jump", "emit_call_label", "unwind", "replace_highlight", "clear_highlights"]
-            .iter().any(|marker| name.contains(marker)) {
+            .iter().any(|marker| name == *marker || name.ends_with(&format!("_{marker}"))
+                || name.starts_with(&format!("{marker}_")) && (marker.starts_with("emit_") || owner)
+                || name.starts_with("emit_") && name.split('_').any(|p| p == *marker)) {
             self.0.push(format!("unreachable ownership operation {name}"));
         }
     }
@@ -91,6 +102,20 @@ impl<'ast> Visit<'ast> for OwnershipCalls {
 }
 
 impl Audit {
+    /// A computed raw lvalue can also be the destination of compound assignment.
+    fn check_write(&mut self, left: &Expr) {
+        if !self.magician || self.unsafe_depth == 0 { return; }
+        if let Expr::Unary(u) = unparen(left) {
+            if matches!(u.op, syn::UnOp::Deref(_)) && match unparen(&u.expr) {
+                Expr::Cast(_) | Expr::Call(_) => true,
+                Expr::MethodCall(m) => m.method != "borrow_mut",
+                _ => false,
+            } {
+                self.issues.push("computed pointer write outside Memoir".into());
+            }
+        }
+    }
+
     /// A dead ownership call cannot stand in for the required live operation.
     fn dead(&mut self, expr: &Expr) {
         let mut calls = OwnershipCalls(Vec::new());
@@ -112,6 +137,49 @@ fn unparen(mut e: &Expr) -> &Expr {
         e = &p.expr;
     }
     e
+}
+
+/// Recognizes an explicit discard without counting the operand as a live closure use.
+fn discarded(call: &syn::ExprCall) -> bool {
+    matches!(unparen(&call.func), Expr::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "drop"))
+}
+
+/// Track identifier uses in expressions, excluding literals and explicit discards.
+struct Uses<'a>(&'a syn::Ident, bool);
+
+impl<'ast> Visit<'ast> for Uses<'_> {
+    /// A named closure may be invoked, returned or passed to another function.
+    fn visit_expr_path(&mut self, p: &'ast syn::ExprPath) {
+        self.1 |= p.path.is_ident(self.0);
+    }
+
+    /// Dropping the value does not invoke it.
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if !discarded(call) { visit::visit_expr_call(self, call); }
+    }
+}
+
+/// Prove termination only when the chosen arm unconditionally transfers control.
+fn exits(expr: &Expr) -> bool {
+    let ends = |b: &syn::Block| matches!(b.stmts.last(), Some(syn::Stmt::Expr(e, _)) if exits(e));
+    match unparen(expr) {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Block(b) if b.label.is_none() => ends(&b.block),
+        Expr::If(i) => {
+            let other = || i.else_branch.as_ref().is_some_and(|(_, e)| exits(e));
+            match constant(&i.cond) {
+                Some(true) => ends(&i.then_branch),
+                Some(false) => other(),
+                None => ends(&i.then_branch) && other(),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Indirect calls cannot be accounted for by the host operand inventory.
+fn counted(path: &syn::Path) -> bool {
+    path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "reference_count")
 }
 
 /// Keep test-only helpers out of production policy, retaining their item attributes.
@@ -161,20 +229,49 @@ impl<'ast> Visit<'ast> for Audit {
                 Some(false) => self.dead_block(&e.then_branch),
                 None => (),
             },
-            Expr::While(e) if constant(&e.cond) == Some(false) => self.dead_block(&e.body),
-            Expr::Call(e) if self.magician => {
-                if let Expr::Path(p) = unparen(&e.func) {
-                    if p.path.segments.last().is_some_and(|s| s.ident == "forget") {
-                        self.issues.push("discarding a native owner via forget".into());
+            Expr::ForLoop(e) => {
+                if let Expr::Range(r) = unparen(&e.expr) {
+                    let number = |x: &Expr| match unparen(x) {
+                        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse::<u128>().ok(),
+                        _ => None,
+                    };
+                    if let (Some(a), Some(b)) = (r.start.as_deref().and_then(number), r.end.as_deref().and_then(number)) {
+                        if a > b || a == b && matches!(r.limits, syn::RangeLimits::HalfOpen(_)) {
+                            self.dead_block(&e.body);
+                        }
                     }
                 }
             }
-            Expr::Assign(e) if self.magician && self.unsafe_depth > 0 => {
-                if let Expr::Unary(u) = unparen(&e.left) {
-                    if matches!(u.op, syn::UnOp::Deref(_)) &&
-                        matches!(unparen(&u.expr), Expr::Cast(_) | Expr::MethodCall(_) | Expr::Call(_)) {
-                        self.issues.push("computed pointer write outside Memoir".into());
-                    }
+            Expr::While(e) if constant(&e.cond) == Some(false) => self.dead_block(&e.body),
+            Expr::Binary(e) if matches!(e.op, syn::BinOp::And(_)) && constant(&e.left) == Some(false)
+                || matches!(e.op, syn::BinOp::Or(_)) && constant(&e.left) == Some(true) => self.dead(&e.right),
+            Expr::Call(e) if discarded(e) => {
+                for arg in &e.args {
+                    if let Expr::Closure(c) = unparen(arg) { self.dead(&c.body); }
+                }
+            }
+            Expr::Call(e) if matches!(&*e.func, Expr::Path(p) if counted(&p.path)) => {
+                for arg in &e.args { self.visit_expr(arg); }
+                return;
+            }
+            Expr::Path(e) if counted(&e.path) => self.issues.push("indirect reference count operation".into()),
+            Expr::Path(e) if self.magician && e.path.segments.iter()
+                .any(|s| s.ident == "forget" || s.ident == "ManuallyDrop" || s.ident == "leak") => {
+                self.issues.push("discarding a native owner outside Memoir".into());
+            }
+            Expr::MethodCall(e) if self.magician && e.method == "leak" => {
+                self.issues.push("leaking storage outside Memoir".into());
+            }
+            Expr::MethodCall(e) if self.magician && self.unsafe_depth > 0 && e.method == "clone_from"
+                && matches!(unparen(&e.receiver), Expr::Reference(r) if matches!(unparen(&r.expr), Expr::Unary(_))) => {
+                self.issues.push("clone through raw lvalue outside Memoir".into());
+            }
+            Expr::Assign(e) => self.check_write(&e.left),
+            Expr::Binary(e) => {
+                use syn::BinOp::*;
+                if matches!(e.op, AddAssign(_) | SubAssign(_) | MulAssign(_) | DivAssign(_) | RemAssign(_)
+                    | BitXorAssign(_) | BitAndAssign(_) | BitOrAssign(_) | ShlAssign(_) | ShrAssign(_)) {
+                    self.check_write(&e.left);
                 }
             }
             _ => (),
@@ -197,12 +294,20 @@ impl<'ast> Visit<'ast> for Audit {
     /// An unused named closure is just as inert as a discarded one.
     fn visit_block(&mut self, block: &'ast syn::Block) {
         for (i, stmt) in block.stmts.iter().enumerate() {
+            if matches!(stmt, syn::Stmt::Expr(e, _) if exits(e)) {
+                let mut calls = OwnershipCalls(Vec::new());
+                for next in &block.stmts[i+1..] {
+                    if !matches!(next, syn::Stmt::Item(_)) { calls.visit_stmt(next); }
+                }
+                self.issues.extend(calls.0);
+                break;
+            }
             if let syn::Stmt::Local(local) = stmt {
                 if let (syn::Pat::Ident(id), Some(init)) = (&local.pat, &local.init) {
                     if let Expr::Closure(c) = unparen(&init.expr) {
-                        let name = id.ident.to_string();
-                        if !block.stmts[i+1..].iter().any(|s| s.to_token_stream().to_string()
-                            .split(|ch: char| !ch.is_alphanumeric() && ch != '_').any(|word| word == name)) {
+                        let mut uses = Uses(&id.ident, false);
+                        for next in &block.stmts[i+1..] { uses.visit_stmt(next); }
+                        if !uses.1 {
                             self.dead(&c.body);
                         }
                     }

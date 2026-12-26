@@ -28,7 +28,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.comment("--- runtime: popen ---");
     emitter.label_global("__rt_popen");
 
-    // Frame: [0..16) saved regs, [16) cmd cstr, [24) FILE*, [32..40) mode cstr,
+    // Frame: [0..16) saved regs, [16) cmd cstr, [32..40) mode cstr,
     //        [40) mode ptr, [48) mode len, [56) fd, [64..128) FILE* owner.
     emitter.instruction("sub sp, sp, #128");                                    // frame for the popen state and native handle owner
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
@@ -62,19 +62,16 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("add x1, sp, #32");                                     // mode C-string argument
     emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
     emitter.instruction("cbz x0, __rt_popen_fail");                             // a NULL FILE* means popen failed
-    emitter.instruction("str x0, [sp, #24]");                                   // save the FILE* across the fileno call
     let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(64), NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
-    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the guarded FILE* for fileno
-    emitter.bl_c("fileno");
+    owner.emit_descriptor(emitter);
     emitter.instruction("sxtw x9, w0");                                         // x9 = the signed pipe descriptor
     emitter.instruction("cmp x9, #0");                                          // fileno can fail after popen succeeds
     emitter.instruction("b.lt __rt_popen_bad_fd");                              // retire the unpublished FILE* on failure
     emitter.instruction("str x9, [sp, #56]");                                   // preserve the descriptor through table growth
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
     owner.emit_transfer_at(emitter);
     emitter.instruction("ldr x0, [sp, #56]");                                   // return the published pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
@@ -98,7 +95,7 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.label_global("__rt_popen");
 
     // Frame: [rbp-8) mode ptr, [rbp-16) mode len, [rbp-24) cmd cstr,
-    //        [rbp-32) FILE*, [rbp-40..rbp-32) mode cstr buffer,
+    //        [rbp-40..rbp-32) mode cstr buffer,
     //        [rbp-48) fd, [rsp..rsp+64) FILE* owner.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
@@ -135,19 +132,16 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
     emitter.instruction("test rax, rax");                                       // a NULL FILE* means popen failed
     emitter.instruction("jz __rt_popen_fail_x86");                              // bail out on a popen failure
-    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the FILE* across the fileno call
     let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(0), NativeHandleKind::PopenFile);
 
     // -- fileno(FILE*) recovers the raw descriptor --
-    emitter.instruction("mov rdi, rax");                                        // FILE* argument for fileno
-    emitter.bl_c("fileno");
+    owner.emit_descriptor(emitter);
     emitter.instruction("movsxd r9, eax");                                      // r9 = the signed pipe descriptor
     emitter.instruction("test r9, r9");                                         // fileno can fail after popen succeeds
     emitter.instruction("js __rt_popen_bad_fd_x86");                            // retire the unpublished FILE* on failure
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // preserve the descriptor through table growth
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
     owner.emit_transfer_at(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the published pipe descriptor
     emitter.instruction("add rsp, 112");                                        // release the frame

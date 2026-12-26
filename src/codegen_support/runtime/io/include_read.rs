@@ -54,41 +54,7 @@ pub(crate) const READ_DONE: i64 = 1;
 /// A `php://temp/maxmemory:` below zero: the caller throws php's `ValueError`.
 pub(crate) const READ_NEGATIVE_MEMORY: i64 = 2;
 
-// Frame slots.
-/// The name as passed: pointer and length.
-const NAME: usize = 8;
-const NAME_LEN: usize = 16;
-/// The caller record: the calling function's name.
-const CALLER: usize = 24;
-/// The out record: buffer and byte count.
-const OUT_RECORD: usize = 32;
-/// The name as a C string, which the `php://` opener reads.
-const WORK: usize = 48;
-/// The open descriptor, or -1.
-const FD: usize = 56;
-/// The read buffer, the bytes in it, and the room left in it.
-const BUF: usize = 64;
-const SIZE: usize = 72;
-const REMAIN: usize = 80;
-/// The byte count of the read in progress.
-const REQUEST: usize = 88;
-/// The `errno` a notice reports.
-const ERRNO: usize = 104;
-/// Whether the read in progress was retried after `EINTR`.
-const RETRY: usize = 112;
-/// The `strerror()` text while its length is measured.
-const TEXT: usize = 120;
-/// The out record of `__rt_stream_include_open`: descriptor, size, wrapper.
-const OUT: usize = 144;
-const OUT_BYTES: usize = 24;
-/// The cleanup record: the previous activation, the callback, its data (this frame's
-/// pointer), two unused words and the GC owner visitor.
-const GUARD: usize = 192;
-const GUARD_BYTES: usize = 48;
-/// The `struct stat` of the open descriptor (macOS's 144 bytes is the largest layout).
-const STAT: usize = 352;
-const STAT_BYTES: usize = 160;
-const FRAME: usize = 368;
+use elephc_memoir::buffers::reader_frames::include::*;
 
 /// The cleanup callback's frame.
 const UNWIND_FRAME: usize = 32;
@@ -150,8 +116,6 @@ pub(crate) fn emit_include_read(emitter: &mut Emitter) {
 
 /// Emits `__rt_stream_include_read(record, caller, out, include_path, include_path_len)`.
 fn emit_reader(emitter: &mut Emitter) {
-    assert!(OUT - OUT_BYTES >= TEXT && GUARD - GUARD_BYTES >= OUT);
-    assert!(STAT - STAT_BYTES >= GUARD && FRAME - 16 >= STAT && FRAME % 16 == 0);
     emitter.blank();
     emitter.comment("--- runtime: stream_include_read ---");
     emitter.label_global(READ);

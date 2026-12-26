@@ -33,7 +33,7 @@
 //!   internal output buffer, which it flushes to the parent as `php_output_end()` would, when an
 //!   error handler or an output callback throws outside the body.
 
-use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::buffers::{highlight_owners, owned_bytes};
 use super::*;
 use crate::codegen_support::runtime::io::include_open::{finish, send, send_symbol, send_url};
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
@@ -54,8 +54,6 @@ const TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.abi_i64();
 
 /// Emits the entry point and its cleanup callback.
 pub(super) fn emit(emitter: &mut Emitter) {
-    assert!(GUARD - 48 >= OUT && OUT - 16 >= CALLER && CALLER - 16 >= HOLD && HOLD - 8 >= PREV_SPACE);
-    assert!(REFUSED - 8 >= GUARD && FRAME - 16 >= REFUSED && FRAME % 16 == 0);
     emitter.blank();
     emitter.comment("--- runtime: highlight ---");
     emitter.label_global(HIGHLIGHT);
@@ -287,12 +285,7 @@ fn scan(a: &mut Asm<'_>) {
     a.store(t1, WARNINGS);
     a.label("scanned");
     a.note("-- the body: an output callback's exception is held, then discarded at its end --");
-    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
-    a.load_word(t1, t0, 0);
-    a.addi(t1, 1);
-    a.store_word(t1, t0, 0);
-    a.li(t1, 1);
-    a.store(t1, HOLD);
+    highlight_owners::begin_body(a);
     a.load(t0, KIND);
     a.bri(Cond::Eq, t0, KIND_STRIP, "strip");
     a.jmp("render");
@@ -305,14 +298,7 @@ fn rendered(a: &mut Asm<'_>) {
     let ret = a.ret;
     a.label("rendered");
     a.note("-- zend_clear_exception(): the body's held exception is discarded --");
-    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
-    a.load_word(t1, t0, 0);
-    a.subi(t1, 1);
-    a.store_word(t1, t0, 0);
-    a.li(t1, 0);
-    a.store(t1, HOLD);
-    release_held(a);
-    release_scan(a);
+    highlight_owners::end_body(a, RELEASE_FN);
     a.load(t0, SWAPPED);
     a.bri(Cond::Eq, t0, 0, "reporting_kept");
     a.load(t1, REPORTING);
@@ -362,37 +348,6 @@ fn empty_result(a: &mut Asm<'_>) {
     a.mov(t0, pointer);
     a.store(t0, RESULT);
     a.store(length, RESULT_LEN);
-}
-
-/// Releases the exception a highlight body holds, if any, and clears the slot.
-fn release_held(a: &mut Asm<'_>) {
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    let done = a.fresh("held_released");
-    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::HeldException);
-    a.load_word(ret, t0, 0);
-    a.branch_const(Cond::Eq, ret, 0, &done);
-    a.li(t1, 0);
-    a.store_word(t1, t0, 0);
-    elephc_memoir::reference_count::release(a.e);
-    a.bind(&done);
-}
-
-/// Releases the scan through the published release function.
-fn release_scan(a: &mut Asm<'_>) {
-    let [t0, ..] = a.t;
-    let done = a.fresh("scan_released");
-    a.load(t0, SCAN);
-    a.branch_const(Cond::Eq, t0, 0, &done);
-    a.symbol(t0, RELEASE_FN);
-    a.load_word(t0, t0, 0);
-    a.branch_const(Cond::Eq, t0, 0, &done);
-    let scan = a.arg(0);
-    a.load(scan, SCAN);
-    abi::emit_call_reg(a.e, t0);
-    a.bind(&done);
-    a.li(t0, 0);
-    a.store(t0, SCAN);
 }
 
 /// An open that failed: `highlight_file()`'s "Failed opening" warning, the internal buffer
@@ -571,38 +526,17 @@ fn emit_unwind(emitter: &mut Emitter) {
     let ret = a.ret;
     let frame = a.arg(0);
     a.store(frame, 8);
-    a.note("-- the scan, through the published release function --");
-    dead_slot(&mut a, t1, SCAN);
-    a.bri(Cond::Eq, t1, 0, "scan_released");
-    a.symbol(t0, RELEASE_FN);
-    a.load_word(t0, t0, 0);
-    a.bri(Cond::Eq, t0, 0, "scan_released");
-    let scan = a.arg(0);
-    a.mov(scan, t1);
-    abi::emit_call_reg(a.e, t0);
-    a.label("scan_released");
-    a.note("-- a body that did not end: its count in _ob_hold, and a held exception --");
-    dead_slot(&mut a, t0, HOLD);
-    a.bri(Cond::Eq, t0, 0, "hold_kept");
-    elephc_memoir::buffers::output::emit_control_address(a.e, t0, elephc_memoir::buffers::output::ControlField::Hold);
-    a.load_word(t1, t0, 0);
-    a.subi(t1, 1);
-    a.store_word(t1, t0, 0);
-    release_held(&mut a);
-    a.label("hold_kept");
+    highlight_owners::unwind_body(&mut a, RELEASE_FN);
     a.note("-- highlight_string()'s error_reporting --");
-    dead_slot(&mut a, t0, SWAPPED);
+    highlight_owners::dead_slot(&mut a, t0, SWAPPED);
     a.bri(Cond::Eq, t0, 0, "reporting_kept");
-    dead_slot(&mut a, t1, REPORTING);
+    highlight_owners::dead_slot(&mut a, t1, REPORTING);
     a.symbol(t0, "_php_error_reporting");
     a.store_word(t1, t0, 0);
     a.label("reporting_kept");
-    for slot in [BUFFER, RESULT] {
-        dead_slot(&mut a, ret, slot);
-        owned_bytes::emit_release_safe_result(a.e);
-    }
+    highlight_owners::unwind_bytes(&mut a);
     a.note("-- php_output_end(): the internal buffer's bytes reach the parent level --");
-    dead_slot(&mut a, t0, LEVEL);
+    highlight_owners::dead_slot(&mut a, t0, LEVEL);
     a.bri(Cond::Eq, t0, 0, "done");
     elephc_memoir::buffers::output::emit_depth_address(a.e, t1);
     a.load_word(t1, t1, 0);
@@ -622,11 +556,4 @@ fn emit_unwind(emitter: &mut Emitter) {
     a.label("done");
     abi::emit_frame_restore(a.e, UNWIND_FRAME);
     abi::emit_return(a.e);
-}
-
-/// Loads the word the dead `__rt_highlight` frame (its pointer in slot 8) holds at `slot`.
-fn dead_slot(a: &mut Asm<'_>, dst: &str, slot: usize) {
-    a.load(dst, 8);
-    a.subi(dst, slot as u32);
-    a.load_word(dst, dst, 0);
 }

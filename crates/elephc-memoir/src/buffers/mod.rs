@@ -51,6 +51,8 @@ pub mod stream_tables;
 
 pub mod native_words;
 pub mod owned_bytes;
+pub mod reader_frames;
+pub mod highlight_owners;
 
 pub use resolve::{emit_element_address, emit_load_payload};
 

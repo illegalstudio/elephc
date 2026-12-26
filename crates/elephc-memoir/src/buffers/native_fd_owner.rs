@@ -205,6 +205,15 @@ impl NativeHandleOwner {
         Self { slot, kind }
     }
 
+    /// Borrows the guarded handle for descriptor discovery without a second spill slot.
+    pub fn emit_descriptor(&self, emitter: &mut impl Emitter) {
+        emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), self.slot.bytes());
+        emitter.bl_c(match self.kind {
+            NativeHandleKind::PopenFile => "fileno",
+            NativeHandleKind::DirectoryStream => "dirfd",
+        });
+    }
+
     /// Releases the unpublished handle on the descriptor discovery failure path.
     pub fn emit_close_at(&self, emitter: &mut impl Emitter) {
         emit_unlink(emitter, self.slot.bytes());
@@ -220,6 +229,7 @@ impl NativeHandleOwner {
             (NativeHandleKind::DirectoryStream, Arch::AArch64) => (FdTable::DirHandles, "x0", "x10", "x9"),
             (NativeHandleKind::DirectoryStream, Arch::X86_64) => (FdTable::DirHandles, "rax", "r9", "r10"),
         };
+        emitter.emit_load_temporary_stack_slot(source, self.slot.bytes());
         fd_tables::emit_publish_fd_word(emitter, table, fd, source, address);
         emit_unlink(emitter, self.slot.bytes());
     }
