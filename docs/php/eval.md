@@ -179,6 +179,26 @@ a later function call starts from a fresh copy and does not see writes made
 through another call. Naming the superglobal anywhere in the compiled program
 makes it one shared value everywhere.
 
+## Diagnostics in evaluated code
+
+A warning, notice or deprecation raised by evaluated code names the place PHP names: the
+file and line of the `eval()` call, then `: eval()'d code`, and the line inside the text.
+This holds for interpreted and for ahead-of-time compiled fragments.
+
+```php
+<?php
+// app.php
+eval('$total = 1;
+
+echo $missing;');
+// Warning: Undefined variable $missing in app.php(3) : eval()'d code on line 3
+```
+
+A function, method or closure declared in evaluated code keeps the file and lines of the
+text that declared it, whoever calls it, and a nested `eval()` names both levels:
+`app.php(3) : eval()'d code(7) : eval()'d code`. Error handlers, `error_get_last()`,
+`debug_backtrace()` and `headers_sent()` report the same place.
+
 ## Supported statements
 
 | Construct | Support |
@@ -1131,7 +1151,7 @@ where listed below unless a note says otherwise.
 
 | Area | Builtins |
 |---|---|
-| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
+| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `header_remove()`, `headers_list()`, `headers_sent()`, `setcookie()`, `setrawcookie()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
 | Process execution | `exec()`, `shell_exec()`, `system()`, `passthru()`, `popen()`, `pclose()`, `die()`, `exit()` |
 | Readline | `readline()`, `readline_info()`, `readline_add_history()`, `readline_clear_history()`, `readline_list_history()`, `readline_read_history()`, `readline_write_history()`, `readline_completion_function()`, `readline_callback_handler_install()`, `readline_callback_read_char()`, `readline_callback_handler_remove()`, `readline_redisplay()`, `readline_on_new_line()`: forwarded to the compiled functions when the program links the readline bridge (see [Readline](readline.md#inside-eval)); without it only `readline()` exists and reads a plain line |
 | Filesystem and paths | `file()`, `file_get_contents()`, `file_put_contents()`, `readfile()`, `file_exists()`, `is_file()`, `is_dir()`, `is_readable()`, `is_writable()`, `is_writeable()`, `filesize()`, `filemtime()`, `fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()`, `fileinode()`, `filetype()`, `disk_free_space()`, `disk_total_space()`, `stat()`, `lstat()`, `is_executable()`, `is_link()`, `unlink()`, `copy()`, `rename()`, `mkdir()`, `rmdir()`, `chdir()`, `chmod()`, `chgrp()`, `chown()`, `lchgrp()`, `lchown()`, `touch()`, `symlink()`, `link()`, `readlink()`, `linkinfo()`, `clearstatcache()`, `scandir()`, `glob()`, `tempnam()`, `tmpfile()`, `umask()`, `basename()`, `dirname()`, `pathinfo()`, `fnmatch()`, `realpath()`, `realpath_cache_get()`, `realpath_cache_size()` |

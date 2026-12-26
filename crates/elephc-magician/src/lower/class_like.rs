@@ -65,7 +65,7 @@ pub(super) fn lower_class_like(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalStmt
             order.sort_by_key(|(ordinal, _)| *ordinal);
             let cases = cases.into_iter().map(|case| {
                 let value = match case.value {
-                    Some(value) => Some(lower_expression(scope, value)?),
+                    Some(value) => Some(scope.without_lines(|| lower_expression(scope, value))?),
                     None => None,
                 };
                 Some(EvalEnumCase::new(case.name, value).with_attributes(lower_attributes(scope, case.attributes)))

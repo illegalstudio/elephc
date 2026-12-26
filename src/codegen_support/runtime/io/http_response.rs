@@ -11,109 +11,116 @@
 //! - Mbstring builds additionally track validated MIME metadata outside the web bridge.
 //! - Non-web binaries never reference web bridge symbols.
 //! - `__rt_http_response_code`: status code in the first int arg register
-//!   (`x0`/`rdi`); returns the resulting status in `x0`/`rax`.
+//!   (`x0`/`rdi`); returns a boxed `int|bool` in `x0`/`rax`.
 //! - `__rt_header`: the four `header()` C-ABI args are already in the integer
 //!   argument registers (`x0`=line ptr, `x1`=len, `x2`=replace, `x3`=code; x86_64
 //!   `rdi`/`rsi`/`rdx`/`rcx`); the routine forwards them unchanged. No result.
 //! - `__rt_flush`: no arguments, no result. Under `--web` it freezes the headers as the
 //!   first output would and sends them before any body; elsewhere it does nothing.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+use super::headers_sent::{branch_if_nonzero, branch_if_zero, CLI_STATUS, HEADERS_SENT};
+
 /// Emits the `__rt_http_response_code` runtime helper.
 ///
-/// Input: the status code in the first integer argument register. Output: the
-/// resulting status as an int in the result register. In `--web` it calls
-/// `elephc_web_set_status` (which reads the code and returns the previous status);
-/// in non-web it returns 0 without referencing the bridge.
+/// Input: the new status in the first integer argument register, zero to read the current one.
+/// Output: a fresh Mixed cell the caller owns, PHP's `int|bool`. Reading answers the status, or
+/// false before one is set outside `--web`. Setting answers the previous status, or true when
+/// there was none, and warns and answers false once the headers are sent.
 pub fn emit_http_response_code(emitter: &mut Emitter, web: bool) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_http_response_code_x86_64(emitter, web);
-        return;
-    }
-
+    let arm = emitter.target.arch == Arch::AArch64;
+    let code = abi::int_arg_reg_name(emitter.target, 0);
+    let result = abi::int_result_reg(emitter);
+    let scratch = abi::secondary_scratch_reg(emitter);
     emitter.blank();
     emitter.comment("--- runtime: http_response_code ---");
     emitter.label_global("__rt_http_response_code");
-
-    emitter.instruction("sub sp, sp, #16");                                     // frame so the bridge call can clobber the link register
-    emitter.instruction("str x30, [sp]");                                       // save the caller return address before the nested call
-
+    abi::emit_frame_prologue(emitter, 32);
+    branch_if_zero(emitter, code, "__rt_http_response_code_apply");
+    // -- a status set after the headers were sent changes nothing --
+    abi::emit_load_symbol_to_reg(emitter, scratch, HEADERS_SENT, 0);
+    branch_if_zero(emitter, scratch, "__rt_http_response_code_apply");
+    abi::emit_call_label(emitter, "__rt_status_sent_warning");
+    abi::emit_load_int_immediate(emitter, result, 0);
+    abi::emit_jump(emitter, "__rt_http_response_code_bool");
+    emitter.label("__rt_http_response_code_apply");
     if web {
-        emitter.bl_c("elephc_web_set_status");                                  // x0 = previous status; sets the status when the code is > 0
+        // -- the bridge answers the previous status and ignores a zero code --
+        emitter.bl_c("elephc_web_set_status");
+        abi::emit_jump(emitter, "__rt_http_response_code_int");
     } else {
-        emitter.instruction("mov x0, #0");                                      // non-web: no status machinery, return 0
+        // -- without a web response the status is only remembered --
+        abi::emit_store_to_sp(emitter, code, 0);
+        abi::emit_load_symbol_to_reg(emitter, result, CLI_STATUS, 0);
+        abi::emit_load_temporary_stack_slot(emitter, scratch, 0);
+        branch_if_zero(emitter, scratch, "__rt_http_response_code_known");
+        abi::emit_store_reg_to_symbol(emitter, scratch, CLI_STATUS, 0);
+        branch_if_nonzero(emitter, result, "__rt_http_response_code_int");
+        abi::emit_load_int_immediate(emitter, result, 1);
+        abi::emit_jump(emitter, "__rt_http_response_code_bool");
+        emitter.label("__rt_http_response_code_known");
+        branch_if_nonzero(emitter, result, "__rt_http_response_code_int");
     }
-
-    emitter.instruction("ldr x30, [sp]");                                       // restore the caller return address
-    emitter.instruction("add sp, sp, #16");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return to the caller (result in x0)
-}
-
-/// Emits the x86_64 Linux variant of `__rt_http_response_code`.
-fn emit_http_response_code_x86_64(emitter: &mut Emitter, web: bool) {
-    emitter.blank();
-    emitter.comment("--- runtime: http_response_code ---");
-    emitter.label_global("__rt_http_response_code");
-
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align rsp for the call
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-
-    if web {
-        emitter.bl_c("elephc_web_set_status");                                  // rax = previous status; sets the status when the code is > 0
-    } else {
-        emitter.instruction("xor eax, eax");                                    // non-web: no status machinery, return 0
+    // -- box the answer --
+    for (label, tag) in [("__rt_http_response_code_bool", 3), ("__rt_http_response_code_int", 0)] {
+        emitter.label(label);
+        if arm {
+            emitter.instruction("mov x1, x0");                                  // the answer becomes the box payload
+            emitter.instruction("mov x2, xzr");                                 // scalars do not use the high payload word
+        } else {
+            emitter.instruction("mov rdi, rax");                                // the answer becomes the box payload
+            emitter.instruction("xor esi, esi");                                // scalars do not use the high payload word
+        }
+        abi::emit_load_int_immediate(emitter, result, tag);
+        if tag != 0 {
+            abi::emit_jump(emitter, "__rt_http_response_code_box");
+        }
     }
-
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return to the caller (result in rax)
+    emitter.label("__rt_http_response_code_box");
+    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    abi::emit_frame_restore(emitter, 32);
+    abi::emit_return(emitter);
 }
 
 /// Emits the `__rt_header` runtime helper.
 ///
 /// The four `header()` C-ABI arguments (line pointer, line length, `$replace`,
-/// `$response_code`) are already in the integer argument registers when this is
-/// called. Mbstring builds validate response metadata before optional web publication.
-/// Other builds retain their existing web-forwarding or CLI no-op behavior.
+/// `$response_code`) are already in the integer argument registers when this is called. A call
+/// made after the headers were sent warns and changes nothing. Mbstring builds then validate
+/// response metadata before optional web publication; other builds forward to the web bridge.
+/// Outside `--web` only an explicit status is remembered, for `http_response_code()`.
 pub fn emit_header(emitter: &mut Emitter, web: bool, mbstring: bool) {
+    emitter.blank();
+    emitter.comment("--- runtime: header ---");
+    emitter.label_global("__rt_header");
+    let scratch = abi::secondary_scratch_reg(emitter);
+    // -- refuse the header once output has sent the others --
+    abi::emit_load_symbol_to_reg(emitter, scratch, HEADERS_SENT, 0);
+    branch_if_zero(emitter, scratch, "__rt_header_open");
+    abi::emit_jump(emitter, "__rt_headers_sent_warning");
+    emitter.label("__rt_header_open");
+    if !web {
+        // -- remember the explicit status of a nonempty line --
+        let length = abi::int_arg_reg_name(emitter.target, 1);
+        let status = abi::int_arg_reg_name(emitter.target, 3);
+        branch_if_zero(emitter, length, "__rt_header_no_status");
+        branch_if_zero(emitter, status, "__rt_header_no_status");
+        abi::emit_store_reg_to_symbol(emitter, status, CLI_STATUS, 0);
+        emitter.label("__rt_header_no_status");
+    }
     if mbstring {
         super::response_metadata::emit_header(emitter, web);
         return;
     }
-    if emitter.target.arch == Arch::X86_64 {
-        emit_header_x86_64(emitter, web);
-        return;
-    }
-
-    emitter.blank();
-    emitter.comment("--- runtime: header ---");
-    emitter.label_global("__rt_header");
-
     if web {
-        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save frame/link registers (the forward call clobbers x30)
-        emitter.instruction("mov x29, sp");                                     // establish a frame pointer for the call
-        emitter.bl_c("elephc_web_header");                                      // forward (x0=ptr, x1=len, x2=replace, x3=code) to the bridge
-        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore frame/link registers
+        abi::emit_frame_prologue(emitter, 16);
+        emitter.bl_c("elephc_web_header");
+        abi::emit_frame_restore(emitter, 16);
     }
-
-    emitter.instruction("ret");                                                 // return to the caller (header() is void)
-}
-
-/// Emits the x86_64 Linux variant of `__rt_header`.
-fn emit_header_x86_64(emitter: &mut Emitter, web: bool) {
-    emitter.blank();
-    emitter.comment("--- runtime: header ---");
-    emitter.label_global("__rt_header");
-
-    if web {
-        emitter.instruction("push rbp");                                        // preserve the caller frame pointer and align rsp for the call
-        emitter.instruction("mov rbp, rsp");                                    // establish a stable frame base
-        emitter.bl_c("elephc_web_header");                                      // forward (rdi=ptr, rsi=len, rdx=replace, rcx=code) to the bridge
-        emitter.instruction("pop rbp");                                         // restore the caller frame pointer
-    }
-
-    emitter.instruction("ret");                                                 // return to the caller (header() is void)
+    abi::emit_return(emitter);
 }
 
 /// Emits the `__rt_flush` runtime helper behind PHP `flush()`.
@@ -129,6 +136,12 @@ pub fn emit_flush(emitter: &mut Emitter, web: bool, mbstring: bool) {
     emitter.blank();
     emitter.comment("--- runtime: flush ---");
     emitter.label_global("__rt_flush");
+    if web {
+        // -- the head leaves without any output, so no start location is recorded --
+        let scratch = abi::secondary_scratch_reg(emitter);
+        abi::emit_load_int_immediate(emitter, scratch, 1);
+        abi::emit_store_reg_to_symbol(emitter, scratch, HEADERS_SENT, 0);
+    }
     if emitter.target.arch == Arch::AArch64 {
         // -- set up the helper frame --
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // keep the caller linkage across the bridge calls

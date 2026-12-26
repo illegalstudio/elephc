@@ -16,7 +16,7 @@ use super::{Scope, lower_args};
 /// Converts attribute groups into one ordered declaration or parameter attribute list.
 pub(super) fn lower_attributes(scope: &Scope<'_>, groups: Vec<AttributeGroup>) -> Vec<EvalAttribute> {
     groups.into_iter().flat_map(|group| group.attributes).map(|attribute| {
-        let args = lower_args(scope, attribute.args).and_then(|args| {
+        let args = scope.without_lines(|| lower_args(scope, attribute.args)).and_then(|args| {
             args.into_iter().map(|arg| {
                 if arg.is_spread() {
                     return None;

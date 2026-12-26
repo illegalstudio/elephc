@@ -11,6 +11,13 @@ use super::*;
 
 mod inflate;
 
+/// zlib's `Z_SYNC_FLUSH`.
+const Z_SYNC_FLUSH: i64 = 2;
+/// zlib's `Z_FINISH`.
+const Z_FINISH: i64 = 4;
+/// Room for the empty stored block of a sync flush, which `compressBound()` does not count.
+const SYNC_BLOCK_ROOM: i64 = 16;
+
 /// Lowers `gzcompress(data, level?)` through inline zlib `compress2` calls.
 pub(crate) fn lower_gzcompress(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if inst.operands.is_empty() || inst.operands.len() > 2 {
@@ -35,14 +42,28 @@ pub(crate) fn lower_gzdeflate(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             inst.operands.len()
         )));
     }
+    lower_raw_deflate(ctx, inst, Z_FINISH)?;
+    store_if_result(ctx, inst)
+}
+
+/// Compresses one string operand into a raw deflate part that a later part continues.
+///
+/// Leaves the owned part in the string result registers. The empty stored block of a sync flush
+/// ends it on a byte boundary, and every part starts from an empty window, so the parts of one
+/// stream are joined by concatenation.
+pub(crate) fn lower_deflate_sync(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_raw_deflate(ctx, inst, Z_SYNC_FLUSH)
+}
+
+/// Emits one raw-deflate call over the string operand, with zlib's `flush` mode.
+fn lower_raw_deflate(ctx: &mut FunctionContext<'_>, inst: &Instruction, flush: i64) -> Result<()> {
     load_single_gz_string_arg(ctx, inst, "gzdeflate")?;
     let zero = ctx.next_label("gzdeflate_zero");
     let zeroed = ctx.next_label("gzdeflate_zeroed");
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_gzdeflate_aarch64(ctx, inst, &zero, &zeroed)?,
-        Arch::X86_64 => lower_gzdeflate_x86_64(ctx, inst, &zero, &zeroed)?,
+        Arch::AArch64 => lower_gzdeflate_aarch64(ctx, inst, &zero, &zeroed, flush),
+        Arch::X86_64 => lower_gzdeflate_x86_64(ctx, inst, &zero, &zeroed, flush),
     }
-    store_if_result(ctx, inst)
 }
 
 /// Lowers `gzinflate(data, max_length?)` and boxes zlib failures as PHP false.
@@ -189,6 +210,7 @@ pub(super) fn lower_gzdeflate_aarch64(
     inst: &Instruction,
     zero: &str,
     zeroed: &str,
+    flush: i64,
 ) -> Result<()> {
     materialize_gz_level_aarch64(ctx, inst, "gzdeflate level")?;
     ctx.emitter.instruction("sub sp, sp, #160");                                // reserve z_stream storage plus scratch slots
@@ -197,6 +219,7 @@ pub(super) fn lower_gzdeflate_aarch64(
     ctx.emitter.instruction("str x2, [sp, #120]");                              // save the source length
     ctx.emitter.instruction("mov x0, x2");                                      // pass the source length to compressBound
     ctx.emitter.bl_c("compressBound");                                          // compute the worst-case compressed byte length
+    ctx.emitter.instruction(&format!("add x0, x0, #{SYNC_BLOCK_ROOM}"));        // leave room for a sync flush's stored block
     ctx.emitter.instruction("str x0, [sp, #144]");                              // save the output capacity
     ctx.emitter.instruction("bl __rt_heap_alloc");                              // allocate the compressed-data buffer
     ctx.emitter.instruction("mov x9, #1");                                      // heap kind 1 = owned string
@@ -230,7 +253,7 @@ pub(super) fn lower_gzdeflate_aarch64(
     ctx.emitter.instruction("ldr x9, [sp, #144]");                              // reload the destination capacity
     ctx.emitter.instruction("str w9, [sp, #32]");                               // set z_stream.avail_out
     ctx.emitter.instruction("mov x0, sp");                                      // pass the z_stream pointer to deflate
-    ctx.emitter.instruction("mov x1, #4");                                      // request a final deflate pass
+    ctx.emitter.instruction(&format!("mov x1, #{flush}"));                      // end the stream, or only this part of it
     ctx.emitter.bl_c("deflate");                                                // compress the full input
     ctx.emitter.instruction("ldr x2, [sp, #40]");                               // read z_stream.total_out
     ctx.emitter.instruction("str x2, [sp, #152]");                              // save the compressed length across deflateEnd
@@ -248,6 +271,7 @@ pub(super) fn lower_gzdeflate_x86_64(
     inst: &Instruction,
     zero: &str,
     zeroed: &str,
+    flush: i64,
 ) -> Result<()> {
     materialize_gz_level_x86_64(ctx, inst, "gzdeflate level")?;
     ctx.emitter.instruction("sub rsp, 160");                                    // reserve z_stream storage plus scratch slots
@@ -256,6 +280,7 @@ pub(super) fn lower_gzdeflate_x86_64(
     ctx.emitter.instruction("mov QWORD PTR [rsp + 120], rdx");                  // save the source length
     ctx.emitter.instruction("mov rdi, rdx");                                    // pass the source length to compressBound
     ctx.emitter.instruction("call compressBound");                              // compute the worst-case compressed byte length
+    ctx.emitter.instruction(&format!("add rax, {SYNC_BLOCK_ROOM}"));            // leave room for a sync flush's stored block
     ctx.emitter.instruction("mov QWORD PTR [rsp + 144], rax");                  // save the output capacity
     ctx.emitter.instruction("call __rt_heap_alloc");                            // allocate the compressed-data buffer
     ctx.emitter.instruction(
@@ -294,7 +319,7 @@ pub(super) fn lower_gzdeflate_x86_64(
     ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 144]");                   // reload the destination capacity
     ctx.emitter.instruction("mov DWORD PTR [rsp + 32], r9d");                   // set z_stream.avail_out
     ctx.emitter.instruction("mov rdi, rsp");                                    // pass the z_stream pointer to deflate
-    ctx.emitter.instruction("mov esi, 4");                                      // request a final deflate pass
+    ctx.emitter.instruction(&format!("mov esi, {flush}"));                      // end the stream, or only this part of it
     ctx.emitter.instruction("call deflate");                                    // compress the full input
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 40]");                   // read z_stream.total_out
     ctx.emitter.instruction("mov QWORD PTR [rsp + 152], rax");                  // save the compressed length across deflateEnd

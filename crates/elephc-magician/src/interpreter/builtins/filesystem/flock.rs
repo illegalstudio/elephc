@@ -140,13 +140,13 @@ fn eval_flock_direct_args(
                 if stream.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                stream = Some(eval_expr(arg.value(), context, scope, values)?);
+                stream = Some(eval_located_arg(arg, context, scope, values)?);
             }
             "operation" => {
                 if operation.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                operation = Some(eval_expr(arg.value(), context, scope, values)?);
+                operation = Some(eval_located_arg(arg, context, scope, values)?);
             }
             "would_block" => {
                 if would_block.is_some() {

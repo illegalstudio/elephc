@@ -537,6 +537,14 @@ pub(crate) fn emit_runtime_data_fixed(
     for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
         out.push_str(&comm_directive(symbol, 8, target));
     }
+    // Whether the response headers are sent, where output started, and the CLI response status.
+    for (symbol, bytes) in [
+        (crate::codegen_support::runtime::io::headers_sent::HEADERS_SENT, 8),
+        (crate::codegen_support::runtime::io::headers_sent::OUTPUT_START, crate::codegen_support::runtime::io::headers_sent::OUTPUT_START_BYTES),
+        (crate::codegen_support::runtime::io::headers_sent::CLI_STATUS, 8),
+    ] {
+        out.push_str(&comm_directive(symbol, bytes, target));
+    }
     // A producer sets this word before finishing a `Warning: ` diagnostic that php raises as
     // E_COMPILE_WARNING (a scanner warning of `highlight_*()`); the dispatcher consumes it.
     out.push_str(&comm_directive(crate::codegen_support::runtime::COMPILE_WARNING_FLAG, 8, target));
@@ -1334,8 +1342,13 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_location_in", " in "),
         ("_diag_location_line", " on line "),
         ("_diag_newline", "\n"),
+        ("_diag_header_colon", crate::codegen_support::runtime::io::HEADER_COLON_WARNING),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
-    ] {
+    ]
+    .iter()
+    .chain(crate::codegen_support::runtime::io::headers_sent::FRAGMENTS)
+    .chain(crate::codegen_support::runtime::io::ob_conflict::FRAGMENTS)
+    {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");

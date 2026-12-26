@@ -58,6 +58,9 @@ pub struct EvalFunction {
     body: Vec<EvalStmt>,
     /// `declare(strict_types=...)` mode of the fragment that declared this function.
     strict_types: bool,
+    /// File diagnostics raised by the body report, known once the declaration has run.
+    #[serde(skip, default)]
+    source_file: Option<&'static str>,
     /// Compiled body for the positional slice. Absent when the tree walker runs this function.
     #[serde(skip, default)]
     bytecode: Option<Arc<CompiledBody>>,
@@ -103,6 +106,7 @@ impl EvalFunction {
             returns_by_ref: false,
             body,
             strict_types: false,
+            source_file: None,
             bytecode: None,
         }
     }
@@ -111,6 +115,18 @@ impl EvalFunction {
     pub const fn with_strict_types(mut self, strict_types: bool) -> Self {
         self.strict_types = strict_types;
         self
+    }
+
+    /// Records the file that declared this function, unless one is already known.
+    pub(crate) const fn declared_in(&mut self, file: Option<&'static str>) {
+        if self.source_file.is_none() {
+            self.source_file = file;
+        }
+    }
+
+    /// Returns the file that declared this function, when its declaration has run.
+    pub(crate) const fn source_file(&self) -> Option<&'static str> {
+        self.source_file
     }
 
     /// Returns the `declare(strict_types=...)` mode of the fragment that declared this function.

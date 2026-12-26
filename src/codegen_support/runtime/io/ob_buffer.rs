@@ -72,7 +72,7 @@ const OB_PHASE_FINAL: i64 = 8;
 /// Inputs: `x0`/`rdi` = handler stub (0 = default handler), `x1`/`rsi` = handler
 /// env word, `x2`/`rdx` = chunk size, `x3`/`rcx` = flags, `x4`/`r8` = display
 /// name pointer, `x5`/`r9` = display name length. Returns 1 in `x0`/`rax` on
-/// success, 0 when the nesting limit refuses the buffer (with PHP's
+/// success, 0 when a handler conflict or the nesting limit refuses the buffer (with PHP's
 /// failed-create notice). Inside a running handler it is php's located fatal
 /// (`__rt_ob_handler_fatal`, naming `ob_start`).
 /// Also emits the `__rt_ob_start` default-handler compatibility wrapper.
@@ -101,6 +101,13 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov x1, #{}", OB_START_NAME.len()));          // the fatal names ob_start()
     emitter.instruction("bl __rt_ob_handler_fatal");                            // php's located fatal; never returns
     emitter.label("__rt_ob_start_allowed");
+    // -- refuse a handler that conflicts with an active one --
+    emitter.instruction("stp x4, x5, [sp, #32]");                               // save the display name across the check
+    emitter.instruction("mov x1, x4");                                          // pass the display name pointer
+    emitter.instruction("mov x2, x5");                                          // pass the display name length
+    emitter.instruction("bl __rt_ob_conflict");                                 // warn when an active handler conflicts
+    emitter.instruction("cbnz x0, __rt_ob_start_refused");                      // report failure after the warning
+    emitter.instruction("ldp x4, x5, [sp, #32]");                               // reload the display name
     // -- persist the display name so the slot always owns heap bytes --
     emitter.instruction("mov x1, x4");                                          // str_persist source pointer = the display name
     emitter.instruction("mov x2, x5");                                          // str_persist source length = the display name length
@@ -113,9 +120,10 @@ pub fn emit_ob_start(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_ob_start_capacity");                         // room available — size the buffer
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the owned name for release
     emitter.instruction("bl __rt_decref_any");                                  // release the unused owned name
-    abi::emit_symbol_address(emitter, "x0", "_ob_ntc_create_fail");             // load the failed-create notice line
-    emitter.instruction(&format!("mov x1, #{}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
-    emitter.instruction("bl __rt_stdout_write");                                // write the notice through the funnel
+    emitter.label("__rt_ob_start_refused");
+    abi::emit_symbol_address(emitter, "x1", "_ob_ntc_create_fail");             // load the failed-create notice line
+    emitter.instruction(&format!("mov x2, #{}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
+    emitter.instruction("bl __rt_diag_warning");                                // report it: `@`, error handlers and display_errors apply
     emitter.instruction("mov x0, #0");                                          // report failure
     emitter.instruction("b __rt_ob_start_done");                                // finish
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --
@@ -206,6 +214,16 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov esi, {}", OB_START_NAME.len()));          // the fatal names ob_start()
     emitter.instruction("call __rt_ob_handler_fatal");                          // php's located fatal; never returns
     emitter.label("__rt_ob_start_allowed_x86");
+    // -- refuse a handler that conflicts with an active one --
+    emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save the display name pointer across the check
+    emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // save the display name length across the check
+    emitter.instruction("mov rdi, r8");                                         // pass the display name pointer
+    emitter.instruction("mov rsi, r9");                                         // pass the display name length
+    emitter.instruction("call __rt_ob_conflict");                               // warn when an active handler conflicts
+    emitter.instruction("test rax, rax");                                       // was the handler refused?
+    emitter.instruction("jnz __rt_ob_start_refused_x86");                       // report failure after the warning
+    emitter.instruction("mov r8, QWORD PTR [rbp - 40]");                        // reload the display name pointer
+    emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the display name length
     // -- persist the display name so the slot always owns heap bytes --
     emitter.instruction("mov rax, r8");                                         // str_persist source pointer = the display name
     emitter.instruction("mov rdx, r9");                                         // str_persist source length = the display name length
@@ -219,9 +237,10 @@ fn emit_ob_start_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jl __rt_ob_start_capacity_x86");                       // room available — size the buffer
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the owned name for release
     emitter.instruction("call __rt_decref_any");                                // release the unused owned name
+    emitter.label("__rt_ob_start_refused_x86");
     abi::emit_symbol_address(emitter, "rdi", "_ob_ntc_create_fail");            // load the failed-create notice line
     emitter.instruction(&format!("mov esi, {}", OB_NTC_CREATE_FAIL.len()));     // notice byte length
-    emitter.instruction("call __rt_stdout_write");                              // write the notice through the funnel
+    emitter.instruction("call __rt_diag_warning");                              // report it: `@`, error handlers and display_errors apply
     emitter.instruction("xor eax, eax");                                        // report failure
     emitter.instruction("jmp __rt_ob_start_done_x86");                          // finish
     // -- PHP-shaped capacity: 16384 default, page-aligned chunk+1 otherwise --

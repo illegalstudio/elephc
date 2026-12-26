@@ -33,6 +33,35 @@ pub(in crate::interpreter) fn positional_call_arg_exprs(
     Ok(args.iter().map(|arg| arg.value().clone()).collect())
 }
 
+/// Returns positional argument expressions that evaluate at their own source lines.
+///
+/// A by-reference argument stays bare: the builtin recognizes the variable or element it
+/// writes by the shape of the expression.
+fn located_call_arg_exprs(name: &str, args: &[EvalCallArg]) -> Result<Vec<EvalExpr>, EvalStatus> {
+    let mut exprs = positional_call_arg_exprs(args)?;
+    if args.iter().any(|arg| arg.line().is_some()) {
+        let spec = eval_declared_builtin_spec(name);
+        for (position, (expr, arg)) in exprs.iter_mut().zip(args).enumerate() {
+            let Some(line) = arg.line() else { continue };
+            if spec.is_none_or(|spec| spec.param_is_by_ref(position)) { continue; }
+            let value = Box::new(std::mem::replace(expr, EvalExpr::Const(EvalConst::Null)));
+            *expr = EvalExpr::AtLine { line, keep: false, value };
+        }
+    }
+    Ok(exprs)
+}
+
+/// Evaluates one by-value argument with diagnostics reported at its own line.
+pub(in crate::interpreter) fn eval_located_arg(
+    arg: &EvalCallArg,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let _site = argument_site(arg);
+    eval_expr(arg.value(), context, scope, values)
+}
+
 /// Evaluates supported function-like calls from a runtime eval fragment.
 pub(in crate::interpreter) fn eval_call(
     name: &str,
@@ -193,7 +222,7 @@ fn eval_call_with_error_name(
         if eval_call_args_are_plain_positional(args)
             && eval_declared_builtin_requires_source_arguments(name)
         {
-            let args = positional_call_arg_exprs(args)?;
+            let args = located_call_arg_exprs(name, args)?;
             return eval_positional_expr_call(name, &args, context, scope, values);
         }
         return eval_builtin_call(name, args, context, scope, values);

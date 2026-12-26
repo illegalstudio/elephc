@@ -151,6 +151,12 @@ pub(super) fn lower(
         RuntimeFnId::Hrtime => Some({
             crate::codegen::lower_inst::builtins::system::lower_hrtime(ctx, inst)
         }),
+        RuntimeFnId::HeaderRemove => Some({
+            crate::codegen::lower_inst::builtins::output_buffering::lower_header_remove(ctx, inst)
+        }),
+        RuntimeFnId::HeadersList => Some({
+            crate::codegen::lower_inst::builtins::output_buffering::lower_headers_list(ctx, inst)
+        }),
         RuntimeFnId::HttpResponseCode => Some({
             crate::codegen::lower_inst::builtins::system::lower_http_response_code(ctx, inst)
         }),

@@ -102,6 +102,8 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) unwinding_cleanup: bool,
     pub(super) backtrace_activation: bool,
     pub(super) backtrace_enabled: bool,
+    /// Whether `echo` publishes its source site for `headers_sent()` and the late-header warnings.
+    pub(super) output_start_observed: bool,
     /// Source line last published as the diagnostic site by an allocating non-call instruction of
     /// the current basic block, while nothing that could run PHP code has executed since. A repeat
     /// publication of the same line is skipped; `None` means no such site is known to be live.
@@ -279,6 +281,7 @@ impl<'a> FunctionContext<'a> {
             backtrace_activation: layout.backtrace_activation
                 && !super::frame::is_compiler_helper(module, function),
             backtrace_enabled: module_runtime.backtrace,
+            output_start_observed: module_runtime.output_start,
             alloc_site_line: None,
             epilogue_emitted: false,
             web_shutdown_resume_defined: false,

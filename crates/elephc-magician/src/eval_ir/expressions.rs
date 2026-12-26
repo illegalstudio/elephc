@@ -12,6 +12,14 @@ use super::*;
 /// Dynamic eval expressions evaluated by the interpreter against runtime cells.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum EvalExpr {
+    /// Evaluates `value` with diagnostics reported at `line`, a different line from the
+    /// enclosing expression's. `keep` leaves the line there afterwards, as PHP does for an
+    /// operand: the operator that consumes it reports the line of its last operand.
+    AtLine {
+        line: i64,
+        keep: bool,
+        value: Box<EvalExpr>,
+    },
     /// Native default metadata raises an Error lazily, without crossing a compiled callback.
     DeferredDefaultError(String),
     Array(Vec<EvalArrayElement>),
@@ -244,6 +252,8 @@ pub struct EvalCallArg {
     name: Option<String>,
     spread: bool,
     value: EvalExpr,
+    /// Source line of the argument when it is not the call's own line, else 0.
+    line: i64,
 }
 
 impl EvalCallArg {
@@ -253,6 +263,7 @@ impl EvalCallArg {
             name: None,
             spread: false,
             value,
+            line: 0,
         }
     }
 
@@ -262,6 +273,7 @@ impl EvalCallArg {
             name: Some(name.into()),
             spread: false,
             value,
+            line: 0,
         }
     }
 
@@ -271,7 +283,19 @@ impl EvalCallArg {
             name: None,
             spread: true,
             value,
+            line: 0,
         }
+    }
+
+    /// Returns this argument reporting diagnostics at `line`.
+    pub(crate) const fn at_line(mut self, line: i64) -> Self {
+        self.line = line;
+        self
+    }
+
+    /// Returns the argument's own source line when it differs from the call's.
+    pub(crate) const fn line(&self) -> Option<i64> {
+        if self.line > 0 { Some(self.line) } else { None }
     }
 
     /// Returns the source argument name without `$`, if the argument was named.

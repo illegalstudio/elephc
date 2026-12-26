@@ -27,11 +27,32 @@ pub(in crate::interpreter) fn eval_native_function(
     caller_scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    let function = strict_entry_point(function, context);
     let modes = CallArgumentModes::for_native_function(&function);
     with_eval_call_arguments_with_modes(args, &modes, context, caller_scope, values, |arguments, context, _, values| {
         let bound = bind_evaluated_native_function_args(&function, arguments, context, values)?;
         eval_native_function_with_values(function, bound, context, values)
     })
+}
+
+/// Returns the compiled entry point a `strict_types` fragment calls in place of `function`.
+///
+/// The cookie functions keep nullable parameters for coercive callers, so their `TypeError` for
+/// strict code comes from a wrapper the response prelude compiles beside them. The wrapper keeps
+/// the public name, so argument errors name the function the fragment called.
+fn strict_entry_point(function: NativeFunction, context: &ElephcEvalContext) -> NativeFunction {
+    if !context.strict_types() {
+        return function;
+    }
+    let wrapper = match function.name().to_ascii_lowercase().as_str() {
+        "setcookie" => "__elephc_setcookie_strict",
+        "setrawcookie" => "__elephc_setrawcookie_strict",
+        _ => return function,
+    };
+    match context.native_function(wrapper) {
+        Some(wrapper) => wrapper.with_public_name(function.name()),
+        None => function,
+    }
 }
 
 /// Invokes a registered AOT function after its arguments have been bound and staged.

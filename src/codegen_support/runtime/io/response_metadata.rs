@@ -6,9 +6,11 @@
 //!
 //! Key details:
 //! - Protected output-header callbacks return status before Rust can observe a PHP unwind.
+//! - The bridge reads where output started, to name it in a converter's late-header warning.
 //! - Accepted header bytes borrow the bridge result until the web sink returns.
 //! - All supported targets share the same C metadata and result layouts.
 
+use super::headers_sent::OUTPUT_START;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use elephc_builtin_contract::mbstring_abi::RESULT_STRING;
 
@@ -16,12 +18,12 @@ use elephc_builtin_contract::mbstring_abi::RESULT_STRING;
 mod tests;
 
 /// Emits native header propagation, the protected output callback, and their shared status entry.
+///
+/// The caller has emitted the `__rt_header` label and its late-edit check just before.
 pub(super) fn emit_header(emitter: &mut Emitter, web: bool) {
-    emitter.label_global("__rt_header");
     if emitter.target.arch == Arch::AArch64 {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // retain the native caller until the protected response operation returns
         emitter.instruction("mov x29, sp");                                     // establish aligned native linkage
-        emitter.instruction("mov x4, #0");                                      // identify ordinary header diagnostics
         emitter.instruction("bl __rt_mbstring_header_status");                  // finish Rust ownership and protected callbacks before any unwind
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore native linkage before selecting the final status
         emitter.instruction("cbz x0, __rt_mbstring_header_done");               // header is void after normal acceptance or refusal
@@ -38,13 +40,11 @@ pub(super) fn emit_header(emitter: &mut Emitter, web: bool) {
         emitter.instruction("mov x1, x2");                                      // preserve the exact header byte length
         emitter.instruction("mov x2, #0");                                      // mb_output_handler adds without replacing the host header list
         emitter.instruction("mov x3, #0");                                      // output conversion does not request a response status code
-        emitter.instruction("mov x4, #1");                                      // label protected diagnostics with the output-handler caller
         emitter.instruction("b __rt_mbstring_header_status");                   // return raw status to Rust without native unwinding
         aarch64(emitter, web);
     } else {
         emitter.instruction("push rbp");                                        // preserve native linkage and align the nested C call
         emitter.instruction("mov rbp, rsp");                                    // establish stable wrapper linkage
-        emitter.instruction("xor r8d, r8d");                                    // identify ordinary header diagnostics
         emitter.instruction("call __rt_mbstring_header_status");                // retire Rust result ownership before any native unwind
         emitter.instruction("pop rbp");                                         // restore caller linkage before interpreting protected status
         emitter.instruction("test eax, eax");                                   // normal acceptance and ordinary refusal both return void
@@ -63,7 +63,6 @@ pub(super) fn emit_header(emitter: &mut Emitter, web: bool) {
         emitter.instruction("mov rsi, rdx");                                    // retain the exact header length
         emitter.instruction("xor edx, edx");                                    // preserve mb_output_handler's nonreplacement header mode
         emitter.instruction("xor ecx, ecx");                                    // leave the response status unchanged
-        emitter.instruction("mov r8d, 1");                                      // use the output-handler diagnostic origin
         emitter.instruction("jmp __rt_mbstring_header_status");                 // return protected raw status without unwinding through Rust
         x86_64(emitter, web);
     }
@@ -76,7 +75,7 @@ fn aarch64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("stp x29, x30, [sp, #112]");                            // retain the native or Rust caller across protected callbacks
     emitter.instruction("add x29, sp, #112");                                   // establish aligned status-entry linkage
     emitter.instruction("stp x2, x3, [sp, #72]");                               // retain replacement mode and response code for the web sink
-    emitter.instruction("mov x2, x4");                                          // pass the caller's diagnostic origin as the third Rust argument
+    abi::emit_symbol_address(emitter, "x2", OUTPUT_START);
     abi::emit_load_int_immediate(emitter, "x9", (24_i64 << 32) | 1);
     emitter.instruction("stp x9, xzr, [sp]");                                   // publish a version-one diagnostic table with no eval context
     abi::emit_symbol_address(emitter, "x9", "__rt_mbstring_diagnostic");
@@ -111,7 +110,7 @@ fn x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("sub rsp, 96");                                         // reserve the table, result, original header options, and status
     emitter.instruction("mov QWORD PTR [rsp + 72], rdx");                       // retain replacement policy for accepted web headers
     emitter.instruction("mov QWORD PTR [rsp + 80], rcx");                       // retain the caller's explicit response code
-    emitter.instruction("mov edx, r8d");                                        // select the third Rust argument's diagnostic origin
+    abi::emit_symbol_address(emitter, "rdx", OUTPUT_START);
     abi::emit_load_int_immediate(emitter, "r10", (24_i64 << 32) | 1);
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // publish the exact diagnostic table version and size
     emitter.instruction("mov QWORD PTR [rsp + 8], 0");                          // diagnostics use no eval context in this response adapter

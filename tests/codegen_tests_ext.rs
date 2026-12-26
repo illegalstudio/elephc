@@ -95,6 +95,7 @@ mod codegen {
     mod ftp;
     mod ftp_php_src;
     mod readline;
+    mod response_functions;
     mod readline_php_src;
     mod readline_terminal;
     mod gmp_php_src;

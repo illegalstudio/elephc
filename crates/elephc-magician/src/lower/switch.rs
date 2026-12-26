@@ -11,7 +11,7 @@ use elephc_chopper::syntax::parser::ast::{Expr, Stmt};
 
 use crate::eval_ir::EvalSwitchCase;
 
-use super::{Scope, lower_branch, lower_expression};
+use super::{Scope, lower_branch, lower_value};
 
 /// Restores individual case labels and puts the default back at its source position.
 pub(super) fn lower_switch_cases(scope: &Scope<'_>, cases: Vec<(Vec<Expr>, Vec<Stmt>)>, default: Option<Vec<Stmt>>) -> Option<Vec<EvalSwitchCase>> {
@@ -31,12 +31,12 @@ pub(super) fn lower_switch_cases(scope: &Scope<'_>, cases: Vec<(Vec<Expr>, Vec<S
         let last = values.pop()?;
         for value in values {
             arms.push(EvalSwitchCase {
-                condition: Some(lower_expression(scope, value)?),
+                condition: Some(lower_value(scope, value)?),
                 body: Vec::new(),
             });
         }
         arms.push(EvalSwitchCase {
-            condition: Some(lower_expression(scope, last)?),
+            condition: Some(lower_value(scope, last)?),
             body: lower_branch(scope, body)?,
         });
     }

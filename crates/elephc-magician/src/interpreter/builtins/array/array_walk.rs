@@ -81,7 +81,7 @@ fn eval_array_walk_direct_args(
                 if callback.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
+                callback = Some(eval_located_arg(arg, context, scope, values)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }

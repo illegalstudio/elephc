@@ -619,3 +619,49 @@ fn ensure_arg_count_between(inst: &Instruction, name: &str, min: usize, max: usi
         inst.operands.len()
     )))
 }
+
+/// Lowers `header_remove([$name])` to `__rt_header_remove`.
+///
+/// Without a name, or with one that is null at run time, the helper receives a negative length
+/// and removes every pending header.
+pub(crate) fn lower_header_remove(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    ensure_arg_count_between(inst, "header_remove", 0, 1)?;
+    let remove_all = ctx.next_label("header_remove_all");
+    let call = ctx.next_label("header_remove_call");
+    if let Some(name) = inst.operands.first().copied() {
+        crate::codegen::lower_inst::predicates::emit_is_null_result(ctx, name)?;
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &remove_all);
+        let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+        super::strings::load_value_as_string_to_regs(ctx, name, "header_remove name", ptr_reg, len_reg)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("mov x0, x1");                          // pass the name pointer
+                ctx.emitter.instruction("mov x1, x2");                          // pass the name length
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the name pointer
+                ctx.emitter.instruction("mov rsi, rdx");                        // pass the name length
+            }
+        }
+        abi::emit_jump(ctx.emitter, &call);
+    }
+    ctx.emitter.label(&remove_all);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 0);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), -1);
+    ctx.emitter.label(&call);
+    abi::emit_call_label(ctx.emitter, "__rt_header_remove");
+    super::store_if_result(ctx, inst)
+}
+
+/// Lowers `headers_list()` into the web-gated runtime helper that builds the owned line array.
+pub(crate) fn lower_headers_list(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    ensure_arg_count_between(inst, "headers_list", 0, 0)?;
+    abi::emit_call_label(ctx.emitter, "__rt_headers_list");
+    super::store_if_result(ctx, inst)
+}

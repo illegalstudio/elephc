@@ -129,6 +129,14 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
                 true,
             ),
         ),
+        (
+            "response_prelude",
+            crate::response_prelude::response_declarations(
+                crate::response_prelude::PROBED_FUNCTIONS,
+                crate::web_prelude::PhpVersion::Php85,
+                true,
+            ),
+        ),
         ("pcre_prelude", crate::pcre_prelude::pcre_declarations()),
         (
             "opcache_prelude(env)",
@@ -514,8 +522,13 @@ fn prelude_contracts_match_their_injected_signatures() {
             } else {
                 php_type_matches(param.ty, &actual.php_type)
             };
+            // The cookie preludes accept a runtime `null`, which internal functions coerce
+            // with a deprecation in coercive mode and a prelude declaration would refuse.
+            let cookie_adapter = matches!(name, "setcookie" | "setrawcookie")
+                && param.name == "expires_or_options"
+                && actual.php_type == "array|int|null";
             assert!(
-                tidy_adapter || filter_adapter || null_reset_storage || intl_matches,
+                tidy_adapter || filter_adapter || cookie_adapter || null_reset_storage || intl_matches,
                 "{at}: declared type `{}` is not the contract's {:?}",
                 actual.php_type,
                 param.ty

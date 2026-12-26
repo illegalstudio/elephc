@@ -561,7 +561,7 @@ fn eval_array_sort_direct_args(
                 if flags.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                let value = eval_expr(arg.value(), context, scope, values)?;
+                let value = eval_located_arg(arg, context, scope, values)?;
                 flags = Some(eval_int_value(value, values)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),

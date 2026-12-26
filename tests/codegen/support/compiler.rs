@@ -601,6 +601,13 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, heap_size, false, &mut prelude_inventory);
     let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::dom_html_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::response_prelude::inject_if_used(
+        resolved,
+        php_version,
+        false,
+        &elephc::version_prelude::AutoloadedFunctions::default(),
+        &mut prelude_inventory,
+    );
     // Mirrors `pipeline::compile`'s OPcache ini block for non-web binaries: the ini
     // wrappers are pay-for-use prelude functions, and a curl test's in-process compile
     // that references ini_get (the OpenBaseDir guard) needs them injected here — the
