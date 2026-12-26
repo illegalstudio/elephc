@@ -40,7 +40,10 @@ impl FunctionFallbacks {
         if self.symbols.declares_function(name.as_str()) {
             return None;
         }
-        global_candidate(&self.symbols, fallback).map(resolved_name)
+        // A name already bound to its global function keeps the flag for lowering.
+        global_candidate(&self.symbols, fallback)
+            .filter(|candidate| candidate != name.as_str())
+            .map(resolved_name)
     }
 
     /// Reuses normal builtin alias/desugaring rules when a call falls back to a global function.

@@ -691,6 +691,7 @@ pub(super) fn coerce_unpacked_sort_flag(
                 diagnostic_span: span,
                 complete: false,
                 dispatch_receiver: None,
+                integral_float_binds: false,
             },
         ) {
             return converted.value;

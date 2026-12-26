@@ -450,13 +450,16 @@ pub(super) fn lower_reflection_function_invoke_call(
         ));
     };
     if let Some(signature) = first_class_builtin_signature(&function_name) {
-        return Some(lower_reflection_builtin_function_call(
-            ctx,
-            &function_name,
-            &signature,
-            &forwarded_args,
-            expr,
-        ));
+        // PHP calls the function from `invoke()`'s frame, so it binds coercively in any file.
+        return Some(forward_static_calls::lower_from_internal_frame(ctx, |ctx| {
+            lower_reflection_builtin_function_call(
+                ctx,
+                &function_name,
+                &signature,
+                &forwarded_args,
+                expr,
+            )
+        }));
     }
     let name = Name::from(function_name);
     Some(lower_function_call(ctx, &name, &forwarded_args, expr))
@@ -470,7 +473,13 @@ pub(super) fn lower_reflection_builtin_function_call(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
-    let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
+    begin_call_argument_evaluation(ctx);
+    let previous_call_site = ctx.call_site_span.replace(expr.span);
+    // The checker records no argument sites for a reflected call.
+    ctx.scalar_guards_unrecorded = true;
+    let mut operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
+    ctx.call_site_span = previous_call_site;
+    let intermediates = finish_call_argument_evaluation(ctx, &mut operands);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));
     let call = emit_builtin_call_value(
@@ -481,6 +490,7 @@ pub(super) fn lower_reflection_builtin_function_call(
         expr.span,
         None,
     );
+    retire_call_argument_intermediates(ctx, &intermediates);
     // `usort` and `array_unshift` of an int-keyed hash ran on a packed copy; the local takes
     // its rebuilt hash right after the call, before anything else reads it.
     super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);

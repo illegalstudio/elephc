@@ -165,6 +165,22 @@ pub(super) fn pin_evaluated_call_argument(
     root_call_argument(ctx, value, span, pinnable)
 }
 
+/// Roots an evaluated argument like `root_evaluated_call_argument`, and also pins a value borrowed
+/// from any place: a local, a property, an array element or a static.
+///
+/// Used when user code can run between the read and the call's last use of the value (a later
+/// argument, or an error handler or `__toString()` a builtin's parameter binding enters), since
+/// that code can overwrite the place and free the value.
+pub(super) fn pin_borrowed_call_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let pinnable = Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(value.value))
+        && ctx.builder.value_defining_op(value.value) != Some(Op::ConstStr);
+    root_call_argument(ctx, value, span, pinnable)
+}
+
 /// Shared body of the call-argument rooting helpers; `pin_borrowed` roots a borrowed load too.
 fn root_call_argument(
     ctx: &mut LoweringContext<'_, '_>,
@@ -193,10 +209,13 @@ fn root_call_argument(
     // A source the expression did not own (a loaded parameter or local) is pinned only so a
     // later argument cannot free it mid-evaluation; the call must keep borrowing it.
     let source_owned = ctx.value_is_owning_temporary(value);
+    // An element or global read is labelled `MaybeOwned` while its container still owns it, so
+    // the label alone must not release a source that was only pinned.
+    let releases_source = !borrowed_ref_cell_value && ctx.value_needs_release_after_use(value);
     ctx.store_local(&temp_name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&temp_name];
     register_owned_call_operand(ctx, slot, span);
-    if !borrowed_ref_cell_value {
+    if releases_source {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
     let borrowed_ty = ctx.builder.value_php_type(rooted.value);

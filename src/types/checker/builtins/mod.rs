@@ -17,6 +17,7 @@ pub(super) use callables::callback_args_have_opaque_placeholder;
 pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
+mod scalar_bindings;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
@@ -405,6 +406,7 @@ impl Checker {
                     arg_types.push(self.infer_type(arg, env)?);
                 }
                 reject_array_at_string_param(name, &def.params, def.variadic.is_some(), args, &arg_types)?;
+                self.record_builtin_scalar_bindings(def, args, Some(&arg_types), env);
                 let semantic_input = crate::builtins::semantics::BuiltinSemanticInput {
                     name: &builtin_key,
                     args,
@@ -471,6 +473,7 @@ impl Checker {
                 env,
             };
             let ret = check(&mut cx)?;
+            self.record_builtin_scalar_bindings(def, args, None, env);
             return Ok(Some(ret));
         }
 

@@ -34,18 +34,23 @@ echo "|", mtUnion(5), "|", mtUnion("5"), "|", randUnion(5), "|", randUnion("5");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// Non-numeric mixed bounds intentionally coerce to zero, the documented PHP TypeError gap.
+/// A non-numeric mixed bound throws PHP's `TypeError`, naming the called function's parameter.
 #[test]
-fn test_mt_rand_and_rand_non_numeric_mixed_bounds_coerce_to_zero() {
+fn test_mt_rand_and_rand_refuse_non_numeric_mixed_bounds() {
     let out = compile_and_run_with_heap_debug(r#"<?php
 function mtSpan(mixed $min, mixed $max): int { return mt_rand($min, $max); }
 function randSpan(mixed $min, mixed $max): int { return rand($min, $max); }
 $bound = "not-numeric" . $argc;
-echo mtSpan($bound, 0), "|", mtSpan(0, $bound), "|";
-echo randSpan($bound, 0), "|", randSpan(0, $bound);
+foreach ([[$bound, 0], [0, $bound]] as [$min, $max]) {
+    try { echo mtSpan($min, $max); } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+    try { echo randSpan($min, $max); } catch (TypeError $e) { echo $e->getMessage(), "|"; }
+}
 "#);
     assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "0|0|0|0");
+    assert_eq!(out.stdout, "mt_rand(): Argument #1 ($min) must be of type int, string given|\
+rand(): Argument #1 ($min) must be of type int, string given|\
+mt_rand(): Argument #2 ($max) must be of type int, string given|\
+rand(): Argument #2 ($max) must be of type int, string given|");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 

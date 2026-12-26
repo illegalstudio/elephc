@@ -23,6 +23,11 @@
 //!   value the instruction leaves is its own result.
 //! - A `c` mode flag marks a complete message (`Typed local $t expects int`, a declared scalar
 //!   local's refusal): the throw uses it as is, without the refused value's type name.
+//! - An `n` mode flag makes a strict `int` take a float with an integral value in the int range,
+//!   which may be the `int` PHP computes for `/` or `**`; any other float is still refused.
+//! - A builtin's argument (`ir_lower::expr::builtin_arg_binding`) carries PHP's null-argument
+//!   deprecation after the message suffix: in coercive mode `null` raises it and binds as zero
+//!   instead of being refused.
 //! - A virtual call whose overrides bind the parameter differently carries a per-class table
 //!   after the message suffix and its receiver as the last operand (or reads the late-bound
 //!   called class). Only the cold path reads it: the receiver's class selects the message of
@@ -126,6 +131,12 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
         .next()
         .and_then(Rule::parse)
         .ok_or_else(|| CodegenIrError::unsupported(format!("unknown scalar_param_guard mode {mode}")))?;
+    let strict = matches!(rule, Rule::Strict { .. });
+    let (suffix, null_binding) = match suffix.split_once('\u{1f}') {
+        Some((suffix, message)) => (suffix, (!strict).then(|| message.to_string())),
+        None => (suffix, None),
+    };
+    let null_binding = null_binding.as_deref();
     let (suffix, dispatch) = match suffix.split_once('\u{1e}') {
         Some((suffix, table)) => (suffix, OverrideDispatch::parse(ctx, table)),
         None => (suffix, None),
@@ -141,6 +152,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     // release operand.
     let flags: String = mode.chars().skip(1).collect();
     let complete = flags.contains('c');
+    let integral = flags.contains('n');
     let receiver_operand = crate::ir::scalar_param_guard_reads_receiver(&encoded);
     let releases: Vec<crate::ir::ValueId> = if flags.contains('r') {
         let end = inst.operands.len() - usize::from(receiver_operand);
@@ -158,6 +170,28 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
                 emit_static_numeric_conversion(ctx, &loaded, target, &prefix, &suffix, complete);
                 return store_if_result(ctx, inst);
             }
+            return Ok(());
+        }
+        if integral && loaded == PhpType::Float {
+            let refuse = ctx.next_label("scalar_param_guard_static_refuse");
+            let done = ctx.next_label("scalar_param_guard_static_done");
+            emit_integral_float_to_int(ctx, &refuse);
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&refuse);
+            super::exceptions::emit_type_error(ctx, &refusal_message(&prefix, "float", &suffix, complete));
+            ctx.emitter.label(&done);
+            return store_if_result(ctx, inst);
+        }
+        if let (Some(message), PhpType::Void | PhpType::Never) = (null_binding, &loaded) {
+            emit_deprecated_null(ctx, inst, message);
+            if let Some((target, _)) = numeric {
+                emit_zero_numeric_result(ctx, target);
+                return store_if_result(ctx, inst);
+            }
+            return Ok(());
+        }
+        if matches!(loaded, PhpType::Bool | PhpType::False) && dispatch.is_none() && !complete {
+            emit_strict_bool_refusal(ctx, &prefix, &suffix);
             return Ok(());
         }
         let given = match loaded {
@@ -215,7 +249,9 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             None => Vec::new(),
         };
         // -- the method the call names (and every receiver class that selects it) --
-        emit_refusal_check(ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete)?;
+        emit_refusal_check(
+            ctx, inst, value, rule, numeric, &done, &prefix, &suffix, &releases, complete, integral, null_binding,
+        )?;
         for (group, label) in dispatch.iter().flat_map(|dispatch| &dispatch.groups).zip(&labels) {
             ctx.emitter.label(label);
             if group.accept {
@@ -230,6 +266,7 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
             }
             emit_refusal_check(
                 ctx, &site_inst, value, rule, numeric, &done, &group.prefix, &suffix, &releases, complete,
+                integral, null_binding,
             )?;
         }
         Ok(())
@@ -253,13 +290,24 @@ fn emit_refusal_check(
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
+    integral: bool,
+    null_binding: Option<&str>,
 ) -> Result<()> {
     match numeric {
         Some((target, strict)) => emit_numeric_cold_check(
-            ctx, inst, value, target, strict, done, prefix, suffix, releases, complete,
+            ctx, inst, value, target, strict, done, prefix, suffix, releases, complete, integral, null_binding,
         ),
-        None => emit_cold_check(ctx, inst, value, rule, done, prefix, suffix, releases, complete),
+        None => emit_cold_check(
+            ctx, inst, value, rule, done, prefix, suffix, releases, complete, null_binding,
+        ),
     }
+}
+
+/// Raises PHP's deprecation for `null` passed to a builtin's non-nullable scalar parameter, at
+/// the call's line.
+fn emit_deprecated_null(ctx: &mut FunctionContext<'_>, inst: &Instruction, message: &str) {
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    super::runtime_class_messages::emit_static_diagnostic(ctx, &format!("Deprecated: {message}\n"), true);
 }
 
 /// Returns a refusal's message: `prefix` + the refused value's type name + `suffix`, or
@@ -603,7 +651,7 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
         PhpType::Str => "string",
         PhpType::Float if param.strict => "float",
         PhpType::Bool if param.strict => {
-            emit_strict_bool_refusal(ctx, &prefix);
+            emit_strict_bool_refusal(ctx, &prefix, " given");
             return Ok(());
         }
         // A static callable reaches this guard with the types the checker refuses elsewhere.
@@ -617,7 +665,7 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
 
 /// Throws a strict call's `TypeError` for the bool in the int result register, naming it
 /// `true` or `false` as PHP does.
-fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) {
+fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str, suffix: &str) {
     let falsy = ctx.next_label("builtin_int_argument_false");
     let value = abi::int_result_reg(ctx.emitter);
     match ctx.emitter.target.arch {
@@ -627,9 +675,9 @@ fn emit_strict_bool_refusal(ctx: &mut FunctionContext<'_>, prefix: &str) {
             ctx.emitter.instruction(&format!("jz {falsy}"));                    // a zero bool is PHP false
         }
     }
-    super::exceptions::emit_type_error(ctx, &format!("{prefix}true given"));
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}true{suffix}"));
     ctx.emitter.label(&falsy);
-    super::exceptions::emit_type_error(ctx, &format!("{prefix}false given"));
+    super::exceptions::emit_type_error(ctx, &format!("{prefix}false{suffix}"));
 }
 
 /// Binds an inline `int|null` argument: the int binds, and null takes the coercive deprecation
@@ -897,7 +945,7 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_string_argument(
         }
         PhpType::Bool | PhpType::False => {
             ctx.load_value_to_result(value)?;
-            emit_strict_bool_refusal(ctx, &prefix);
+            emit_strict_bool_refusal(ctx, &prefix, " given");
             return Ok(());
         }
         PhpType::Int => "int".to_string(),
@@ -1044,6 +1092,36 @@ fn emit_int_result_to_float(ctx: &mut FunctionContext<'_>) {
     }
 }
 
+/// Converts the float in the float result register to the int result register, or jumps to
+/// `refuse` when it is not exactly an int: a fractional part, NaN, an infinity or a value outside
+/// the int range.
+fn emit_integral_float_to_int(ctx: &mut FunctionContext<'_>, refuse: &str) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            // -- the conversion saturates, so only an exact round trip below the maximum binds --
+            ctx.emitter.instruction("fcvtzs x0, d0");                           // convert toward zero, saturating outside the int range
+            ctx.emitter.instruction("scvtf d1, x0");                            // widen the integer back to compare it with the source
+            ctx.emitter.instruction("fcmp d1, d0");                             // did the conversion keep the exact value?
+            ctx.emitter.instruction("b.eq 1f");                                 // NaN compares unordered and is refused below
+            ctx.emitter.instruction(&format!("b {refuse}"));                    // a fractional or out-of-range float is refused
+            ctx.emitter.label("1");
+            ctx.emitter.instruction("mov x9, #0x7fffffffffffffff");             // 2^63 saturates here and rounds back to itself
+            ctx.emitter.instruction("cmp x0, x9");                              // is this the saturated maximum?
+            ctx.emitter.instruction("b.ne 1f");                                 // any other integer is the exact value
+            ctx.emitter.instruction(&format!("b {refuse}"));                    // 2^63 is outside the int range
+            ctx.emitter.label("1");
+        }
+        Arch::X86_64 => {
+            // -- an out-of-range conversion yields the minimum, which only -2^63 equals --
+            ctx.emitter.instruction("cvttsd2si rax, xmm0");                     // convert toward zero, or to the minimum outside the int range
+            ctx.emitter.instruction("cvtsi2sd xmm1, rax");                      // widen the integer back to compare it with the source
+            ctx.emitter.instruction("ucomisd xmm1, xmm0");                      // did the conversion keep the exact value?
+            ctx.emitter.instruction(&format!("jne {refuse}"));                  // a fractional or out-of-range float is refused
+            ctx.emitter.instruction(&format!("jp {refuse}"));                   // NaN compares unordered and is refused
+        }
+    }
+}
+
 /// Emits the inline numeric fast path: an int (or, for `float`, a float) payload is loaded
 /// straight from the cell into the result register; every other shape enters the cold path.
 fn emit_numeric_hot_check(
@@ -1128,8 +1206,12 @@ fn emit_numeric_cold_check(
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
+    integral: bool,
+    null_binding: Option<&str>,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
+    // Only a builtin's argument uses this label: allocating it elsewhere would renumber the rest.
+    let null_binding = null_binding.map(|message| (message, ctx.next_label("scalar_param_guard_null_bound")));
     let refuse = ctx.next_label("scalar_param_guard_refuse");
     let int_label = ctx.next_label("scalar_param_guard_peeled_int");
     let float_label = ctx.next_label("scalar_param_guard_peeled_float");
@@ -1150,14 +1232,21 @@ fn emit_numeric_cold_check(
     // -- cold path: peel nested cells and dispatch on the concrete tag --
     ctx.load_value_to_result(value)?;
     // A null cell is refused through `refuse`, which unlinks the owners and names it `null`.
-    emit_branch_if_null_cell(ctx, if protected.is_empty() { &null_label } else { &refuse });
+    emit_branch_if_null_cell(ctx, match &null_binding {
+        Some((_, null_bound)) => null_bound,
+        None if protected.is_empty() => &null_label,
+        None => &refuse,
+    });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     super::enums::emit_mixed_tag_branch(ctx, tag, 0, &int_label);
+    if let Some((_, null_bound)) = &null_binding {
+        super::enums::emit_mixed_tag_branch(ctx, tag, 8, null_bound);
+    }
     if !strict {
         super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
         super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
     }
-    if target == Numeric::Float || !strict {
+    if target == Numeric::Float || !strict || integral {
         super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
     }
     abi::emit_jump(ctx.emitter, &refuse);
@@ -1173,7 +1262,9 @@ fn emit_numeric_cold_check(
     // -- cold path: a float binds to float, or to int after PHP's precision rules --
     ctx.emitter.label(&float_label);
     super::mixed_narrowing::emit_float_bits_to_float_result(ctx, payload);
-    if target == Numeric::Int {
+    if target == Numeric::Int && integral {
+        emit_integral_float_to_int(ctx, &refuse);
+    } else if target == Numeric::Int {
         super::builtins::strings::emit_float_result_int_coercion_diagnostics(ctx, &refuse);
     }
     abi::emit_jump(ctx.emitter, &accepted);
@@ -1202,6 +1293,14 @@ fn emit_numeric_cold_check(
         }
     }
     abi::emit_jump(ctx.emitter, &accepted);
+
+    if let Some((message, null_bound)) = &null_binding {
+        // -- cold path: a builtin binds null as zero after the deprecation --
+        ctx.emitter.label(null_bound);
+        emit_deprecated_null(ctx, inst, message);
+        emit_zero_numeric_result(ctx, target);
+        abi::emit_jump(ctx.emitter, &accepted);
+    }
 
     // -- accepted: unlink the cleanup owners, the bound value stays in the result register --
     ctx.emitter.label(&accepted);
@@ -1345,13 +1444,19 @@ fn emit_cold_check(
     suffix: &str,
     releases: &[crate::ir::ValueId],
     complete: bool,
+    null_binding: Option<&str>,
 ) -> Result<()> {
     let null_label = ctx.next_label("scalar_param_guard_null");
+    // Only a builtin's argument uses this label: allocating it elsewhere would renumber the rest.
+    let null_binding = null_binding.map(|message| (message, ctx.next_label("scalar_param_guard_null_bound")));
     let name_label = ctx.next_label("scalar_param_guard_name");
     // -- cold path: peel nested cells before deciding --
     ctx.load_value_to_result(value)?;
-    emit_branch_if_null_cell(ctx, &null_label);
+    emit_branch_if_null_cell(ctx, null_binding.as_ref().map_or(&null_label, |(_, null_bound)| null_bound));
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    if let Some((_, null_bound)) = &null_binding {
+        super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 8, null_bound);
+    }
     emit_peeled_accept(ctx, rule, done);
     if rule == (Rule::Coercive { string: true }) {
         // -- cold path: a Stringable object still binds to a coercive string --
@@ -1381,6 +1486,13 @@ fn emit_cold_check(
     ctx.emitter.label(&name_label);
     emit_rejected_type_name(ctx, value, &null_label)?;
     emit_throw_with_name(ctx, prefix, suffix, releases, complete)?;
+    if let Some((message, null_bound)) = &null_binding {
+        // -- cold path: a builtin binds null after the deprecation, and the conversion that
+        // follows the guard makes it "" or false --
+        ctx.emitter.label(null_bound);
+        emit_deprecated_null(ctx, inst, message);
+        abi::emit_jump(ctx.emitter, done);
+    }
     Ok(())
 }
 

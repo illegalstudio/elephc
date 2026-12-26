@@ -109,6 +109,8 @@ mod boxed_iterable_source;
 mod preg_match_args;
 mod weak_string_unions;
 mod builtin_special_args;
+mod builtin_arg_binding;
+pub(crate) use builtin_arg_binding::BuiltinArgBinding;
 mod call_arg_coercion;
 mod scalar_param_guards;
 pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, ScalarGuardEmit};
