@@ -829,9 +829,10 @@ syntactic guess taken from its body (`int` for `return $value;`). The driver set
 signatures afterwards (`src/types/checker/driver/settle.rs`) by repeating, until nothing moves:
 
 1. the method pass, `type_check_methods_until_stable`;
-2. a new walk of every function that names a member whose inferred type that pass moved
-   (`src/types/checker/driver/stale_members.rs` matches by member name), then of the callers of
-   each function whose signature changed;
+2. a new walk of every function that names a member whose inferred type moved since the functions
+   were last walked (`src/types/checker/driver/stale_members.rs` matches by member name), then of
+   the callers of each function whose signature or returned callable changed, and of the other
+   functions that name a property one of these walks retyped;
 3. the top-level pass.
 
 One round carries a type across at least one function/method boundary, so a chain that alternates

@@ -84,21 +84,21 @@ impl Checker {
         let body_members = self.function_body_members();
         let mut refresh_errors = BTreeMap::new();
         let mut rechecked = HashSet::new();
+        // Starts after the first pass: a property a function body retyped there is already settled
+        // in it, and joining the same writes again can widen it further.
+        let mut classes_read_by_functions = self.classes.clone();
         let mut round = 1;
         loop {
             let last_round = round == MAX_SETTLE_ROUNDS;
             round += 1;
             let functions_seen = self.function_facts();
-            let classes_before_methods = self.classes.clone();
             let mut method_errors = Vec::new();
             self.type_check_methods_until_stable(methods_to_check, &mut method_errors)?;
             patch_builtin_spl_storage_signatures(self);
             apply_implicit_stringable_interfaces(&mut self.classes);
             let classes_seen = self.classes.clone();
 
-            // Only what the method pass moved: a property a function body retyped itself is
-            // already settled there, and joining the same writes again can widen it further.
-            let moved = MovedMembers::between(&classes_before_methods, &classes_seen);
+            let moved = MovedMembers::between(&classes_read_by_functions, &classes_seen);
             self.refresh_function_bodies(
                 &moved,
                 &body_members,
@@ -106,6 +106,7 @@ impl Checker {
                 &mut retired_errors,
                 &mut refresh_errors,
             );
+            classes_read_by_functions = self.classes.clone();
             if !last_round && !self.signatures_match(&classes_seen, &functions_seen) {
                 continue;
             }
@@ -145,6 +146,14 @@ impl Checker {
         }
     }
 
+    /// Copies the signatures of the callable, and of the array of callables, `name` returns.
+    fn returned_callables(&self, name: &str) -> (Option<FunctionSig>, Option<FunctionSig>) {
+        (
+            self.callable_return_sigs.get(name).cloned(),
+            self.callable_array_return_sigs.get(name).cloned(),
+        )
+    }
+
     /// Reports whether the class and function facts still are the ones a pass read.
     fn signatures_match(
         &self,
@@ -170,7 +179,8 @@ impl Checker {
     }
 
     /// Walks again, from their stored parameter types, the functions that name a member whose
-    /// inferred type `moved`, and the callers of every function whose signature changes.
+    /// inferred type `moved`, the callers of every function whose signature or returned callable
+    /// changes, and the other readers of a property one of these walks retypes.
     ///
     /// A function with a declared return is walked too: its body specializes the untyped
     /// parameters of the functions and methods it calls.
@@ -207,6 +217,7 @@ impl Checker {
             .map(|(name, _)| name.clone())
             .collect();
         let mut walks: HashMap<String, usize> = HashMap::new();
+        let mut classes_seen = self.classes.clone();
         // The driver walks bodies outside any eval barrier.
         let saved_eval_barrier_active = std::mem::replace(&mut self.eval_barrier_active, false);
         while let Some(name) = pending.pop_first() {
@@ -222,7 +233,23 @@ impl Checker {
             *spent += 1;
             let was_completed = self.completed_function_signatures.contains(&name);
             let recorded_errors = self.failed_function_body_errors.get(&name).cloned();
-            if let Err(error) = self.resolve_function_signature(&name, &decl, sig.params.clone()) {
+            let callables_seen = self.returned_callables(&name);
+            let walked = self.resolve_function_signature(&name, &decl, sig.params.clone());
+            if self.classes != classes_seen {
+                let retyped = MovedMembers::between(&classes_seen, &self.classes);
+                classes_seen = self.classes.clone();
+                pending.extend(
+                    body_members
+                        .iter()
+                        .filter(|(reader, members)| {
+                            **reader != name
+                                && retyped.are_read_by(members)
+                                && can_walk(self, reader)
+                        })
+                        .map(|(reader, _)| reader.clone()),
+                );
+            }
+            if let Err(error) = walked {
                 self.publish_function_signature(name.clone(), sig);
                 self.failed_function_body_errors.remove(&name);
                 if let Some(errors) = recorded_errors {
@@ -243,7 +270,10 @@ impl Checker {
             }
             failures.remove(&name);
             self.widen_dynamic_only_passthrough_return(&name);
-            if was_completed && self.functions.get(&name) == Some(&sig) {
+            if was_completed
+                && self.functions.get(&name) == Some(&sig)
+                && self.returned_callables(&name) == callables_seen
+            {
                 continue;
             }
             for changed in self.republish_groups_of_variant(&name).into_iter().chain([name]) {

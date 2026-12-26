@@ -204,3 +204,38 @@ var_dump($i);
     );
     assert_eq!(out, "int(2)\nint(2)\nint(2)\nNULL\nstring(1) \"s\"\nint(0)\n");
 }
+
+/// Verifies a function reading a property is typed again when another function, or top-level code,
+/// stores an undeclared method result in it. The reader is walked first and saw `$p = 0` only.
+#[test]
+fn test_property_retyped_by_method_result_reaches_other_readers() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public $p = 0; public $q = 0; public function show($value) { return $value; } }
+function read(A $a) { return $a->p; }
+function outer(A $a) { return read($a); }
+function write(A $a) { $a->p = $a->show("ok"); }
+function readTop(A $a) { return $a->q; }
+$a = new A();
+write($a);
+$a->q = $a->show("top");
+var_dump(read($a), outer($a), readTop($a));
+"#,
+    );
+    assert_eq!(out, "string(2) \"ok\"\nstring(2) \"ok\"\nstring(3) \"top\"\n");
+}
+
+/// Verifies a caller is walked again when only the signature of the callable its callee returns
+/// moves: `make_label()` stays `callable`, and `labels()` needs to know that it returns a string.
+#[test]
+fn test_returned_callable_signature_reaches_callers() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public function make() { return fn() => "ok"; } }
+function make_label(A $a) { return $a->make(); }
+function labels(A $a): array<string> { $cb = make_label($a); return [$cb()]; }
+echo labels(new A())[0];
+"#,
+    );
+    assert_eq!(out, "ok");
+}
