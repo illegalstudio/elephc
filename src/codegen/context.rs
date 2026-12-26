@@ -1755,13 +1755,21 @@ impl<'a> FunctionContext<'a> {
         if operand_owners::has_scoped_cleanup(self.function, value, self.current_inst) {
             return Ok(false);
         }
+        // Any EIR release of this value balances a RETAINING box, so the owned
+        // variant must never run while one exists: the write-back would consume
+        // the value's owner and the trailing release would then drop the container
+        // the new box still owns, freeing the published array under its own box
+        // (array_push on a Mixed-widened local — the issue #1494 repro shape).
+        // This scan deliberately sits above every arm below so none of them
+        // (LoadLocal included) can override it; value_can_transfer_ownership_to_consumer
+        // applies the same rule.
+        if self.function.instructions.iter().any(|inst| {
+            inst.op == Op::Release && inst.operands.first().copied() == Some(value)
+        }) {
+            return Ok(false);
+        }
         let value_ty = self.value_php_type(value)?.codegen_repr();
         if value_ty == PhpType::Str {
-            if self.function.instructions.iter().any(|inst| {
-                inst.op == Op::Release && inst.operands.first().copied() == Some(value)
-            }) {
-                return Ok(false);
-            }
             return self.value_is_heap_owned_string_for_mixed_box(value);
         }
         if self.value_can_transfer_ownership_to_consumer(value)? {
