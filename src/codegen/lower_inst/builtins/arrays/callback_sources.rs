@@ -25,6 +25,9 @@ pub(super) enum StaticCallbackOperandKind {
 
 /// Returns whether a recovered callback is a bound method whose body the receiver's runtime class
 /// selects, so only the descriptor created for it names the code to run.
+///
+/// That includes a private method of the calling class that wins over the one the receiver's
+/// static class names: the direct binding enters the latter.
 pub(super) fn callback_method_is_open(
     ctx: &FunctionContext<'_>,
     callback: &StaticCallbackName,
@@ -37,10 +40,15 @@ pub(super) fn callback_method_is_open(
     let PhpType::Object(class_name) = ctx.value_php_type(receiver)?.codegen_repr() else {
         return Ok(false);
     };
+    let (class_name, method_key) = (class_name.trim_start_matches('\\'), php_symbol_key(method));
     Ok(crate::codegen::lower_inst::callables::receiver_targets::receiver_method_is_open(
-        ctx,
-        class_name.trim_start_matches('\\'),
-        &php_symbol_key(method),
+        ctx, class_name, &method_key,
+    ) || crate::types::receiver_methods::scope_private_shadows(
+        &ctx.module.class_infos,
+        &ctx.module.interface_infos,
+        class_name,
+        &method_key,
+        ctx.lexical_class(),
     ))
 }
 
@@ -127,9 +135,34 @@ pub(super) fn static_callback_source_instruction<'a>(
 }
 
 /// Returns whether a callback operand can use the static callback binding path.
-pub(super) fn static_callback_operand_is_recoverable(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
-    static_callback_name_operand(ctx, value, "static callback probe")
-        .is_ok_and(|callback| !callback_method_is_open(ctx, &callback).unwrap_or(true))
+///
+/// A receiver-bound callable whose receiver may select an override has no static target: only
+/// its descriptor knows the method, so it is not recoverable. Neither is one whose method does
+/// not declare exactly the `passed` arguments: its descriptor supplies the defaults.
+pub(super) fn static_callback_operand_is_recoverable(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    passed: usize,
+) -> bool {
+    static_callback_name_operand(ctx, value, "static callback probe").is_ok_and(|callback| {
+        !callback_method_is_open(ctx, &callback).unwrap_or(true)
+            && static_receiver_method_signature(ctx, &callback)
+                .is_none_or(|sig| sig.variadic.is_none() && sig.params.len() == passed)
+    })
+}
+
+/// Returns the signature of the method a receiver-bound callback names in the receiver's
+/// static class, or `None` for any other callback.
+fn static_receiver_method_signature<'a>(
+    ctx: &'a FunctionContext<'_>,
+    callback: &StaticCallbackName,
+) -> Option<&'a crate::types::FunctionSig> {
+    let (receiver, method) = (callback.receiver?, callback.name.strip_prefix("object::")?);
+    let PhpType::Object(class_name) = ctx.value_php_type(receiver).ok()?.codegen_repr() else {
+        return None;
+    };
+    let class = ctx.module.class_infos.get(class_name.trim_start_matches('\\'))?;
+    class.methods.get(&php_symbol_key(method))
 }
 
 /// Returns true when a callback operand is a dynamic callable local, such as a parameter.

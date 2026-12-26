@@ -123,6 +123,21 @@ pub(crate) fn runtime_class_selects_method(
     })
 }
 
+/// Returns whether a private method of `scope` wins over the method `static_type` itself names.
+pub(crate) fn scope_private_shadows(
+    classes: &HashMap<String, ClassInfo>,
+    interfaces: &HashMap<String, InterfaceInfo>,
+    static_type: &str,
+    method_key: &str,
+    scope: Option<&str>,
+) -> bool {
+    let selected = |scope| {
+        method_for_runtime_class(classes, interfaces, static_type, method_key, scope)
+            .map(|selected| selected.impl_class)
+    };
+    selected(scope) != selected(None)
+}
+
 /// Returns every class and interface whose `method_key` shares one overridable method contract
 /// with `type_name`: the types linked to it through inheritance steps that all declare it.
 ///

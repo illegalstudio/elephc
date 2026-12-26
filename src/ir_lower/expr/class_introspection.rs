@@ -587,7 +587,7 @@ fn class_method_display_name(
 }
 
 /// Returns whether one class method is visible from the current lexical class.
-fn class_method_visible(
+pub(super) fn class_method_visible(
     ctx: &LoweringContext<'_, '_>,
     lookup_class: &str,
     info: &crate::types::ClassInfo,

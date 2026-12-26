@@ -35,6 +35,7 @@ use std::collections::HashSet;
 mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
+mod callable_array_callbacks;
 use array_merge_values::lower_array_value_for_merge;
 mod nullsafe_chain;
 mod ref_place_args;
