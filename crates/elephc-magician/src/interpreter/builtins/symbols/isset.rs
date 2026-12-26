@@ -77,6 +77,10 @@ pub(in crate::interpreter) fn eval_isset_arg(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
+    if let EvalExpr::GlobalsEntry { key, alias: None } = arg {
+        let variable = eval_globals_entry_variable(key, context, scope, values)?;
+        return eval_isset_arg(&variable, context, scope, values);
+    }
     if let EvalExpr::LoadVar(name) = arg {
         let Some(value) = visible_scope_cell(context, scope, name) else {
             return Ok(false);

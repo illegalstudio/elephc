@@ -289,6 +289,47 @@ pub(super) fn set_eval_context_global_scope(ctx: &mut FunctionContext<'_>) {
     emit_eval_status_check(ctx);
 }
 
+/// Tells a function frame's eval global scope which top-level variables it cannot reach.
+///
+/// Those live only in main's frame. The interpreter refuses a `$GLOBALS` access that names one
+/// instead of using a detached copy. Main's own fragments share its variables and need no list.
+pub(super) fn set_eval_unreachable_globals(ctx: &mut FunctionContext<'_>, synced: &[EvalSyncGlobal]) {
+    if ctx.is_main {
+        return;
+    }
+    let names = main_frame_only_names(ctx.module, synced).join("\n");
+    if names.is_empty() {
+        return;
+    }
+    let (label, len) = ctx.data.add_string(names.as_bytes());
+    load_eval_global_scope_to_arg(ctx, 0);
+    let names_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+    abi::emit_symbol_address(ctx.emitter, names_arg, &label);
+    let len_arg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    abi::emit_load_int_immediate(ctx.emitter, len_arg, len as i64);
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set_unreachable_globals");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
+/// Returns main's PHP variables that no program-global storage backs, in declaration order.
+fn main_frame_only_names(module: &Module, synced: &[EvalSyncGlobal]) -> Vec<String> {
+    module
+        .functions
+        .iter()
+        .filter(|function| function.flags.is_main)
+        .flat_map(|function| &function.locals)
+        .filter(|local| local.kind == LocalKind::PhpLocal)
+        .filter_map(|local| local.name.as_deref())
+        .filter(|name| {
+            !crate::names::is_generated_local_name(name)
+                && !crate::superglobals::is_superglobal(name)
+                && !synced.iter().any(|global| global.name == *name)
+        })
+        .map(str::to_string)
+        .collect()
+}
+
 /// Enters the current AOT method's class scope in the eval context, if any.
 pub(super) fn push_eval_context_class_scope(ctx: &mut FunctionContext<'_>) -> Result<bool> {
     let Some(class_name) = current_eval_method_class(ctx).map(str::to_string) else {

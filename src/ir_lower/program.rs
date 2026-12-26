@@ -46,6 +46,7 @@ pub(crate) use runtime_features::eval_literal_call_requires_bridge;
 mod declaration_metadata;
 mod function_declarations;
 mod class_methods;
+mod globals_key_methods;
 mod spl_discovery;
 mod spl_metadata;
 mod spl_support;
@@ -57,6 +58,7 @@ use eval_aot::*;
 use declaration_metadata::*;
 use function_declarations::*;
 use class_methods::*;
+use globals_key_methods::GlobalsKeyMethods;
 use spl_discovery::*;
 use spl_metadata::*;
 use spl_support::*;
@@ -106,11 +108,12 @@ fn lower_on_compiler_stack(
     // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
     // address one, so lowering refuses instead of reading or writing a detached projection.
     if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
-        return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
-            span,
-            "Dynamic $GLOBALS keys are not supported; use a literal key",
-        )));
+        return Err(LoweringError::Unsupported(globals_key_methods::dynamic_key_error(span)));
     }
+    // Method bodies are lowered from the checker's declarations, not from `program`, so their
+    // keys are folded and scanned separately.
+    let globals_key_methods = globals_key_methods::resolve(program, check_result)
+        .map_err(LoweringError::Unsupported)?;
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
     let _keyed_variadic_closures = crate::ir_lower::keyed_variadic_closures::install(
@@ -126,6 +129,10 @@ fn lower_on_compiler_stack(
     );
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
+    // A trait method's `$GLOBALS[__CLASS__]` names a global only once a class has bound it.
+    module
+        .program_global_write_names
+        .extend(globals_key_methods.writes.iter().cloned());
     module.checker_hydrates_objects = check_result.program_names_unserialize;
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
@@ -164,6 +171,7 @@ fn lower_on_compiler_stack(
         program,
         &mut module,
         check_result,
+        &globals_key_methods,
         &constants,
         &fiber_return_sigs,
     );
@@ -172,6 +180,7 @@ fn lower_on_compiler_stack(
         program,
         &mut module,
         check_result,
+        &globals_key_methods.names,
         &constants,
         &fiber_return_sigs,
     );

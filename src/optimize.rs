@@ -585,6 +585,38 @@ pub fn optimize_checked_program(
         &check.interfaces,
         &check.scalar_guard_arg_sites,
     );
+    run_post_typecheck_phases(&optimizer, program, check, observe)
+}
+
+/// Runs the post-typecheck phases over statements that are not part of the program, taking call
+/// effects and exception flow from `context`, the program they belong to.
+///
+/// EIR lowering uses it for method bodies the checker flattened from traits, which exist only in
+/// `CheckResult`.
+pub(crate) fn optimize_checked_fragment(
+    context: &Program,
+    fragment: Program,
+    check: &crate::types::CheckResult,
+) -> Program {
+    let optimizer = PostTypecheckOptimizer::new_with_type_metadata(
+        context,
+        &check.functions,
+        &check.classes,
+        &check.interfaces,
+        &check.scalar_guard_arg_sites,
+    );
+    run_post_typecheck_phases(&optimizer, fragment, check, |_, _| {})
+}
+
+/// Propagates, prunes, normalizes and eliminates dead code in `program`, giving each phase the
+/// checker facts it requires. The caller has already announced the start of `Propagate`, which
+/// covers building `optimizer`.
+fn run_post_typecheck_phases(
+    optimizer: &PostTypecheckOptimizer,
+    program: Program,
+    check: &crate::types::CheckResult,
+    mut observe: impl FnMut(PostTypecheckPhase, bool),
+) -> Program {
     // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
     // lowering a concrete type the checker never approved for that name, so the pass is told
     // which names those are and refuses to record a fact for them.
