@@ -783,33 +783,47 @@ nothing here (issue #576).
 
 ### Hint-less return inference
 
-A function with no return hint gets its signature from folding the types of its `return`
-statements pairwise through `Checker::wider_type`
-(`src/types/checker/functions/returns.rs`). The rule that matters there is **what may absorb
-what**, and it is ordered deliberately:
+A function, method or closure with no return hint gets its result type from folding the types
+of its `return` statements pairwise through `Checker::wider_type`
+(`src/types/checker/functions/returns.rs`). PHP converts nothing at such a `return`, so the
+join never picks one arm as "the wider" one. It answers a type whose storage carries every arm
+with its own type:
 
 | pair | result | why |
 |---|---|---|
+| `T`, `T` | `T` | the arms agree |
 | `T`, `never` | `T` | a diverging path contributes nothing |
-| `T`, `null` | `T\|null` | `null` is a value, not a width |
-| `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
+| `T`, `null` | `T\|null` | `null` is a value the caller tests for |
+| `string` / `float`, `false` / `bool` | `T\|false` / `T\|bool` | same, for a failure sentinel |
+| `bool`, `false` | `bool` | `false` is a subtype of `bool` |
+| `int`, `float` | `int\|float` | the union checked arithmetic already produces |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
-| a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
-| otherwise | `mixed` | no honest narrower answer |
+| `int\|float`, any other non-numeric type | `mixed` | the same answer `int` alone gets, in any order of the returns |
+| any other union with anything | the normalized union | a union already carries its members |
+| otherwise (`int` and `string`, `float` and `string`, `int` and `bool`, `array` and `string`, ...) | `mixed` | no honest narrower answer |
 
-**Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
-`string`, so a function returning `false` on failure lowered that arm as a string and the
-caller saw `""` — `$r === false` was simply wrong. `float` did the same with `0.0` and `bool`
-was stringified to `"1"`. `int|false` escaped only because it fell through to `mixed`, which
-carries the value distinctly; that accident is why the defect first looked specific to the
-image builtins that reported it (issue #398).
+**No arm absorbs another.** `string` and `float` used to swallow the other scalars, following
+the coercion order of PHP's operators. That order says nothing about `return`: with it,
+`if ($n > 1) { return "s$n"; } return $n;` inferred `string`, so the int path was lowered as a
+string and the caller saw `"1"`. The sentinels were the first symptom fixed (issue #398):
+`return false` beside a string came back as `""`, so `$r === false` was wrong.
 
-**A union is never absorbed either**, which is what makes the fold survive a *third* return.
-The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first
-pair and then has to keep it against the third — before this, `string` ate it and the union
-held only for exactly two returns. The same flaw was live on the `null` arm.
+**A string beside a number is `mixed`, not `int|string`.** Both are boxed, so the caller reads
+the same value. They differ in what the checker refuses: a scalar union is accepted at a typed
+parameter, property or return only when every member fits, which is what reports an unchecked
+`string|false`. For a type nobody wrote, that would reject valid programs such as passing the
+int arm of `pick()` to an `int` parameter. `mixed` is accepted there and checked at run time.
+
+**A union survives a third return.** The fold is pairwise, so `false`, `"." . $ext`, `$ext`
+builds `string|false` from the first pair and then keeps it against the third.
+
+**An override family shares one representation.** A caller typed as the ancestor reads the
+ancestor's return type, so when the untyped members of a family infer types that travel
+differently, `src/types/checker/override_returns.rs` widens all of them to `mixed`, an abstract
+declaration included. Static methods follow the same rule for `static::m()`. A member that
+declares its return type keeps it, and a caller typed as the ancestor reaches it through a
+retired vtable slot whose adapter converts the result (see `narrowed_vtable_slots` and
+`narrowed_static_vtable_slots` under [Class type checking](#class-type-checking)).
 
 Unions are built through `normalize_union_members`
 (`src/types/checker/type_compat/unions.rs`), the same normalizer declared types use: it
@@ -819,7 +833,7 @@ so the two never coexist as separate members. Sharing it matters beyond tidiness
 that equality, so a hand-rolled `string|false|bool` would stop matching the `string|bool` a
 declared spelling produces.
 
-The result is that a hint-less union return is byte-identical to writing the hint out, and
+A hint-less return that infers a union is therefore byte-identical to writing the hint out, and
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
 
@@ -1193,7 +1207,7 @@ pub struct ClassInfo {
     pub abstract_methods: HashSet<String>,        // declared abstract; codegen trims method_impl_classes to EMITTED bodies, so absence there does not mean abstract
     pub vtable_methods: Vec<String>,
     pub vtable_slots: HashMap<String, usize>,
-    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>, // slots retired by optional-parameter widening
+    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>, // slots retired by optional-parameter widening or another return representation
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
     pub static_method_declaring_classes: HashMap<String, String>,
@@ -1201,12 +1215,13 @@ pub struct ClassInfo {
     pub abstract_static_methods: HashSet<String>,
     pub static_vtable_methods: Vec<String>,
     pub static_vtable_slots: HashMap<String, usize>,
+    pub narrowed_static_vtable_slots: HashMap<String, NarrowedVtableSlot>, // static slots retired by another return representation
     pub interfaces: Vec<String>,
     pub constructor_param_to_prop: Vec<Option<String>>,
 }
 ```
 
-`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: every inherited position matches exactly and each appended position has a default; static methods, magic methods and appended variadics keep the exact-shape rule, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
+`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. An override that returns in another physical representation (`: string` over `: int|string`) retires the slot too, under `f#ret<slot>`, and the adapter returns through the ancestor's type. A static method's slot is retired only for that reason, in `narrowed_static_vtable_slots`; its adapter receives the called class and forwards it through a `static::` call. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: every inherited position matches exactly and each appended position has a default; static methods, magic methods and appended variadics keep the exact-shape rule, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
 
 ### Declaring and implementing classes
 

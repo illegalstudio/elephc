@@ -7,7 +7,7 @@
 //!
 //! Key details:
 //! - A call through the parent type reads the parent's return representation, so the override is
-//!   reached through a retired vtable slot whose EIR adapter boxes its result.
+//!   reached through a retired vtable slot, instance or static, whose EIR adapter boxes its result.
 //! - Covers foreach over a typed `Iterator` source and direct calls, user `Iterator`s and
 //!   `ArrayIterator` subclasses (also as `ArrayObject` iterator classes), and calls from eval().
 //! - Expected output is copied from PHP 8.5.
@@ -284,4 +284,301 @@ var_dump((new C())->f());
 "#,
     );
     assert_eq!(out, "int(3)\nint(13)\nint(10)\n");
+}
+
+/// Verifies that an ancestor caller reads the box of an untyped override that infers `mixed` alone.
+///
+/// `Circle::tag()` returns an int or a string. The abstract declaration kept its syntactic `int`
+/// guess because only a member whose own type changed widened the family, so `viaThis()` read the
+/// box as an integer. Static families were never unified, so `static::tag()` read a descendant's
+/// result in the ancestor's representation. `Kept` mixes a declared override, reached through the
+/// static slot adapter, with an untyped one.
+#[test]
+fn test_untyped_override_family_with_boxed_member_reaches_every_caller() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class Shape {
+    abstract function tag($n);
+    function viaThis($n) { return $this->tag($n); }
+}
+class Circle extends Shape {
+    function tag($n) { if ($n > 1) { return "circle"; } return $n; }
+}
+class Base {
+    static function tag($n) { return "base"; }
+    static function viaStatic($n) { return static::tag($n); }
+}
+class Child extends Base {
+    static function tag($n) { if ($n > 1) { return "child"; } return $n; }
+}
+class Other extends Base {
+    static function tag($n) { return 2.5; }
+}
+class Kept {
+    static function tag(int $n) { return 1; }
+    static function viaStatic(int $n) { return static::tag($n); }
+}
+class KeptDeclared extends Kept { static function tag(int $n): int { return 7; } }
+class KeptUntyped extends Kept { static function tag(int $n) { return "u"; } }
+$c = new Circle();
+var_dump($c->viaThis(1), $c->viaThis(2));
+var_dump(Base::viaStatic(1), Child::viaStatic(1), Child::viaStatic(2), Other::viaStatic(1));
+var_dump(Kept::viaStatic(1), KeptDeclared::viaStatic(1), KeptUntyped::viaStatic(1));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"int(1)
+string(6) "circle"
+string(4) "base"
+int(1)
+string(5) "child"
+float(2.5)
+int(1)
+int(7)
+string(1) "u"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that `static::` in an ancestor reads declared overrides in the type they return.
+///
+/// The declared overrides sit behind a static slot adapter. It has to forward the called class
+/// (`Named`), reach the body of a deeper override (`Deeper`), and convert for untyped, `mixed`,
+/// union and nullable ancestors. Expected output is copied from PHP.
+#[test]
+fn test_static_declared_override_returns_through_ancestor() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { static function z(int $n) { return 1; } static function w(int $n) { return static::z($n); } }
+class A extends P { static function z(int $n): string { return "decl"; } }
+var_dump(P::w(1), A::w(1));
+class M { static function z(int $n) { return 1; } static function w(int $n) { return static::z($n); } }
+class MInt extends M { static function z(int $n): int { return $n * 7; } }
+class MStr extends M { static function z(int $n) { return str_repeat("u", $n); } }
+class Inherits extends MInt { }
+class Deeper extends MInt { static function z(int $n): int { return $n + 100; } static function v(int $n) { return static::z($n); } }
+class Named extends MStr { static function z(int $n): array { return [$n, static::class]; } }
+class NamedChild extends Named { }
+for ($i = 2; $i < 4; $i++) {
+    var_dump(M::w($i), MInt::w($i), MStr::w($i), Inherits::w($i), Deeper::w($i), Deeper::v($i));
+    echo json_encode([Named::w($i), NamedChild::w($i)]), "\n";
+}
+class D {
+    static function u(): int|string { return 1; } static function uu() { return static::u(); }
+    static function m(): mixed { return null; } static function mm() { return static::m(); }
+    static function q(): ?int { return null; } static function qq(): ?int { return static::q(); }
+}
+class DC extends D {
+    static function u(): string { return str_repeat("s", 2); }
+    static function m(): float { return 1.5; }
+    static function q(): int { return 9; }
+}
+var_dump(D::uu(), DC::uu(), D::mm(), DC::mm(), D::qq(), DC::qq());
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"int(1)
+string(4) "decl"
+int(1)
+int(14)
+string(2) "uu"
+int(14)
+int(102)
+int(102)
+[[2,"Named"],[2,"NamedChild"]]
+int(1)
+int(21)
+string(3) "uuu"
+int(21)
+int(103)
+int(103)
+[[3,"Named"],[3,"NamedChild"]]
+int(1)
+string(2) "ss"
+NULL
+float(1.5)
+NULL
+int(9)
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies the callable forms of a late static call, and what an adapter must not disturb:
+/// argument counts, override defaults, by-reference parameters and backtraces.
+#[test]
+fn test_static_return_adapter_preserves_calls() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P {
+    static function z(int $n) { return 1; }
+    static function map(int $n) { return array_map([static::class, 'z'], [$n, 2]); }
+    static function fcc(int $n) { $f = static::z(...); return $f($n); }
+    static function cuf(int $n) { return call_user_func([static::class, 'z'], $n); }
+    function inst(int $n) { return static::z($n); }
+    static function args($x = 0, $y = 5, ...$r) { return func_num_args() + $x; }
+    static function callArgs() { return [static::args(), static::args(1), static::args(1, 2, 3)]; }
+    static function ref(array &$a, $v) { $a[] = $v; return 1; }
+    static function callRef() { $a = [0]; $r = static::ref($a, 7); return [$r, $a]; }
+    static function trace() { return 1; }
+    static function callTrace() { return static::trace(); }
+}
+class A extends P {
+    static function z(int $n): string { return "decl$n"; }
+    static function args($x = 10, $y = 6, ...$r): string { return func_num_args() . "|$x|$y|" . count($r); }
+    static function ref(array &$a, $v): string { $a[] = "x$v"; return "ref"; }
+    static function trace(): string { $s = ""; foreach (debug_backtrace() as $f) { $s .= $f['function'] . ","; } return $s; }
+}
+echo json_encode([P::map(1), A::map(1), P::fcc(1), A::fcc(1), P::cuf(1), A::cuf(1)]), "\n";
+echo json_encode([(new P)->inst(1), (new A)->inst(1), P::callArgs(), A::callArgs()]), "\n";
+echo json_encode([P::callRef(), A::callRef(), P::callTrace(), A::callTrace()]), "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"[[1,1],["decl1","decl2"],1,"decl1",1,"decl1"]
+[1,"decl1",[0,2,4],["0|10|6|0","1|1|6|0","3|1|2|1"]]
+[[1,[0,7]],["ref",[0,"x7"]],1,"trace,callTrace,"]
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies abstract declarations whose overrides declare return types in several shapes.
+///
+/// No body corrects an untyped declaration's guessed `int`, and a declared one took the type of
+/// its last override, so the adapters converted every other result through the wrong type.
+#[test]
+fn test_abstract_declaration_with_declared_overrides() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class P {
+    abstract static function s(int $n); static function viaStatic(int $n) { return static::s($n); }
+    abstract function i(int $n); function viaThis(int $n) { return $this->i($n); }
+    abstract static function d(int $n): mixed; static function viaDeclared(int $n) { return static::d($n); }
+}
+class A extends P {
+    static function s(int $n): string { return str_repeat("s", $n); }
+    function i(int $n): string { return str_repeat("i", $n); }
+    static function d(int $n): string { return str_repeat("d", $n); }
+}
+class B extends P {
+    static function s(int $n): ?int { return null; }
+    function i(int $n): void { }
+    static function d(int $n): ?int { return null; }
+}
+abstract class Mid extends P { abstract static function s(int $n): int|string; }
+class C extends Mid {
+    static function s(int $n): int { return $n; }
+    function i(int $n): int { return $n; }
+    static function d(int $n): never { throw new Exception("never"); }
+}
+var_dump(A::viaStatic(3), B::viaStatic(3), C::viaStatic(3));
+var_dump((new A)->viaThis(3), (new B)->viaThis(3), (new C)->viaThis(3));
+var_dump(A::viaDeclared(3), B::viaDeclared(3));
+try { C::viaDeclared(3); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"string(3) "sss"
+NULL
+int(3)
+string(3) "iii"
+NULL
+int(3)
+string(3) "ddd"
+NULL
+never
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that an adapter keeps an override's defaults and `func_num_args()` when the caller
+/// omits optional arguments but passes unknown names, which a source variadic collects.
+///
+/// Not run under heap debug: a variadic method that calls `func_num_args()` leaks its argument
+/// snapshot with or without an adapter.
+#[test]
+fn test_return_adapter_keeps_defaults_beside_named_variadic_tail() {
+    let out = compile_and_run(
+        r#"<?php
+class P {
+    static function one($x = 0, ...$r): mixed { return func_num_args(); }
+    static function two($x = 0, $y = 1, ...$r): mixed { return func_num_args(); }
+    static function calls() {
+        return [
+            static::one(extra: 7), static::one(1, extra: 7), static::one(), static::one(1, 2),
+            static::two(5, k: 8, l: 9), static::two(5, 6, k: 8), static::two(1, 2, 3, ...['q' => 4]),
+        ];
+    }
+    function inst($x = 0, ...$r): mixed { return func_num_args(); }
+    function instCalls() { return [$this->inst(extra: 7), $this->inst(1, extra: 7), $this->inst()]; }
+}
+class A extends P {
+    const D = "dd";
+    static function one($x = 10, ...$r): string { return func_num_args() . "|$x|" . json_encode($r); }
+    static function two($x = 10, $y = self::D, ...$r): string { return func_num_args() . "|$x|$y|" . json_encode($r); }
+    function inst($x = 10, ...$r): string { return func_num_args() . "|$x|" . json_encode($r); }
+}
+echo json_encode([P::calls(), (new P)->instCalls()]), "\n";
+foreach (A::calls() as $line) { echo $line, "\n"; }
+foreach ((new A)->instCalls() as $line) { echo $line, "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"[[0,1,0,2,1,2,3],[0,1,0]]
+0|10|{"extra":7}
+1|1|{"extra":7}
+0|10|[]
+2|1|[2]
+1|5|dd|{"k":8,"l":9}
+2|5|6|{"k":8}
+3|1|2|{"0":3,"q":4}
+0|10|{"extra":7}
+1|1|{"extra":7}
+0|10|[]
+"#
+    );
+}
+
+/// Verifies that an untyped abstract by-reference declaration takes its override's return type.
+///
+/// Both sides return a reference cell, so nothing converts between them: a caller reading the
+/// declaration's guessed `int` would read the string cell as an integer.
+#[test]
+fn test_abstract_by_reference_declaration_takes_override_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class P {
+    abstract function &f();
+    abstract static function &s();
+    static function viaStatic() { var_dump(static::s()); }
+}
+class A extends P {
+    public string $v = "str";
+    function &f(): string { return $this->v; }
+    static function &s(): string { $a = str_repeat("a", 3); return $a; }
+}
+function viaParent(P $p) { var_dump($p->f()); }
+viaParent(new A); A::viaStatic();
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"string(3) "str"
+string(3) "aaa"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

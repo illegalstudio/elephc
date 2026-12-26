@@ -564,19 +564,28 @@ impl Checker {
         };
         let method_key = php_symbol_key(&method.name);
         // An untyped override family whose members return in different shapes shares `mixed`.
-        let effective_return = if method.is_static || method.by_ref_return {
-            effective_return
-        } else {
-            let unified = self.unify_untyped_override_return(
+        let effective_return = if !method.by_ref_return
+            && self.untyped_override_return_disagrees(
                 &class.name,
                 &method_key,
+                method.is_static,
                 method.return_type.is_some(),
-                effective_return.clone(),
-            );
-            if unified != effective_return {
-                self.widen_untyped_override_family(&class.name, &method_key);
+                &effective_return,
+            ) {
+            self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
+            PhpType::Mixed
+        } else {
+            if method.return_type.is_some()
+                && self.declared_return_disagrees_with_abstract(
+                    &class.name,
+                    &method_key,
+                    method.is_static,
+                    &effective_return,
+                )
+            {
+                self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
             }
-            unified
+            effective_return
         };
         // A subclass copies the method signature before body inference runs. Calls through
         // that subclass must use the implementing method's return ABI, or a boxed result can

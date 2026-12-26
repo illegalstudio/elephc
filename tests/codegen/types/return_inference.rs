@@ -427,3 +427,232 @@ var_dump(merge(3));
     );
     assert_eq!(out, "bool(true)\nbool(true)\nstring(1) \"L\"\nfloat(1.5)\n");
 }
+
+/// Verifies that a hint-less function converts no `return` arm to the type of another arm.
+///
+/// The join followed PHP's operator coercion order, so a string arm turned the int, float or array
+/// arm into a string and a float arm turned the int arm into a float. Both orders of the
+/// `return` statements and a third arm are covered. Expected output is what PHP prints.
+#[test]
+fn test_inferred_return_join_keeps_scalar_types_in_functions() {
+    let out = compile_and_run(
+        r#"<?php
+function int_str(int $n) { if ($n > 1) { return "s$n"; } return $n; }
+function str_int(int $n) { if ($n > 1) { return $n; } return "s$n"; }
+function float_str(int $n) { if ($n > 1) { return "f$n"; } return $n + 0.5; }
+function bool_str(int $n) { if ($n > 1) { return "b$n"; } return $n > 0; }
+function int_float(int $n) { if ($n > 1) { return 2.5; } return $n; }
+function int_bool(int $n) { if ($n > 1) { return $n; } return $n > 0; }
+function float_bool(int $n) { if ($n > 1) { return 2.5; } return $n > 0; }
+function int_float_str(int $n) { if ($n > 2) { return "x$n"; } if ($n > 1) { return 2.5; } return $n; }
+function array_str(int $n) { if ($n > 1) { return "a$n"; } return [$n]; }
+var_dump(int_str(1), int_str(2), str_int(1), str_int(2));
+var_dump(float_str(1), float_str(2), bool_str(0), bool_str(1), bool_str(2));
+var_dump(int_float(1), int_float(2), int_bool(1), int_bool(2), float_bool(1), float_bool(2));
+var_dump(int_float_str(1), int_float_str(2), int_float_str(3));
+var_dump(count(array_str(1)), array_str(2), int_str(1) === 1);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(1)
+string(2) "s2"
+string(2) "s1"
+int(2)
+float(1.5)
+string(2) "f2"
+bool(false)
+bool(true)
+string(2) "b2"
+int(1)
+float(2.5)
+bool(true)
+int(2)
+bool(true)
+float(2.5)
+int(1)
+float(2.5)
+string(2) "x3"
+int(1)
+string(2) "a2"
+bool(true)
+"#
+    );
+}
+
+/// Verifies the same join for hint-less instance and static methods, which are inferred by the
+/// method pass (`update_method_return_type`) and not by function resolution.
+#[test]
+fn test_inferred_return_join_keeps_scalar_types_in_methods() {
+    let out = compile_and_run(
+        r#"<?php
+class Pick {
+    public string $label = "p";
+    public function int_str(int $n) { if ($n > 1) { return $this->label . $n; } return $n; }
+    public function float_str(int $n) { if ($n > 1) { return "f$n"; } return $n + 0.5; }
+    public function bool_str(int $n) { if ($n > 1) { return "b$n"; } return $n > 0; }
+    public static function int_float(int $n) { if ($n > 1) { return 2.5; } return $n; }
+    public static function str_int(int $n) { if ($n > 1) { return $n; } return "s$n"; }
+}
+$p = new Pick();
+var_dump($p->int_str(1), $p->int_str(2), $p->float_str(1), $p->float_str(2));
+var_dump($p->bool_str(1), $p->bool_str(2), Pick::int_float(1), Pick::int_float(2));
+var_dump(Pick::str_int(1), Pick::str_int(2));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(1)
+string(2) "p2"
+float(1.5)
+string(2) "f2"
+bool(true)
+string(2) "b2"
+int(1)
+float(2.5)
+string(2) "s1"
+int(2)
+"#
+    );
+}
+
+/// Verifies the same join for hint-less closures, whose result type the checker decides apart
+/// from functions. A property store or an untyped parameter observes that type: `null` and
+/// `false` arrived there as `""`, `1` as `"1"`, and `takes_int()` and the negation did not compile.
+#[test]
+fn test_inferred_return_join_keeps_scalar_types_in_closures() {
+    let out = compile_and_run(
+        r#"<?php
+class Box { public $value; }
+function show($v) { var_dump($v); }
+function takes_int(int $n) { return $n + 1; }
+$int_str = function (int $n) { if ($n > 1) { return "s$n"; } return $n; };
+$float_str = function (int $n) { if ($n > 1) { return "f$n"; } return $n + 0.5; };
+$bool_str = function (int $n) { if ($n > 1) { return "b$n"; } return $n > 0; };
+$null_str = function (int $n) { if ($n > 1) { return "n$n"; } return null; };
+$false_str = function (int $n) { if ($n > 1) { return "z$n"; } return false; };
+$box = new Box();
+foreach ([1, 2] as $n) {
+    $box->value = $int_str($n);
+    var_dump($box->value);
+    show($int_str($n));
+    show($float_str($n));
+    show($bool_str($n));
+    show($null_str($n));
+    show($false_str($n));
+}
+var_dump(takes_int($int_str(1)), -$int_str(1), [$int_str(1), $int_str(2)]);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"int(1)
+int(1)
+float(1.5)
+bool(true)
+NULL
+bool(false)
+string(2) "s2"
+string(2) "s2"
+string(2) "f2"
+string(2) "b2"
+string(2) "n2"
+string(2) "z2"
+int(2)
+int(-1)
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(2) "s2"
+}
+"#
+    );
+}
+
+/// Verifies that the boxed results of joined scalar returns are released exactly once: discarded,
+/// assigned, stored over an owned property value, kept in an array, concatenated and cast.
+#[test]
+fn test_inferred_return_join_is_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function label(int $n) { if ($n > 1) { return str_repeat("ab", $n); } return $n; }
+class Row {
+    public $v;
+    public function get(int $n) { if ($n > 1) { return str_repeat("cd", $n); } return $n + 0.5; }
+}
+$c = function (int $n) { if ($n > 1) { return str_repeat("ef", $n); } return $n > 0; };
+$row = new Row();
+$seen = 0;
+for ($i = 0; $i < 12; $i++) {
+    $n = $i % 3;
+    label($n);
+    $x = label($n);
+    $row->v = $x;
+    $row->v = $row->get($n);
+    $list = [$x, $row->v, $c($n)];
+    $seen += count($list);
+    $x = null;
+}
+echo $seen, "|", label(2) . $row->get(2) . $c(2), "|", label(1), "|", $row->get(1), "|", $c(1), "\n";
+var_dump($row->v, $list);
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"36|ababcdcdefef|1|1.5|1
+string(4) "cdcd"
+array(3) {
+  [0]=>
+  string(4) "abab"
+  [1]=>
+  string(4) "cdcd"
+  [2]=>
+  string(4) "efef"
+}
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that an inferred `int|float` beside a third, non-numeric `return` becomes `mixed`.
+///
+/// Extending the union instead made a caller declared `: float` fail to compile, while the same
+/// function with its `return` statements in another order compiled.
+#[test]
+fn test_inferred_numeric_union_beside_other_types_is_order_independent() {
+    let out = compile_and_run(
+        r#"<?php
+class Tag { public int $id = 4; }
+function num_array(int $n) { if ($n === 0) { return 1; } if ($n === 1) { return 2.5; } return [3]; }
+function array_num(int $n) { if ($n === 2) { return [3]; } if ($n === 1) { return 2.5; } return 1; }
+function num_object(int $n) { if ($n === 0) { return 1; } if ($n === 1) { return 2.5; } return new Tag(); }
+function num_string(int $n) { if ($n === 0) { return 1; } if ($n === 1) { return 2.5; } return "s"; }
+function num_bool(int $n) { if ($n === 0) { return 1; } if ($n === 1) { return 2.5; } return $n > 5; }
+function from_array(): float { return num_array(1); }
+function from_array_first(): float { return array_num(1); }
+function from_object(): float { return num_object(1); }
+function from_string(): float { return num_string(1); }
+function from_bool(): float { return num_bool(1); }
+var_dump(from_array(), from_array_first(), from_object(), from_string(), from_bool());
+var_dump(num_array(0), num_array(2)[0], num_object(0), num_object(2)->id, num_string(2), num_bool(0), num_bool(2));
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"float(2.5)
+float(2.5)
+float(2.5)
+float(2.5)
+float(2.5)
+int(1)
+int(3)
+int(1)
+int(4)
+string(1) "s"
+int(1)
+bool(false)
+"#
+    );
+}

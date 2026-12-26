@@ -742,8 +742,8 @@ function pong(string $x): string { if (strlen($x) > 3) { return $x; } return pin
 
 /// Unhinted recursive include-loaded functions still infer their return from the base case.
 ///
-/// The unhinted placeholder stays `Int`, exactly as for free functions: the base case's real type
-/// absorbs it in the `wider_type` merge. Pinned so seeding hinted groups cannot disturb inference.
+/// The unhinted placeholder stays `Int`, exactly as for free functions: the `wider_type` join carries
+/// the base case's real type beside it. Pinned so seeding hinted groups cannot disturb inference.
 /// Reference PHP prints `ZAA|3`, `bool(true)` and `NULL`.
 #[test]
 fn test_include_loaded_unhinted_recursion_infers_from_base_case() {

@@ -615,34 +615,28 @@ impl Checker {
         }
     }
 
-    /// Computes the wider of two PHP types for return-type merging:
-    /// - If equal, returns a clone.
-    /// - `Never` is absorbed by the other type (it materializes no value).
-    /// - `Void` (elephc's spelling of PHP `null`) makes the other type NULLABLE.
-    /// - Str + anything → Str; Float + anything → Float; otherwise → Mixed.
+    /// Joins the types of two `return` statements of one hint-less body.
     ///
-    /// The `Void` arm must be tested BEFORE `Str`/`Float`, and `Never` before `Void`.
-    /// `Void` used to resolve to the other type outright, which silently deleted the null
-    /// arm of a hint-less union return: `function f($x) { if ($x) { return "s"; } return null; }`
-    /// inferred `Str`, so `return null` was lowered as `i_to_str(const_null)` and the caller
-    /// saw `""` instead of `NULL`. Writing `: ?string` was already correct, and the ternary
-    /// spelling of the same function already inferred `string|null` through
-    /// `nullable_match_arm_type` — this makes the multi-`return` fold agree with both.
-    /// `False` and `Bool` are subject to the SAME rule as `Void`, for the same reason, and
-    /// their arms must likewise precede `Str`/`Float` (issue #398).
+    /// PHP converts nothing at the `return` of a function without a return type, so every arm
+    /// must reach the caller with its own type. The join therefore never picks one arm as "the
+    /// wider" one; it answers a type whose storage keeps both apart:
+    /// - Equal types stay, and `Never` contributes nothing (it materializes no value).
+    /// - `Void` (elephc's spelling of PHP `null`) makes the other type nullable.
+    /// - `False`/`Bool` beside a string or a float gives the union a declared `string|false`
+    ///   resolves to, so failure sentinels stay visible to the parameter diagnostics.
+    /// - `Int` beside `Float` gives `int|float`, the union checked arithmetic already produces.
+    /// - A union keeps its members and gains the other type.
+    /// - Everything else, a string beside a number included, is `Mixed`.
     ///
-    /// `false` is a VALUE, not a width. A function that returns `false` on failure and a
-    /// string otherwise returns `string|false`, and every PHP caller tests that with
-    /// `=== false`. Letting `Str` absorb it below inferred plain `Str`, so the failure arm
-    /// was lowered as a string and the caller saw `""` — `image_type_to_extension()` on an
-    /// unknown type returned `""` instead of `false`, and so did any hint-less user function
-    /// of that shape. `Float` did the same with `0.0`, and `Bool` was absorbed into `"1"`.
+    /// A string beside a number is `Mixed` and not `int|string` on purpose. Both box, so the
+    /// value is the same, but a scalar union is refused at a typed parameter, property or return
+    /// unless every member fits, and PHP decides that on the value: `function f(int $x)` called
+    /// with the int arm of `int|string` is a valid program whose types nobody wrote down. For
+    /// the same reason `int|float` joined with anything but a number or `null` is `Mixed`,
+    /// whatever the order of the `return` statements.
     ///
-    /// `int|false` never had the bug only because it fell through to `Mixed`, which carries
-    /// the value distinctly — the accident that made the defect look image-specific.
-    ///
-    /// Writing `: string|false` was already correct; this makes the hint-less fold agree
-    /// with the declared spelling, exactly as the `Void` arm above does for `?string`.
+    /// `Str` and `Float` used to absorb every other scalar here, following PHP's coercion order.
+    /// That order describes operators; on a `return` it turned `1` into `"1"`.
     pub(crate) fn wider_type(a: &PhpType, b: &PhpType) -> PhpType {
         match (a, b) {
             _ if a == b => a.clone(),
@@ -658,25 +652,30 @@ impl Checker {
             | (other @ (PhpType::Str | PhpType::Float), PhpType::Bool) => {
                 union_return_type(other, PhpType::Bool)
             }
-            // A union already carries its members distinctly, so `Str`/`Float` below must
-            // not absorb one back into a single scalar. Without this the fold only survived
-            // TWO returns: a third collapsed the union the first two had correctly built.
-            // That applied to the `Void` arm above as well — `null`, `"one"`, `"two"`
-            // inferred plain `Str`, and the null arm came back as `""`.
+            (PhpType::Int, PhpType::Float) | (PhpType::Float, PhpType::Int) => {
+                PhpType::Union(vec![PhpType::Int, PhpType::Float])
+            }
             (PhpType::Mixed, _) | (_, PhpType::Mixed) => PhpType::Mixed,
+            // `int|float` stands for one number: beside another number it stays, and beside
+            // anything else it is `Mixed`, as `int` alone is, whatever the order of the returns.
+            (numeric, PhpType::Int | PhpType::Float) | (PhpType::Int | PhpType::Float, numeric)
+                if numeric.is_int_float_union() =>
+            {
+                numeric.clone()
+            }
+            (numeric, _) | (_, numeric) if numeric.is_int_float_union() => PhpType::Mixed,
+            // A union already carries its members distinctly, so a third `return` extends it
+            // instead of collapsing what the first two built.
             (PhpType::Union(_), _) | (_, PhpType::Union(_)) => {
                 normalize_union_members(vec![a.clone(), b.clone()])
             }
-            (PhpType::Str, _) | (_, PhpType::Str) => PhpType::Str,
-            (PhpType::Float, _) | (_, PhpType::Float) => PhpType::Float,
             _ => PhpType::Mixed,
         }
     }
 
     /// Unions two inferred parameter types for call-site specialization: identical
     /// types stay, `Void`/`Never` are absorbed by the other type, and any genuine
-    /// disagreement widens to `Mixed`. Unlike `wider_type` (which lets `Str`/`Float`
-    /// absorb other scalars for coercion), this preserves the distinction between
+    /// disagreement widens to `Mixed`. Like `wider_type`, this preserves the distinction between
     /// scalar tags, so a parameter called with both an int and a string is `Mixed`
     /// (boxed) rather than collapsed to one type and mis-tagged at runtime.
     pub(crate) fn union_param_type(a: &PhpType, b: &PhpType) -> PhpType {
