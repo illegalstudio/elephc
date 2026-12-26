@@ -326,7 +326,7 @@ pub struct InterfaceInfo {
     pub reflection_hidden: bool,
 }
 
-/// One retired, narrower instance-vtable slot left behind by a widening override.
+/// One retired, narrower vtable slot, instance or static, left behind by a widening override.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NarrowedVtableSlot {
     /// PHP's case-insensitive key of the method the slot dispatches.

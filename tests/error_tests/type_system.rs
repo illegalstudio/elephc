@@ -4120,3 +4120,18 @@ echo f(false);
         "Property access requires an object or typed pointer",
     );
 }
+
+/// A declared element type that an override family's boxed result cannot fill is refused, as it is
+/// for a method declared `mixed`, although the function was first checked against the parent alone.
+#[test]
+fn test_error_declared_array_return_rejects_boxed_override_results() {
+    let family = "<?php class A { function n(int $r) { return $r; } } \
+         class B extends A { function n(int $r) { return \"b$r\"; } } ";
+    expect_error(
+        &format!("{family}function values(A $o): array<int> {{ return [$o->n(1)]; }} echo values(new B)[0];"),
+        "Function 'values' return type declares array<int> but returns array<mixed>",
+    );
+    expect_no_error(&format!(
+        "{family}function values(A $o): array {{ return [$o->n(1)]; }} echo values(new B)[0];"
+    ));
+}

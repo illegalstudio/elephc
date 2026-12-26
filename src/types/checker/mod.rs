@@ -209,6 +209,10 @@ pub(crate) struct Checker {
     /// Functions whose bodies call each function, keyed by callee. A re-specialization that
     /// changes the callee's return walks them again.
     pub function_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions whose bodies read the result of a method, keyed by method name. The method
+    /// pass infers undeclared returns after those bodies were walked, and walks them again
+    /// when a return changed (`Checker::refresh_readers_of_changed_methods`).
+    pub method_return_readers: HashMap<String, BTreeSet<String>>,
     /// Functions that read a return which changed while their own body was being walked.
     pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was

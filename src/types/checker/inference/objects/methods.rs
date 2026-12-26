@@ -344,6 +344,7 @@ impl Checker {
             // the method, so no single parameter list governs the arguments: any candidate's
             // by-reference parameter would alias the local behind them.
             self.record_unresolved_callee_argument_aliases(args);
+            self.record_method_return_reader(&php_symbol_key(method));
             return Ok(self
                 .mixed_receiver_method_return_type(method, args.len())
                 .unwrap_or(PhpType::Mixed));
@@ -687,6 +688,7 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         self.require_valid_unresolved_call_argument_order(args, &format!("Method {class_name}::{method}"))?;
         let method_key = php_symbol_key(method);
+        self.record_method_return_reader(&method_key);
         if self.enums.contains_key(class_name)
             && args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
             && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
@@ -939,6 +941,10 @@ impl Checker {
             .get(&impl_class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
             .unwrap_or_default();
+        let object_joins = self.object_param_joins(
+            self.classes.get(&impl_class_name).and_then(|info| info.methods.get(&method_key)),
+            &arg_types,
+        );
         if let Some(class_info) = self.classes.get_mut(&impl_class_name) {
             if let Some(sig) = class_info.methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -975,7 +981,11 @@ impl Checker {
                             self.param_specialization_seen.insert(key);
                             sig.params[i].1 = arg_ty.clone();
                         } else {
-                            sig.params[i].1 = Self::union_param_type(&sig.params[i].1, arg_ty);
+                            sig.params[i].1 = object_joins
+                                .get(i)
+                                .cloned()
+                                .flatten()
+                                .unwrap_or_else(|| Self::union_param_type(&sig.params[i].1, arg_ty));
                         }
                     }
                 }
@@ -1380,6 +1390,7 @@ impl Checker {
                 .check_enum_static_call(&enum_info, class_name, method, args, env, expr.span);
         }
         let method_key = php_symbol_key(method);
+        self.record_method_return_reader(&method_key);
         let late_static_receiver_type = if parent_call {
             self.current_class
                 .clone()
@@ -1713,6 +1724,10 @@ impl Checker {
             .get(class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, true))
             .unwrap_or_default();
+        let object_joins = self.object_param_joins(
+            self.classes.get(class_name).and_then(|info| info.static_methods.get(&method_key)),
+            &arg_types,
+        );
         if let Some(class_info) = self.classes.get_mut(class_name) {
             if let Some(sig) = class_info.static_methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -1742,7 +1757,11 @@ impl Checker {
                             self.param_specialization_seen.insert(key);
                             sig.params[i].1 = arg_ty.clone();
                         } else {
-                            sig.params[i].1 = Self::union_param_type(&sig.params[i].1, arg_ty);
+                            sig.params[i].1 = object_joins
+                                .get(i)
+                                .cloned()
+                                .flatten()
+                                .unwrap_or_else(|| Self::union_param_type(&sig.params[i].1, arg_ty));
                         }
                     }
                 }
@@ -1793,6 +1812,12 @@ impl Checker {
                 .get(&direct_impl_class_name)
                 .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
                 .unwrap_or_default();
+            let object_joins = self.object_param_joins(
+                self.classes
+                    .get(&direct_impl_class_name)
+                    .and_then(|info| info.methods.get(&method_key)),
+                &arg_types,
+            );
             if let Some(sig) = self
                 .classes
                 .get_mut(&direct_impl_class_name)
@@ -1825,7 +1850,11 @@ impl Checker {
                             self.param_specialization_seen.insert(key);
                             sig.params[i].1 = arg_ty.clone();
                         } else {
-                            sig.params[i].1 = Self::union_param_type(&sig.params[i].1, arg_ty);
+                            sig.params[i].1 = object_joins
+                                .get(i)
+                                .cloned()
+                                .flatten()
+                                .unwrap_or_else(|| Self::union_param_type(&sig.params[i].1, arg_ty));
                         }
                     }
                 }

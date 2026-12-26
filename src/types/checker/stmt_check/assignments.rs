@@ -16,6 +16,7 @@ mod static_properties;
 mod store_narrowing;
 
 pub(in crate::types::checker) use arrays::expr_is_string_offset_target;
+pub(in crate::types::checker) use properties::boxed_write_widens_scalar_slot;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind, NESTED_APPEND_TEMP_PREFIX};

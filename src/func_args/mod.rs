@@ -193,6 +193,14 @@ pub(crate) fn sig_collects_optional_arg_count(sig: &FunctionSig) -> bool {
         .any(|default| default.is_some())
 }
 
+/// Returns the adapter local that holds a source variadic's collected tail while it is forwarded.
+///
+/// An unpack of it binds no parameter: the tail starts past them, or holds names only. The
+/// adapter's own [`HIDDEN_ARGC_PARAM`] is the argument count, which leaves names out.
+pub(crate) fn forwarded_tail_local() -> String {
+    crate::names::generated_local_name("__elephc_forwarded_tail")
+}
+
 /// Returns whether a source-variadic signature carries the internal actual-count parameter.
 pub(crate) fn sig_has_hidden_argc_param(sig: &FunctionSig) -> bool {
     sig.params

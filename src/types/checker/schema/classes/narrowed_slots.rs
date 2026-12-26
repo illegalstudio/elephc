@@ -1,11 +1,12 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters or
-//! returns its value in a different physical representation than the inherited slot.
+//! Retires an inherited vtable slot, instance or static, when an override appends optional
+//! parameters, takes an inherited parameter in a different physical representation, or returns
+//! its value in a different one than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
 //! Called from:
-//! - `crate::types::checker::schema::classes::methods::apply_instance_method()`.
+//! - `crate::types::checker::schema::classes::methods`, for instance and static overrides.
 //!
 //! Key details:
 //! - The retired slot stays at the ancestor's index, so `assert_inherited_vtable_slots_aligned`
@@ -21,8 +22,9 @@ use super::super::validation::appends_optional_parameters;
 use super::state::ClassBuildState;
 
 impl ClassBuildState {
-    /// Moves `method_key` to a fresh slot when `child_sig` appends optional parameters to the
-    /// inherited `parent_sig`, keeping the inherited slot reachable under a generated key.
+    /// Moves `method_key` to a fresh slot when a caller compiled against `parent_sig` cannot
+    /// enter `child_sig` directly, keeping the inherited slot reachable under a generated key.
+    /// `is_static` selects the static vtable; a method keeps one kind along an inheritance chain.
     ///
     /// A method without an inherited slot (private, or an instantiated generic) is left alone;
     /// the caller's ordinary slot allocation then assigns the method key its new slot.
@@ -32,12 +34,21 @@ impl ClassBuildState {
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
         may_append: bool,
+        is_static: bool,
     ) {
         let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
-        if !appends && !return_representation_differs(parent_sig, child_sig) {
+        if !appends
+            && !return_representation_differs(parent_sig, child_sig)
+            && !param_representation_differs(method_key, parent_sig, child_sig)
+        {
             return;
         }
-        let Some(slot) = self.vtable_slots.remove(method_key) else {
+        let (slots, methods) = if is_static {
+            (&mut self.static_vtable_slots, &mut self.static_vtable_methods)
+        } else {
+            (&mut self.vtable_slots, &mut self.vtable_methods)
+        };
+        let Some(slot) = slots.remove(method_key) else {
             return;
         };
         let inherited_param_count = parent_sig
@@ -53,8 +64,8 @@ impl ClassBuildState {
         } else {
             crate::names::narrowed_return_vtable_slot_key(method_key, slot)
         };
-        self.vtable_methods[slot] = key.clone();
-        self.vtable_slots.insert(key.clone(), slot);
+        methods[slot] = key.clone();
+        slots.insert(key.clone(), slot);
         self.narrowed_vtable_slots.insert(
             key,
             NarrowedVtableSlot {
@@ -93,4 +104,51 @@ fn return_representation_differs(parent_sig: &FunctionSig, child_sig: &FunctionS
         (&parent, &child),
         (PhpType::Object(_), PhpType::Object(_)) | (PhpType::Void, _) | (_, PhpType::Never)
     )
+}
+
+/// Returns true when a caller compiled against `parent_sig` passes an inherited by-value
+/// parameter in another representation than `child_sig` reads (`int $r` overridden by
+/// `int|string $r` or by an undeclared `$r`).
+///
+/// An undeclared parameter travels boxed whatever type body inference gives it. Undeclared
+/// variadics are left alone: their collector is an array either way. Magic methods called by the
+/// runtime have a fixed parameter ABI, so they never differ here.
+fn param_representation_differs(
+    method_key: &str,
+    parent_sig: &FunctionSig,
+    child_sig: &FunctionSig,
+) -> bool {
+    use crate::types::PhpType;
+    if method_key.starts_with("__") && method_key != "__invoke" {
+        return false;
+    }
+    let passed = |sig: &FunctionSig, index: usize| {
+        if sig.declared_params.get(index).copied().unwrap_or(false) {
+            sig.params[index].1.codegen_repr()
+        } else {
+            PhpType::Mixed
+        }
+    };
+    let is_variadic = |sig: &FunctionSig, index: usize| {
+        sig.variadic.is_some() && sig.variadic.as_deref() == Some(sig.params[index].0.as_str())
+    };
+    let is_hidden = |sig: &FunctionSig, index: usize| {
+        let name = sig.params[index].0.as_str();
+        name == crate::func_args::HIDDEN_ARGS_PARAM || name == crate::func_args::HIDDEN_ARGC_PARAM
+    };
+    (0..parent_sig.params.len().min(child_sig.params.len())).any(|index| {
+        if is_hidden(parent_sig, index)
+            || is_hidden(child_sig, index)
+            || parent_sig.ref_params.get(index).copied().unwrap_or(false)
+            || child_sig.ref_params.get(index).copied().unwrap_or(false)
+            || is_variadic(parent_sig, index)
+            || is_variadic(child_sig, index)
+        {
+            return false;
+        }
+        let parent = passed(parent_sig, index);
+        let child = passed(child_sig, index);
+        parent != child
+            && !matches!((&parent, &child), (PhpType::Object(_), PhpType::Object(_)))
+    })
 }

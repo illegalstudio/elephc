@@ -2015,7 +2015,9 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.static_vtable_methods {
-                if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
+                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, classes) {
+                    out.push_str(&format!("    .quad {}\n", entry));
+                } else if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", static_method_symbol(impl_class, method_name)));
                 } else {
                     out.push_str("    .quad 0\n");
@@ -4257,9 +4259,8 @@ fn narrowed_vtable_entry(
     source_abi: bool,
     classes: &HashMap<String, ClassInfo>,
 ) -> Option<String> {
-    let slot = class_info.narrowed_vtable_slots.get(slot_key)?;
     let caller = class_info.narrowed_slot_signature(slot_key, classes)?;
-    let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
+    let Some(owner) = class_info.narrowed_slot_owner(slot_key) else {
         return Some("0".to_string());
     };
     // A source variadic keeps its physical adapter, as `source_vtable_entry_symbol` keeps its
@@ -4277,6 +4278,9 @@ fn source_static_vtable_entry(
     method_name: &str,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<String, String> {
+    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, classes) {
+        return Ok(entry);
+    }
     let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) else {
         return Ok("0".to_string());
     };
