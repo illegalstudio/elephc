@@ -683,37 +683,8 @@ fn lower_foreach_source(
             };
         }
     }
-    let lowered = lower_expr(ctx, array);
-    // php's foreach over an internal SPL container iterates a FRESH copy of it (the engine's
-    // get_iterator handler duplicates the internal state), so a nested loop over the same
-    // object starts from the beginning instead of consuming the shared cursor. Clone the
-    // source for those classes; userland iterators keep php's shared-object behavior.
-    let source_ty = ctx.builder.value_php_type(lowered.value);
-    if let PhpType::Object(class_name) = source_ty.codegen_repr() {
-        let normalized = class_name.trim_start_matches('\\');
-        if matches!(
-            normalized,
-            "SplDoublyLinkedList" | "SplStack" | "SplQueue" | "SplFixedArray"
-        ) {
-            let cloned = ctx.emit_owned_value(
-                Op::RuntimeCall,
-                vec![lowered.value],
-                Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
-                    crate::ir::RuntimeFnId::CloneWith,
-                ))),
-                source_ty.clone(),
-                crate::ir::RuntimeFnId::CloneWith.effects(),
-                Some(array.span),
-            );
-            return ForeachSource {
-                value: cloned,
-                is_borrowed_fetch: false,
-                receiver: None,
-            };
-        }
-    }
     ForeachSource {
-        value: lowered,
+        value: lower_expr(ctx, array),
         is_borrowed_fetch: false,
         receiver: None,
     }
