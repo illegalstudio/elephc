@@ -1474,6 +1474,7 @@ echo second('plus_one');
     .unwrap();
 
     let output = elephc_cli_command(&dir)
+        .arg("--source-map")
         .arg(&php_path)
         .output()
         .expect("failed to compile callable dedup fixture");
