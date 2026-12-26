@@ -95,6 +95,7 @@ fn eval_reflection_class_instantiate(
     let class_name = context
         .resolve_class_name(reflected_name)
         .unwrap_or_else(|| reflected_name.to_string());
+    eval_refuse_directory_reflection_new(&class_name, !constructor_args.is_empty(), context, values)?;
     if let Some(error) = eval_reflection_aot_class_public_instantiation_error(&class_name, values)?
     {
         return eval_throw_reflection_instantiation_error(error, context, values);

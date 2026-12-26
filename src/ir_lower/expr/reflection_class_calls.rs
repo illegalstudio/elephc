@@ -106,12 +106,36 @@ pub(super) fn lower_reflection_class_new_instance(
     let args = reflection_class_new_instance_args(args);
     let constructor_sig =
         reflection_class_new_instance_constructor_signature(ctx, object_expr, &args).cloned();
+    let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
+    let may_reflect_directory = object_expr
+        .and_then(|object_expr| reflection_class_reflected_class(ctx, object_expr))
+        .is_none_or(|reflected| reflected.trim_start_matches('\\').eq_ignore_ascii_case("Directory"));
+    // A spread only known at run time leaves the argument count, which picks the throwable, open.
+    if may_reflect_directory
+        && !args.iter().any(is_spread_arg)
+        && may_name_internal_directory(ctx, class_name)
+    {
+        // php-src evaluates the arguments, then Directory's `get_constructor` throws its Error;
+        // with any argument `newInstance*()` throws its ReflectionException over that Error.
+        // Reading `__name` already consumed the receiver; only the name is still held here, and
+        // it stays pinned while the arguments run, as on the constructing path below.
+        refuse_runtime_directory_name(ctx, class_name, !args.is_empty(), expr.span, |ctx| {
+            let pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
+            evaluate_discarded_reflection_arguments(ctx, &args);
+            if ctx.builder.insertion_block_is_terminated() {
+                return;
+            }
+            unpin_in_flight_owners(ctx, pins, expr.span);
+            if ctx.value_is_owning_temporary(class_name) {
+                crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
+            }
+        });
+    }
     if args.iter().any(is_spread_arg)
         || (crate::types::call_args::has_named_args(&args) && constructor_sig.is_none())
     {
         return lower_reflection_class_new_instance_unsupported(ctx, expr);
     }
-    let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
     let result_type = PhpType::Mixed;
     let result_staging = prepublish_user_call_result(
         ctx,
@@ -206,9 +230,11 @@ pub(super) fn lower_reflection_class_new_instance_args(
                         *visibility != crate::parser::ast::Visibility::Public
                     })
             });
+            // The internal Directory keeps it too: php-src evaluates the arguments before its
+            // `get_constructor` refuses it, and with arguments throws a ReflectionException.
             if ctx.classes.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
                 info.is_abstract
-            }) || non_public_constructor {
+            }) || non_public_constructor || is_internal_directory(ctx, &class_name) {
                 return lower_reflection_class_new_instance(
                     ctx, Some(object_expr), object, &forwarded_args, expr,
                 );

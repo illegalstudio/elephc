@@ -30,6 +30,8 @@ mod csv;
 mod stream_callback_owners;
 #[path = "io/filesystem.rs"]
 mod filesystem;
+#[path = "io/dir_object.rs"]
+mod dir_object;
 #[path = "io/misc.rs"]
 mod misc;
 #[path = "io/stat_ext.rs"]

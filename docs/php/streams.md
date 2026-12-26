@@ -720,10 +720,12 @@ Differences from PHP:
 ## Directory streams
 
 Directory handles are stream resources too. `opendir()`, `readdir()`,
-`rewinddir()`, and `closedir()` are documented with filesystem functions in
+`rewinddir()`, `closedir()` and `dir()`, which wraps the handle in a `Directory`
+object, are documented with filesystem functions in
 [System & I/O](system-and-io.md). Registered userspace wrappers can implement
-`dir_opendir`, `dir_readdir`, `dir_rewinddir`, and `dir_closedir`; the `glob://`
-wrapper exposes glob matches through the same directory-stream API.
+`dir_opendir`, `dir_readdir`, `dir_rewinddir`, and `dir_closedir`, which also back
+the `Directory` methods; the `glob://` wrapper exposes glob matches through the same
+directory-stream API.
 
 ## Stream metadata and introspection
 

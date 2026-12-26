@@ -6608,6 +6608,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::TimeSleepUntil
                         | crate::ir::RuntimeFnId::Chroot
                         | crate::ir::RuntimeFnId::CliSetProcessTitle
+                        | crate::ir::RuntimeFnId::Dir
                         | crate::ir::RuntimeFnId::Openlog
                         | crate::ir::RuntimeFnId::Syslog
                         | crate::ir::RuntimeFnId::ParseIniString

@@ -1798,6 +1798,8 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_linkinfo` | Return `lstat()` device metadata for a link path, or PHP's `-1` failure sentinel |
 | `__rt_getcwd` | Get current working directory |
 | `__rt_scandir` | List directory contents into array |
+| `__rt_dir` | `dir()`: `__rt_opendir` on the path, then a 40-byte `Directory` object (class id `_directory_class_id`) holding a persisted copy of the path and the boxed kind-4 directory resource, answered as a fresh boxed `Mixed`; a failed open warns `dir(<path>): Failed to open directory: <strerror(errno)>` and boxes `false` |
+| `__rt_directory_handle` | The handle check of `Directory::read()`, `rewind()` and `close()` (php-src's `php_dir_get_directory_stream_from_this()`): answers the descriptor and the resource box, or throws `Error` for an uninitialized or non-directory `handle` and `TypeError` naming the method for a closed one |
 | `__rt_glob` | Pattern-match filenames |
 | `__rt_tempnam` | Create temporary filename |
 | `__rt_fgetcsv` | Parse CSV line from file |
