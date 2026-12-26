@@ -57,7 +57,7 @@ fn pairs(array: &Expr, depth: usize) -> Option<Vec<Pair>> {
         } else { flat.push(entry); }
     }
     let ExprKind::ArrayLiteralAssoc(values) = crate::types::fold_spreadless_mixed_array_literal(
-        &ExprKind::ArrayLiteralMixed(flat), crate::codegen_support::compile_php_version(),
+        &ExprKind::ArrayLiteralMixed(flat),
     )? else { return None; };
     let mut unique: Vec<Pair> = Vec::new();
     for (expression, value) in values {

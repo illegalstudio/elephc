@@ -256,11 +256,34 @@ impl ReceiverPlace {
             }
             Self::Opaque | Self::Property { .. } => return Ok(()),
         };
-        let source_ty = ctx.load_local_to_result(slot)?;
         let result_ty = ctx.value_php_type(value)?;
         if ctx.needs_borrowed_container_lease(slot, value)? {
+            let source_ty = ctx.load_local_to_result(slot)?;
             super::local_loads::coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
+        } else if reload_coercion_swaps_owned_ref(ctx, value, slot, &result_ty)? {
+            // The value already owns a container ref from its first load. Re-loading
+            // must SWAP that owner — retain the fresh pointer, then release the
+            // stale one — instead of stacking a second untracked owner. A stacked
+            // owner made the receiver look shared, forced a copy-on-write split
+            // inside __rt_hash_set, and orphaned the pre-split table; combined
+            // with the owned box write-back and the trailing EIR release, that
+            // freed the published array under its own box (array_push on a
+            // Mixed-widened local — the issue #1494 repro shape). The fresh
+            // pointer stays on the stack across the release so no scratch
+            // register survival is assumed.
+            let result_reg = abi::int_result_reg(ctx.emitter);
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            ctx.load_value_to_reg(value, result_reg)?;
+            abi::emit_push_reg(ctx.emitter, result_reg);
+            let source_ty = ctx.load_local_to_result(slot)?;
+            super::coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+            abi::emit_reg_move(ctx.emitter, scratch, result_reg);
+            abi::emit_pop_reg(ctx.emitter, result_reg);
+            abi::emit_push_reg(ctx.emitter, scratch);
+            abi::emit_decref_if_refcounted(ctx.emitter, &result_ty);
+            abi::emit_pop_reg(ctx.emitter, result_reg);
         } else {
+            let source_ty = ctx.load_local_to_result(slot)?;
             super::coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
         }
         ctx.store_result_value(value)
@@ -420,6 +443,47 @@ fn value_is_borrowed_ref_cell_load(ctx: &FunctionContext<'_>, value: ValueId) ->
             _ => None,
         })
         .is_some_and(|inst| inst.op == Op::LoadRefCell)
+}
+
+/// Returns true when re-loading this receiver would stack a second owned container
+/// ref on a value that already owns one, so the reload must swap owners instead.
+///
+/// Mirrors the arms of `coerce_loaded_local_to_result_type` that retain an owned
+/// refcounted result: reading a Mixed slot as a container unboxes with an incref.
+/// Any other coercion either keeps the storage shared or materializes a scalar,
+/// so the ordinary reload path stays correct for it.
+fn reload_coercion_swaps_owned_ref(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    slot: LocalSlotId,
+    result_ty: &PhpType,
+) -> Result<bool> {
+    // The swap releases the value's current owner, so it is only sound when the IR
+    // will release this value too: `release_value_if_owned` decrements MaybeOwned
+    // values unconditionally, so an existing release proves the value physically
+    // holds a ref on every path that reaches it. Without that evidence the swap
+    // could drop a ref the first load never took.
+    if !ctx.value_ownership(value)?.may_require_release() {
+        return Ok(false);
+    }
+    if !ctx.function.instructions.iter().any(|inst| {
+        inst.op == Op::Release && inst.operands.first().copied() == Some(value)
+    }) {
+        return Ok(false);
+    }
+    let source_ty = ctx.local_php_type(slot)?.codegen_repr();
+    let result_ty = result_ty.codegen_repr();
+    // Mirror the arms of coerce_loaded_local_to_result_type that retain an owned
+    // refcounted result: reading a Mixed slot as a container unboxes with an incref.
+    Ok(matches!(source_ty, PhpType::Mixed)
+        && matches!(
+            result_ty,
+            PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+                | PhpType::Callable
+                | PhpType::Object(_)
+                | PhpType::Iterable
+        ))
 }
 
 /// Returns whether a ref-cell receiver load is the container its slot stores, unconverted.

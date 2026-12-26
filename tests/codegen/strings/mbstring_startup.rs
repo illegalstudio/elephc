@@ -219,7 +219,7 @@ fn run(source: &str, settings: &[&str], eval: Option<&str>) -> (String, String) 
     let output = binary.output().unwrap();
     let stdout = normalize_display_stdout(String::from_utf8(output.stdout).unwrap());
     let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(output.status.success(), "{}: {stdout}\n{stderr}", directory.display());
+    assert!(output.status.success(), "{}: {}: {stdout}\n{stderr}", directory.display(), output.status);
     assert!(stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {stdout}\n{stderr}", directory.display());
     (stdout, stderr)
 }
