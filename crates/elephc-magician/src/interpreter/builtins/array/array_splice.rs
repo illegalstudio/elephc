@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "array_splice",
@@ -21,13 +22,14 @@ pub(in crate::interpreter) fn eval_array_splice_declared_values_result(
     _context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // PHP warns before the call runs, so a throwing error handler leaves no result behind.
+    values.warning("array_splice(): Argument #1 ($array) must be passed by reference, value given")?;
     let result = match evaluated_args {
         [array, offset] => eval_array_splice_value_result(*array, *offset, None, values)?,
         [array, offset, length] => eval_array_splice_value_result(*array, *offset, Some(*length), values)?,
         [array, offset, length, _replacement] => eval_array_splice_value_result(*array, *offset, Some(*length), values)?,
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    values.warning("array_splice(): Argument #1 ($array) must be passed by reference, value given")?;
     Ok(result)
 }
 
@@ -38,85 +40,17 @@ pub(in crate::interpreter) fn eval_builtin_array_splice_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, offset, length, replacement_arg) =
-        eval_array_splice_direct_args(args, context, scope, values)?;
+    with_eval_array_mutator_arguments("array_splice", args, context, scope, values, |arguments, context, _, values| {
+        let EvalArrayMutatorArguments { array, target, rest, .. } = arguments;
+        let argument = |slot: usize| rest.get(slot).copied().flatten();
+        let offset = argument(0).ok_or(EvalStatus::RuntimeFatal)?;
+        let (length, replacement_arg) = (argument(1), argument(2));
 
-    let (removed, replacement) =
-        eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(removed)
-}
-
-/// Evaluates and binds direct `array_splice()` arguments while preserving source order.
-pub(in crate::interpreter) fn eval_array_splice_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<EvalArraySpliceDirectArgs, EvalStatus> {
-    let mut array = None;
-    let mut offset = None;
-    let mut length = None;
-    let mut replacement = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "offset",
-                2 => "length",
-                3 => "replacement",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "offset" => {
-                if offset.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                offset = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            "length" => {
-                if length.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                length = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            "replacement" => {
-                if replacement.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                replacement = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, target) = array.ok_or(EvalStatus::RuntimeFatal)?;
-    let offset = offset.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, offset, length, replacement))
+        let (removed, replacement) =
+            eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(removed)
+    })
 }
 
 /// Returns the removed elements that `array_splice()` would produce without mutating the source.
@@ -144,8 +78,11 @@ pub(in crate::interpreter) fn eval_array_splice_removed_and_replacement(
     let (start, end) = eval_array_splice_bounds(array, offset, length, values)?;
     let removed = eval_array_splice_removed(array, start, end, values)?;
     let inserted = eval_array_splice_insert_values(replacement, values)?;
-    let replacement = eval_array_splice_replacement(array, start, end, &inserted, values)?;
-    Ok((removed, replacement))
+    let replacement = eval_array_splice_replacement(array, start, end, &inserted, values);
+    for value in inserted {
+        values.release(value)?;
+    }
+    Ok((removed, replacement?))
 }
 
 /// Converts splice offset and length cells into bounded source positions.
@@ -179,11 +116,9 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
         let mut result = values.array_new(len)?;
         let mut target = 0_i64;
         for position in start..end {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
+            let index = target;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
+            result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
         }
         return Ok(result);
     }
@@ -191,18 +126,14 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
     let mut result = values.assoc_new(len)?;
     let mut next_int_key = 0_i64;
     for position in start..end {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |tag| {
+            if tag != EVAL_TAG_INT {
+                return Ok(None);
+            }
+            let index = next_int_key;
+            next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            Ok(Some(index))
+        }, values)?;
     }
     Ok(result)
 }
@@ -219,14 +150,13 @@ pub(in crate::interpreter) fn eval_array_splice_insert_values(
         values.type_tag(replacement)?,
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC
     ) {
-        return Ok(vec![replacement]);
+        return Ok(vec![values.retain(replacement)?]);
     }
 
     let len = values.array_len(replacement)?;
     let mut inserted = Vec::with_capacity(len);
     for position in 0..len {
-        let key = values.array_iter_key(replacement, position)?;
-        inserted.push(values.array_get(replacement, key)?);
+        inserted.push(super::entries::eval_array_value_at(replacement, position, values)?);
     }
     Ok(inserted)
 }
@@ -248,23 +178,19 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
         let mut result = values.array_new(new_len)?;
         let mut target = 0_i64;
         for position in 0..start {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
+            let index = target;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
+            result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
         }
         for value in inserted {
-            let target_key = values.int(target)?;
+            let index = target;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, *value)?;
+            result = super::entries::eval_array_set_index(result, index, *value, values)?;
         }
         for position in end..len {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
+            let index = target;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
+            result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
         }
         return Ok(result);
     }
@@ -272,39 +198,29 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
     let mut result = values.assoc_new(new_len)?;
     let mut next_int_key = 0_i64;
     for position in 0..start {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |tag| {
+            if tag != EVAL_TAG_INT {
+                return Ok(None);
+            }
+            let index = next_int_key;
+            next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            Ok(Some(index))
+        }, values)?;
     }
     for value in inserted {
-        let target_key = values.int(next_int_key)?;
-        next_int_key = next_int_key
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, *value)?;
+        let index = next_int_key;
+        next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+        result = super::entries::eval_array_set_index(result, index, *value, values)?;
     }
     for position in end..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |tag| {
+            if tag != EVAL_TAG_INT {
+                return Ok(None);
+            }
+            let index = next_int_key;
+            next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            Ok(Some(index))
+        }, values)?;
     }
     Ok(result)
 }
@@ -317,8 +233,7 @@ pub(in crate::interpreter) fn eval_array_range_keys_are_int(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     for position in start..end {
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        if !super::entries::eval_array_key_is_int(array, position, values)? {
             return Ok(false);
         }
     }
@@ -337,8 +252,7 @@ pub(in crate::interpreter) fn eval_array_splice_remaining_keys_are_int(
         if (start..end).contains(&position) {
             continue;
         }
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        if !super::entries::eval_array_key_is_int(array, position, values)? {
             return Ok(false);
         }
     }

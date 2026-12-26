@@ -133,7 +133,7 @@ unsafe fn commit_response_stream(fd: RawFd) {
     } else if !crate::handler_ipc::write_response_start(
         fd,
         *core::ptr::addr_of!(RESPONSE_STATUS),
-        &*core::ptr::addr_of!(RESPONSE_HEADERS),
+        &wire_headers(&*core::ptr::addr_of!(RESPONSE_HEADERS)),
     ) {
         abort_failed_response_stream();
     }
@@ -214,7 +214,9 @@ pub fn take_body() -> Vec<u8> {
 
 /// HTTP response status for the current request. Reset to 200 each request.
 static mut RESPONSE_STATUS: u16 = 200;
-/// Response headers for the current request, as (name, value) pairs in send order.
+/// Response headers for the current request, in send order. The value is the text after the colon
+/// as the script wrote it, because `headers_list()` reports it unchanged; the client gets it
+/// without its outer whitespace.
 static mut RESPONSE_HEADERS: Vec<(String, String)> = Vec::new();
 
 /// Set from the moment a handler calls `exit()`/`die()` until the request's catch-all lands:
@@ -344,7 +346,7 @@ pub unsafe extern "C" fn elephc_web_header(
         return;
     };
     let name = line[..idx].trim().to_string();
-    let value = line[idx + 1..].trim().to_string();
+    let value = line[idx + 1..].trim_end().to_string();
     if name.is_empty() {
         return;
     }
@@ -377,6 +379,76 @@ pub unsafe extern "C" fn elephc_web_header(
     headers.push((name, value));
 }
 
+/// `elephc_web_header_remove` result: the list was edited, or held nothing to remove.
+const HEADER_REMOVE_OK: i64 = 0;
+/// `elephc_web_header_remove` result: the head is already sent, so nothing changed.
+const HEADER_REMOVE_SENT: i64 = 1;
+/// `elephc_web_header_remove` result: the name holds a colon, so nothing changed.
+const HEADER_REMOVE_COLON: i64 = 2;
+
+/// Removes pending response headers for PHP's `header_remove()`: every header when `len` is
+/// negative, otherwise the headers named `ptr[..len]`, compared without case and without the
+/// name's trailing whitespace. The response status is left alone, as in PHP.
+///
+/// A refusal is returned rather than printed: the runtime helper raises PHP's warning, so `@`,
+/// `error_reporting()` and user error handlers apply to it.
+///
+/// # Safety
+/// `ptr` must be readable for `len` bytes when `len` is positive; each worker is single-threaded.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_header_remove(ptr: *const u8, len: i64) -> i64 {
+    if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
+        return HEADER_REMOVE_SENT;
+    }
+    let headers = &mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS);
+    if len < 0 {
+        headers.clear();
+        return HEADER_REMOVE_OK;
+    }
+    if ptr.is_null() || len == 0 {
+        return HEADER_REMOVE_OK;
+    }
+    let name = core::slice::from_raw_parts(ptr, len as usize);
+    // C's `isspace()` set, which has the vertical tab `trim_ascii_end()` keeps.
+    let end = name.iter().rposition(|byte| !matches!(byte, b' ' | 9..=13)).map_or(0, |last| last + 1);
+    let name = &name[..end];
+    if name.contains(&b':') {
+        return HEADER_REMOVE_COLON;
+    }
+    headers.retain(|(candidate, _)| !candidate.as_bytes().eq_ignore_ascii_case(name));
+    HEADER_REMOVE_OK
+}
+
+thread_local! {
+    /// The header line `elephc_web_response_header_line` formatted last on this thread; the
+    /// pointer it returns borrows this buffer until the thread's next call.
+    static RESPONSE_HEADER_LINE: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Formats pending response header `index` as the line `headers_list()` reports, spelled as the
+/// script wrote it, or returns null past the last header.
+///
+/// # Safety
+/// `out_len` must be null or writable. The returned bytes stay valid until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_response_header_line(index: i64, out_len: *mut i64) -> *const u8 {
+    let headers = &*core::ptr::addr_of!(RESPONSE_HEADERS);
+    let Some((name, value)) = usize::try_from(index).ok().and_then(|index| headers.get(index)) else {
+        return core::ptr::null();
+    };
+    RESPONSE_HEADER_LINE.with(|line| {
+        let mut line = line.borrow_mut();
+        line.clear();
+        line.push_str(name);
+        line.push(':');
+        line.push_str(value);
+        if !out_len.is_null() {
+            *out_len = line.len() as i64;
+        }
+        line.as_ptr()
+    })
+}
+
 /// Resets the response status (200) and clears the response headers. Called by
 /// the worker before each request's handler runs.
 pub fn reset_response() {
@@ -399,10 +471,15 @@ pub fn take_status() -> u16 {
     unsafe { *core::ptr::addr_of!(RESPONSE_STATUS) }
 }
 
-/// Drains and returns the response headers for the current request.
+/// Drains and returns the response headers for the current request, as the client gets them.
 pub fn take_headers() -> Vec<(String, String)> {
     // SAFETY: single-threaded per worker; replaced through a raw pointer.
-    unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS)) }
+    wire_headers(&unsafe { core::mem::take(&mut *core::ptr::addr_of_mut!(RESPONSE_HEADERS)) })
+}
+
+/// Copies response headers with the outer whitespace of every value removed.
+fn wire_headers(headers: &[(String, String)]) -> Vec<(String, String)> {
+    headers.iter().map(|(name, value)| (name.clone(), value.trim().to_string())).collect()
 }
 
 /// Returns an owned request-header value using an ASCII-insensitive name match.
@@ -864,6 +941,68 @@ pub unsafe extern "C" fn elephc_web_files_depth() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Returns every pending header as `headers_list()` reads it through the C ABI.
+    fn listed_headers() -> Vec<String> {
+        let mut lines = Vec::new();
+        let mut len = 0i64;
+        loop {
+            let line = unsafe { elephc_web_response_header_line(lines.len() as i64, &mut len) };
+            if line.is_null() {
+                return lines;
+            }
+            let bytes = unsafe { std::slice::from_raw_parts(line, len as usize) };
+            lines.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+    }
+
+    /// `header_remove()` drops one name without case, or everything, keeps the status, and
+    /// reports a colon or an already sent head without touching the list.
+    #[test]
+    fn header_remove_edits_the_list_headers_list_reads() {
+        /// Adds one header line, keeping earlier ones of the same name.
+        fn add(line: &str) {
+            unsafe { elephc_web_header(line.as_ptr(), line.len(), 0, 0) }
+        }
+        /// Removes the headers of one name and returns the bridge status.
+        fn remove(name: &str) -> i64 {
+            unsafe { elephc_web_header_remove(name.as_ptr(), name.len() as i64) }
+        }
+        reset_response();
+        assert!(listed_headers().is_empty());
+        add("Location: /next");
+        add("X-A: 1");
+        add("X-A: 2");
+        add("X-Ab: 3");
+        add("X-Raw:4 \t");
+        add("X-Wide:   5");
+        assert_eq!(
+            listed_headers(),
+            ["Location: /next", "X-A: 1", "X-A: 2", "X-Ab: 3", "X-Raw:4", "X-Wide:   5"]
+        );
+        let wire = unsafe { wire_headers(&*core::ptr::addr_of!(RESPONSE_HEADERS)) };
+        assert_eq!(wire[4..], [("X-Raw".into(), "4".into()), ("X-Wide".into(), "5".into())]);
+        assert_eq!(remove("X-Raw"), HEADER_REMOVE_OK);
+        assert_eq!(remove("X-Wide"), HEADER_REMOVE_OK);
+        assert_eq!(remove("X-A: 1"), HEADER_REMOVE_COLON);
+        assert_eq!(remove(""), HEADER_REMOVE_OK);
+        assert_eq!(remove("X-Missing"), HEADER_REMOVE_OK);
+        assert_eq!(listed_headers().len(), 4);
+        assert_eq!(remove("x-a \r\n\u{b}"), HEADER_REMOVE_OK);
+        assert_eq!(listed_headers(), ["Location: /next", "X-Ab: 3"]);
+        assert_eq!(remove("location"), HEADER_REMOVE_OK);
+        unsafe {
+            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), true);
+            assert_eq!(remove("X-Ab"), HEADER_REMOVE_SENT);
+            assert_eq!(elephc_web_header_remove(core::ptr::null(), -1), HEADER_REMOVE_SENT);
+            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_COMMITTED), false);
+            assert_eq!(listed_headers(), ["X-Ab: 3"]);
+            assert_eq!(elephc_web_header_remove(core::ptr::null(), -1), HEADER_REMOVE_OK);
+        }
+        assert!(listed_headers().is_empty());
+        assert_eq!(take_status(), 302);
+        reset_response();
+    }
 
     /// An exit in flight is not an uncaught exception: the catch-all keeps the status the script
     /// set, clears the flag, and a later real failure is a 500 again.

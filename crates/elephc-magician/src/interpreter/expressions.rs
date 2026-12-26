@@ -22,8 +22,12 @@ pub(in crate::interpreter) use closures::eval_closure_object_expr;
 
 pub(in crate::interpreter) use calls::*;
 mod evaluation;
+mod ordinary_reads;
+mod nullsafe_chain;
 mod owned;
 
+pub(in crate::interpreter) use nullsafe_chain::chain_stopped;
+use nullsafe_chain::{ran_link, skip_link};
 use owned::*;
 pub(in crate::interpreter) use owned::{copy_scope_value, eval_output_expr, eval_output_value};
 
@@ -31,6 +35,7 @@ pub(in crate::interpreter) use evaluation::{
     eval_array_access_object_matches, eval_array_get_result, eval_binary_result, eval_cast_value,
     eval_dynamic_class_name, eval_dynamic_member_name, eval_match_expr,
 };
+pub(in crate::interpreter) use ordinary_reads::{eval_array_read_result, eval_warn_missing_property};
 use evaluation::*;
 
 /// Evaluates one expression to an opaque runtime-cell handle.
@@ -58,34 +63,61 @@ pub(in crate::interpreter) fn eval_owned_expr(
     }
 }
 
-/// Evaluates the quiet property probe required by PHP null coalescing.
-fn eval_null_coalesce_value(
+/// Evaluates the operand of `isset`, `empty` or `??`, whose missing variables, keys and
+/// properties answer `null` without a warning.
+pub(in crate::interpreter) fn eval_quiet_owned_expr(
     expr: &EvalExpr,
-    own_result: bool,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match expr {
-        EvalExpr::PropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, _, values| {
-                if !eval_property_isset_result(object, property, context, values)? {
-                    return values.null();
-                }
-                eval_property_get_with_result_ownership(object, property, context, values, true)
-            })
-        }
-        EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                if !eval_property_isset_result(object, &property, context, values)? {
-                    return values.null();
-                }
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
-            })
-        }
-        _ => eval_expr_with_result_ownership(expr, context, scope, values, own_result),
-    }
+    context.request_quiet_read();
+    eval_owned_expr(expr, context, scope, values)
+}
+
+/// Reads a property inside a probe: an unset one answers `null` as PHP's `BP_VAR_IS` fetch does.
+fn eval_quiet_property_expr(
+    object: &EvalExpr,
+    property: QuietProperty<'_>,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    context.request_quiet_read();
+    let receiver = object;
+    with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
+        // A short-circuited chain skips the rest of it, a dynamic property name included.
+        if chain_stopped(receiver, context) { return skip_link(context, values); }
+        let property = match property {
+            QuietProperty::Named(property) => property.to_string(),
+            QuietProperty::Dynamic(property) => eval_dynamic_member_name(property, context, scope, values)?,
+        };
+        let result = eval_property_quiet_fetch_reads(object, &property, context, values).and_then(|reads| {
+            if !reads { return values.null(); }
+            eval_property_get_with_result_ownership(object, &property, context, values, true)
+        });
+        ran_link(result, context)
+    })
+}
+
+/// Property operand of a quiet read.
+enum QuietProperty<'a> {
+    /// `$object->name`.
+    Named(&'a str),
+    /// `$object->{$name}`.
+    Dynamic(&'a EvalExpr),
+}
+
+/// Reports whether evaluating the expression itself, not its operands, can run PHP code: a
+/// call, an autoload, a magic method, a property hook or a `__toString()`.
+fn enters_php_code(expr: &EvalExpr) -> bool {
+    !matches!(
+        expr,
+        EvalExpr::AtLine { .. } | EvalExpr::Const(_) | EvalExpr::LoadVar(_) | EvalExpr::Magic(_)
+            | EvalExpr::Assign { .. } | EvalExpr::Closure { .. } | EvalExpr::Array(_)
+            | EvalExpr::NullCoalesce { .. } | EvalExpr::Ternary { .. } | EvalExpr::Unary { .. }
+            | EvalExpr::Match { .. } | EvalExpr::DeferredDefaultError(_)
+    ) && !matches!(expr, EvalExpr::Binary { op, .. } if *op != EvalBinOp::Concat)
 }
 
 /// Preserves expression evaluation order while optionally owning the selected result.
@@ -96,7 +128,18 @@ fn eval_expr_with_result_ownership(
     values: &mut impl RuntimeValueOps,
     own_result: bool,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // A probe asks for one quiet read; only the postfix chain below hands the request on.
+    let quiet = context.take_quiet_read();
+    // Compiled code publishes its own position, so take ours back once it returns.
+    let _site = enters_php_code(expr).then(SiteGuard::new);
     match expr {
+        EvalExpr::AtLine { line, keep, value } => {
+            let previous = diagnostic_site::set_line(*line);
+            if quiet { context.request_quiet_read(); }
+            let result = eval_expr_with_result_ownership(value, context, scope, values, own_result);
+            if !keep { diagnostic_site::set_line(previous); }
+            result
+        }
         EvalExpr::DeferredDefaultError(message) => throwables::eval_throw_error(message, context, values),
         EvalExpr::Array(elements) => {
             if elements
@@ -114,10 +157,24 @@ fn eval_expr_with_result_ownership(
                 eval_indexed_array(elements, context, scope, values)
             }
         }
-        EvalExpr::ArrayGet { array, index } => {
-            with_eval_operands(&[array, index], context, scope, values, |args, context, _, values| {
-                let result = eval_array_get_result(args[0], args[1], context, values)?;
-                if result.is_borrowed() { values.retain(result) } else { Ok(result) }
+        EvalExpr::PropertyGet { object, property } if quiet =>
+            eval_quiet_property_expr(object, QuietProperty::Named(property), context, scope, values),
+        EvalExpr::DynamicPropertyGet { object, property } if quiet =>
+            eval_quiet_property_expr(object, QuietProperty::Dynamic(property), context, scope, values),
+        EvalExpr::ArrayGet { array: receiver, index } => {
+            if quiet { context.request_quiet_read(); }
+            with_eval_operands(&[receiver], context, scope, values, |array, context, scope, values| {
+                // A short circuit skips the key too.
+                if chain_stopped(receiver, context) { return skip_link(context, values); }
+                let result = with_eval_operands(&[index], context, scope, values, |key, context, _, values| {
+                    let result = if quiet {
+                        eval_array_get_result(array[0], key[0], context, values)?
+                    } else {
+                        eval_array_read_result(array[0], key[0], context, values)?
+                    };
+                    if result.is_borrowed() { values.retain(result) } else { Ok(result) }
+                });
+                ran_link(result, context)
             })
         }
         EvalExpr::Call { name, args } => eval_call(name, args, context, scope, values),
@@ -154,10 +211,12 @@ fn eval_expr_with_result_ownership(
             args,
         } => {
             with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
+                if chain_stopped(object, context) { return skip_link(context, values); }
                 let method = eval_dynamic_member_name(method, context, scope, values)?;
-                with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
+                let result = with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
                     eval_method_call_result_with_evaluated_args(receiver[0], &method, arguments, context, values)
-                })
+                });
+                ran_link(result, context)
             })
         }
         EvalExpr::DynamicNewObject { class_name, args } => {
@@ -169,10 +228,13 @@ fn eval_expr_with_result_ownership(
                 })
             })
         }
-        EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
+        EvalExpr::DynamicPropertyGet { object: receiver, property } => {
+            with_owned_receiver(receiver, context, scope, values, |object, context, scope, values| {
+                if chain_stopped(receiver, context) { return skip_link(context, values); }
                 let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
+                let result = eval_property_get_with_result_ownership(object, &property, context, values, true)
+                    .and_then(|result| eval_warn_missing_property(object, &property, result, context, values));
+                ran_link(result, context)
             })
         }
         EvalExpr::DynamicStaticMethodCall {
@@ -240,7 +302,7 @@ fn eval_expr_with_result_ownership(
             if let Some(value) = visible_scope_cell(context, scope, name) {
                 if own_result { copy_scope_value(value, context, values) } else { Ok(value) }
             } else {
-                values.warning(&format!("Warning: Undefined variable ${name}\n"))?;
+                if !quiet { values.warning(&format!("Warning: Undefined variable ${name}\n"))?; }
                 values.null()
             }
         }
@@ -344,9 +406,11 @@ fn eval_expr_with_result_ownership(
             method,
             args,
         } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
-            with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
+            if chain_stopped(object, context) { return skip_link(context, values); }
+            let result = with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
                 eval_method_call_result_with_evaluated_args(receiver[0], method, arguments, context, values)
-            })
+            });
+            ran_link(result, context)
         }),
         EvalExpr::NullsafeMethodCall {
             object,
@@ -354,11 +418,12 @@ fn eval_expr_with_result_ownership(
             args,
         } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
             if values.is_null(receiver[0])? {
-                return values.null();
+                return skip_link(context, values);
             }
-            with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
+            let result = with_eval_object_method_arguments(args, receiver[0], method, context, scope, values, |arguments, context, _, values| {
                 eval_method_call_result_with_evaluated_args(receiver[0], method, arguments, context, values)
-            })
+            });
+            ran_link(result, context)
         }),
         EvalExpr::NullsafeDynamicMethodCall {
             object,
@@ -366,12 +431,13 @@ fn eval_expr_with_result_ownership(
             args,
         } => with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
             if values.is_null(receiver[0])? {
-                return values.null();
+                return skip_link(context, values);
             }
             let method = eval_dynamic_member_name(method, context, scope, values)?;
-            with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
+            let result = with_eval_object_method_arguments(args, receiver[0], &method, context, scope, values, |arguments, context, _, values| {
                 eval_method_call_result_with_evaluated_args(receiver[0], &method, arguments, context, values)
-            })
+            });
+            ran_link(result, context)
         }),
         EvalExpr::NullCoalesce { value, default } => {
             let value = if let EvalExpr::LoadVar(name) = value.as_ref() {
@@ -381,7 +447,8 @@ fn eval_expr_with_result_ownership(
                     None => values.null()?,
                 }
             } else {
-                eval_null_coalesce_value(value, own_result, context, scope, values)?
+                context.request_quiet_read();
+                eval_expr_with_result_ownership(value, context, scope, values, own_result)?
             };
             if values.is_null(value)? {
                 release_expr_result(value, context, values)?;
@@ -391,21 +458,34 @@ fn eval_expr_with_result_ownership(
             }
         }
         EvalExpr::NullsafePropertyGet { object, property } => {
+            if quiet { context.request_quiet_read(); }
             with_owned_receiver(object, context, scope, values, |object, context, _scope, values| {
-                if values.is_null(object)? { return values.null(); }
-                eval_property_get_with_result_ownership(object, property, context, values, true)
+                if values.is_null(object)? { return skip_link(context, values); }
+                let result = eval_property_get_with_result_ownership(object, property, context, values, true)
+                    .and_then(|result| {
+                        if quiet { Ok(result) } else { eval_warn_missing_property(object, property, result, context, values) }
+                    });
+                ran_link(result, context)
             })
         }
         EvalExpr::NullsafeDynamicPropertyGet { object, property } => {
+            if quiet { context.request_quiet_read(); }
             with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                if values.is_null(object)? { return values.null(); }
+                if values.is_null(object)? { return skip_link(context, values); }
                 let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
+                let result = eval_property_get_with_result_ownership(object, &property, context, values, true)
+                    .and_then(|result| {
+                        if quiet { Ok(result) } else { eval_warn_missing_property(object, &property, result, context, values) }
+                    });
+                ran_link(result, context)
             })
         }
-        EvalExpr::PropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, _scope, values| {
-                eval_property_get_with_result_ownership(object, property, context, values, true)
+        EvalExpr::PropertyGet { object: receiver, property } => {
+            with_owned_receiver(receiver, context, scope, values, |object, context, _scope, values| {
+                if chain_stopped(receiver, context) { return skip_link(context, values); }
+                let result = eval_property_get_with_result_ownership(object, property, context, values, true)
+                    .and_then(|result| eval_warn_missing_property(object, property, result, context, values));
+                ran_link(result, context)
             })
         }
         EvalExpr::Print(inner) => {
@@ -426,7 +506,7 @@ fn eval_expr_with_result_ownership(
                 return eval_expr(selected, context, scope, values);
             }
             let condition = eval_owned_expr(condition, context, scope, values)?;
-            let truthy = values.truthy(condition);
+            let truthy = eval_truthy(condition, context, values);
             if matches!(truthy, Ok(true)) { return Ok(condition); }
             let released = eval_release_value(context, values, condition);
             truthy?;

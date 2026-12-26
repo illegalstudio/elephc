@@ -151,14 +151,6 @@ pub(super) enum EvaluatedCallable {
     },
 }
 
-/// Bound argument tuple for direct `array_splice()` calls.
-pub(super) type EvalArraySpliceDirectArgs = (
-    RuntimeCellHandle,
-    EvalReferenceTarget,
-    RuntimeCellHandle,
-    Option<RuntimeCellHandle>,
-    Option<RuntimeCellHandle>,
-);
 
 /// Parsed flags for one eval `sprintf()` conversion specifier.
 #[derive(Clone, Copy)]

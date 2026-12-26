@@ -53,7 +53,7 @@ echo readdir($dh) === "one" ? "rewind" : "bad"; echo ":";
 call_user_func("rewinddir", $dh);
 echo call_user_func("readdir", $dh) === "one" ? "callread" : "bad"; echo ":";
 call_user_func("closedir", $dh);
-echo readdir($dh) === false ? "closed" : "bad"; echo ":";
+try { readdir($dh); echo "bad"; } catch (TypeError $e) { echo "closed"; } echo ":";
 echo opendir("dirw://bad") === false ? "openfalse" : "bad";
 return true;"#,
     )

@@ -63,7 +63,7 @@ pub(in crate::interpreter) fn eval_stream_set_buffer_like_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let size = eval_int_value(size, values)?;
     match name {
         "stream_set_chunk_size" => match context.stream_resources_mut().set_chunk_size(id, size) {

@@ -26,6 +26,7 @@ mod array_map;
 mod array_merge;
 mod array_pad;
 mod array_pointer;
+mod entries;
 mod array_pop;
 mod array_product;
 mod array_push;

@@ -96,6 +96,8 @@ Dynamic regex opt-in is shown in
 [`examples/eval_regex/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval_regex).
 Declarations a fragment uses above the line that declares them are shown in
 [`examples/eval-early-binding/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval-early-binding).
+Catching the errors of evaluated code, and handling its warnings, is shown in
+[`examples/eval-errors/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval-errors).
 The implementation boundary is documented in
 [Eval Runtime Architecture](../internals/eval-runtime.md).
 
@@ -178,6 +180,52 @@ the call that created it: top-level fragments share one, but a fragment inside
 a later function call starts from a fresh copy and does not see writes made
 through another call. Naming the superglobal anywhere in the compiled program
 makes it one shared value everywhere.
+
+## Diagnostics in evaluated code
+
+A warning, notice or deprecation raised by evaluated code names the place PHP names: the
+file and line of the `eval()` call, then `: eval()'d code`, and the line inside the text.
+This holds for interpreted and for ahead-of-time compiled fragments.
+
+```php
+<?php
+// app.php
+eval('$total = 1;
+
+echo $missing;');
+// Warning: Undefined variable $missing in app.php(3) : eval()'d code on line 3
+```
+
+A function, method or closure declared in evaluated code keeps the file and lines of the
+text that declared it, whoever calls it, and a nested `eval()` names both levels:
+`app.php(3) : eval()'d code(7) : eval()'d code`. Error handlers, `error_get_last()`,
+`debug_backtrace()` and `headers_sent()` report the same place.
+
+An exception created in evaluated code has that file and line too, whether the code throws it
+itself or the engine does, and its trace lists the interpreted calls. `__FILE__`, `__LINE__`
+and `__DIR__` follow the same rule. `getTrace()` returns an empty array, as in
+[compiled code](control-structures.md); `getTraceAsString()` returns the full trace.
+
+An exception thrown by an error handler can be caught by a `try` in the evaluated code around
+the operation that raised the warning.
+
+### Reads that find nothing
+
+Interpreted code warns as PHP does when it reads something that is not there, and goes on with
+`null`, or with `""` for a string offset:
+
+| Read | Diagnostic |
+|---|---|
+| `$list["key"]` | `Undefined array key "key"` |
+| `$none["key"]` on `null`, a number or a boolean | `Trying to access array offset on null` |
+| `$text[99]` | `Uninitialized string offset 99` |
+| `$text[1.5]`, `$text[true]`, `$text[null]` | `String offset cast occurred` |
+| `$text["1x"]` | `Illegal string offset "1x"` |
+| `$object->missing` | `Undefined property: C::$missing` |
+| `$none->missing` | `Attempt to read property "missing" on null` |
+
+`$text["x"]` throws `TypeError` (`Cannot access offset of type string on string`), and so does an
+array or an object used as an offset. `isset()`, `empty()` and `??` stay silent.
 
 ## Supported statements
 
@@ -1131,7 +1179,7 @@ where listed below unless a note says otherwise.
 
 | Area | Builtins |
 |---|---|
-| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
+| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `header_remove()`, `headers_list()`, `headers_sent()`, `setcookie()`, `setrawcookie()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
 | Process execution | `exec()`, `shell_exec()`, `system()`, `passthru()`, `popen()`, `pclose()`, `die()`, `exit()` |
 | Readline | `readline()`, `readline_info()`, `readline_add_history()`, `readline_clear_history()`, `readline_list_history()`, `readline_read_history()`, `readline_write_history()`, `readline_completion_function()`, `readline_callback_handler_install()`, `readline_callback_read_char()`, `readline_callback_handler_remove()`, `readline_redisplay()`, `readline_on_new_line()`: forwarded to the compiled functions when the program links the readline bridge (see [Readline](readline.md#inside-eval)); without it only `readline()` exists and reads a plain line |
 | Filesystem and paths | `file()`, `file_get_contents()`, `file_put_contents()`, `readfile()`, `file_exists()`, `is_file()`, `is_dir()`, `is_readable()`, `is_writable()`, `is_writeable()`, `filesize()`, `filemtime()`, `fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()`, `fileinode()`, `filetype()`, `disk_free_space()`, `disk_total_space()`, `stat()`, `lstat()`, `is_executable()`, `is_link()`, `unlink()`, `copy()`, `rename()`, `mkdir()`, `rmdir()`, `chdir()`, `chmod()`, `chgrp()`, `chown()`, `lchgrp()`, `lchown()`, `touch()`, `symlink()`, `link()`, `readlink()`, `linkinfo()`, `clearstatcache()`, `scandir()`, `glob()`, `tempnam()`, `tmpfile()`, `umask()`, `basename()`, `dirname()`, `pathinfo()`, `fnmatch()`, `realpath()`, `realpath_cache_get()`, `realpath_cache_size()` |
@@ -1176,10 +1224,23 @@ count PHP accepts but an eval handler does not implement yet, such as
 `array_keys()` with a filter value, is still an eval runtime fatal. Eval-declared
 functions, methods, and closures, and compiled functions called from eval, throw
 `ArgumentCountError` when a required argument is missing (`Too few arguments to
-function f(), 0 passed and exactly 1 expected`). PHP's positional message also
-names the calling file and line (`0 passed in ... on line 1 and ...`); eval does
-not track the line of a running statement, so that clause is omitted. A compiled
-function is named by its lowercase registered name.
+function f(), 0 passed in app.php(3) : eval()'d code on line 1 and exactly 1
+expected`). A compiled function is named by its lowercase registered name.
+
+An argument of the wrong type throws a catchable `TypeError` with PHP's message:
+`strlen(): Argument #1 ($string) must be of type string, array given` for a builtin,
+and `f(): Argument #1 ($i) must be of type int, string given, called in ... on line 4`
+for a function of the program. Scalars are converted first under PHP's coercive
+rules, with the same deprecations (`null` for a builtin's scalar parameter, a float
+that loses its fraction). A value a builtin cannot accept throws `ValueError`, such as
+`str_repeat(): Argument #2 ($times) must be greater than or equal to 0`. Functions
+Elephc provides as PHP source, such as `setcookie()`, are worded like the internal
+functions they stand for. An error in a compiled function's arguments names the line
+of the call, where PHP names the line of the declaration.
+
+`...` unpacks arrays and `Traversable` objects in calls, and their string keys become
+named arguments. Any other operand throws `TypeError` (`Only arrays and Traversables can
+be unpacked`).
 
 Eval `settype()` mutates direct variables, array elements, object properties
 including dynamic property names, and static properties including dynamic
@@ -1267,6 +1328,12 @@ Eval also supports complete `fstat()` arrays and portable ownership/group
 metadata calls where the host platform exposes them. TLS-backed `https://`
 URLs remain outside magician's implemented wrapper paths.
 
+`STDIN`, `STDOUT`, `STDERR` and the `php://stdin`, `php://stdout`, `php://stderr`,
+`php://output` and `php://fd/N` names are the streams of the process. A stream the
+compiled program opened with `fopen()` can be read, written and closed in evaluated
+code, with one shared position. This does not extend to compiled `opendir()` and
+`popen()` handles, nor to streams that carry a filter or TLS.
+
 Eval `print_r()` supports the normal echoing form and `print_r($value, true)`.
 Scalars print through the same output path as `echo`, boolean false and null
 print nothing, arrays use PHP's recursive `Array\n(\n    [key] => value\n)\n`
@@ -1301,6 +1368,11 @@ literal fragments instead use the normal AST -> EIR -> native codegen pipeline,
 either with direct read parameters or with core eval-scope helpers. Unsupported
 constructs that reach the interpreter, and missing class names during eval
 object construction, fail at runtime with an eval fatal diagnostic.
+
+The interpreter does not run these PHP constructs yet: arrow functions (`fn`), generators,
+`list()` and `[...] =` destructuring, and `++`, `--`, `??=` or a reference (`&$list["key"]`) on
+an array element. Reading `$GLOBALS["name"]` does not find the variable. A fractional float
+used as an array key is truncated without PHP's deprecation.
 
 The fragment subset is broad but not the full elephc language surface. Eval
 retains `ReflectionFunction` closure metadata for common

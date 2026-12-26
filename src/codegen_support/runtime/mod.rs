@@ -38,7 +38,7 @@ mod eval_tostring_tests;
 mod bcmath;
 mod eval_bridge;
 mod eval_scope;
-mod exceptions;
+pub(crate) mod exceptions;
 pub(crate) use exceptions::deep_cleanup::Scope as CleanupScope;
 mod fibers;
 /// Runtime helpers for generator state management (yield, resume, stack frames).
@@ -54,6 +54,9 @@ mod pointers;
 mod portable;
 mod resource_ids;
 mod resource_inventory;
+pub(crate) use io::headers_sent::{
+    emit_reset as emit_headers_sent_reset, HEADERS_SENT, OUTPUT_START,
+};
 pub(crate) use io::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;

@@ -77,8 +77,9 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // hide the caller's class and late-static scopes until this activation returns.
     context.push_class_scope(String::new());
     context.push_called_class_scope(String::new());
+    let declaration = function_declaration(function);
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        function.name(),
+        EvalCallee::declared(function.name(), declaration),
         function.name(),
         function.params(),
         function.parameter_types(),
@@ -122,6 +123,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // on. The body and its return coercion run under the declaring fragment's mode.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
+    let site = function_site(function);
     let result = binding_result.and_then(|()| {
         if let Some(body) = function.bytecode().cloned() {
             super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
@@ -145,17 +147,21 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            function.name(),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                function.name(),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -386,15 +392,31 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
+/// Returns where a function or closure is declared, for the errors of its refused arguments.
+fn function_declaration(function: &EvalFunction) -> EvalCalleeDeclaration<'static> {
+    EvalCalleeDeclaration {
+        file: function.source_file(),
+        line: function.source_location().map_or(1, |location| location.start_line()),
+        class: None,
+        object: None,
+        is_static: false,
+    }
+}
+
+/// Enters the body of a function or closure: the file that declared it and its first line.
+fn function_site(function: &EvalFunction) -> SiteGuard {
+    let line = function.source_location().map_or(1, |location| location.start_line());
+    SiteGuard::enter(function.source_file(), line)
+}
+
 /// Returns the name PHP gives a closure in diagnostics.
 ///
 /// PHP 8.4 names a closure after where it is declared, `{closure:<file>:<line>}`; earlier
-/// profiles print `{closure}`. Eval records the declaration line but neither the enclosing
-/// function (PHP names a closure declared inside `f` as `{closure:f():<line>}`) nor the eval
-/// site it was declared in, so this uses the current eval site. That is exact for a closure
-/// declared at the top level of the eval fragment calling it.
+/// profiles print `{closure}`. Eval records the declaring file and line but not the enclosing
+/// function, which PHP names instead of the file for a closure declared inside `f`
+/// (`{closure:f():<line>}`).
 fn eval_closure_display_name(function: &EvalFunction, context: &ElephcEvalContext) -> String {
-    let file = context.eval_file_magic();
+    let file = function.source_file().map_or_else(|| context.eval_file_magic(), str::to_string);
     match function.source_location() {
         Some(location)
             if crate::eval_php_profile::eval_php_minor_version() >= 4 && !file.is_empty() =>
@@ -431,8 +453,15 @@ fn eval_closure_with_optional_binding(
     // Each copy of a trait method creates its own closure op_array in php-src, so the
     // closure's default cache is keyed by the class whose code created it as well.
     let default_site = closure.default_site();
+    let display_name = eval_closure_display_name(function, context);
+    let declaration = EvalCalleeDeclaration {
+        class: binding.as_ref().map(|binding| binding.class_scope.as_str()),
+        object: binding.as_ref().and_then(|binding| binding.this_object),
+        is_static: binding.as_ref().is_some_and(|binding| binding.this_object.is_none()),
+        ..function_declaration(function)
+    };
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        &eval_closure_display_name(function, context),
+        EvalCallee::declared(&display_name, declaration),
         &default_site,
         function.params(),
         function.parameter_types(),
@@ -491,6 +520,7 @@ fn eval_closure_with_optional_binding(
     // the mode of the fragment that declared this closure.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
+    let site = function_site(function);
     let result = binding_result.and_then(|()| {
         if let Some(body) = function.bytecode().cloned() {
             super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
@@ -524,17 +554,21 @@ fn eval_closure_with_optional_binding(
         | (_, Err(status), _, _)
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &eval_closure_display_name(function, context),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                &eval_closure_display_name(function, context),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -722,7 +756,8 @@ fn visit_static_var_declarations(
                 }
                 visit_static_var_declarations(finally_body, seen, visitor);
             }
-            EvalStmt::ArrayAppendVar { .. }
+            EvalStmt::Line(_)
+            | EvalStmt::ArrayAppendVar { .. }
             | EvalStmt::ArraySetVar { .. }
             | EvalStmt::DimensionWrite { .. }
             | EvalStmt::Break

@@ -101,9 +101,6 @@ fn eval_json_encode_result(
         .map(|depth| eval_int_value(depth, values))
         .transpose()?
         .unwrap_or(512);
-    if depth <= 0 {
-        return Err(EvalStatus::RuntimeFatal);
-    }
 
     let mut output = Vec::new();
     let mut error = None;
@@ -112,7 +109,7 @@ fn eval_json_encode_result(
         context,
         values,
         flags,
-        depth as usize,
+        usize::try_from(depth).unwrap_or(0),
         0,
         &mut error,
         &mut output,

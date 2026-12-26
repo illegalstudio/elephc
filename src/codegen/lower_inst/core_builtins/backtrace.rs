@@ -158,7 +158,10 @@ fn publish_call_site(
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
     let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
-    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
+    // The first output's line is what `headers_sent()` and the late-header warnings report.
+    let may_start_output = ctx.output_start_observed
+        && matches!(inst.op, Op::EchoValue | Op::PrintValue | Op::WriteStrStdout | Op::WriteStdout);
+    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site || may_start_output {
         // The callee (or the warning handler) publishes its own sites over this one.
         ctx.alloc_site_line = None;
         if !compiler_generated {

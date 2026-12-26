@@ -9,6 +9,7 @@
 //! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
 
 use super::*;
+use crate::diagnostic_site::DiagnosticSite;
 
 /// Executes a PHP `static $name = expr;` declaration in the current eval scope.
 pub(in crate::interpreter) fn execute_static_var_stmt(
@@ -168,7 +169,13 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
         EVAL_TAG_OBJECT => {
             execute_foreach_object_stmt(array, key_name, value_name, body, context, scope, values)
         }
-        _ => Err(EvalStatus::RuntimeFatal),
+        _ => {
+            let given = eval_given_type_name(array, context, values)?;
+            values.warning(&format!(
+                "Warning: foreach() argument must be of type array|object, {given} given\n"
+            ))?;
+            Ok(EvalControl::None)
+        }
     })();
     let released = eval_release_value(context, values, array);
     match (result, released) {
@@ -288,7 +295,10 @@ pub(super) fn execute_foreach_iterator_stmt(
 ) -> Result<EvalControl, EvalStatus> {
     let result = eval_method_call_result(iterator, "rewind", Vec::new(), context, values)?;
     values.release(result)?;
+    let line = DiagnosticSite::current().line();
     loop {
+        // The iterator is advanced at the loop's own line, not at the last one of its body.
+        diagnostic_site::set_line(line);
         let valid = eval_method_call_result(iterator, "valid", Vec::new(), context, values)?;
         let is_valid = values.truthy(valid)?;
         values.release(valid)?;

@@ -274,6 +274,7 @@ fn emit_output_buffer_reset(emitter: &mut Emitter) {
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
+    crate::codegen_support::runtime::emit_headers_sent_reset(emitter);
 }
 
 /// Restores print_r capture state to its process-start defaults.

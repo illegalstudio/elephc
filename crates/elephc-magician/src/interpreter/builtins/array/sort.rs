@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "sort",
@@ -487,87 +488,16 @@ pub(in crate::interpreter) fn eval_array_sort_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, flags) =
-        eval_array_sort_direct_args(name, args, context, scope, values)?;
-
-    let replacement = eval_array_sort_replacement(name, array, flags, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
-}
-
-/// Extracts the writable array lvalue accepted by eval array ordering builtins.
-pub(in crate::interpreter) fn eval_array_sort_direct_arg(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget), EvalStatus> {
-    let [arg] = args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)
-}
-
-/// Extracts the receiver and, for a key sort, PHP's optional `$flags` word.
-///
-/// Arguments are evaluated in SOURCE order, so `ksort(flags: f(), array: $a)` runs `f()` before
-/// it binds `$a`, exactly as the written order says.
-fn eval_array_sort_direct_args(
-    name: &str,
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, i64), EvalStatus> {
-    if !matches!(name, "ksort" | "krsort") {
-        let (array, target) = eval_array_sort_direct_arg(args, context, scope, values)?;
-        return Ok((array, target, 0));
-    }
-
-    let mut receiver = None;
-    let mut flags = None;
-    let mut positional = 0;
-    let mut saw_named = false;
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional {
-                0 => "array",
-                1 => "flags",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional += 1;
-            parameter
+    with_eval_array_mutator_arguments(name, args, context, scope, values, |arguments, context, _, values| {
+        let EvalArrayMutatorArguments { array, target, rest, .. } = arguments;
+        let flags = match rest.first().copied().flatten() {
+            Some(flags) => eval_int_value(flags, values)?,
+            None => 0,
         };
-        match parameter {
-            "array" => {
-                if receiver.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                receiver = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "flags" => {
-                if flags.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                let value = eval_expr(arg.value(), context, scope, values)?;
-                flags = Some(eval_int_value(value, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
 
-    let (array, target) = receiver.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, flags.unwrap_or(0)))
+        let replacement = eval_array_sort_replacement(name, array, flags, values)?;
+        let result = values.bool_value(true)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })
 }

@@ -275,7 +275,7 @@ return $box->id();"#,
     let mut values = FakeOps::default();
     let err = execute_program(&bad_scalar, &mut scope, &mut values)
         .expect_err("non-numeric string should fail int return type");
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 
     let bad_void = parse_fragment(
         br#"class EvalReturnBadVoid {
@@ -304,7 +304,7 @@ return $child->make();"#,
     let mut values = FakeOps::default();
     let err = execute_program(&bad_static, &mut scope, &mut values)
         .expect_err("base instance should fail inherited static return type");
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 
     let implicit_return = parse_fragment(
         br#"class EvalReturnImplicitBad {
@@ -318,5 +318,5 @@ return $box->id();"#,
     let mut values = FakeOps::default();
     let err = execute_program(&implicit_return, &mut scope, &mut values)
         .expect_err("implicit return should fail non-void return type");
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }

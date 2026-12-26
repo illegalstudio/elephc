@@ -14,6 +14,7 @@
 //!   execute in source order.
 
 use super::*;
+use crate::diagnostic_site::DiagnosticSite;
 
 /// Checks program provenance, seeds CLI globals, and binds templates and early declarations
 /// before eval/include execution.
@@ -74,11 +75,17 @@ fn execute_statement_sequence(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
+    let site = DiagnosticSite::current();
     for (index, stmt) in statements.iter().enumerate() {
+        if let EvalStmt::Line(line) = stmt {
+            diagnostic_site::set_line(*line);
+            continue;
+        }
         eval_pcntl_maybe_dispatch(context, values)?;
         if bound.get(index).copied().unwrap_or(false) { continue; }
         match execute_stmt(stmt, context, scope, values)? {
-            EvalControl::None => {}
+            // Compiled code the statement ran published its own position.
+            EvalControl::None => site.publish(),
             EvalControl::Goto(label) => {
                 return resume_statement_sequence(statements, bound, label, context, scope, values);
             }
@@ -231,6 +238,10 @@ pub(in crate::interpreter) fn execute_stmt(
     let specialized = specialize_static_storage_statement(stmt, context, scope, values)?;
     let stmt = specialized.as_ref().unwrap_or(stmt);
     match stmt {
+        EvalStmt::Line(line) => {
+            diagnostic_site::set_line(*line);
+            Ok(EvalControl::None)
+        }
         EvalStmt::GenericDecl(template) => {
             if !context.define_generic_template(template.as_ref().clone()) {
                 return Err(EvalStatus::RuntimeFatal);

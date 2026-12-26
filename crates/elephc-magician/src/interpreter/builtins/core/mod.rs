@@ -88,6 +88,8 @@ pub(in crate::interpreter) use constant::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
+#[cfg(not(test))]
+pub(in crate::interpreter) use backtrace_runtime::eval_throwable_trace_text;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use exit::*;
 pub(in crate::interpreter) use flush::*;

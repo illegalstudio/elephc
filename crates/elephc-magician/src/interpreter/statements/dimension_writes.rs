@@ -150,7 +150,7 @@ fn resolve(
                     mark_attached_spl_root_changed(parents, context, scope)?;
                     (current, true)
                 }
-                (None, _) => (quiet_child(array, index, owners, context, values)?, false),
+                (None, _) => (container_child(array, index, mode, owners, context, values)?, false),
             };
             let current = if current.is_borrowed() { values.retain(current)? } else { current };
             owners.push(current);
@@ -202,9 +202,10 @@ fn mark_attached_spl_root_changed(
     Ok(())
 }
 
-/// Autovivification reads absent array children without an undefined-key warning.
-fn quiet_child(
-    array: RuntimeCellHandle, index: RuntimeCellHandle, owners: &mut Vec<RuntimeCellHandle>,
+/// Reads the child a write descends into. A plain write creates an absent child silently; a
+/// compound one reads it first, so PHP reports the missing key.
+fn container_child(
+    array: RuntimeCellHandle, index: RuntimeCellHandle, mode: DimensionFetchMode, owners: &mut Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match values.type_tag(array)? {
@@ -213,7 +214,9 @@ fn quiet_child(
             let exists = values.array_key_exists(index, array)?;
             owners.push(exists);
             if values.truthy(exists)? { eval_array_get_result(array, index, context, values) }
-            else { values.null() }
+            else if matches!(mode, DimensionFetchMode::ReadWrite) {
+                eval_array_read_result(array, index, context, values)
+            } else { values.null() }
         }
         EVAL_TAG_NULL => values.null(),
         EVAL_TAG_BOOL if !values.truthy(array)? => values.null(),

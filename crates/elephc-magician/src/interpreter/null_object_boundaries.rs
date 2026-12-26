@@ -83,31 +83,6 @@ pub(in crate::interpreter) fn eval_boundary_type_label(
     })
 }
 
-/// Raises PHP's catchable `TypeError` for a rejected declared argument type.
-pub(in crate::interpreter) fn eval_throw_argument_type_error<T>(
-    callee: &str,
-    number: usize,
-    parameter: Option<&str>,
-    ty: &EvalParameterType,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<T, EvalStatus> {
-    let callee = eval_boundary_callable_label(callee, context);
-    let parameter = parameter
-        .map(|name| format!(" (${name})"))
-        .unwrap_or_default();
-    let expected = eval_boundary_type_label(ty, None, None, context)?;
-    let given = eval_given_type_name(value, context, values)?;
-    eval_throw_type_error(
-        &format!(
-            "{callee}(): Argument #{number}{parameter} must be of type {expected}, {given} given"
-        ),
-        context,
-        values,
-    )
-}
-
 /// Raises PHP's catchable `TypeError` for a rejected declared return type.
 pub(in crate::interpreter) fn eval_throw_return_type_error<T>(
     callee: &str,
@@ -146,8 +121,8 @@ pub(in crate::interpreter) fn eval_boundary_callable_label(callee: &str, context
 }
 
 /// Refuses a null argument before bound arguments can enter the callable.
-pub(in crate::interpreter) fn eval_reject_null_object_argument(
-    callee: &str,
+pub(in crate::interpreter) fn eval_reject_null_object_argument<'a>(
+    callee: impl Into<EvalCallee<'a>>,
     number: usize,
     parameter: Option<&str>,
     ty: &EvalParameterType,
@@ -158,18 +133,7 @@ pub(in crate::interpreter) fn eval_reject_null_object_argument(
     if !eval_nonnull_object_boundary(ty) || values.type_tag(value)? != EVAL_TAG_NULL {
         return Ok(());
     }
-    let callee = eval_boundary_callable_label(callee, context);
-    let parameter = parameter
-        .map(|name| format!(" (${name})"))
-        .unwrap_or_default();
-    let expected = eval_null_boundary_type_label(ty, None, None, context)?;
-    eval_throw_type_error(
-        &format!(
-            "{callee}(): Argument #{number}{parameter} must be of type {expected}, null given"
-        ),
-        context,
-        values,
-    )
+    eval_throw_argument_type_error(callee, number, parameter, ty, value, context, values)
 }
 
 /// Validates an eval-declared property before changing its backing slot or a reference alias.

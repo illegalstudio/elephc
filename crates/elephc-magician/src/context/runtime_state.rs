@@ -14,6 +14,26 @@ use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
 
 impl ElephcEvalContext {
+    /// Asks the next expression evaluated to report no missing variable, key or property.
+    pub(crate) fn request_quiet_read(&mut self) {
+        self.quiet_read = true;
+    }
+
+    /// Consumes the pending request, so it reaches exactly one expression.
+    pub(crate) fn take_quiet_read(&mut self) -> bool {
+        std::mem::take(&mut self.quiet_read)
+    }
+
+    /// Records whether the postfix chain node just evaluated was skipped.
+    pub(crate) fn set_chain_stopped(&mut self, stopped: bool) {
+        self.chain_stopped = stopped;
+    }
+
+    /// Returns whether the last postfix chain node evaluated was skipped.
+    pub(crate) const fn chain_stopped(&self) -> bool {
+        self.chain_stopped
+    }
+
     /// Returns whether an earlier complex fragment requires full scope synchronization.
     pub(crate) const fn eval_scope_sync_requires_full(&self) -> bool {
         self.scope_sync_requires_full
@@ -467,7 +487,7 @@ impl ElephcEvalContext {
             .as_ref()
             .and_then(|_| function.rsplit_once("::").map(|(_, method)| method.to_string()))
             .unwrap_or(function);
-        let (file, _, line, _) = self.call_site();
+        let (file, line) = self.diagnostic_site();
         let call_type = class_name
             .as_ref()
             .map(|_| if is_static { "::" } else { "->" });
@@ -480,6 +500,11 @@ impl ElephcEvalContext {
             object,
             call_type,
         ));
+    }
+
+    /// Marks the next callable entry as made by the engine and returns the previous mark.
+    pub(crate) fn set_engine_call(&mut self, engine: bool) -> bool {
+        std::mem::replace(&mut self.engine_call, engine)
     }
 
     /// Pops activation metadata and transfers its retained snapshot cells for release.
@@ -768,20 +793,6 @@ impl ElephcEvalContext {
         self.default_timezone = timezone.into();
     }
 
-    /// Returns the eval-local HTTP response code used by web-facing builtins.
-    pub const fn http_response_code(&self) -> i64 {
-        self.http_response_code
-    }
-
-    /// Applies a new eval-local HTTP response code and returns the previous one.
-    pub fn replace_http_response_code(&mut self, response_code: i64) -> i64 {
-        let previous = self.http_response_code;
-        if response_code > 0 {
-            self.http_response_code = response_code;
-        }
-        previous
-    }
-
     /// Updates the source file, directory, and line for the current eval call site.
     ///
     /// The first nonempty site seeds main once; temporary include sites and their
@@ -802,6 +813,31 @@ impl ElephcEvalContext {
             self.call_line,
             self.file_magic_override.clone(),
         )
+    }
+
+    /// Returns the file and line that a diagnostic raised now reports.
+    ///
+    /// Before any position is published this is the eval call site itself.
+    pub(crate) fn diagnostic_site(&self) -> (String, i64) {
+        let site = crate::diagnostic_site::DiagnosticSite::current();
+        match site.file() {
+            Some(file) => (file, site.line()),
+            None => (self.call_file.clone(), self.call_line),
+        }
+    }
+
+    /// Makes the running code the call site of a nested `eval()` and returns the previous one.
+    pub(crate) fn enter_nested_call_site(&mut self) -> (String, String, i64, Option<String>) {
+        let previous = self.call_site();
+        let (file, line) = self.diagnostic_site();
+        self.set_call_site(file, previous.1.clone(), line);
+        previous
+    }
+
+    /// Restores a call site returned by `call_site()` or `enter_nested_call_site()`.
+    pub(crate) fn restore_call_site(&mut self, site: (String, String, i64, Option<String>)) {
+        self.set_call_site(site.0, site.1, site.2);
+        self.set_file_magic_override(site.3);
     }
 
     /// Overrides `__FILE__` while executing an actual file through eval include.

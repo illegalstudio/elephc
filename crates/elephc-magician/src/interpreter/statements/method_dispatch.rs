@@ -34,6 +34,14 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !matches!(values.type_tag(object)?, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE) {
+        let given = eval_given_type_name(object, context, values)?;
+        return eval_throw_error(
+            &format!("Call to a member function {method_name}() on {given}"),
+            context,
+            values,
+        );
+    }
     let Ok(identity) = values.object_identity(object) else {
         let evaluated_args = positional_evaluated_arg_values(evaluated_args)?;
         return values.method_call(object, method_name, evaluated_args);
@@ -46,6 +54,12 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
     )?;
     if let Some(result) = eval_reflection_evaluating_getter_result(object, identity, method_name, context, values)? {
         return Ok(result);
+    }
+    // `getTrace()` is final, and answers an empty array like compiled code does.
+    if evaluated_args.is_empty() && method_name.eq_ignore_ascii_case("getTrace")
+        && eval_foreach_object_is_a(object, "Throwable", context, values)?
+    {
+        return values.array_new(0);
     }
     if let Some(target) = context.closure_object_target(identity).cloned() {
         if let Some(result) =

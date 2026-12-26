@@ -165,6 +165,7 @@ pub(in crate::interpreter) fn eval_empty_arg(
     }
     if let EvalExpr::ArrayGet { array, index } = arg {
         let mut empty = false;
+        context.request_quiet_read();
         with_eval_void_operands(&[array.as_ref(), index.as_ref()], context, scope, values,
             |args, context, _, values| {
                 let array = args[0].borrowed();

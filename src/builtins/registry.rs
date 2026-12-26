@@ -1261,6 +1261,7 @@ mod tests {
             ("json_validate", BuiltinArgumentLowering::JsonSource),
             ("getenv", BuiltinArgumentLowering::Getenv),
             ("strtok", BuiltinArgumentLowering::PreserveNullable),
+            ("header_remove", BuiltinArgumentLowering::PreserveNullable),
             ("http_build_query", BuiltinArgumentLowering::PreserveNullable),
             ("version_compare", BuiltinArgumentLowering::PreserveNullable),
             ("pcntl_exec", BuiltinArgumentLowering::PcntlPreserveOmitted),

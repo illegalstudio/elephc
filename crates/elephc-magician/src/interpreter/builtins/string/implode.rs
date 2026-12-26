@@ -47,6 +47,7 @@ pub(in crate::interpreter) fn eval_builtin_implode(
                 );
             }
         }
+        eval_check_builtin_argument_values("implode", args, context, values)?;
         eval_implode_named_result("implode", args, context, values)
     })
 }

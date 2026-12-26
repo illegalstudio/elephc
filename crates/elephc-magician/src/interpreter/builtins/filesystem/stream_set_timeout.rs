@@ -67,7 +67,7 @@ pub(in crate::interpreter) fn eval_stream_set_timeout_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let seconds = eval_int_value(seconds, values)?;
     let microseconds = match microseconds {
         Some(microseconds) => eval_int_value(microseconds, values)?,

@@ -80,8 +80,8 @@ fn assert_aot_function_arg_prep_fatal(label: &str, source: &str) {
     );
     assert_eq!(out.stdout, "", "{label}: unexpected stdout");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "{label}: stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "{label}: stderr did not contain PHP's uncaught error: {}",
         out.stderr
     );
     assert!(
@@ -334,8 +334,8 @@ echo "bad";');
     );
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain PHP's uncaught error: {}",
         out.stderr
     );
     assert!(
@@ -372,8 +372,8 @@ echo "bad";');
     );
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain PHP's uncaught error: {}",
         out.stderr
     );
     assert!(
@@ -449,8 +449,8 @@ echo "bad";');
         );
         assert_eq!(out.stdout, "", "{label}: unexpected stdout");
         assert!(
-            out.stderr.contains("Fatal error: eval() runtime failed"),
-            "{label}: stderr did not contain eval runtime fatal diagnostic: {}",
+            out.stderr.contains("Fatal error: Uncaught TypeError: "),
+            "{label}: stderr did not contain PHP's uncaught error: {}",
             out.stderr
         );
         assert!(
@@ -624,8 +624,8 @@ echo "bad";');
     );
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain PHP's uncaught error: {}",
         out.stderr
     );
     assert!(
@@ -663,8 +663,8 @@ echo "bad";');
     );
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain PHP's uncaught error: {}",
         out.stderr
     );
     assert!(

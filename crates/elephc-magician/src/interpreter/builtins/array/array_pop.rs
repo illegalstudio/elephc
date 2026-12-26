@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "array_pop",
@@ -54,8 +55,7 @@ pub(in crate::interpreter) fn eval_array_pop_shift_value_result(
         "array_shift" => 0,
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
-    let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    super::entries::eval_array_value_at(array, position, values)
 }
 
 /// Builds the return value plus replacement array for direct pop/shift write-back.
@@ -80,8 +80,7 @@ pub(in crate::interpreter) fn eval_array_pop_shift_replacement(
         "array_shift" => 0,
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
-    let removed_key = values.array_iter_key(array, removed_position)?;
-    let removed_value = values.array_get(array, removed_key)?;
+    let removed_value = super::entries::eval_array_value_at(array, removed_position, values)?;
     let replacement = match tag {
         EVAL_TAG_ARRAY => {
             eval_array_pop_shift_indexed_replacement(array, removed_position, len, values)?
@@ -107,11 +106,9 @@ pub(in crate::interpreter) fn eval_array_pop_shift_indexed_replacement(
         if position == removed_position {
             continue;
         }
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let target_key = values.int(target)?;
+        let index = target;
         target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |_| Ok(Some(index)), values)?;
     }
     Ok(result)
 }
@@ -136,18 +133,14 @@ pub(in crate::interpreter) fn eval_array_pop_shift_assoc_replacement(
         if position == removed_position {
             continue;
         }
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = super::entries::eval_array_copy_entry(result, array, position, |tag| {
+            if name != "array_shift" || tag != EVAL_TAG_INT {
+                return Ok(None);
+            }
+            let index = next_int_key;
+            next_int_key = next_int_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            Ok(Some(index))
+        }, values)?;
     }
     Ok(result)
 }
@@ -163,8 +156,7 @@ pub(in crate::interpreter) fn eval_array_remaining_keys_are_int(
         if position == removed_position {
             continue;
         }
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        if !super::entries::eval_array_key_is_int(array, position, values)? {
             return Ok(false);
         }
     }
@@ -179,12 +171,11 @@ pub(in crate::interpreter) fn eval_array_pop_shift_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [arg] = args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?;
+    with_eval_array_mutator_arguments(name, args, context, scope, values, |arguments, context, _, values| {
+        let EvalArrayMutatorArguments { array, target, .. } = arguments;
 
-    let (result, replacement) = eval_array_pop_shift_replacement(name, array, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+        let (result, replacement) = eval_array_pop_shift_replacement(name, array, values)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })
 }

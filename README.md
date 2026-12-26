@@ -206,7 +206,8 @@ methods, and define functions, classes and constants at runtime. The
 available builtins and compatibility limits. Start with the
 [interactive REPL](docs/compiling/repl.md) or try the runnable examples for
 [evaluation](examples/eval/), [globals](examples/eval-globals/),
-[throwing an eval-defined exception](examples/eval-throw/) and
+[throwing an eval-defined exception](examples/eval-throw/),
+[handling the errors of evaluated code](examples/eval-errors/) and
 [optional regex support](examples/eval_regex/).
 
 ## Learn how a compiler works

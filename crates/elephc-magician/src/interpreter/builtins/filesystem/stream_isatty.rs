@@ -59,6 +59,6 @@ pub(in crate::interpreter) fn eval_stream_isatty_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     values.bool_value(context.stream_resources().isatty(id).unwrap_or(false))
 }

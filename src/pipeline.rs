@@ -939,6 +939,20 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     timings.record_since("dom-html-prelude", phase_started);
 
+    // Inject `headers_sent()`, `setcookie()`, `setrawcookie()` and `ob_gzhandler()` when the
+    // program, a file of its autoload closure or an `eval()` left to the interpreter can call
+    // them. Runs before the web prelude, which must see the superglobal `ob_gzhandler()` reads.
+    crate::progress::phase("response-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::response_prelude::inject_if_used(
+        ast,
+        php_version,
+        web || web_application,
+        &autoloaded_preludes.functions,
+        &mut prelude_inventory,
+    );
+    timings.record_since("response-prelude", phase_started);
+
     // The resolved `opcache.preload` path, so the web prelude can find that file's guard by
     // label and lift it out of the per-request handler. Recomputed rather than threaded down
     // from `inject_preload_require`: the verdict is a pure function of the directives and the

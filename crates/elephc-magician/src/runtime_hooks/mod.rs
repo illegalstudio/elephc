@@ -235,3 +235,16 @@ pub(crate) unsafe fn install_ob_handler_hook(callback: usize, release: usize) {
         externs::install_ob_handler_hook_raw(callback, release);
     }
 }
+
+/// Runs one shared-state action on a descriptor the compiled program owns and returns its
+/// answer (see `crate::stream_resources::host_streams` for the actions and state bits).
+#[cfg(not(test))]
+pub(crate) fn host_stream(descriptor: i32, action: u64) -> u64 {
+    unsafe { externs::__elephc_eval_host_stream(i64::from(descriptor), action) }
+}
+
+/// Unit test builds link no compiled program, so its descriptors have no state to share.
+#[cfg(test)]
+pub(crate) fn host_stream(_descriptor: i32, _action: u64) -> u64 {
+    0
+}

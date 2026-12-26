@@ -29,6 +29,9 @@ pub struct EvalGenericTemplate {
     pub(crate) native_syntax: bool,
     /// `declare(strict_types=...)` mode active where this template was declared.
     pub(crate) strict_types: bool,
+    /// File that declared this template, known once the declaration has run.
+    #[serde(skip, default)]
+    pub(crate) source_file: Option<&'static str>,
 }
 
 /// Converts retained PHP type metadata into the shared generic type vocabulary.

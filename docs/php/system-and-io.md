@@ -378,8 +378,7 @@ string in memory, so two classes set to the same text by `ini_set()` with a valu
 time get a span each; elephc compares the colours' text and gives them one. The open shares
 `parse_ini_file()`'s limits: a scheme registered with `stream_wrapper_register()` is not called
 ([#2943](https://github.com/illegalstudio/elephc/issues/2943)) and `open_basedir` is not applied
-([#2567](https://github.com/illegalstudio/elephc/issues/2567)). A diagnostic raised inside
-`eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
 Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
 buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
 `Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
@@ -1022,7 +1021,8 @@ matching PHP.
 | `ob_end_flush()` | `ob_end_flush(): bool` | Flush the active buffer's contents to the parent sink (enclosing buffer or stdout) and pop the buffer |
 | `ob_flush()` | `ob_flush(): bool` | Flush the active buffer's contents to the parent sink while keeping the buffer active |
 | `ob_get_status()` | `ob_get_status(bool $full_status = false): array` | Status of the active buffer (or an empty array without one): `name`, `type`, `flags`, `level`, `chunk_size`, `buffer_size`, `buffer_used`. With `$full_status = true`, one entry per nesting level |
-| `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does, and a later `header()` reports headers already sent (the default `worker` model buffers the whole response). Like PHP's, it leaves the `ob_*` buffers alone |
+| `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does (the default `worker` model buffers the whole response). In every web model a later `header()` reports headers already sent. Like PHP's, it leaves the `ob_*` buffers alone |
+| `ob_gzhandler()` | `ob_gzhandler(string $data, int $flags): string\|false` | Handler for `ob_start()` that compresses the buffer with `gzip` or `deflate`, as the client's `Accept-Encoding` allows; `false` (contents pass through) when the client accepts neither |
 | `ob_implicit_flush()` | `ob_implicit_flush(bool $enable = true): bool` | Stores the flag and returns `true`. Semantically inert: elephc terminal writes are unbuffered syscalls, so implicit flushing is always effectively on |
 | `ob_list_handlers()` | `ob_list_handlers(): array` | One entry per active buffer level: the handler's name as `ob_get_status()` reports it (`C::m` for a method-backed closure such as `(new C)->m(...)`), or `"default output handler"` for a buffer started without a callback |
 

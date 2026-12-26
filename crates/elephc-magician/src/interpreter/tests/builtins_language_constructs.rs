@@ -55,7 +55,7 @@ echo call_user_func("empty", 0) ? "empty" : "bad"; echo ":";
 echo call_user_func_array("empty", ["value" => "x"]) ? "bad" : "filled"; echo ":";
 $result = call_user_func("unset", 1);
 echo is_null($result) ? "unset-null" : "bad"; echo ":";
-echo call_user_func_array("isset", ["var" => 1, "vars" => "x"]) ? "named" : "bad";"#,
+echo call_user_func_array("isset", [1, "x"]) ? "array" : "bad";"#,
     )
     .expect("parse eval fragment");
     let mut scope = ElephcEvalScope::new();
@@ -63,7 +63,7 @@ echo call_user_func_array("isset", ["var" => 1, "vars" => "x"]) ? "named" : "bad
 
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
 
-    assert_eq!(values.output, "null:isset:empty:filled:unset-null:named");
+    assert_eq!(values.output, "null:isset:empty:filled:unset-null:array");
     assert_eq!(values.get(result), FakeValue::Null);
 }
 

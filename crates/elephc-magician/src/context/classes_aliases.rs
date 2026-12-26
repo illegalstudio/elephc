@@ -11,7 +11,7 @@ use super::*;
 
 impl ElephcEvalContext {
     /// Defines an eval-declared class, failing if this context already has it.
-    pub fn define_class(&mut self, class: EvalClass) -> bool {
+    pub fn define_class(&mut self, mut class: EvalClass) -> bool {
         let key = normalize_class_name(class.name());
         if self.classes.contains_key(&key)
             || self.class_aliases.contains_key(&key)
@@ -21,6 +21,7 @@ impl ElephcEvalContext {
         {
             return false;
         }
+        class.declared_in(crate::diagnostic_site::current_file());
         self.declared_class_names.push(class.name().to_string());
         #[cfg(not(test))]
         register_global_eval_class(&class);

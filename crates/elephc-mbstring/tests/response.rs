@@ -37,11 +37,11 @@ fn consume(mut result: MbResultV1) -> (u64, Vec<u8>) {
 }
 
 /// Calls the real header state owner and retains accepted bytes for an independent host sink.
-fn header(host: &mut Host, bytes: &[u8], origin: u32) -> (i32, u64) {
+fn header(host: &mut Host, bytes: &[u8], start: Option<&ResponseStartV1>) -> (i32, u64) {
     let table = MbIniHostV1 { version: 1, size: std::mem::size_of::<MbIniHostV1>() as u32,
         context: (host as *mut Host).cast(), diagnostic: Some(diagnostic) };
     let mut result = MbResultV1::default();
-    let status = unsafe { elephc_mbstring_response_header_v1(bytes.as_ptr(), bytes.len() as u64, origin, &table, &mut result) };
+    let status = unsafe { elephc_mbstring_response_header_v1(bytes.as_ptr(), bytes.len() as u64, start.map_or(std::ptr::null(), |start| start as *const _), &table, &mut result) };
     let (kind, bytes) = consume(result);
     if status == 0 && kind == RESULT_STRING { host.headers.push(bytes); }
     (status, kind)
@@ -50,7 +50,7 @@ fn header(host: &mut Host, bytes: &[u8], origin: u32) -> (i32, u64) {
 /// Publishes a converter-generated header through the same actual response state as header().
 unsafe extern "C" fn output_header(context: *mut c_void, bytes: *const u8, length: u64) -> i32 {
     let bytes = unsafe { std::slice::from_raw_parts(bytes, length as usize) };
-    header(unsafe { &mut *context.cast::<Host>() }, bytes, 1).0
+    header(unsafe { &mut *context.cast::<Host>() }, bytes, None).0
 }
 
 /// Copies borrowed MIME/default bytes before another request mutation can invalidate their storage.
@@ -96,15 +96,15 @@ fn response_first_mime_controls_output_conversion() {
     initialize();
     latin1();
     let mut host = Host::default();
-    assert_eq!(header(&mut host, b"Content-Type: application/json", 0), (0, RESULT_STRING));
-    assert_eq!(header(&mut host, b"Content-Type: text/plain", 0), (0, RESULT_STRING));
+    assert_eq!(header(&mut host, b"Content-Type: application/json", None), (0, RESULT_STRING));
+    assert_eq!(header(&mut host, b"Content-Type: text/plain", None), (0, RESULT_STRING));
     assert_eq!(info(&mut host).0, Some(b"application/json".to_vec()));
     assert_eq!(host.headers.last().unwrap(), b"Content-type: text/plain;charset=UTF-8");
     assert_eq!(output(&mut host, "é".as_bytes(), 9), "é".as_bytes());
     elephc_mbstring_reset_v1();
     latin1();
-    header(&mut host, b"Content-Type: text/plain", 0);
-    header(&mut host, b"Content-Type: application/json", 0);
+    header(&mut host, b"Content-Type: text/plain", None);
+    header(&mut host, b"Content-Type: application/json", None);
     assert_eq!(output(&mut host, "é".as_bytes(), 9), b"\xe9");
     assert_eq!(host.headers.last().unwrap(), b"Content-Type: text/plain; charset=ISO-8859-1");
     assert_eq!(info(&mut host).0, Some(b"text/plain;charset=UTF-8".to_vec()));
@@ -121,11 +121,14 @@ fn response_terminal_commit_and_reset() {
     assert!(info(&mut host).2);
     assert_eq!(elephc_mbstring_response_commit_v1(1), 0);
     assert_eq!(info(&mut host), (Some(b"text/html; charset=UTF-8".to_vec()), b"text/html".to_vec(), false, false));
-    assert_eq!(header(&mut host, b"Content-Type: image/png", 0), (0, RESULT_BOOL));
-    assert_eq!(host.warnings, [b"header(): Cannot modify header information - headers already sent".to_vec()]);
+    assert_eq!(header(&mut host, b"Content-Type: image/png", None), (0, RESULT_BOOL));
+    assert_eq!(host.warnings, [b"Cannot modify header information - headers already sent".to_vec()]);
+    let start = ResponseStartV1 { file: b"/app/page.php".as_ptr(), file_len: 13, line: 7 };
+    assert_eq!(header(&mut host, b"Content-Type: image/png", Some(&start)), (0, RESULT_BOOL));
+    assert_eq!(host.warnings[1], b"Cannot modify header information - headers already sent by (output started at /app/page.php:7)");
     latin1();
     assert_eq!(output(&mut host, "é".as_bytes(), 9), b"\xe9");
-    assert_eq!(host.warnings.last().unwrap(), b"mb_output_handler(): Cannot modify header information - headers already sent");
+    assert_eq!(host.warnings.last().unwrap(), b"Cannot modify header information - headers already sent");
     host.in_handler = 1;
     let warnings = host.warnings.len();
     assert_eq!(output(&mut host, "é".as_bytes(), 9), b"\xe9");

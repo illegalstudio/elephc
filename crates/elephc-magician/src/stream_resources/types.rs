@@ -62,6 +62,7 @@ pub(crate) struct EvalStreamMetaData {
     pub(crate) eof: bool,
     pub(crate) mode: String,
     pub(crate) uri: String,
+    pub(crate) seekable: bool,
 }
 
 /// Local and peer names tracked for socket-backed eval streams.
@@ -133,11 +134,13 @@ pub(super) fn eval_builtin_stream_wrapper_exists(builtins: &[&str], protocol: &s
 
 /// File stream stored behind one eval resource id.
 pub(super) struct EvalFileStream {
-    pub(super) file: File,
+    pub(super) file: EvalHostFile,
     pub(super) uri: String,
     pub(super) mode: String,
     pub(super) eof: bool,
     pub(super) flush_target: Option<EvalStreamFlushTarget>,
+    /// `php://output`: writes join the program's output instead of the descriptor.
+    pub(super) program_output: bool,
 }
 
 impl EvalFileStream {
@@ -153,19 +156,67 @@ impl EvalFileStream {
         mode: String,
         flush_target: Option<EvalStreamFlushTarget>,
     ) -> Self {
+        let mut stream = Self::over(EvalHostFile::owned(file), uri, mode);
+        stream.flush_target = flush_target;
+        stream
+    }
+
+    /// Creates a tracked stream around an owned or borrowed host file.
+    pub(super) fn over(file: EvalHostFile, uri: String, mode: String) -> Self {
         Self {
             file,
             uri,
             mode,
             eof: false,
-            flush_target,
+            flush_target: None,
+            program_output: false,
         }
+    }
+
+    /// Records whether the stream reached its end, sharing the flag with the compiled program
+    /// when the descriptor is its own.
+    pub(super) fn set_eof(&mut self, eof: bool) {
+        self.eof = eof;
+        self.file.publish_eof(eof);
+    }
+
+    /// Returns whether the descriptor has a position (a pipe or a terminal has none).
+    pub(super) fn is_seekable(&self) -> bool {
+        unsafe {
+            // A zero relative seek only asks for the current offset.
+            libc::lseek(self.file.as_raw_fd(), 0, libc::SEEK_CUR) >= 0
+        }
+    }
+
+    /// Reads up to `length` bytes the way PHP does: a regular file is read until the request is
+    /// met or no byte is left, any other stream returns what one read produced.
+    pub(super) fn read_up_to(&mut self, length: usize) -> std::io::Result<Vec<u8>> {
+        let greedy = super::php_process_stream(&self.uri).is_none()
+            && self.file.metadata().is_ok_and(|metadata| metadata.is_file());
+        let mut buffer = vec![0_u8; length];
+        let mut filled = 0;
+        while filled < length {
+            let read = match self.file.read(&mut buffer[filled..]) {
+                Ok(read) => read,
+                Err(error) if filled == 0 => return Err(error),
+                Err(_) => break,
+            };
+            filled += read;
+            if read == 0 {
+                self.set_eof(true);
+            }
+            if read == 0 || !greedy {
+                break;
+            }
+        }
+        buffer.truncate(filled);
+        Ok(buffer)
     }
 
     /// Flushes any buffered wrapper target before the stream resource disappears.
     pub(super) fn finalize_on_close(mut self) -> bool {
         let Some(flush_target) = self.flush_target.take() else {
-            return true;
+            return self.file.close();
         };
         let mut bytes = Vec::new();
         if self.file.flush().is_err() || self.file.seek(SeekFrom::Start(0)).is_err() {

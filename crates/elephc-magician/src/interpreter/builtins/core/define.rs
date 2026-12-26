@@ -38,7 +38,7 @@ pub(in crate::interpreter) fn eval_builtin_define(
     // is cached (`eval_result_is_refcounted`).
     if defined
         && is_string
-        && !matches!(value_expr, EvalExpr::Const(_) | EvalExpr::ConstFetch(_) | EvalExpr::NamespacedConstFetch { .. } | EvalExpr::ClassConstantFetch { .. })
+        && !matches!(unlocated_arg(value_expr), EvalExpr::Const(_) | EvalExpr::ConstFetch(_) | EvalExpr::NamespacedConstFetch { .. } | EvalExpr::ClassConstantFetch { .. })
     {
         context.record_built_constant(&constant_name);
     }

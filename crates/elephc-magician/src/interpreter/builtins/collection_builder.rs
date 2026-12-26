@@ -84,6 +84,15 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         value_released
     }
 
+    /// Inserts an owned key and value made together, releasing both even when insertion fails.
+    pub(in crate::interpreter) fn entry_with(
+        &mut self,
+        pair: impl FnOnce(&mut V) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus>,
+    ) -> Result<(), EvalStatus> {
+        let (key, value) = pair(self.values)?;
+        self.entry(|_| Ok(value), |_, _| Ok(key))
+    }
+
     /// Transfers the finished array to the caller without releasing its entries.
     pub(in crate::interpreter) fn finish(mut self) -> RuntimeCellHandle {
         self.cell.take().unwrap()

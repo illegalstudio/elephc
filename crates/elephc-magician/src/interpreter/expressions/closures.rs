@@ -34,7 +34,9 @@ pub(super) fn eval_closure_expr(
         ));
     }
     let creating_class = context.current_class_scope().map(str::to_string);
-    let closure = EvalClosure::new(function.clone(), bindings, is_static).with_creating_class(creating_class.as_deref());
+    let mut function = function.clone();
+    function.declared_in(crate::diagnostic_site::current_file());
+    let closure = EvalClosure::new(function, bindings, is_static).with_creating_class(creating_class.as_deref());
     let name = context.define_closure(closure);
     let object = eval_closure_object_expr(EvalClosureObjectTarget::Named(name), context, values);
     finish_eval_argument_values(object, owners, context, values)

@@ -93,8 +93,15 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
     context.push_class_scope(class_name.to_string());
     context.push_called_class_scope(called_class_name.to_string());
     context.push_method_magic_scope(class_name, method);
+    let declaration = EvalCalleeDeclaration {
+        file: method.source_file(),
+        line: method.source_location().map_or(1, |location| location.start_line()),
+        class: Some(class_name),
+        object: Some(object),
+        is_static: false,
+    };
     let binding = match bind_evaluated_function_args_with_ref_mode(
-        &qualified_method_name,
+        EvalCallee::declared(&qualified_method_name, declaration),
         &qualified_method_name,
         method.params(),
         method.parameter_types(),
@@ -145,6 +152,10 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
     // the mode of the fragment that declared this method.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(method.strict_types());
+    let site = SiteGuard::enter(
+        method.source_file(),
+        method.source_location().map_or(1, |location| location.start_line()),
+    );
     let result = with_runtime_owners(&evaluated_args, || {
         with_runtime_scope_owners(&mut method_scope, |scope| {
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
@@ -166,17 +177,21 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &qualified_method_name,
-            method.return_type(),
-            Some(class_name),
-            Some(called_class_name),
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, method.source_location());
+            eval_declared_return_control_value(
+                &qualified_method_name,
+                method.return_type(),
+                Some(class_name),
+                Some(called_class_name),
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -255,8 +270,15 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
     context.push_class_scope(class_name.to_string());
     context.push_called_class_scope(called_class_name.to_string());
     context.push_method_magic_scope(class_name, method);
+    let declaration = EvalCalleeDeclaration {
+        file: method.source_file(),
+        line: method.source_location().map_or(1, |location| location.start_line()),
+        class: Some(class_name),
+        object: None,
+        is_static: true,
+    };
     let binding = match bind_evaluated_function_args_with_ref_mode(
-        &qualified_method_name,
+        EvalCallee::declared(&qualified_method_name, declaration),
         &qualified_method_name,
         method.params(),
         method.parameter_types(),
@@ -306,6 +328,10 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
     // the mode of the fragment that declared this method.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(method.strict_types());
+    let site = SiteGuard::enter(
+        method.source_file(),
+        method.source_location().map_or(1, |location| location.start_line()),
+    );
     let result = with_runtime_owners(&evaluated_args, || {
         with_runtime_scope_owners(&mut method_scope, |scope| {
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
@@ -327,17 +353,21 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &qualified_method_name,
-            method.return_type(),
-            Some(class_name),
-            Some(called_class_name),
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, method.source_location());
+            eval_declared_return_control_value(
+                &qualified_method_name,
+                method.return_type(),
+                Some(class_name),
+                Some(called_class_name),
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,

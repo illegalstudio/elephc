@@ -72,10 +72,11 @@ pub(in crate::interpreter) fn eval_fprintf_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let format = values.string_bytes(format)?;
-    let output = eval_sprintf_bytes(&format, format_args, context, values)?;
-    let outcome = context.stream_resources_mut().write_reporting_errno(id, &output);
+    let source = if name == "fprintf" { EvalFormatValues::AfterFormat(2) } else { EvalFormatValues::FromArray };
+    let output = eval_sprintf_bytes(&format, format_args, source, context, values)?;
+    let outcome = eval_write_stream_bytes(id, &output, context, values)?;
     // PHP's fprintf() returns the formatted length whatever the write reported.
     let formatted = Some(output.len());
     eval_stream_write_outcome(name, id, output.len(), outcome, formatted, context, values)

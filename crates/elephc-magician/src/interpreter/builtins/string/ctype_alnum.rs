@@ -55,14 +55,16 @@ pub(in crate::interpreter) fn eval_ctype_named_result(
         matches
     } else {
         let type_name = eval_ctype_type_name(value, values)?;
-        eval_dispatch_php_error(
-            &format!(
-                "{name}(): Argument of type {type_name} will be interpreted as string in the future"
-            ),
-            E_DEPRECATED,
-            context,
-            values,
-        )?;
+        if crate::eval_php_profile::eval_reports_conversion_deprecations() {
+            eval_dispatch_php_error(
+                &format!(
+                    "{name}(): Argument of type {type_name} will be interpreted as string in the future"
+                ),
+                E_DEPRECATED,
+                context,
+                values,
+            )?;
+        }
         if values.type_tag(value)? == EVAL_TAG_INT {
             eval_ctype_integer_fallback(name, eval_int_value(value, values)?)?
         } else {

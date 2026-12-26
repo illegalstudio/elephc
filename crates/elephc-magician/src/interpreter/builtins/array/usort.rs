@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::*;
 
 eval_builtin! {
     contract: "usort",
@@ -172,73 +173,20 @@ pub(in crate::interpreter) fn eval_user_sort_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, target, callback) = eval_user_sort_direct_args(args, context, scope, values)?;
+    with_eval_array_mutator_arguments(name, args, context, scope, values, |arguments, context, scope, values| {
+        let EvalArrayMutatorArguments { array, target, rest, .. } = arguments;
+        let callback = rest.first().copied().flatten().ok_or(EvalStatus::RuntimeFatal)?;
 
-    let replacement = eval_user_sort_replacement_from_scope(
-        name,
-        array,
-        callback,
-        Some(scope),
-        context,
-        values,
-    )?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
-}
-
-/// Evaluates and binds direct user-sort arguments while preserving source order.
-pub(in crate::interpreter) fn eval_user_sort_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, RuntimeCellHandle), EvalStatus> {
-    let mut array = None;
-    let mut callback = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "callback",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array = Some(super::mutation::eval_array_mutation_lvalue_arg(
-                    arg, context, scope, values,
-                )?);
-            }
-            "callback" => {
-                if callback.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, target) = array.ok_or(EvalStatus::RuntimeFatal)?;
-    let callback = callback.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, target, callback))
+        let replacement = eval_user_sort_replacement_from_scope(
+            name,
+            array,
+            callback,
+            Some(scope),
+            context,
+            values,
+        )?;
+        let result = values.bool_value(true)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })
 }

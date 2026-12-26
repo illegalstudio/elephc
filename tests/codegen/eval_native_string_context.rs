@@ -174,7 +174,8 @@ unset($all);
 "#;
     let out = compile_and_run_with_heap_debug(source);
     assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    let trace = "\nStack trace:\n#0 {main}";
+    let file = out.stdout.split_once("deep in ").and_then(|(_, rest)| rest.split_once("(6)")).expect(&out.stdout).0;
+    let trace = format!(" in {file}(6) : eval()'d code:5\nStack trace:\n#0 {file}(6): eval()\n#1 {{main}}");
     assert_eq!(out.stdout, format!(
         "own:aown:a|own:a,own:a|ownmy:my:bownmy:my:b|ownmy:my:bownmy:my:b|my:nmy:n\n\
          DomainException: deep{trace}\n\nNext LogicException: root{trace}\n\nNext Bare: c{trace}\n<Wraps: d{trace}>,<Wraps: d{trace}>\n"

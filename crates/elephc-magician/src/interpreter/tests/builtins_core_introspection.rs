@@ -234,7 +234,7 @@ return error_reporting(null);"#,
 
     assert_eq!(
         values.output,
-        "30719|30719|1234|null|first_handler|second:two|first:512:one:42|"
+        "30719|30719|1234|null|first_handler|second:two|first:512:one:17|"
     );
     assert_eq!(values.get(result), FakeValue::Int(1234));
     assert!(values.warnings.is_empty());
@@ -255,7 +255,7 @@ fn execute_program_reports_unhandled_user_error_as_fatal() {
     assert_eq!(result, Err(EvalStatus::UserFatal));
     assert_eq!(
         values.warnings,
-        ["Fatal error: boom in /tmp/eval-fatal.php on line 17\n"]
+        ["\nFatal error: boom in /tmp/eval-fatal.php(17) : eval()'d code on line 1\n"]
     );
 }
 
@@ -357,7 +357,7 @@ return function_exists("debug_backtrace");"#,
 
     assert_eq!(
         values.output,
-        "traced:7:19|ignored|#0 /tmp/trace.php(19): traced(7)\n"
+        "traced:7:9|ignored|#0 /tmp/trace.php(19) : eval()'d code(9): traced(7)\n"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
@@ -384,7 +384,7 @@ return true;"#,
 
     assert_eq!(
         values.output,
-        "#0 /tmp/escaped-trace.php(7): escaped_trace('a\\\\b\\nc\\t\\x01\\xC3\\xA9')\n"
+        "#0 /tmp/escaped-trace.php(7) : eval()'d code(5): escaped_trace('a\\\\b\\nc\\t\\x01\\xC3\\xA9')\n"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
@@ -432,7 +432,7 @@ return true;"#,
 
     assert_eq!(
         values.output,
-        "3:inner:EvalTraceFrames:->:object:4|middle:EvalTraceFrames::::static:3|outer:EvalTraceFrames:->:object:2|no-object|0|#0 /tmp/nested-trace.php(31): EvalTraceFrames->inner()\n#1 /tmp/nested-trace.php(31): EvalTraceFrames::middle()\n"
+        "3:inner:EvalTraceFrames:->:object:4|middle:EvalTraceFrames::::static:3|outer:EvalTraceFrames:->:object:2|no-object|0|#0 /tmp/nested-trace.php(31) : eval()'d code(6): EvalTraceFrames->inner()\n#1 /tmp/nested-trace.php(31) : eval()'d code(3): EvalTraceFrames::middle()\n"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

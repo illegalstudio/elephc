@@ -62,6 +62,10 @@ pub(in crate::interpreter) fn eval_unary_directory_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_directory_resource_id(dir_handle, values)?;
+    if context.stream_resources_mut().has_stream(id) {
+        let message = format!("{name}(): Argument #1 ($dir_handle) must be a valid Directory resource");
+        return eval_throw_type_error(&message, context, values);
+    }
     match name {
         "closedir" => {
             if let Some(result) = eval_user_wrapper_closedir_result(id, context, values)? {

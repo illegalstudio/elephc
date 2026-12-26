@@ -270,6 +270,9 @@ pub(crate) fn eval_object_clone_with_properties_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !matches!(values.type_tag(object)?, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE) {
+        return eval_throw_error("__clone method called on non-object", context, values);
+    }
     let identity = values.object_identity(object)?;
     let dynamic_class_name = context
         .dynamic_object_class(identity)

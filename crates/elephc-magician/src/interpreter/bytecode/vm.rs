@@ -18,12 +18,13 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::context::{ElephcEvalContext, EvalFunctionArgsFrame};
+use crate::diagnostic_site::{enter_body, set_line, DiagnosticSite, SiteGuard};
 use crate::errors::EvalStatus;
 use crate::eval_ir::{CompiledBody, CompiledModule, EvalCastType, EvalFunction, Op};
 use crate::interpreter::{
     copy_scope_value, eval_binary_result, eval_cast_value, eval_call, eval_expr_language_construct_name,
     eval_inc_dec_value, eval_output_value, finish_eval_argument_values, release_function_args,
-    eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
+    eval_pcntl_maybe_dispatch, eval_release_value, eval_truthy, eval_unary_value,
     assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl, RuntimeValueOps,
     warn_eval_discarded_function_call,
 };
@@ -50,7 +51,7 @@ pub(crate) struct VmStats {
 /// One explicit activation.
 ///
 /// `ip` is the next opcode. A future `yield` or `Fiber::suspend` would park this
-/// record. Line numbers and exception regions wait until EvalIR carries spans.
+/// record. Exception regions wait until EvalIR carries spans.
 struct Frame {
     body: Arc<CompiledBody>,
     ip: usize,
@@ -59,7 +60,12 @@ struct Frame {
     scope_slot: Option<usize>,
     /// True when this frame pushed the function and empty class scopes.
     pushed_activation: bool,
+    /// Position of the caller, published again when a frame that pushed its activation ends.
+    caller: DiagnosticSite,
 }
+
+/// One callee selected before its arguments, with the file that declared it.
+type PreparedCall = (Arc<CompiledBody>, Option<&'static str>);
 
 /// Operand stack, owned function scopes, and the frames the loop is running.
 struct Vm {
@@ -67,7 +73,7 @@ struct Vm {
     scopes: Vec<Box<ElephcEvalScope>>,
     stack: Vec<RuntimeCellHandle>,
     /// Callees selected before evaluating nested argument calls.
-    prepared_calls: Vec<Arc<CompiledBody>>,
+    prepared_calls: Vec<PreparedCall>,
     max_frames: usize,
     result: Option<EvalControl>,
 }
@@ -120,6 +126,7 @@ pub(in crate::interpreter) fn execute_module(
         stack_base: 0,
         scope_slot: None,
         pushed_activation: false,
+        caller: DiagnosticSite::current(),
     });
     let control = run_until_baseline(&mut vm, 0, context, scope, values)?;
     Ok((control, VmStats { max_frames: vm.max_frames }))
@@ -139,6 +146,7 @@ pub(in crate::interpreter) fn execute_bound_body(
         stack_base: 0,
         scope_slot: None,
         pushed_activation: false,
+        caller: DiagnosticSite::current(),
     });
     // Nested entry from the walker. Further compiled calls stay on `vm.frames`.
     run_until_baseline(&mut vm, 0, context, scope, values)
@@ -184,6 +192,7 @@ fn step(
     };
     match op {
         Op::StatementBoundary => eval_pcntl_maybe_dispatch(context, values)?,
+        Op::Line(line) => { set_line(i64::from(line)); }
         Op::Null => vm.stack.push(values.null()?),
         Op::Bool(value) => vm.stack.push(values.bool_value(value)?),
         Op::Int(value) => vm.stack.push(values.int(value)?),
@@ -230,7 +239,7 @@ fn step(
         }
         Op::Unary(op) => {
             let value = pop(&mut vm.stack)?;
-            let result = with_runtime_owners(&value, || eval_unary_value(op, value, values));
+            let result = with_runtime_owners(&value, || eval_unary_value(op, value, context, values));
             vm.stack.push(finish_eval_argument_values(result, [value], context, values)?);
         }
         Op::CastInt | Op::CastFloat | Op::CastString | Op::CastBool => {
@@ -248,7 +257,7 @@ fn step(
         Op::Jump(target) => set_ip(vm, target)?,
         Op::JumpIfFalse(target) => {
             let condition = pop(&mut vm.stack)?;
-            let truthy = match values.truthy(condition) {
+            let truthy = match eval_truthy(condition, context, values) {
                 Ok(truthy) => truthy,
                 Err(status) => {
                     let _ = eval_release_value(context, values, condition);

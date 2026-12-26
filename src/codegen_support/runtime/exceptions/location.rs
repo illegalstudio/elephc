@@ -5,6 +5,7 @@
 //! - Native Throwable accessors, the eval method bridge, and uncaught reporting.
 //!
 //! Key details:
+//! - The default filename is the one recorded with the trace, or the main script.
 //! - Borrowed filenames remain owned by the receiver; only the public string getter persists them.
 //! - ErrorException overrides use the filename cell at offset 72 and nullable line words 88/96.
 //! - Explicit zero lines and empty filenames are known locations; synthesized origins remain unknown.
@@ -47,13 +48,15 @@ pub(crate) fn emit_location(emitter: &mut Emitter) {
 }
 
 /// Returns line in x0, borrowed filename in x1/x2, and location-known flag in x3.
-/// This leaf preserves the receiver until both nullable overrides have been inspected.
+/// The lookup preserves the receiver until both nullable overrides have been inspected.
 fn emit_borrowed_aarch64(emitter: &mut Emitter) {
-    emitter.instruction("mov x9, x0");                                          // retain the receiver while the creation line replaces the integer result
+    // -- the file that created the receiver, before any other register is live --
+    emitter.instruction("stp x29, x30, [sp, #-32]!");                           // preserve linkage across the filename lookup
+    emitter.instruction("str x0, [sp, #16]");                                   // and the receiver
+    abi::emit_call_label(emitter, "__rt_throwable_file_borrowed");
+    emitter.instruction("ldr x9, [sp, #16]");                                   // retain the receiver while the creation line replaces the integer result
+    emitter.instruction("ldp x29, x30, [sp], #32");                             // the rest of the lookup makes no call
     emit_creation_line_load(emitter, "x9", "x0", "x10", "__rt_location_default");
-    abi::emit_symbol_address(emitter, "x1", "_script_source_file");
-    abi::emit_symbol_address(emitter, "x10", "_script_source_file_len");
-    emitter.instruction("ldr x2, [x10]");                                       // borrow the default filename length without clobbering the receiver
     emitter.instruction("cmp x0, #0");                                          // synthesized creation lines have no trustworthy source origin
     emitter.instruction("cset x3, ne");                                         // record whether a native allocation supplied a line
     emitter.instruction("cmp x2, #0");                                          // an absent default filename cannot identify a source location
@@ -104,11 +107,11 @@ fn emit_borrowed_aarch64(emitter: &mut Emitter) {
 /// Returns borrowed filename in rax/rdx, line in rcx, and location-known flag in r8.
 /// All scratch registers are caller-saved under the supported x86_64 ABI.
 fn emit_borrowed_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("mov r10, rax");                                        // retain the receiver while materializing location results
+    // -- the file that created the receiver, before any other register is live --
+    emitter.instruction("push rax");                                            // preserve the receiver across the filename lookup
+    abi::emit_call_label(emitter, "__rt_throwable_file_borrowed");
+    emitter.instruction("pop r10");                                             // retain the receiver while materializing location results
     emit_creation_line_load(emitter, "r10", "rcx", "r11", "__rt_location_default");
-    abi::emit_symbol_address(emitter, "rax", "_script_source_file");
-    abi::emit_symbol_address(emitter, "r11", "_script_source_file_len");
-    emitter.instruction("mov rdx, QWORD PTR [r11]");                            // borrow the default filename length
     emitter.instruction("xor r8d, r8d");                                        // initialize the location-known flag before its byte assignment
     emitter.instruction("test rcx, rcx");                                       // synthesized creation lines have no trustworthy source origin
     emitter.instruction("setne r8b");                                           // record whether native allocation supplied a line

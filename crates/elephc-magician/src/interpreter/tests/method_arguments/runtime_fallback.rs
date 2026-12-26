@@ -53,7 +53,7 @@ return $box->add2_x(1, 2);"#,
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("literal cannot satisfy a runtime by-reference method parameter");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies runtime/AOT method fallback writes coerced by-reference args back.
@@ -162,5 +162,5 @@ fn execute_program_rejects_unregistered_named_args_for_runtime_method_fallback()
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("unregistered runtime method fallback named args should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }

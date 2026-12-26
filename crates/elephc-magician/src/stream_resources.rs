@@ -64,14 +64,18 @@ use crate::value::RuntimeCellHandle;
 #[cfg(feature = "curl")]
 mod curl;
 mod file_process_opening;
+mod host_streams;
 mod operations;
 mod resource_registration;
 mod sockets;
 mod storage;
 mod types;
 
+use host_streams::EvalHostFile;
 use types::*;
 
+/// Names a `php://` process stream for the filesystem builtins.
+pub(crate) use host_streams::{php_process_stream, PhpProcessStream};
 /// Re-exported for `crate::interpreter::builtins::curl::callbacks`, the one caller outside
 /// this module that has to NAME a callback slot's state (to install, clear, or copy one).
 /// Every other curl field on `EvalStreamResources` stays private behind an accessor because

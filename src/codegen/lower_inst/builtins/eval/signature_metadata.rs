@@ -19,7 +19,14 @@ pub(super) fn function_has_eval_metadata(function: &Function) -> bool {
     if function.flags.is_main {
         return false;
     }
-    if matches!(function.name.as_str(), "__elephc_gmp_unserialize" | "__elephc_pg_object_row") {
+    if matches!(
+        function.name.as_str(),
+        "__elephc_gmp_unserialize"
+            | "__elephc_pg_object_row"
+            // The strict_types entry points an evaluated fragment calls for the cookie functions.
+            | "__elephc_setcookie_strict"
+            | "__elephc_setrawcookie_strict"
+    ) {
         return true;
     }
     if let Some(helper) = function.name.strip_prefix("__elephc_gmp_") {

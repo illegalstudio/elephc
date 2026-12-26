@@ -42,7 +42,7 @@ pub(in crate::interpreter) fn eval_vsprintf_result(
     };
     let format = values.string_bytes(*format)?;
     let format_args = eval_sprintf_argument_array_values(*array, values)?;
-    let output = super::sprintf::eval_sprintf_bytes(&format, &format_args, context, values)?;
+    let output = super::sprintf::eval_sprintf_bytes(&format, &format_args, super::sprintf::EvalFormatValues::FromArray, context, values)?;
     values.string_bytes_value(&output)
 }
 

@@ -57,6 +57,11 @@ pub(super) struct LoweredSignature {
     pub(super) return_type: Option<EvalParameterType>,
 }
 
+/// Returns the return type of a method; PHP declares `string` for a `__toString()` that names none.
+pub(super) fn method_return_type(name: &str, declared: Option<TypeExpr>) -> Option<TypeExpr> {
+    declared.or_else(|| name.eq_ignore_ascii_case("__toString").then_some(TypeExpr::Str))
+}
+
 /// Converts parameters and their defaults using the interpreter's type metadata.
 pub(super) fn lower_signature(
     scope: &Scope<'_>,
@@ -104,7 +109,7 @@ pub(super) fn lower_signature(
 /// Converts a parameter default only when Magician supports materializing it.
 fn lower_parameter_default(scope: &Scope<'_>, value: Option<Expr>) -> Option<Option<EvalExpr>> {
     let Some(value) = value else { return Some(None) };
-    let value = lower_expression(scope, value)?;
+    let value = scope.without_lines(|| lower_expression(scope, value))?;
     crate::parser::method_parameter_default_is_supported(&value).then_some(Some(value))
 }
 

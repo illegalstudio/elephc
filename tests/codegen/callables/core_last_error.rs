@@ -106,9 +106,7 @@ var_dump(@$f("dynamic"));
 /// `trigger_error` whose default output the interpreter writes itself, and that eval code
 /// clears the same record, against PHP 8.6.
 ///
-/// The fixture prints no location: eval diagnostics still name the `eval()` call site where
-/// PHP names `file(N) : eval()'d code` and the fragment line (journal task 5f3adba5), and the
-/// record carries the site elephc displays.
+/// The record carries the place PHP names: `file(N) : eval()'d code` and the line inside it.
 #[test]
 fn test_core_last_error_records_eval_diagnostics() {
     let out = compile_and_run(
@@ -117,7 +115,7 @@ error_reporting(0);
 eval('trigger_error("from eval", E_USER_WARNING);');
 error_reporting(E_ALL);
 $e = error_get_last();
-echo $e["type"], " ", $e["message"], "\n";
+echo $e["type"], " ", $e["message"], " ", str_replace(__FILE__, "F", $e["file"]), ":", $e["line"], "\n";
 eval('$a = []; $b = @$a["x"];');
 $e = error_get_last();
 echo $e["type"], " ", $e["message"], "\n";
@@ -125,5 +123,5 @@ eval('error_clear_last();');
 var_dump(error_get_last());
 "#,
     );
-    assert_eq!(out, "512 from eval\n2 Undefined array key \"x\"\nNULL\n");
+    assert_eq!(out, "512 from eval F(3) : eval()'d code:1\n2 Undefined array key \"x\"\nNULL\n");
 }

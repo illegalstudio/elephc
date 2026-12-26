@@ -176,6 +176,8 @@ pub(in crate::interpreter) struct EvalBuiltinSpec {
     /// The eval dispatcher applies each entry's NUL-byte policy before any builtin
     /// implementation runs, so no implementation repeats the check.
     pub(in crate::interpreter) path_arguments: &'static [PathArgument],
+    /// Type checks PHP applies to the evaluated arguments before the implementation runs.
+    pub(in crate::interpreter) argument_checks: super::registry::EvalArgumentChecks,
 }
 
 impl EvalBuiltinSpec {
@@ -246,6 +248,7 @@ impl EvalBuiltinSpec {
             php_arity,
             contract,
             path_arguments: contract.path_arguments(),
+            argument_checks: super::registry::EvalArgumentChecks::new(contract),
         }
     }
 

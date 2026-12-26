@@ -46,6 +46,7 @@ pub(in crate::interpreter) use callable_api::*;
 pub(in crate::interpreter) use class_api::*;
 pub(in crate::interpreter) use class_construction::*;
 use class_lookup::*;
+pub(in crate::interpreter) use class_lookup::eval_reflection_class_like_is_internal;
 pub(in crate::interpreter) use class_member_api::*;
 use constant_construction::*;
 use flags::*;

@@ -23,12 +23,14 @@ pub(in crate::interpreter) fn eval_evaluated_callable_with_values(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let previous_strict_types = context.strict_types();
     context.set_strict_types(false);
+    context.set_engine_call(true);
     let result = eval_evaluated_callable_with_values_in_engine_frame(
         callback,
         evaluated_args,
         context,
         values,
     );
+    context.set_engine_call(false);
     context.set_strict_types(previous_strict_types);
     result
 }
@@ -47,12 +49,14 @@ fn eval_evaluated_callable_with_values_in_engine_frame(
             };
             let previous_strict_types = owner_context.strict_types();
             owner_context.set_strict_types(false);
+            owner_context.set_engine_call(true);
             let result = eval_evaluated_callable_with_values_in_engine_frame(
                 callback,
                 evaluated_args,
                 owner_context,
                 values,
             );
+            owner_context.set_engine_call(false);
             owner_context.set_strict_types(previous_strict_types);
             result
         }

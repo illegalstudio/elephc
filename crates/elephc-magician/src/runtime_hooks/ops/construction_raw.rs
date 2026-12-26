@@ -17,7 +17,10 @@ macro_rules! impl_construction_raw_ops {
             __elephc_eval_value_new_object(class_name.as_ptr(), class_name.len() as u64)
         })?;
         match self.is_null(object) {
-            Ok(false) => Ok(object),
+            Ok(false) => {
+                self.adopt_throwable_site(object);
+                Ok(object)
+            }
             Ok(true) => {
                 self.release(object)?;
                 Err(EvalStatus::RuntimeFatal)

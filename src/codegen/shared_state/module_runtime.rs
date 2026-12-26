@@ -18,6 +18,8 @@ pub(in crate::codegen) struct ModuleRuntimeFacts {
     pub(in crate::codegen) pcntl_async_signals: bool,
     pub(in crate::codegen) pcntl_signal_handlers: bool,
     pub(in crate::codegen) backtrace: bool,
+    /// Whether the program can observe where its output started, so `echo` publishes its line.
+    pub(in crate::codegen) output_start: bool,
 }
 
 impl SharedCodegenState {
@@ -42,6 +44,7 @@ impl SharedCodegenState {
             pcntl_async_signals: module.uses_pcntl_runtime(PcntlRuntime::AsyncSignals),
             pcntl_signal_handlers: module.uses_pcntl_runtime(PcntlRuntime::Signal),
             backtrace: crate::codegen::frame::module_uses_backtrace(module),
+            output_start: module.observes_output_start(),
         })
     }
 }
@@ -123,7 +126,7 @@ mod tests {
         let plain = Module::new(Target::parse("linux-x86_64").unwrap());
         let plain_shared = SharedCodegenState::default();
         assert_eq!(plain_shared.module_runtime_facts(&plain), ModuleRuntimeFacts {
-            pcntl_async_signals: false, pcntl_signal_handlers: false, backtrace: false,
+            pcntl_async_signals: false, pcntl_signal_handlers: false, backtrace: false, output_start: false,
         });
         let mut signal = plain.clone();
         signal.functions.push(signal_body());

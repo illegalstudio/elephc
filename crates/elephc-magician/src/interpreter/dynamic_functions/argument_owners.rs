@@ -24,14 +24,16 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
 
     let evaluated = (|| {
         for arg in args {
+            let _site = argument_site(arg);
             if arg.is_spread() {
                 if saw_named {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                let spread = eval_expr(arg.value(), context, caller_scope, values)?;
+                let mut spread = eval_expr(arg.value(), context, caller_scope, values)?;
                 let unpacked = (|| {
-                    if !values.is_array_like(spread)? {
-                        return Err(EvalStatus::RuntimeFatal);
+                    if let Some(elements) = eval_spread_traversable(spread, context, values)? {
+                        let operand = std::mem::replace(&mut spread, elements);
+                        release_expr_result(operand, context, values)?;
                     }
                     let first_unpacked = evaluated_args.len();
                     append_unpacked_call_arg_values(

@@ -57,6 +57,7 @@ mod core_constants;
 mod core_attributes;
 mod eval_profile;
 mod id;
+mod php_parameter_types;
 mod internal_final;
 mod module;
 mod object_operators;
@@ -91,6 +92,9 @@ pub use constant_deprecation::{
     ConstantDeprecation,
 };
 pub use id::BuiltinId;
+pub use php_parameter_types::{
+    gmp_parameter_type, php_array_tail, php_parameter_types, php_trailing_parameter_name,
+};
 pub use internal_final::{
     internal_class_forbids_dynamic_properties, is_internal_readonly_class, INTERNAL_FINAL_CLASSES, INTERNAL_READONLY_CLASSES,
 };

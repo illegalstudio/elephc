@@ -11,6 +11,7 @@
 //!   boxed `$code` operand (an `int` local in widened storage) is narrowed to its PHP int.
 
 use super::*;
+use crate::codegen_support::runtime::exceptions::capture_file_regs;
 
 /// Lowers builtin Throwable allocation using the compact runtime payload layout.
 pub(super) fn lower_builtin_throwable_new(
@@ -40,7 +41,11 @@ pub(super) fn lower_builtin_throwable_new(
     emit_throwable_previous_field(ctx, inst.operands.get(2).copied())?;
     restore_throwable_after_init(ctx);
     // The object is complete here, so a heap walk during the capture never meets an unset field.
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace");
+    if runtime_line {
+        emit_capture_at_published_file(ctx);
+    } else {
+        emit_capture_at_span_file(ctx, inst.span);
+    }
     store_if_result(ctx, inst)
 }
 
@@ -126,10 +131,11 @@ pub(super) fn emit_regular_throwable_creation_line(
     let offset = crate::codegen_support::throwable_layout::ordinary_creation_line_offset_by_id(
         class_id, &ctx.module.class_infos,
     ).expect("ordinary Throwable must reserve its construction metadata");
-    let creation_line = ctx.function.value(source).and_then(|value| {
+    let span = ctx.function.value(source).and_then(|value| {
         let ValueDef::Instruction { inst, .. } = value.def else { return None };
         ctx.function.instruction(inst)?.span
-    }).map_or(0, |span| span.line);
+    });
+    let creation_line = span.map_or(0, |span| span.line);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x9", i64::from(creation_line));
@@ -143,8 +149,38 @@ pub(super) fn emit_regular_throwable_creation_line(
     }
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace");
+    emit_capture_at_span_file(ctx, span);
     abi::emit_reg_move(ctx.emitter, object_reg, result_reg);
+}
+
+/// Records the trace of the Throwable in the integer result register, with the file `span`
+/// belongs to when it is not the main script: an included file, or the text of an `eval()`.
+pub(in crate::codegen::lower_inst) fn emit_capture_at_span_file(
+    ctx: &mut FunctionContext<'_>,
+    span: Option<crate::span::Span>,
+) {
+    let file = span
+        .and_then(|span| ctx.module.source_paths.get(&span.source_id()))
+        .filter(|file| ctx.module.source_path.as_ref() != Some(*file))
+        .cloned();
+    let Some(file) = file else {
+        abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace");
+        return;
+    };
+    let (label, length) = ctx.data.add_string(file.as_bytes());
+    let (file_reg, length_reg) = capture_file_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, file_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, length_reg, length as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace_at");
+}
+
+/// Records the trace of a Throwable that injected library code raises, with the file its caller
+/// published beside the line `emit_throwable_allocation` reads.
+fn emit_capture_at_published_file(ctx: &mut FunctionContext<'_>) {
+    let (file_reg, length_reg) = capture_file_regs(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, file_reg, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(ctx.emitter, length_reg, "_php_diagnostic_file_len", 0);
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace_at");
 }
 
 /// Allocates a compact Throwable payload and stamps its heap kind, class id and creation line.

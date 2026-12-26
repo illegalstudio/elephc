@@ -13,10 +13,12 @@ use super::super::*;
 use super::*;
 
 /// Parses flags, width, precision, and terminal type for one format specifier.
+///
+/// Returns `None` when the format ends before the type.
 pub(in crate::interpreter) fn eval_parse_sprintf_spec(
     format: &[u8],
     mut index: usize,
-) -> Result<(EvalSprintfSpec, usize), EvalStatus> {
+) -> Result<Option<(EvalSprintfSpec, usize)>, EvalStatus> {
     let mut spec = EvalSprintfSpec {
         left_align: false,
         force_sign: false,
@@ -46,11 +48,9 @@ pub(in crate::interpreter) fn eval_parse_sprintf_spec(
         spec.precision = Some(precision.unwrap_or(0));
         index = next_index;
     }
-    if index >= format.len() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    spec.specifier = format[index];
-    Ok((spec, index + 1))
+    let Some(&specifier) = format.get(index) else { return Ok(None) };
+    spec.specifier = specifier;
+    Ok(Some((spec, index + 1)))
 }
 
 /// Parses an unsigned decimal number from a format specifier component.
@@ -83,9 +83,15 @@ pub(in crate::interpreter) fn eval_format_sprintf_arg(
 ) -> Result<Vec<u8>, EvalStatus> {
     match spec.specifier {
         b's' => eval_format_sprintf_string(spec, value, context, values),
-        b'f' | b'e' | b'g' => eval_format_sprintf_float(spec, value, context, values),
+        b'f' | b'F' | b'e' | b'E' | b'g' | b'G' | b'h' | b'H' => eval_format_sprintf_float(spec, value, context, values),
         b'c' => eval_format_sprintf_char(spec, value, context, values),
-        _ => eval_format_sprintf_int(spec, value, context, values),
+        b'b' | b'd' | b'u' | b'x' | b'X' | b'o' => eval_format_sprintf_int(spec, value, context, values),
+        unknown => eval_throw_builtin_exception(
+            "ValueError",
+            &format!("Unknown format specifier \"{}\"", char::from(unknown)),
+            context,
+            values,
+        ),
     }
 }
 
@@ -144,6 +150,10 @@ pub(in crate::interpreter) fn eval_format_sprintf_int(
                 format!("{unsigned:x}").into_bytes()
             };
             output.extend_from_slice(&eval_sprintf_precision_pad(digits, spec));
+        }
+        b'b' => {
+            let digits = eval_sprintf_precision_pad(format!("{:b}", value as u64).into_bytes(), spec);
+            output.extend_from_slice(&digits);
         }
         b'o' => {
             let unsigned = value as u64;
@@ -206,8 +216,15 @@ pub(in crate::interpreter) fn eval_format_sprintf_float(
         b"INF".to_vec()
     } else {
         match spec.specifier {
-            b'e' => format!("{value:.precision$e}").into_bytes(),
-            b'g' => format!("{value:.precision$}").into_bytes(),
+            b'e' | b'E' => {
+                // PHP always writes the exponent's sign.
+                let mut text = format!("{value:.precision$e}");
+                if let Some(at) = text.find('e').filter(|at| !text[at + 1..].starts_with('-')) {
+                    text.insert(at + 1, '+');
+                }
+                if spec.specifier == b'E' { text.make_ascii_uppercase(); }
+                text.into_bytes()
+            }
             _ => format!("{value:.precision$}").into_bytes(),
         }
     };
