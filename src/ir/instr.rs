@@ -982,6 +982,9 @@ pub enum CoreBuiltinOp {
     /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
     /// with it when the flags are known only at run time.
     EchoIfFlagSet = 36,
+    /// Answers the `assert.callback` callback a failed `assert()` calls, retained: the one
+    /// stored at run time, else a string cell with the startup `assert.callback`, else null.
+    AssertCallbackCurrent = 37,
 }
 
 impl CoreBuiltinOp {
@@ -1001,7 +1004,8 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::GetErrorHandler
             | Self::GetExceptionHandler
-            | Self::AssertCallbackTake => BuiltinResultOwnership::Fresh,
+            | Self::AssertCallbackTake
+            | Self::AssertCallbackCurrent => BuiltinResultOwnership::Fresh,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
@@ -1071,6 +1075,7 @@ impl CoreBuiltinOp {
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
+            37 => Some(Self::AssertCallbackCurrent),
             _ => None,
         }
     }
@@ -1109,6 +1114,7 @@ impl CoreBuiltinOp {
             | Self::DiagnosticCallerFile
             | Self::DeprecatedOnceBegin
             | Self::AssertCallbackTake
+            | Self::AssertCallbackCurrent
             | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
@@ -1162,6 +1168,13 @@ impl CoreBuiltinOp {
             Self::AssertCallbackTake => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
+                    | E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::REFCOUNT_OP.bits(),
+            ),
+            // Reading the callback in use retains it or boxes the startup text: no PHP code.
+            Self::AssertCallbackCurrent => Effects::from_bits_retain(
+                E::READS_GLOBAL.bits()
                     | E::READS_HEAP.bits()
                     | E::ALLOC_HEAP.bits()
                     | E::REFCOUNT_OP.bits(),
