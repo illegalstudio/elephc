@@ -210,13 +210,8 @@ pub unsafe extern "C" fn zend_register_internal_module(module: *mut zend_module_
     zend_register_module_ex(module, MODULE_PERSISTENT)
 }
 
-/// Runs the module's globals constructor and MINIT, once.
-#[no_mangle]
-pub unsafe extern "C" fn zend_startup_module_ex(module: *mut zend_module_entry) -> zend_result {
-    if (*module).module_started != 0 {
-        return SUCCESS;
-    }
-    (*module).module_started = 1;
+/// The first module `module` requires that has not started, or None when it can start.
+pub unsafe fn missing_dependency<'a>(module: *const zend_module_entry) -> Option<&'a CStr> {
     let mut dep = (*module).deps;
     while !dep.is_null() && !(*dep).name.is_null() {
         if (*dep).r#type as c_int == MODULE_DEP_REQUIRED {
@@ -224,20 +219,33 @@ pub unsafe extern "C" fn zend_startup_module_ex(module: *mut zend_module_entry) 
             let found = hash::zend_hash_str_find_ptr(modules(), dep_lower.as_ptr().cast(), dep_lower.len())
                 .cast::<zend_module_entry>();
             if found.is_null() || (*found).module_started == 0 {
-                crate::error::report(
-                    E_CORE_WARNING,
-                    format!(
-                        "Cannot load module \"{}\" because required module \"{}\" is not loaded",
-                        CStr::from_ptr((*module).name).to_string_lossy(),
-                        CStr::from_ptr((*dep).name).to_string_lossy()
-                    )
-                    .as_bytes(),
-                );
-                (*module).module_started = 0;
-                return FAILURE;
+                return Some(CStr::from_ptr((*dep).name));
             }
         }
         dep = dep.add(1);
+    }
+    None
+}
+
+/// Runs the module's globals constructor and MINIT, once.
+#[no_mangle]
+pub unsafe extern "C" fn zend_startup_module_ex(module: *mut zend_module_entry) -> zend_result {
+    if (*module).module_started != 0 {
+        return SUCCESS;
+    }
+    (*module).module_started = 1;
+    if let Some(missing) = missing_dependency(module) {
+        crate::error::report(
+            E_CORE_WARNING,
+            format!(
+                "Cannot load module \"{}\" because required module \"{}\" is not loaded",
+                CStr::from_ptr((*module).name).to_string_lossy(),
+                missing.to_string_lossy()
+            )
+            .as_bytes(),
+        );
+        (*module).module_started = 0;
+        return FAILURE;
     }
     if (*module).globals_size > 0 && !(*module).globals_ptr.is_null() {
         if let Some(ctor) = (*module).globals_ctor {

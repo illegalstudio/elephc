@@ -122,7 +122,10 @@ static MAX_EXEC_SECS: AtomicU32 = AtomicU32::new(0);
 /// `SIGALRM` handler: a handler that ran past `--max-execution-time` is killed so
 /// the master respawns the worker (a runaway handler would otherwise pin the
 /// single worker thread forever). Async-signal-safe: only `write` + `_exit`.
-extern "C" fn handle_exec_timeout(_sig: libc::c_int) {
+extern "C" fn handle_exec_timeout(sig: libc::c_int) {
+    if crate::exec_timeout::defer(sig) {
+        return;
+    }
     const MSG: &[u8] = b"elephc-web: handler exceeded --max-execution-time; recycling worker\n";
     unsafe {
         libc::write(2, MSG.as_ptr() as *const libc::c_void, MSG.len());

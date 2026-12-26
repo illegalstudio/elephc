@@ -139,7 +139,7 @@ pub(crate) use system::STACK_LIMIT_SYMBOL;
 pub(crate) use system::TICK_WORDS;
 pub(crate) use system::{
     MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
-    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_WORDS,
+    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,
 };
 /// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
 pub(crate) use system::emit_startup_locale_call;

@@ -103,7 +103,7 @@ pub(crate) mod ini_parse_env {
     pub(crate) use super::ini_parse::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
 }
 pub(crate) use time_limit::{
-    emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_WORDS,
+    emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,
 };
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
 pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};
