@@ -139,6 +139,27 @@ pub(super) fn lower(
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),
+        RuntimeFnId::Getmyuid => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmyuid", crate::codegen_support::runtime::SCRIPT_UID)
+        }),
+        RuntimeFnId::Getmygid => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmygid", crate::codegen_support::runtime::SCRIPT_GID)
+        }),
+        RuntimeFnId::Getmyinode => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmyinode", crate::codegen_support::runtime::SCRIPT_INODE)
+        }),
+        RuntimeFnId::Getlastmod => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getlastmod", crate::codegen_support::runtime::SCRIPT_MTIME)
+        }),
+        RuntimeFnId::GetCurrentUser => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_get_current_user(ctx, inst)
+        }),
+        RuntimeFnId::Getrusage => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_getrusage(ctx, inst)
+        }),
+        RuntimeFnId::SysGetloadavg => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_sys_getloadavg(ctx, inst)
+        }),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),

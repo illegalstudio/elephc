@@ -74,6 +74,7 @@ pub(crate) mod pcntl_signals;
 pub(crate) mod pcntl_handlers;
 pub(crate) mod pointers;
 pub(crate) mod posix;
+pub(crate) mod process_info;
 pub(crate) mod regex;
 pub(crate) mod regex_compiled;
 pub(crate) mod regex_errors;
