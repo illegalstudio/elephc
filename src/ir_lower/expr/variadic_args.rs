@@ -43,38 +43,49 @@ pub(super) fn lower_named_variadic_tail_array(
         Op::ArrayNew.default_effects(),
         Some(span),
     );
+    let owner = publish_constructed_container(ctx, array, span);
     let elem_ty = indexed_array_literal_element_type(&array_ty);
     let by_ref_variadic = variadic_param_is_by_ref(sig);
+    let mut unbound = false;
     if count_metadata {
         let actual_count = named_plan_actual_arg_count(tail);
+        let array = load_published_container(ctx, owner, array_ty.clone(), span);
         push_func_args_count(ctx, array.value, &array_ty, &elem_ty, actual_count, span);
     }
-    for source in tail {
-        if source.param_idx().is_some() {
-            continue;
-        }
+    for source in tail.iter().filter(|source| source.param_idx().is_none()) {
         let value = lower_variadic_tail_source_value(
             ctx,
+            sig,
             source.expr(),
             by_ref_variadic,
             Some(source_values[source.source_index()]),
+            &mut unbound,
             &array_ty,
         );
-        ctx.emit_void(
-            Op::ArrayPush,
-            vec![array.value, value.value],
-            None,
-            Op::ArrayPush.default_effects(),
-            Some(source.expr().span),
-        );
-        crate::ir_lower::stmt::release_indexed_array_write_operand(
-            ctx,
-            elem_ty.as_ref(),
-            value,
-            source.expr().span,
-        );
+        push_variadic_tail_value(ctx, owner, &array_ty, &elem_ty, value, source.expr().span);
     }
-    array
+    let collector = take_published_container(ctx, owner, array_ty, span);
+    super::variadic_elements::mark_unbound_elements(ctx, collector, unbound)
+}
+
+/// Appends one lowered value to a published variadic collector and retires its operand.
+fn push_variadic_tail_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    owner: crate::ir::LocalSlotId,
+    array_ty: &PhpType,
+    elem_ty: &Option<PhpType>,
+    value: LoweredValue,
+    span: crate::span::Span,
+) {
+    let array = load_published_container(ctx, owner, array_ty.clone(), span);
+    ctx.emit_void(
+        Op::ArrayPush,
+        vec![array.value, value.value],
+        None,
+        Op::ArrayPush.default_effects(),
+        Some(span),
+    );
+    crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, span);
 }
 
 /// Builds an associative variadic tail when unknown named args must keep string keys.
@@ -98,16 +109,15 @@ pub(super) fn lower_named_variadic_tail_hash(
         Op::HashNew,
         Vec::new(),
         Some(Immediate::Capacity(variadic_count as u32)),
-        hash_ty,
+        hash_ty.clone(),
         Op::HashNew.default_effects(),
         Some(span),
     );
+    let owner = publish_constructed_container(ctx, hash, span);
     let mut next_positional_key = 0usize;
     let by_ref_variadic = variadic_param_is_by_ref(sig);
-    for source in tail {
-        if source.param_idx().is_some() {
-            continue;
-        }
+    let mut unbound = false;
+    for source in tail.iter().filter(|source| source.param_idx().is_none()) {
         let key = if let Some(key) = source.key() {
             lower_string_literal(ctx, key, source.expr())
         } else {
@@ -117,11 +127,14 @@ pub(super) fn lower_named_variadic_tail_hash(
         };
         let value = lower_variadic_tail_source_value(
             ctx,
+            sig,
             source.expr(),
             by_ref_variadic,
             Some(source_values[source.source_index()]),
+            &mut unbound,
             &PhpType::Array(Box::new(value_ty.clone())),
         );
+        let hash = load_published_container(ctx, owner, hash_ty.clone(), source.expr().span);
         ctx.emit_void(
             Op::HashSet,
             vec![hash.value, key.value, value.value],
@@ -130,7 +143,8 @@ pub(super) fn lower_named_variadic_tail_hash(
             Some(source.expr().span),
         );
     }
-    hash
+    let collector = take_published_container(ctx, owner, hash_ty, span);
+    super::variadic_elements::mark_unbound_elements(ctx, collector, unbound)
 }
 
 /// Rebuilds lowering metadata for an already emitted value.
@@ -170,7 +184,13 @@ pub(super) fn lower_variadic_tail_array(
     );
     let elem_ty = indexed_array_literal_element_type(&array_ty);
     let by_ref_variadic = variadic_param_is_by_ref(sig);
+    let mut unbound = false;
+    if tail.is_empty() && !crate::func_args::sig_collects_optional_arg_count(sig) {
+        return array;
+    }
+    let owner = publish_constructed_container(ctx, array, span);
     if crate::func_args::sig_collects_optional_arg_count(sig) {
+        let array = load_published_container(ctx, owner, array_ty.clone(), span);
         push_func_args_count(
             ctx,
             array.value,
@@ -181,17 +201,13 @@ pub(super) fn lower_variadic_tail_array(
         );
     }
     for item in tail {
-        let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
-        ctx.emit_void(
-            Op::ArrayPush,
-            vec![array.value, value.value],
-            None,
-            Op::ArrayPush.default_effects(),
-            Some(item.span),
+        let value = lower_variadic_tail_source_value(
+            ctx, sig, item, by_ref_variadic, None, &mut unbound, &array_ty,
         );
-        crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, item.span);
+        push_variadic_tail_value(ctx, owner, &array_ty, &elem_ty, value, item.span);
     }
-    array
+    let collector = take_published_container(ctx, owner, array_ty, span);
+    super::variadic_elements::mark_unbound_elements(ctx, collector, unbound)
 }
 
 /// Computes the PHP positional count represented by a named call plan.
@@ -237,11 +253,16 @@ pub(crate) fn push_func_args_count(
 }
 
 /// Lowers one value stored into a variadic tail container.
+///
+/// Sets `unbound` when the value must still be checked against the declared element type.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lower_variadic_tail_source_value(
     ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
     expr: &Expr,
     by_ref_variadic: bool,
     prelowered: Option<crate::ir::ValueId>,
+    unbound: &mut bool,
     array_ty: &PhpType,
 ) -> LoweredValue {
     if by_ref_variadic {
@@ -279,6 +300,8 @@ pub(super) fn lower_variadic_tail_source_value(
     let value = prelowered
         .map(|value| lowered_value_from_id(ctx, value))
         .unwrap_or_else(|| lower_expr(ctx, expr));
+    let (value, unchecked) = super::variadic_elements::stage_variadic_element(ctx, sig, value, expr.span);
+    *unbound |= unchecked;
     coerce_variadic_tail_value(ctx, value, array_ty, expr.span)
 }
 

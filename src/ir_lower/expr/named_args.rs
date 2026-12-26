@@ -511,9 +511,11 @@ fn lower_planned_source_arg_value(
             .expect("planned variadic reference source");
         lower_variadic_tail_source_value(
             ctx,
+            sig,
             source.expr(),
             true,
             None,
+            &mut false,
             &variadic_array_type(sig),
         )
         .value

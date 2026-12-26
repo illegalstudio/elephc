@@ -48,18 +48,23 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
         Op::HashNew,
         Vec::new(),
         Some(Immediate::Capacity((prefix_tail_len + named_tail_len) as u32)),
-        hash_ty,
+        hash_ty.clone(),
         Op::HashNew.default_effects(),
         Some(span),
     );
+    let owner = publish_constructed_container(ctx, hash, span);
     let array_ty = PhpType::Array(Box::new(value_ty.clone()));
     let mut next_positional_key = 0usize;
+    let mut unbound = false;
     for prefix_idx in regular_param_count..prefix_len {
         let key = emit_i64_at_span(ctx, next_positional_key as i64, span);
         next_positional_key += 1;
         let expr = spread_element_expr_for_ir(prefix_temp, prefix_idx, None, false, span);
         let value = lower_expr(ctx, &expr);
+        let (value, unchecked) = super::variadic_elements::stage_variadic_element(ctx, sig, value, span);
+        unbound |= unchecked;
         let value = coerce_variadic_tail_value(ctx, value, &array_ty, span);
+        let hash = load_published_container(ctx, owner, hash_ty.clone(), span);
         ctx.emit_void(
             Op::HashSet,
             vec![hash.value, key.value, value.value],
@@ -82,7 +87,12 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
         let value = source_values[source.source_index()]
             .expect("named spread variadic source was not evaluated");
         let value = lowered_value_from_id(ctx, value);
+        let (value, unchecked) = super::variadic_elements::stage_variadic_element(
+            ctx, sig, value, source.expr().span,
+        );
+        unbound |= unchecked;
         let value = coerce_variadic_tail_value(ctx, value, &array_ty, source.expr().span);
+        let hash = load_published_container(ctx, owner, hash_ty.clone(), source.expr().span);
         ctx.emit_void(
             Op::HashSet,
             vec![hash.value, key.value, value.value],
@@ -91,7 +101,8 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
             Some(source.expr().span),
         );
     }
-    hash
+    let hash = take_published_container(ctx, owner, hash_ty, span);
+    super::variadic_elements::mark_unbound_elements(ctx, hash, unbound)
 }
 
 /// Emits named-after-spread min/max checks against the already materialized prefix temp.

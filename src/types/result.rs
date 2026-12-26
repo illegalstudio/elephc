@@ -362,6 +362,10 @@ pub struct CheckResult {
     /// Typed scalar packed locals that may be promoted to a hash at run time; see
     /// [`PromotableArrays`].
     pub promotable_arrays: PromotableArrays,
+    /// Functions, and `Class::method` keys (folded method name), that a call fills the variadic
+    /// collector of with string keys. The parameter is `array<mixed>`; the body reads it as PHP's
+    /// exact `array`.
+    pub keyed_variadic_collectors: HashSet<String>,
 }
 
 impl CheckResult {

@@ -108,6 +108,7 @@ impl Checker {
             self.validate_reflection_owner_constructor(&class_name, args, expr, env)?;
             return Ok(PhpType::Object(class_name));
         }
+        self.prepare_constructor_for_keyed_variadic_tail(&class_name, args, env);
         if let Some(class_info) = self.classes.get(class_name.as_str()) {
             if class_info.is_abstract {
                 return Err(CompileError::new(

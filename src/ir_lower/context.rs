@@ -466,6 +466,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
     /// lowered: scalar-parameter checks wait for parameter-order normalization.
     pub(crate) scalar_guard_deferral: Option<(usize, bool)>,
+    /// Variadic collectors whose elements still have to be checked against their declared type,
+    /// which PHP does after it bound the call's regular parameters.
+    pub(crate) unbound_variadic_collectors: HashSet<ValueId>,
     /// Set just before the arguments of a call through a statically resolved callable value
     /// (`$f = 'f'; $f($v)`) are lowered: the checker records no argument sites for such a
     /// call, so its scalar-parameter checks decide from the value types. Consumed by the next
@@ -991,6 +994,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             implicit_int_local: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
+            unbound_variadic_collectors: HashSet::new(),
             scalar_guards_unrecorded: false,
             pipe_guard_arg_span: None,
             source_path,

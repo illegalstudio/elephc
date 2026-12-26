@@ -97,7 +97,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
             }
         };
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
-    let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
+    let spread_type = spread_temp_type(
+        ctx, known_spread_type, spread.value,
+        sig.variadic.is_some() && spread_idx >= regular_param_count,
+    );
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
@@ -583,12 +586,16 @@ pub(super) fn static_indexed_spread_len(expr: &Expr) -> Option<usize> {
 /// variadic boundary is boxed and sliced by the runtime helper, which dispatches on the actual
 /// payload, unless it was lowered as a list of concrete elements: boxing such a list leaves the
 /// tail holding boxed cells under the variadic's element type, which read as heap addresses.
+///
+/// `array<mixed>` storage can hold a hash (a re-spread variadic that collected names), so a
+/// source of that type that fills only the variadic is boxed too and keeps its string keys.
 fn spread_temp_type(
     ctx: &LoweringContext<'_, '_>,
     known: Option<PhpType>,
     lowered: ValueId,
+    fills_only_variadic: bool,
 ) -> PhpType {
-    if let Some(list) = known {
+    if let Some(list) = known.filter(|list| !(fills_only_variadic && is_boxed_list(list))) {
         return list;
     }
     match ctx.builder.value_php_type(lowered).codegen_repr() {
@@ -597,6 +604,11 @@ fn spread_temp_type(
         }
         _ => PhpType::Mixed,
     }
+}
+
+/// Reports whether a list type stores boxed `mixed` elements.
+fn is_boxed_list(list: &PhpType) -> bool {
+    matches!(list, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
 }
 
 /// Returns the single trailing spread position without assuming its storage layout.
