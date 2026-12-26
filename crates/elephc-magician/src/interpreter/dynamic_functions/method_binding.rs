@@ -613,7 +613,7 @@ pub(in crate::interpreter) fn eval_method_parameter_value(
     )
 }
 
-/// Applies one eval parameter type and reports a strict rejection as PHP's `TypeError`.
+/// Applies one eval parameter type and reports a rejection as PHP's `TypeError`.
 ///
 /// `callee`, `number`, and `parameter` describe the source call so PHP code can catch the
 /// thrown `TypeError` with the same message php-src builds at a call boundary.
@@ -650,7 +650,7 @@ fn eval_method_parameter_value_with_error(
         if context.current_function().is_some_and(|name| name.contains('<')) {
             return eval_throw_type_error("Value does not satisfy the specialized intersection type", context, values);
         }
-        return Err(EvalStatus::RuntimeFatal);
+        return eval_reject_argument_type(error, param_type, value, context, values);
     }
     if context.strict_types() {
         // PHP's strict mode accepts only exact types plus the int-to-float widening. Every
@@ -663,21 +663,13 @@ fn eval_method_parameter_value_with_error(
         {
             return values.cast_float(value);
         }
-        if let Some((callee, number, parameter)) = error {
-            return eval_throw_argument_type_error(
-                callee,
-                number,
-                parameter,
-                param_type,
-                value,
-                context,
-                values,
-            );
+        if error.is_some() {
+            return eval_reject_argument_type(error, param_type, value, context, values);
         }
     } else {
         for variant in param_type.variants() {
             if let Some(coerced) =
-                eval_method_parameter_scalar_coercion(variant, value, context, values)?
+                eval_method_parameter_scalar_coercion(param_type, variant, value, context, values)?
             {
                 return Ok(coerced);
             }
@@ -687,7 +679,21 @@ fn eval_method_parameter_value_with_error(
         || context.current_function().is_some_and(|name| name.contains('<')) {
         return eval_throw_type_error(&format!("Value does not satisfy {}", crate::eval_ir::generic_type(param_type)), context, values);
     }
-    Err(EvalStatus::RuntimeFatal)
+    eval_reject_argument_type(error, param_type, value, context, values)
+}
+
+/// Throws PHP's argument `TypeError` for a refused value, or fails when no call site is known.
+fn eval_reject_argument_type<T>(
+    error: Option<(&str, usize, Option<&str>)>,
+    param_type: &EvalParameterType,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let Some((callee, number, parameter)) = error else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    eval_throw_argument_type_error(callee, number, parameter, param_type, value, context, values)
 }
 
 /// Returns whether a value satisfies one eval parameter type without scalar coercion.
@@ -804,8 +810,12 @@ pub(in crate::interpreter) fn eval_method_parameter_runtime_class_name(
     }
 }
 
-/// Applies PHP weak-mode scalar coercion for supported scalar parameter types.
+/// Applies PHP weak-mode scalar coercion to one member (`variant`) of a declared type.
+///
+/// `declared` is the whole type: PHP reads a numeric string for `int|float` by its spelling,
+/// whichever member comes first.
 pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
+    declared: &EvalParameterType,
     variant: &EvalParameterTypeVariant,
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
@@ -819,7 +829,35 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
         EvalParameterTypeVariant::Float
             if eval_method_numeric_coercible_value(value, tag, values)? =>
         {
+            let accepts_int = declared.variants().iter()
+                .any(|member| matches!(member, EvalParameterTypeVariant::Int));
+            if accepts_int && tag == EVAL_TAG_STRING
+                && eval_integer_string_value(&values.string_bytes(value)?).is_some()
+            {
+                return Ok(None);
+            }
             values.cast_float(value).map(Some)
+        }
+        EvalParameterTypeVariant::Int if matches!(tag, EVAL_TAG_STRING | EVAL_TAG_FLOAT) => {
+            let bytes = values.string_bytes(value)?;
+            if !(tag == EVAL_TAG_FLOAT || eval_is_numeric_string(&bytes)) {
+                return Ok(None);
+            }
+            if let Some(integer) = eval_integer_string_value(&bytes) {
+                return values.int(integer).map(Some);
+            }
+            // The value is a float: another member may take it, and PHP never clamps one that
+            // an int cannot hold.
+            let accepts_float = declared.variants().iter()
+                .any(|member| matches!(member, EvalParameterTypeVariant::Float));
+            let float = String::from_utf8_lossy(eval_trim_numeric_whitespace(&bytes))
+                .parse::<f64>()
+                .ok()
+                .filter(|float| !accepts_float && eval_float_fits_php_int(*float));
+            match float {
+                Some(float) => values.int(float as i64).map(Some),
+                None => Ok(None),
+            }
         }
         EvalParameterTypeVariant::Int
             if eval_method_numeric_coercible_value(value, tag, values)? =>
@@ -829,7 +867,11 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
         EvalParameterTypeVariant::String if eval_method_scalar_coercible_tag(tag) => {
             values.cast_string(value).map(Some)
         }
-        EvalParameterTypeVariant::String if tag == EVAL_TAG_OBJECT => {
+        // An object without `__toString()` is refused with the boundary's `TypeError`, never
+        // with the string-conversion `Error`.
+        EvalParameterTypeVariant::String
+            if tag == EVAL_TAG_OBJECT && eval_object_has_to_string(value, context, values)? =>
+        {
             let coerced = eval_dynamic_object_string_context_value(value, context, values)?;
             if values.type_tag(coerced)? == EVAL_TAG_STRING {
                 Ok(Some(coerced))

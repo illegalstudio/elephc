@@ -380,7 +380,7 @@ pub(in crate::interpreter) fn eval_array_numeric_string_sort_key(bytes: &[u8]) -
     if !eval_is_numeric_string(bytes) {
         return None;
     }
-    std::str::from_utf8(bytes).ok()?.parse::<f64>().ok()
+    std::str::from_utf8(eval_trim_numeric_whitespace(bytes)).ok()?.parse::<f64>().ok()
 }
 
 /// Compares two precomputed eval sort keys.

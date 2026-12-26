@@ -191,9 +191,13 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // detect modulo by zero before the hardware divide
     emitter.instruction("jz __elephc_eval_value_mod_null_x86");                 // return null until eval has throwable propagation
     emitter.instruction("mov rdi, rax");                                        // keep the integer divisor in rdi
+    emitter.instruction("xor edx, edx");                                        // every integer modulo -1 is zero
+    emitter.instruction("cmp rdi, -1");                                         // PHP_INT_MIN % -1 would raise #DE in the hardware divide
+    emitter.instruction("je __elephc_eval_value_mod_box_x86");                  // answer a -1 divisor without dividing
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the integer dividend into rax
     emitter.instruction("cqo");                                                 // sign-extend the dividend for signed division
     emitter.instruction("idiv rdi");                                            // compute quotient in rax and remainder in rdx
+    emitter.label("__elephc_eval_value_mod_box_x86");
     emitter.instruction("mov rdi, rdx");                                        // move the integer remainder into mixed value_lo
     emitter.instruction("xor esi, esi");                                        // integer payloads do not use a high word
     emitter.instruction("mov eax, 0");                                          // runtime tag 0 = integer
@@ -326,4 +330,25 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer
     emitter.instruction("ret");                                                 // return the boxed bitwise result to Rust
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// `PHP_INT_MIN % -1` traps in `idiv`, so a `-1` divisor must skip it and answer zero.
+    #[test]
+    fn eval_modulo_never_divides_by_minus_one() {
+        let mut emitter = Emitter::new(Target::parse("linux-x86_64").unwrap());
+        emit_x86_64_numeric(&mut emitter);
+        let asm = emitter.output();
+        let wrapper = &asm[asm.find("__elephc_eval_value_mod:").unwrap()..];
+        let zero = wrapper.find("xor edx, edx").unwrap();
+        let guard = wrapper.find("cmp rdi, -1").unwrap();
+        let skip = wrapper.find("je __elephc_eval_value_mod_box_x86").unwrap();
+        let divide = wrapper.find("idiv rdi").unwrap();
+        let target = wrapper.find("__elephc_eval_value_mod_box_x86:").unwrap();
+        assert!(zero < guard && guard < skip && skip < divide && divide < target);
+    }
 }

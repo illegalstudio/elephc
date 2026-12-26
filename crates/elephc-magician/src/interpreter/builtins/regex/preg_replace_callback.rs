@@ -61,12 +61,9 @@ fn eval_preg_replace_callback_result_from_scope(
     let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
     callback.with_values(context, values, |callback, context, values| {
         eval_validate_preg_replace_callback(callback, context, values)?;
-        let regex = match eval_preg_callback_pattern(pattern, values)? {
-            EvalPregCallbackPattern::Compiled(regex) => regex,
-            EvalPregCallbackPattern::Invalid => return values.null(),
-            EvalPregCallbackPattern::UnsupportedModifier => {
-                return Err(EvalStatus::RuntimeFatal);
-            }
+        let Some(regex) = eval_preg_compile("preg_replace_callback", pattern, context, values)?
+        else {
+            return values.null();
         };
         let subject = values.string_bytes(subject)?;
         let mut result = Vec::with_capacity(subject.len());

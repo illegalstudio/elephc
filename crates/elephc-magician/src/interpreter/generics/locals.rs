@@ -97,7 +97,7 @@ pub(in crate::interpreter) fn coerce_declared_scalar_local(
             if eval_method_parameter_type_accepts_exact(declared, value, context, values)? {
                 return Ok(None);
             }
-            eval_method_parameter_scalar_coercion(variant, value, context, values)
+            eval_method_parameter_scalar_coercion(declared, variant, value, context, values)
         }
         _ => Ok(None),
     }

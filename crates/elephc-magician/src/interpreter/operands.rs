@@ -36,8 +36,8 @@ pub(in crate::interpreter) fn eval_unary_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[expr], context, scope, values, |args, _, _, values| {
-        eval_unary_value(op, args[0], values)
+    with_eval_operands(&[expr], context, scope, values, |args, context, _, values| {
+        eval_unary_value(op, args[0], context, values)
     })
 }
 
@@ -45,8 +45,10 @@ pub(in crate::interpreter) fn eval_unary_expr(
 pub(in crate::interpreter) fn eval_unary_value(
     op: EvalUnaryOp,
     value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_reject_unary_operand_type(op, value, context, values)?;
     match op {
         EvalUnaryOp::Plus | EvalUnaryOp::Negate => {
             if op == EvalUnaryOp::Negate {

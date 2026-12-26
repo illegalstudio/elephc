@@ -28,12 +28,18 @@ pub(crate) type RegexExecFn =
 /// Releases one opaque regex handle.
 pub(crate) type RegexFreeFn = unsafe extern "C" fn(*mut c_void);
 
+/// Explains why a pattern body does not compile: `(pattern, length, options, message, capacity,
+/// offset_out)`. Returns 0 for a valid pattern, the message length, or a negative ABI error.
+pub(crate) type RegexCompileCheckFn =
+    unsafe extern "C" fn(*const u8, u64, u32, *mut u8, u64, *mut u64) -> i32;
+
 /// Registered callback table for the managed regex implementation.
 #[derive(Clone, Copy)]
 pub(crate) struct RegexProvider {
     pub(crate) compile: RegexCompileFn,
     pub(crate) exec: RegexExecFn,
     pub(crate) free: RegexFreeFn,
+    pub(crate) compile_check: RegexCompileCheckFn,
 }
 
 /// Process-wide provider selected before the first dynamic eval executes.
@@ -53,11 +59,13 @@ pub extern "C" fn __elephc_eval_register_regex_provider(
     exec: RegexExecFn,
     free: RegexFreeFn,
     last_error: *mut i64,
+    compile_check: RegexCompileCheckFn,
 ) -> i32 {
     let _ = REGEX_PROVIDER.set(RegexProvider {
         compile,
         exec,
         free,
+        compile_check,
     });
     if !last_error.is_null() {
         PREG_LAST_ERROR_SLOT.store(last_error, Ordering::Release);
@@ -155,6 +163,15 @@ mod test_provider {
             code: *const c_void, subject: *const u8, length: usize, start: usize,
             options: u32, data: *mut c_void, context: *mut c_void,
         ) -> c_int;
+        /// Compiles with native options and reports PCRE2's error code and offset.
+        fn pcre2_compile_8(
+            pattern: *const u8, length: usize, options: u32, error: *mut c_int,
+            offset: *mut usize, context: *mut c_void,
+        ) -> *mut c_void;
+        /// Releases a code returned by `pcre2_compile_8`.
+        fn pcre2_code_free_8(code: *mut c_void);
+        /// Writes PCRE2's text for an error code and returns its length.
+        fn pcre2_get_error_message_8(error: c_int, buffer: *mut u8, length: usize) -> c_int;
         /// Returns native absolute capture pairs from the retained match data.
         fn pcre2_get_ovector_pointer_8(data: *mut c_void) -> *mut usize;
     }
@@ -165,6 +182,33 @@ mod test_provider {
             compile,
             exec,
             free,
+            compile_check,
+        }
+    }
+
+    /// Reports PCRE2's compile diagnostic like the managed shim's compile check.
+    unsafe extern "C" fn compile_check(
+        pattern: *const u8,
+        length: u64,
+        options: u32,
+        message: *mut u8,
+        capacity: u64,
+        offset_out: *mut u64,
+    ) -> i32 {
+        let mut error = 0;
+        let mut offset = 0;
+        let code = unsafe {
+            pcre2_compile_8(
+                pattern, length as usize, options, &mut error, &mut offset, std::ptr::null_mut(),
+            )
+        };
+        if !code.is_null() {
+            unsafe { pcre2_code_free_8(code) };
+            return 0;
+        }
+        unsafe {
+            *offset_out = offset as u64;
+            pcre2_get_error_message_8(error, message, capacity as usize)
         }
     }
 

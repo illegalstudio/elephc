@@ -16050,8 +16050,8 @@ echo $box->id();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("EvalReturnBadScalar::id(): Return value must be of type int, string returned"),
+        "stderr did not contain the uncaught TypeError: {err}"
     );
 
     let err = compile_and_run_expect_failure(
@@ -16079,8 +16079,8 @@ $child->make();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("EvalReturnStaticRuntimeBase::make(): Return value must be of type EvalReturnStaticRuntimeChild, EvalReturnStaticRuntimeBase returned"),
+        "stderr did not contain the uncaught TypeError: {err}"
     );
 
     let err = compile_and_run_expect_failure(
@@ -16093,8 +16093,8 @@ $box->id();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("EvalReturnImplicitBad::id(): Return value must be of type ?int, none returned"),
+        "stderr did not contain the uncaught TypeError: {err}"
     );
 }
 

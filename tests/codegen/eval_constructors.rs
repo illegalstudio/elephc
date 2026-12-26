@@ -404,13 +404,13 @@ echo "bad";');
 
     assert!(
         !out.success,
-        "expected eval runtime fatal, stdout={:?} stderr={}",
+        "expected an uncaught TypeError, stdout={:?} stderr={}",
         out.stdout, out.stderr
     );
     assert_eq!(out.stdout, "");
     assert!(
-        out.stderr.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {}",
+        out.stderr.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain the uncaught TypeError: {}",
         out.stderr
     );
     assert!(
@@ -462,13 +462,13 @@ echo "bad";');
         let out = compile_and_run_capture(source);
         assert!(
             !out.success,
-            "{label}: expected eval runtime fatal, stdout={:?} stderr={}",
+            "{label}: expected an uncaught TypeError, stdout={:?} stderr={}",
             out.stdout, out.stderr
         );
         assert_eq!(out.stdout, "", "{label}: unexpected stdout");
         assert!(
-            out.stderr.contains("Fatal error: eval() runtime failed"),
-            "{label}: stderr did not contain eval runtime fatal diagnostic: {}",
+            out.stderr.contains("Fatal error: Uncaught TypeError: "),
+            "{label}: stderr did not contain the uncaught TypeError: {}",
             out.stderr
         );
         assert!(

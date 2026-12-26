@@ -71,11 +71,8 @@ pub(in crate::interpreter) fn eval_preg_grep_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = match eval_preg_callback_pattern(pattern, values)? {
-        EvalPregCallbackPattern::Compiled(regex) => regex,
-        // An invalid pattern is PHP `false` with `PREG_INTERNAL_ERROR`, not a fatal.
-        EvalPregCallbackPattern::Invalid => return values.bool_value(false),
-        EvalPregCallbackPattern::UnsupportedModifier => return Err(EvalStatus::RuntimeFatal),
+    let Some(regex) = eval_preg_compile("preg_grep", pattern, context, values)? else {
+        return values.bool_value(false);
     };
     let len = values.array_len(array)?;
     let mut result = values.assoc_new(len)?;

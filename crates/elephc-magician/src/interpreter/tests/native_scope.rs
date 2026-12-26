@@ -67,7 +67,7 @@ fn native_callable_return_contracts_preserve_descriptor_owners() {
             assert_eq!(result, Ok(descriptor));
             assert!(!values.releases.contains(&descriptor));
         } else {
-            assert_eq!(result, Err(EvalStatus::RuntimeFatal));
+            assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
             assert_eq!(values.releases.iter().filter(|cell| **cell == descriptor).count(), 1);
         }
     }
@@ -235,7 +235,7 @@ fn execute_program_checks_registered_native_function_return_type() {
     let err = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect_err("native return type mismatch should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
     assert_eq!(values.releases.iter().filter(|value| **value == expected).count(), 1);
 }
 
