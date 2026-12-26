@@ -1334,6 +1334,13 @@ otherwise), then containers (an array equals only another array), then objects,
 then strings, then a numeric comparison. Same-tag int/resource/callable payloads
 compare word-for-word so large integers keep full precision.
 
+An object against a string converts through `__rt_mixed_cast_string`, so a compiled class
+and a class declared in `eval()` both use their own `__toString()`. The owned text sits in
+a borrowed stack cell, guarded against exceptions, while the full table compares it with
+the string operand's current value; it is released afterwards. An object without
+`__toString()` is unequal to every string, with no conversion error. `in_array()` and
+`array_search()` reach the same code through their boxed scans.
+
 Both operands stay borrowed. The array walker reads elements through
 `__rt_mixed_array_get` and the object walker reads properties through
 `__rt_obj_prop_value`; both return OWNED cells, and both walkers release them

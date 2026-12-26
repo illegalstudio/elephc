@@ -6,10 +6,11 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
+//! - Loose equality has no table of its own: it converts through the probing cast.
 //! - An eval class that extends a compiled one carries the parent's class id.
 //! - The emitted text is also assembled for each target when `clang` is available.
 
-use super::{arrays, strings, system};
+use super::{arrays, compare, strings, system};
 use crate::codegen_support::{emit::Emitter, platform::{Arch, Target}};
 use std::process::Command;
 
@@ -61,6 +62,39 @@ fn object_string_helpers_probe_eval_before_the_class_table() {
     }
 }
 
+/// Emits the loose-equality comparator, whose object-versus-string arm uses the probing cast.
+fn emit_loose_equality(target: Target) -> String {
+    let mut emitter = Emitter::new(target);
+    if target.arch == Arch::X86_64 {
+        emitter.raw(".intel_syntax noprefix");
+    }
+    emitter.raw(".text");
+    compare::emit_mixed_loose_eq(&mut emitter);
+    emitter.output()
+}
+
+/// On every target, both operand orders of an object-versus-string `==` convert through the
+/// probing cast, guard the converted string while it is compared, and then release it.
+#[test]
+fn loose_equality_converts_objects_through_the_probing_cast() {
+    for (target_name, _) in TARGETS {
+        let asm = emit_loose_equality(Target::parse(target_name).unwrap());
+        assert!(!asm.contains(TABLE), "{target_name}: loose equality must not read the class table");
+        for side in ["right", "left"] {
+            let arm = asm.split(&format!("__rt_mle_object_string_{side}:")).nth(1)
+                .unwrap_or_else(|| panic!("{target_name}: no {side} string arm"));
+            let mut rest = arm;
+            for step in [
+                "__rt_mixed_cast_string", "__rt_exception_guard_owned", "__rt_mixed_loose_eq_d",
+                "__rt_exception_unguard_owned", "__rt_heap_free_safe",
+            ] {
+                rest = rest.split_once(step)
+                    .unwrap_or_else(|| panic!("{target_name} {side}: no {step} in order")).1;
+            }
+        }
+    }
+}
+
 /// The helpers assemble for every target with and without the eval bridge.
 #[test]
 fn object_string_helpers_assemble_on_all_targets() {
@@ -72,7 +106,10 @@ fn object_string_helpers_assemble_on_all_targets() {
     std::fs::create_dir_all(&scratch).unwrap();
     for (target_name, triple) in TARGETS {
         for eval_bridge in [false, true] {
-            for (helper, asm) in emit_helpers(Target::parse(target_name).unwrap(), eval_bridge) {
+            let target = Target::parse(target_name).unwrap();
+            let mut helpers = emit_helpers(target, eval_bridge);
+            helpers.push(("mixed_loose_eq", emit_loose_equality(target)));
+            for (helper, asm) in helpers {
                 let source = scratch.join(format!("{target_name}-{helper}-{eval_bridge}.s"));
                 std::fs::write(&source, asm).unwrap();
                 let output = Command::new("clang")

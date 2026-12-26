@@ -6,6 +6,9 @@
 //!
 //! Key details:
 //! - Runtime behavior stays delegated to the array-search hook.
+//! - A loose search converts an object compared with a string through `__toString()`.
+//! - The scan owns each key, element read, and comparison result; only a matched
+//!   `array_search()` key leaves it.
 //! - `$strict` selects `===` over the default `==`, exactly as PHP's
 //!   `array_search(mixed $needle, array $haystack, bool $strict = false)` does; `in_array()`
 //!   shares the same scan.
@@ -31,11 +34,11 @@ pub(in crate::interpreter) fn eval_array_search_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_search` array builtin.
 pub(in crate::interpreter) fn eval_array_search_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (needle, array, strict) = eval_array_search_value_args(evaluated_args, values)?;
-    eval_array_search_result("array_search", needle, array, strict, values)
+    eval_array_search_result("array_search", needle, array, strict, context, values)
 }
 
 /// Splits evaluated `in_array()`/`array_search()` arguments into needle, haystack, and `$strict`.
@@ -74,7 +77,7 @@ pub(in crate::interpreter) fn eval_builtin_array_search(
         }
         None => false,
     };
-    eval_array_search_result(name, needle, array, strict, values)
+    eval_array_search_result(name, needle, array, strict, context, values)
 }
 
 /// Searches an eval array with PHP's loose `==` comparison, or `===` when `strict` is set.
@@ -83,18 +86,20 @@ pub(in crate::interpreter) fn eval_array_search_result(
     needle: RuntimeCellHandle,
     array: RuntimeCellHandle,
     strict: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let comparison = if strict { EvalBinOp::StrictEq } else { EvalBinOp::LooseEq };
     let len = values.array_len(array)?;
     for position in 0..len {
         let key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, key)?;
-        let equal = values.compare(comparison, needle, value)?;
-        if values.truthy(equal)? {
+        let matched = eval_array_search_entry_matches(needle, array, key, strict, context, values);
+        if matches!(matched, Ok(true)) && name == "array_search" {
+            return Ok(key);
+        }
+        let released = values.release(key);
+        if matched.and_then(|matched| released.map(|()| matched))? {
             return match name {
                 "in_array" => values.bool_value(true),
-                "array_search" => Ok(key),
                 _ => Err(EvalStatus::UnsupportedConstruct),
             };
         }
@@ -104,4 +109,31 @@ pub(in crate::interpreter) fn eval_array_search_result(
         "array_search" => values.bool_value(false),
         _ => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Compares the needle with the element stored under a borrowed key.
+///
+/// The element read and the boxed comparison result are owned here and released on every path,
+/// including one where `__toString()` throws.
+fn eval_array_search_entry_matches(
+    needle: RuntimeCellHandle,
+    array: RuntimeCellHandle,
+    key: RuntimeCellHandle,
+    strict: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    let value = values.array_get(array, key)?;
+    let equal = if strict {
+        values.compare(EvalBinOp::StrictEq, needle, value)
+    } else {
+        eval_loose_compare_result(EvalBinOp::LooseEq, needle, value, context, values)
+    };
+    let matched = equal.and_then(|equal| {
+        let matched = values.truthy(equal);
+        let released = values.release(equal);
+        matched.and_then(|matched| released.map(|()| matched))
+    });
+    let released = eval_release_value(context, values, value);
+    matched.and_then(|matched| released.map(|()| matched))
 }

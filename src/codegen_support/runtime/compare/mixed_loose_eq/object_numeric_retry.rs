@@ -13,7 +13,8 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Retries PHP equality with numeric one and the current post-warning operand type.
 pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: bool) {
-    emit_reload_numeric_operand(emitter, left_object);
+    let done = if left_object { "__rt_mle_numeric_right_loaded" } else { "__rt_mle_numeric_left_loaded" };
+    emit_reload_operand(emitter, left_object, 0, done);
     match emitter.target.arch {
         Arch::AArch64 => {
             if left_object {
@@ -61,17 +62,15 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
     }
 }
 
-/// Reloads the current numeric box after a warning may have replaced reference storage.
-fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
-    let done = if right {
-        "__rt_mle_numeric_right_loaded"
-    } else {
-        "__rt_mle_numeric_left_loaded"
-    };
+/// Reloads one operand's current box after user code may have replaced reference storage.
+///
+/// `reserved` is the temporary stack space held below the comparison frame, which AArch64
+/// addresses from `sp`. The box is left in the integer result register.
+pub(super) fn emit_reload_operand(emitter: &mut Emitter, right: bool, reserved: usize, done: &str) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            let operand = if right { 8 } else { 0 };
-            let reference = if right { 88 } else { 80 };
+            let operand = reserved + if right { 8 } else { 0 };
+            let reference = reserved + if right { 88 } else { 80 };
             emitter.instruction(&format!("ldr x0, [sp, #{operand}]"));          // recover the original value for non-reference operands
             emitter.instruction(&format!("ldr x9, [sp, #{reference}]"));        // recover optional stable reference storage
             emitter.instruction(&format!("cbz x9, {done}"));                    // value operands retain their original comparison snapshot

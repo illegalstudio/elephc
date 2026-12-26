@@ -36,9 +36,10 @@ pub(in crate::interpreter) fn eval_binary_result(
             let right_truthy = values.truthy(right)?;
             values.bool_value(left_truthy ^ right_truthy)
         }
-        EvalBinOp::LooseEq
-        | EvalBinOp::LooseNotEq
-        | EvalBinOp::StrictEq
+        EvalBinOp::LooseEq | EvalBinOp::LooseNotEq => {
+            eval_loose_compare_result(op, left, right, context, values)
+        }
+        EvalBinOp::StrictEq
         | EvalBinOp::StrictNotEq
         | EvalBinOp::Lt
         | EvalBinOp::LtEq
@@ -47,6 +48,39 @@ pub(in crate::interpreter) fn eval_binary_result(
         EvalBinOp::Spaceship => values.spaceship(left, right),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Applies PHP `==` or `!=` to borrowed operands, converting an object that is compared with a
+/// string through its `__toString()`.
+///
+/// Internal classes with their own comparison (`FFI`, `GMP`) run it first, as in compiled code.
+/// An object without `__toString()` is unequal to every string, with no conversion error.
+pub(in crate::interpreter) fn eval_loose_compare_result(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = match (values.type_tag(left)?, values.type_tag(right)?) {
+        (EVAL_TAG_OBJECT, EVAL_TAG_STRING) => left,
+        (EVAL_TAG_STRING, EVAL_TAG_OBJECT) => right,
+        _ => return values.compare(op, left, right),
+    };
+    if let Some(result) = super::super::runtime_ops::object_operators::comparison(values, op, left, right)? {
+        return Ok(result);
+    }
+    if !eval_object_has_to_string(object, context, values)? {
+        return values.bool_value(op == EvalBinOp::LooseNotEq);
+    }
+    let string = eval_string_context_value(object, context, values)?;
+    let result = if object == left {
+        values.compare(op, string, right)
+    } else {
+        values.compare(op, left, string)
+    };
+    let released = release_expr_result(string, context, values);
+    result.and_then(|result| released.map(|()| result))
 }
 
 /// Concatenates borrowed operands and releases any separate cells returned by object string hooks.

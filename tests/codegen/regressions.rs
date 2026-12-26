@@ -49,6 +49,8 @@ mod loose_comparison_callable_values;
 mod loose_comparison_checker_flow;
 #[path = "regressions/loose_comparison_enum_cases.rs"]
 mod loose_comparison_enum_cases;
+#[path = "regressions/loose_comparison_stringable.rs"]
+mod loose_comparison_stringable;
 #[path = "regressions/return_this_ownership.rs"]
 mod return_this_ownership;
 #[path = "regressions/symbol_collisions.rs"]
