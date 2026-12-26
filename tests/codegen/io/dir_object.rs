@@ -384,7 +384,7 @@ Error: Cannot directly construct Directory, use dir() instead
 /// `newInstance()` counts positional arguments only, as php-src's `ZEND_NUM_ARGS()` does: named
 /// arguments, and the string keys of a spread, leave the construction `Error` alone, while one
 /// positional argument turns it into the `ReflectionException` over it. `newInstanceArgs()` counts
-/// every element of its array. A spread known only at run time is counted once it ran, and keeps
+/// every element of its array, a spread's string keys included. A spread known only at run time is counted once it ran, and keeps
 /// PHP's unpacking errors (a positional key after a name, a name bound twice). The receiver's class
 /// is known statically, only at run time, or to eval.
 #[test]
@@ -420,6 +420,8 @@ foreach (["static" => new ReflectionClass("Directory"), "runtime" => reflect()] 
         "positional after named" => fn() => $reflection->newInstance(...$late),
         "duplicate name" => fn() => $reflection->newInstance(...$named, ...$named),
         "named array" => fn() => $reflection->newInstanceArgs(["path" => "."]),
+        "named array spread" => fn() => $reflection->newInstanceArgs([...$named]),
+        "empty array spread" => fn() => $reflection->newInstanceArgs([...$none]),
     ];
     foreach ($cases as $case => $call) {
         try {
@@ -454,6 +456,8 @@ static spread then named: Error (Cannot directly construct Directory, use dir() 
 static positional after named: Error (Cannot use positional argument after named argument during unpacking)
 static duplicate name: Error (Named parameter $path overwrites previous argument)
 static named array: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+static named array spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+static empty array spread: Error (Cannot directly construct Directory, use dir() instead)
 argument "."
 runtime named: Error (Cannot directly construct Directory, use dir() instead)
 argument 1
@@ -471,6 +475,8 @@ runtime spread then named: Error (Cannot directly construct Directory, use dir()
 runtime positional after named: Error (Cannot use positional argument after named argument during unpacking)
 runtime duplicate name: Error (Named parameter $path overwrites previous argument)
 runtime named array: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+runtime named array spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+runtime empty array spread: Error (Cannot directly construct Directory, use dir() instead)
 argument "."
 eval named: Error (Cannot directly construct Directory, use dir() instead)
 argument 1

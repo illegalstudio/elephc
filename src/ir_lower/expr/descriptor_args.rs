@@ -194,14 +194,17 @@ pub(super) fn lower_named_descriptor_invoker_arg_container(
 }
 
 /// Evaluates the arguments of a call php-src refuses once they are bound, a runtime spread among
-/// them, and answers whether any of them binds positionally, as php-src's `ZEND_NUM_ARGS()`
-/// counts: a spread binds its integer keys positionally and its string keys by name, through the
-/// shared unpack walk that also throws PHP's unpacking `Error`s. Every value stays in the published
-/// container until the count was read, then the container is released, its values in source
-/// order. Answers `None` when an argument left the block (it threw).
-pub(super) fn lower_discarded_args_bind_positional(
+/// them, and answers whether the call counts as passing arguments: with `counts_named`, whether
+/// any value was bound (`newInstanceArgs()` counts every element of its array), otherwise whether
+/// any binds positionally, as php-src's `ZEND_NUM_ARGS()` counts. A spread binds its integer keys
+/// positionally and its string keys by name, through the shared unpack walk that also throws
+/// PHP's unpacking `Error`s. Every value stays in the published container until the count was
+/// read, then the container is released. Answers `None` when an argument left the block (it
+/// threw).
+pub(super) fn lower_discarded_args_count(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
+    counts_named: bool,
     span: Span,
 ) -> Option<LoweredValue> {
     let hash_ty = PhpType::AssocArray {
@@ -241,9 +244,13 @@ pub(super) fn lower_discarded_args_bind_positional(
     if ctx.builder.insertion_block_is_terminated() {
         return None;
     }
-    let positional = descriptor_unpack_bound_positional(ctx, &state, span);
+    let counted = if counts_named {
+        descriptor_unpack_bound_any(ctx, &state, span)
+    } else {
+        descriptor_unpack_bound_positional(ctx, &state, span)
+    };
     retire_owned_call_operand(ctx, owner, span);
-    Some(positional)
+    Some(counted)
 }
 
 /// Returns the variable name when this literal argument should be passed by reference.
