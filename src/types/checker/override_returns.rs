@@ -8,11 +8,11 @@
 //!
 //! Key details:
 //! - Static methods follow the same rule: `static::m()` in an ancestor reads the ancestor's
-//!   return representation and dispatches to a descendant's body. No adapter exists for a
-//!   static slot, so a static family with a declared unboxed member is left alone.
-//! - Only undeclared members are widened. A declared override of an untyped parent keeps its
-//!   type and is reached through the retired-slot adapter (`schema::classes::narrowed_slots`),
-//!   which returns through the parent's final, possibly widened, type.
+//!   return representation and dispatches to a descendant's body.
+//! - Only undeclared members are widened, including an abstract declaration whose overrides are
+//!   all declared. A declared override of an untyped parent keeps its type and is reached through
+//!   the retired-slot adapter (`schema::classes::narrowed_slots`), instance or static, which
+//!   returns through the parent's final, possibly widened, type.
 //! - The method pass repeats until class metadata is stable, so every member of a disagreeing
 //!   family converges on `mixed` regardless of the order bodies are inferred in.
 //! - Objects share one pointer representation, so object returns of different classes agree.
@@ -47,21 +47,6 @@ impl Checker {
             return false;
         }
         let family = self.override_family_impls(class_name, method_key, is_static);
-        // A static slot has no adapter, so an ancestor widened to `mixed` would read the raw
-        // result of a member that keeps its own representation as a box.
-        if is_static
-            && family.iter().any(|owner| {
-                self.classes
-                    .get(owner)
-                    .and_then(|info| info.static_methods.get(method_key))
-                    .is_some_and(|sig| {
-                        (sig.declared_return || sig.by_ref_return)
-                            && sig.return_type.codegen_repr() != PhpType::Mixed
-                    })
-            })
-        {
-            return false;
-        }
         family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
             self.classes
                 .get(owner)
@@ -70,6 +55,41 @@ impl Checker {
                     !sig.by_ref_return && return_shapes_disagree(&sig.return_type, effective)
                 })
         })
+    }
+
+    /// Returns whether a declared override returning `effective` replaces an untyped abstract
+    /// declaration whose guessed return travels in another shape.
+    ///
+    /// No body inference ever corrects that guess, and with only declared overrides no untyped
+    /// member reports the disagreement either, so the adapter would convert through the guess.
+    pub(super) fn declared_return_disagrees_with_abstract(
+        &self,
+        class_name: &str,
+        method_key: &str,
+        is_static: bool,
+        effective: &PhpType,
+    ) -> bool {
+        if matches!(method_key, "__construct" | "__destruct" | "__clone")
+            || matches!(effective, PhpType::Never)
+        {
+            return false;
+        }
+        let mut current = self.classes.get(class_name).and_then(|info| info.parent.as_deref());
+        while let Some(info) = current.and_then(|name| self.classes.get(name)) {
+            let abstract_methods =
+                if is_static { &info.abstract_static_methods } else { &info.abstract_methods };
+            let guess_disagrees = abstract_methods.contains(method_key)
+                && method_table(info, is_static).get(method_key).is_some_and(|sig| {
+                    !sig.declared_return
+                        && !sig.by_ref_return
+                        && return_shapes_disagree(&sig.return_type, effective)
+                });
+            if guess_disagrees {
+                return true;
+            }
+            current = info.parent.as_deref();
+        }
+        false
     }
 
     /// Widens every untyped member of `class_name`'s `method_key` family to `mixed`.

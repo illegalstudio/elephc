@@ -36,6 +36,9 @@ use super::validation::build_method_sig;
 /// a parent that does NOT have an implementation for that method — the abstract declaration that
 /// needs the return type filled in. Skips parents that already have explicit implementations.
 ///
+/// An override reached through a return adapter leaves the declaration alone: the adapter converts
+/// to the declaration's own type, which every other override shares.
+///
 /// Inputs:
 /// - `checker.classes`: populated class metadata including methods, static_methods, parent chain
 ///
@@ -54,6 +57,9 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
         };
 
         for (method_name, sig) in &class_info.methods {
+            if returns_through_adapter(&class_info, method_name, sig, false) {
+                continue;
+            }
             let mut parent_name = class_info.parent.clone();
             while let Some(name) = parent_name {
                 let Some(parent_info) = checker.classes.get(&name).cloned() else {
@@ -67,7 +73,10 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        // The call site converts a reference result for a by-value declaration.
+                        if parent_sig.by_ref_return || !sig.by_ref_return {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
@@ -75,6 +84,9 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
         }
 
         for (method_name, sig) in &class_info.static_methods {
+            if returns_through_adapter(&class_info, method_name, sig, true) {
+                continue;
+            }
             let mut parent_name = class_info.parent.clone();
             while let Some(name) = parent_name {
                 let Some(parent_info) = checker.classes.get(&name).cloned() else {
@@ -91,13 +103,33 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.static_methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        // The call site converts a reference result for a by-value declaration.
+                        if parent_sig.by_ref_return || !sig.by_ref_return {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
             }
         }
     }
+}
+
+/// Returns whether callers typed as an ancestor get `method_name`'s result converted to the
+/// ancestor's return type by a retired vtable slot.
+///
+/// A `never` override has no result to convert, and must not make its siblings' callers `never`.
+fn returns_through_adapter(
+    class_info: &ClassInfo,
+    method_name: &str,
+    sig: &FunctionSig,
+    is_static: bool,
+) -> bool {
+    matches!(sig.return_type, PhpType::Never)
+        || class_info
+            .narrowed_slots(is_static)
+            .values()
+            .any(|slot| slot.method == method_name)
 }
 
 /// Why `build_enum_info` rejected an enum declaration.
@@ -851,6 +883,7 @@ pub(crate) fn insert_enum_metadata(
             abstract_static_methods,
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces,
             interfaces,
             constructor_param_to_prop: Vec::new(),
