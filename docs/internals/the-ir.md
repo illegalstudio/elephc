@@ -1378,9 +1378,12 @@ pieces must stay in agreement:
    except that `static::m()` to a private static method runs the late-bound
    class's redeclaration (`private_late_static_calls.rs`): the call dispatched
    among same-signature redeclarations walks them like any `static::` call, and
-   the branch that runs the scope's own method is `Exact`. A callable whose
-   method is resolved from the receiver's static class (#2466) leaves such a
-   method unchecked.
+   the branch that runs the scope's own method is `Exact`. A bound method
+   callable (`$f = $o->m(...); $f($v)`) of a method no subclass overrides
+   checks its arguments the same way. An overridden one goes through the
+   invoker of the descriptor bound to the receiver's runtime class; when it
+   takes by-reference parameters it dispatches through the vtable instead and
+   leaves arguments its declarations bind differently unchecked.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose

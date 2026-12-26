@@ -255,10 +255,9 @@ impl Checker {
                     PhpType::Object(class_name) => {
                         // See the static-method arm: promote before publishing the wrapper, so
                         // the descriptor and the method frame agree on one collector container.
-                        self.promote_descriptor_variadic_container_for_method(
+                        self.promote_descriptor_variadic_containers_for_receiver(
                             &class_name,
                             &method_key,
-                            false,
                         );
                         let class_info = self.classes.get(&class_name).ok_or_else(|| {
                             CompileError::new(span, &format!("Undefined class: {}", class_name))
@@ -549,6 +548,36 @@ impl Checker {
         crate::types::signatures::promote_variadic_to_descriptor_container(sig);
     }
 
+    /// Promotes every body an object callable typed `class_name` can select for `method`.
+    ///
+    /// The callable binds the receiver's runtime class, so a subclass override is reached through
+    /// the same descriptor invoker as the static class's own method and needs the same collector.
+    /// `[$o, 'm']` may also name a static method, which the runtime class selects the same way.
+    /// Object-argument variance lets a generic receiver hold a sibling instantiation, so those
+    /// siblings are promoted too, matching the overrides descriptor selection considers.
+    fn promote_descriptor_variadic_containers_for_receiver(
+        &mut self,
+        class_name: &str,
+        method: &str,
+    ) {
+        let class_name = class_name.trim_start_matches('\\');
+        let mut roots = vec![class_name.to_string()];
+        if !crate::generics::dispatch::has_fixed_instantiation(class_name) {
+            if let Some((base, _)) = class_name.split_once('<') {
+                roots.extend(self.classes.keys().filter(|name| {
+                    name.as_str() != class_name
+                        && name.split_once('<').is_some_and(|(prefix, _)| prefix == base)
+                }).cloned());
+            }
+        }
+        for root in roots {
+            for candidate in self.class_and_descendants(&root) {
+                self.promote_descriptor_variadic_container_for_method(&candidate, method, false);
+                self.promote_descriptor_variadic_container_for_method(&candidate, method, true);
+            }
+        }
+    }
+
     /// Gives every eval-reachable native variadic the container Magician actually constructs.
     ///
     /// Unlike a statically resolved first-class callable, `eval()` can name any method or
@@ -637,11 +666,7 @@ impl Checker {
                     crate::types::checker::infer_expr_type_syntactic(object)
                 });
                 if let Some(class_name) = self.invokable_class_for_type(&receiver_ty) {
-                    self.promote_descriptor_variadic_container_for_method(
-                        &class_name,
-                        method,
-                        false,
-                    );
+                    self.promote_descriptor_variadic_containers_for_receiver(&class_name, method);
                 }
                 Ok(())
             }

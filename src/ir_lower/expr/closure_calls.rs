@@ -22,6 +22,22 @@ pub(super) fn instance_callable_guard_description(
     Some(super::scalar_param_guards::method_guard_description(ctx, &class_name, method, false))
 }
 
+/// Returns whether a bound method callable may run an override of its static class's method.
+///
+/// The override owns its parameter defaults, variadic tail and return ownership, so such a call
+/// goes through the descriptor's own invoker instead of binding arguments to the static method.
+pub(super) fn instance_callable_may_run_override(
+    ctx: &LoweringContext<'_, '_>,
+    target: &StaticCallableBinding,
+) -> bool {
+    let StaticCallableBinding::InstanceMethod { object, method, .. } = target else {
+        return false;
+    };
+    instance_callable_object_class(ctx, object).is_some_and(|class_name| {
+        super::method_metadata::instance_method_is_overridden(ctx, &class_name, &php_symbol_key(method))
+    })
+}
+
 /// Lowers the arguments a bound method callable binds with the method's signature.
 ///
 /// They get the same scalar-parameter checks as the method call the callable stands for,
@@ -35,8 +51,8 @@ pub(super) fn lower_bound_method_args(
     span: Span,
 ) -> Vec<crate::ir::ValueId> {
     let previous_description = ctx.call_description.take();
-    // The bound callable's method is resolved from the receiver's static class (#2466), so its
-    // selection stays unknown and an override that binds differently leaves it unchecked.
+    // An overridden method reaches this point only with by-reference parameters. Its selection
+    // stays unknown, so an override that binds differently leaves the arguments unchecked.
     let previous_dispatch = ctx.call_guard_dispatch.take();
     let previous_call_site = ctx.call_site_span;
     if let Some(description) = guard_description {
@@ -63,13 +79,19 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     // The `Class::method` the scalar-parameter checks name for a bound method callable.
     let mut instance_guard_description = None;
     let mut tracked_instance_descriptor_spread = false;
+    let mut may_run_override = false;
     let descriptor_signature = ctx.callable_param_signature(var).cloned();
     if let Some(target) = ctx.static_callable_local(var) {
         result_type = Some(static_callable_return_type(ctx, &target));
         instance_signature = instance_callable_signature(&target).cloned();
         if let StaticCallableBinding::InstanceMethod { object, method, .. } = &target {
             instance_guard_description = instance_callable_guard_description(ctx, &target);
-            if let Some(class_name) = instance_callable_object_class(ctx, object) {
+            may_run_override = instance_callable_may_run_override(ctx, &target);
+            // An override can return an argument the static class's method does not, so the
+            // alias summary of the latter says nothing about an overridden call.
+            if let Some(class_name) =
+                instance_callable_object_class(ctx, object).filter(|_| !may_run_override)
+            {
                 instance_return_alias = class_method_return_arg_alias(
                     ctx,
                     &class_name,
@@ -110,17 +132,25 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
             false,
         );
     }
-    if instance_signature.is_none() {
+    // Reference parameters need the caller's storage in the layout the parameter is compiled for,
+    // which only the typed call below prepares; the backend dispatches it on the receiver's class.
+    let binds_references = instance_signature
+        .as_ref()
+        .is_some_and(|sig| sig.ref_params.iter().any(|by_ref| *by_ref));
+    if instance_signature.is_none() || (may_run_override && !binds_references) {
         let mut callable = root_descriptor_callback(ctx, callable, result_type, expr.span);
         // A parameter's inferred signature can describe a different caller's callback.
         // XML read context must use the descriptor actually selected at this invocation.
-        let arg_container = if descriptor_signature.is_some()
+        // An override keeps the passing modes of the method it replaces, so the static class's
+        // signature still says that every argument here is passed by value.
+        let argument_signature = descriptor_signature.as_ref().or(instance_signature.as_ref());
+        let arg_container = if argument_signature.is_some()
             && !args.iter().any(|arg| may_be_native_selection_reference_argument(ctx, arg))
         {
             lower_descriptor_invoker_arg_container_for_call_user_func(
                 ctx,
                 args,
-                descriptor_signature.as_ref(),
+                argument_signature,
                 true,
                 expr.span,
             )

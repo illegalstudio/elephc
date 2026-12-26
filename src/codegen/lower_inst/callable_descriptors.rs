@@ -8,6 +8,7 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
 use super::*;
+use crate::parser::ast::Visibility;
 
 /// Materializes a first-class callable value as a static descriptor pointer when possible.
 pub(super) fn lower_first_class_callable_new(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -341,51 +342,180 @@ pub(super) fn emit_instance_method_first_class_callable(
         .get(&method_key)
         .cloned()
         .unwrap_or_else(|| normalized_class.clone());
-    // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
-    // Start needs its dedicated argument array; state predicates need a hidden state operand.
-    let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
-        .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
-        return Err(CodegenIrError::unsupported(format!(
-            "instance first-class callable '{}' without emitted method body",
-            target
-        )));
-    }
-    let receiver_ty = PhpType::Object(normalized_class.clone());
-    let captures = vec![("receiver".to_string(), receiver_ty.clone(), false)];
-    let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig)?;
-    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
-        ctx.module, &impl_class, &method_key, false,
-    );
-    let invoker_label = emit_runtime_callable_invoker_in_class(
-        ctx, &sig, &captures, owns_string_return, true, Some(&impl_class),
-    );
-    let declared_name = format!(
-        "{}::{}",
-        impl_class,
-        super::callables::declared_method_name(ctx, &impl_class, &normalized_class, &method_key, method_name),
-    );
-    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
-        ctx.data,
-        &entry_label,
-        Some(&declared_name),
-        callable_descriptor::CALLABLE_DESC_KIND_FIRST_CLASS,
-        Some(&sig),
-        &captures,
-        &[],
-        callable_descriptor::CallableDescriptorInvocation::method(
-            callable_descriptor::CallableDescriptorShape::InstanceMethod,
-            Some(normalized_class),
-            method_name,
-        ),
-        Some(&invoker_label),
-    );
-    emit_runtime_descriptor_with_receiver_capture(ctx, &descriptor_label, receiver, &receiver_ty)?;
+    emit_receiver_bound_method_descriptor(
+        ctx,
+        receiver,
+        &normalized_class,
+        method_name,
+        &method_key,
+        &impl_class,
+        &sig,
+        &format!("instance first-class callable '{}'", target),
+    )?;
     // `$o->m(...)` is a Closure in PHP and consumes an object handle. The acquire
     // sits here rather than inside the shared descriptor helper because that helper
     // also builds the internal adapter for calling an `__invoke`-able object, and
     // `$obj()` creates no Closure in PHP.
     crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter);
     Ok(true)
+}
+
+/// One implementation an object of a narrower class runs instead of its static class's own.
+pub(super) struct InstanceMethodOverride {
+    /// Class whose method body runs.
+    pub(super) impl_class: String,
+    /// Runtime classes that select this body.
+    class_ids: Vec<u64>,
+}
+
+/// Lists the implementations a receiver typed `class_name` can select besides that class's own.
+///
+/// The list is empty for a private method, which PHP binds to the declaring class whatever the
+/// receiver is, and for a method no emitted subclass overrides. Object-argument variance lets a
+/// generic receiver hold a sibling instantiation, so those siblings count as subclasses too.
+pub(super) fn instance_method_overrides(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    method_key: &str,
+) -> Vec<InstanceMethodOverride> {
+    let class_name = class_name.trim_start_matches('\\');
+    let Some(static_info) = ctx.module.class_infos.get(class_name) else {
+        return Vec::new();
+    };
+    if static_info.method_visibilities.get(method_key) == Some(&Visibility::Private) {
+        return Vec::new();
+    }
+    let own_impl = static_info.method_impl_classes.get(method_key).map_or(class_name, String::as_str);
+    let generic_base = (!crate::generics::dispatch::has_fixed_instantiation(class_name))
+        .then(|| class_name.split('<').next())
+        .flatten();
+    let mut selected = std::collections::BTreeMap::<&str, Vec<u64>>::new();
+    for (candidate, info) in &ctx.module.class_infos {
+        if info.is_abstract {
+            continue;
+        }
+        let Some(impl_class) = info.method_impl_classes.get(method_key) else {
+            continue;
+        };
+        let compatible = super::method_dispatch::class_is_same_or_subclass(ctx, candidate, class_name)
+            || generic_base.is_some_and(|base| descends_from_instantiation(ctx, candidate, base));
+        if compatible && impl_class != own_impl && class_method_body_exists(ctx, impl_class, method_key) {
+            selected.entry(impl_class.as_str()).or_default().push(info.class_id);
+        }
+    }
+    selected
+        .into_iter()
+        .map(|(impl_class, mut class_ids)| {
+            class_ids.sort_unstable();
+            InstanceMethodOverride { impl_class: impl_class.to_string(), class_ids }
+        })
+        .collect()
+}
+
+/// Returns whether `class_name` is, or extends, an instantiation of the generic class `base`.
+fn descends_from_instantiation(ctx: &FunctionContext<'_>, class_name: &str, base: &str) -> bool {
+    let mut current = Some(class_name);
+    let mut visited = std::collections::HashSet::new();
+    while let Some(name) = current.filter(|name| visited.insert(*name)) {
+        if name.split_once('<').is_some_and(|(prefix, _)| prefix == base) {
+            return true;
+        }
+        current = ctx.module.class_infos.get(name).and_then(|info| info.parent.as_deref());
+    }
+    false
+}
+
+/// Leaves a runtime descriptor bound to `receiver` in the integer result register.
+///
+/// PHP resolves the method from the receiver's runtime class when the callable is created, so
+/// each override contributes its own descriptor: its signature, defaults and return ownership
+/// belong to the body that runs. `impl_class` and `sig` describe the static class's method,
+/// which every other receiver binds; without a body (an abstract declaration) no other
+/// receiver can exist.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_receiver_bound_method_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    receiver: ValueId,
+    class_name: &str,
+    method_name: &str,
+    method_key: &str,
+    impl_class: &str,
+    sig: &FunctionSig,
+    owner: &str,
+) -> Result<()> {
+    let overrides = instance_method_overrides(ctx, class_name, method_key);
+    // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
+    // Start needs its dedicated argument array; state predicates need a hidden state operand.
+    let has_own_entry = class_method_body_exists(ctx, impl_class, method_key)
+        || IntrinsicCall::instance_method(impl_class, method_key)
+            .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
+    if !has_own_entry && overrides.is_empty() {
+        return Err(CodegenIrError::unsupported(format!("{} without emitted method body", owner)));
+    }
+    let own_template = if has_own_entry {
+        Some(super::callables::runtime_instance_method_descriptor_template(
+            ctx, class_name, method_name, method_key, impl_class, sig,
+        )?)
+    } else {
+        None
+    };
+    let receiver_ty = PhpType::Object(class_name.to_string());
+    if let (Some(template), true) = (&own_template, overrides.is_empty()) {
+        return emit_runtime_descriptor_with_receiver_capture(
+            ctx, &template.descriptor_label, receiver, &receiver_ty,
+        );
+    }
+
+    let mut arms = Vec::with_capacity(overrides.len());
+    for selected in &overrides {
+        let selected_sig = ctx
+            .module
+            .class_infos
+            .get(&selected.impl_class)
+            .and_then(|info| info.methods.get(method_key))
+            .cloned()
+            .ok_or_else(|| {
+                CodegenIrError::unsupported(format!(
+                    "{} with unknown override '{}::{}'",
+                    owner, selected.impl_class, method_name
+                ))
+            })?;
+        let template = super::callables::runtime_instance_method_descriptor_template(
+            ctx, &selected.impl_class, method_name, method_key, &selected.impl_class, &selected_sig,
+        )?;
+        arms.push((template.descriptor_label, ctx.next_label("callable_override")));
+    }
+
+    // -- select the descriptor template from the receiver's runtime class --
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let class_id_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let compare_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let own_label = ctx.next_label("callable_override_none");
+    let selected_label = ctx.next_label("callable_override_selected");
+    ctx.load_value_to_result(receiver)?;
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter, result_reg, compare_reg, &own_label,
+    );
+    abi::emit_load_from_address(ctx.emitter, class_id_reg, result_reg, 0);
+    for (selected, (_, label)) in overrides.iter().zip(&arms) {
+        for class_id in &selected.class_ids {
+            abi::emit_load_int_immediate(ctx.emitter, compare_reg, *class_id as i64);
+            ctx.emitter.instruction(&format!("cmp {}, {}", class_id_reg, compare_reg)); // does the receiver's runtime class select this override?
+            abi::emit_branch_if_equal_wide(ctx.emitter, label);
+        }
+    }
+    ctx.emitter.label(&own_label);
+    if let Some(template) = &own_template {
+        abi::emit_symbol_address(ctx.emitter, result_reg, &template.descriptor_label);
+        abi::emit_jump(ctx.emitter, &selected_label);
+    } else {
+        super::callables::emit_runtime_callable_array_no_match_abort(ctx);
+    }
+    for (descriptor_label, label) in &arms {
+        ctx.emitter.label(label);
+        abi::emit_symbol_address(ctx.emitter, result_reg, descriptor_label);
+        abi::emit_jump(ctx.emitter, &selected_label);
+    }
+    ctx.emitter.label(&selected_label);
+    emit_runtime_descriptor_with_receiver_capture_from_result(ctx, receiver, &receiver_ty)
 }
