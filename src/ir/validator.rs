@@ -860,7 +860,7 @@ fn validate_instruction_immediate(
                 Err(ValidationError::UnexpectedImmediate(inst_id))
             }
         }
-        HashGetForWrite | HashSet | ArraySetMixedKey => {
+        HashGetForWrite | HashSet | ArraySetMixedKey | LoadCalledClassId => {
             if matches!(inst.immediate, None | Some(Imm::Bool(true))) {
                 Ok(())
             } else {

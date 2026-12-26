@@ -34,6 +34,9 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         let object = lower_expr(ctx, object);
         return lower_instance_callable_descriptor(ctx, object, method, expr.span, op);
     }
+    if let (CallableTarget::StaticMethod { receiver, method }, Op::FirstClassCallableNew) = (target, op) {
+        super::abstract_late_static_calls::emit_abstract_late_static_guard(ctx, receiver, method, expr.span);
+    }
     let data = ctx.intern_string(&callable_target_name(target));
     ctx.emit_value(
         op,
