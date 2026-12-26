@@ -52,7 +52,7 @@ mod pcntl_escape;
 mod throwables;
 
 use crate::context::{
-    ElephcEvalContext, ElephcEvalExecutionScope, EvalArrayCursor, EvalArrayReferenceKey,
+    ElephcEvalContext, ElephcEvalExecutionScope, EvalArrayReferenceKey,
     EvalReferenceTarget, EvalClosure, EvalClosureCaptureBinding, EvalClosureObjectTarget,
     NativeCallableDefault, NativeCallableSignature, NativeFunction,
 };

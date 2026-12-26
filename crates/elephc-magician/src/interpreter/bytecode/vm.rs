@@ -21,7 +21,7 @@ use crate::context::{ElephcEvalContext, EvalFunctionArgsFrame};
 use crate::errors::EvalStatus;
 use crate::eval_ir::{CompiledBody, CompiledModule, EvalCastType, EvalFunction, Op};
 use crate::interpreter::{
-    copy_scope_value, eval_binary_result, eval_cast_value, eval_call, eval_expr_language_construct_name,
+    copy_scope_value, eval_binary_result, eval_comparison_rereading, eval_cast_value, eval_call, eval_expr_language_construct_name,
     eval_inc_dec_value, eval_output_value, finish_eval_argument_values, release_function_args,
     eval_pcntl_maybe_dispatch, eval_release_value, eval_unary_value,
     assign_owned_scope_cell, finish_activation_scope, visible_scope_cell, EvalControl, RuntimeValueOps,
@@ -225,6 +225,22 @@ fn step(
             let operands = [left, right];
             let result = with_runtime_owners(&operands.as_slice(), || {
                 eval_binary_result(op, left, right, context, values)
+            });
+            vm.stack.push(finish_eval_argument_values(result, operands, context, values)?);
+        }
+        Op::Compare(op, left_slot, right_slot) => {
+            let right = pop(&mut vm.stack)?;
+            let left = pop(&mut vm.stack)?;
+            let operands = [left, right];
+            let name = |slot: Option<u16>| slot.map(|slot| local_name(vm, slot)).transpose();
+            let (left_name, right_name) = (name(left_slot)?, name(right_slot)?);
+            let frame = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.scope_slot;
+            let scope = frame_scope(frame, &mut vm.scopes, scope);
+            let result = with_runtime_owners(&operands.as_slice(), || {
+                eval_comparison_rereading(op, left, right, context, values, |is_left, context, _| {
+                    let name = if is_left { &left_name } else { &right_name };
+                    Ok(name.as_ref().and_then(|name| visible_scope_cell(context, scope, name)))
+                })
             });
             vm.stack.push(finish_eval_argument_values(result, operands, context, values)?);
         }

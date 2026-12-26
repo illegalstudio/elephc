@@ -9,7 +9,8 @@
 //! - Generated EIR backend assembly through `__elephc_eval_method_call`.
 //! - Generated runtime assembly through `__elephc_eval_string_context`.
 //! - Generated runtime assembly through `__elephc_eval_sprintf_numeric_warning`.
-//! - Generated runtime assembly through `__elephc_eval_object_is_enum`.
+//! - Generated runtime assembly through `__elephc_eval_object_is_enum` and
+//!   `__elephc_eval_objects_share_class`.
 //! - Generated EIR backend assembly through `__elephc_eval_static_method_call`.
 //!
 //! Key details:
@@ -213,21 +214,59 @@ pub unsafe extern "C" fn __elephc_eval_sprintf_numeric_warning(
 #[cfg(not(test))]
 #[no_mangle]
 pub unsafe extern "C" fn __elephc_eval_object_is_enum(object: *mut RuntimeCell) -> u64 {
+    std::panic::catch_unwind(|| eval_object_is_enum(object as u64) as u64).unwrap_or(0)
+}
+
+/// Looks an object identity up in the context that declared it, without dereferencing it.
+#[cfg(not(test))]
+pub(crate) fn eval_object_is_enum(identity: u64) -> bool {
+    let Some(context) = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)
+        // Owners untrack their identities before teardown, so a registered owner is live.
+        .and_then(|context| unsafe { context.as_ref() })
+    else {
+        return false;
+    };
+    context.abi_version() == ABI_VERSION
+        && context.dynamic_object_class_name(identity).is_some_and(|name| context.has_enum(&name))
+}
+
+/// Reports whether two distinct objects that share a native class id also share their PHP class.
+///
+/// Eval classes are stored on `stdClass` or a compiled parent, so the native id alone cannot
+/// tell them apart. Returns 1 when neither object is registered with eval or both have the same
+/// eval class. Distinct closures are never equal, so they report 0.
+///
+/// # Safety
+/// `left` and `right` must be live native object identities.
+#[cfg(not(test))]
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_objects_share_class(
+    left: *mut RuntimeCell, right: *mut RuntimeCell,
+) -> u64 {
     std::panic::catch_unwind(|| unsafe {
-        let identity = object as u64;
-        let Some(context) = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)
-            .and_then(|context| context.as_ref())
-        else {
-            return 0;
-        };
-        if context.abi_version() != ABI_VERSION {
-            return 0;
+        match (registered_eval_class_name(left as u64), registered_eval_class_name(right as u64)) {
+            (None, None) => 1,
+            (Some(left), Some(right)) => {
+                u64::from(left != "Closure" && left.eq_ignore_ascii_case(&right))
+            }
+            _ => 0,
         }
-        context
-            .dynamic_object_class_name(identity)
-            .is_some_and(|name| context.has_enum(&name)) as u64
     })
     .unwrap_or(0)
+}
+
+/// Returns the PHP class name the eval registry holds for a native object identity.
+///
+/// # Safety
+/// The registered owner context of `identity`, when there is one, must be live.
+#[cfg(not(test))]
+unsafe fn registered_eval_class_name(identity: u64) -> Option<String> {
+    let context = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)?;
+    let context = unsafe { context.as_ref()? };
+    if context.abi_version() != ABI_VERSION {
+        return None;
+    }
+    context.dynamic_object_class_name(identity)
 }
 
 /// Calls a static method on a class previously declared through `eval()`.
@@ -592,10 +631,12 @@ unsafe fn eval_sprintf_numeric_warning_inner(
     let Some(class_name) = context.dynamic_object_class_name(identity) else {
         return EvalStatus::RuntimeFatal.code();
     };
-    let target = if is_float == 0 { "int" } else { "float" };
+    let target = if is_float & 0xff == 0 { "int" } else { "float" };
+    // A comparison sets bit 8: PHP raises a notice there, and a warning for a cast or a format.
+    let severity = if is_float & 0x100 == 0 { "Warning" } else { "Notice" };
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
     match values.warning(&format!(
-        "Warning: Object of class {} could not be converted to {target}\n",
+        "{severity}: Object of class {} could not be converted to {target}\n",
         class_name.trim_start_matches('\\')
     )) {
         Ok(()) => EvalStatus::Ok.code(),

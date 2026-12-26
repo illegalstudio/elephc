@@ -358,3 +358,18 @@ var_dump(current((new PointerBox())->values()), key((new PointerBox())->values()
     );
     assert_eq!(out, "int(2)\nstring(1) \"b\"\nint(10)\nint(0)\n");
 }
+
+/// The pointer of an array held by a PHP reference keeps advancing inside `eval()`, where the
+/// variable is a reference wrapper around the array.
+#[test]
+fn test_eval_internal_pointer_advances_through_a_reference() {
+    let out = compile_and_run(
+        r#"<?php
+$code = '$a = [1, 2, 3]; $keep = [&$a]; echo next($a), next($a), current($a), key($a), ";";
+$h = ["x" => 1, "y" => 2, "z" => 3]; $held = [&$h];
+echo next($h), key($h), next($h), key($h), end($h), reset($h);';
+eval($argc > 0 ? $code : '');
+"#,
+    );
+    assert_eq!(out, "2332;2y3z31");
+}

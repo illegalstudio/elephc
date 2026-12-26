@@ -39,7 +39,7 @@ mod generic_new;
 mod generic_variance;
 mod inference;
 pub(crate) mod constant_cycles;
-mod loop_storage;
+pub(crate) mod loop_storage;
 mod loop_flow;
 mod finally_flow;
 mod function_names;

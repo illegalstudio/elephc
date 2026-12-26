@@ -297,6 +297,10 @@ pub(super) fn resolve_expr(
                     args: resolved_args,
                 }
             } else if let Some(rewritten) =
+                super::settype::rewrite(function_name.as_canonical().as_str(), &resolved_args, expr.span)
+            {
+                rewritten
+            } else if let Some(rewritten) =
                 rewrite_date_procedural_alias(&function_name, &resolved_args)
             {
                 rewritten

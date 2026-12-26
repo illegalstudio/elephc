@@ -7,35 +7,27 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::arrays`.
 //!
 //! Key details:
-//! - The cursor is a LOGICAL ORDINAL into the container's iteration order, never a
-//!   physical bucket index, so every read is bounds-checked against the live element
-//!   count and a stale cursor can only produce `false`/`null`, never an out-of-bounds
-//!   read. `-1` is the single canonical "invalid" cursor, matching PHP's one-way
-//!   past-the-end state (`prev()` off the front and `next()` off the back both land in
-//!   the same unrecoverable position; only `reset`/`end` restore a valid cursor).
+//! - The pointer lives in the per-granule side table of `super::array_cursor`, keyed by
+//!   the container, so it follows the array value through copies and calls.
 //! - All three helpers are LEAF routines: each starts with an inline normalization loop
-//!   that unwraps boxed Mixed cells, and every exit is a tail jump. Nothing here builds a
-//!   stack frame, so nothing can clobber the caller's return address.
+//!   that unwraps boxed Mixed cells, and every exit is a return or a tail jump.
 //! - After normalization the live element count is at header word 0 for BOTH indexed
 //!   arrays (kind 2) and hashes (kind 3), so the bounds check is one load either way.
 //! - Value boxing is delegated to already-audited ownership paths: indexed storage tail
-//!   calls `__rt_array_get_mixed_key` (the ordinary `$a[$i]` read path, which understands
-//!   every indexed `value_type`), hash storage tail calls `__rt_mixed_from_value` (which
-//!   retains containers and persists strings).
+//!   calls `__rt_array_get_mixed_key`, hash storage tail calls `__rt_mixed_from_value`.
 //! - Hash ordinals are resolved by walking the insertion-order `next` chain, so hash
 //!   reads are `O(cursor)`; indexed reads are `O(1)`.
-//! - The seek modes consumed by `__rt_array_ptr_seek` are `0` reset, `1` end, `2` next and
-//!   `3` prev. `crate::builtins::semantics::ArrayPointerOp::seek_mode` is the single source
-//!   of truth for that mapping and must stay in step with the dispatch below.
 
 use crate::codegen_support::runtime::arrays::hash_layout;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
+use super::array_cursor::{emit_slot_aarch64, emit_slot_x86_64};
+
 /// Emits the AArch64 inline normalization prologue shared by all three helpers and by
 /// `__rt_array_edge_value` (`array_first` / `array_last`).
 ///
-/// Unwraps boxed Mixed cells until a bare container remains, then leaves the container
+/// Unwraps boxed Mixed cells, reference wrappers included, until a bare container remains, then leaves the container
 /// pointer in `x0`, its live element count in `x11`, and its heap kind in `x12`, or
 /// branches to `invalid` when the input is not a live array or hash. Only `x9`-`x12` are
 /// touched, so the caller's `x1`/`x2` argument registers survive.
@@ -63,6 +55,8 @@ pub(super) fn emit_normalize_aarch64(emitter: &mut Emitter, prefix: &str, invali
     emitter.instruction("cmp x10, #4");                                         // does the cell box an indexed array?
     emitter.instruction(&format!("b.eq {}_unwrap", prefix));                    // unwrap indexed array payloads
     emitter.instruction("cmp x10, #5");                                         // does the cell box an associative array?
+    emitter.instruction(&format!("b.eq {}_unwrap", prefix));                    // unwrap associative array payloads
+    emitter.instruction("cmp x10, #7");                                         // is it a reference wrapper around another cell?
     emitter.instruction(&format!("b.ne {}", invalid));                          // non-array mixed payloads are never positionable
     emitter.label(&format!("{}_unwrap", prefix));
     emitter.instruction("ldr x0, [x0, #8]");                                    // unbox the container pointer from mixed[8]
@@ -103,6 +97,8 @@ pub(super) fn emit_normalize_x86_64(emitter: &mut Emitter, prefix: &str, invalid
     emitter.instruction("cmp r10, 4");                                          // does the cell box an indexed array?
     emitter.instruction(&format!("je {}_unwrap", prefix));                      // unwrap indexed array payloads
     emitter.instruction("cmp r10, 5");                                          // does the cell box an associative array?
+    emitter.instruction(&format!("je {}_unwrap", prefix));                      // unwrap associative array payloads
+    emitter.instruction("cmp r10, 7");                                          // is it a reference wrapper around another cell?
     emitter.instruction(&format!("jne {}", invalid));                           // non-array mixed payloads are never positionable
     emitter.label(&format!("{}_unwrap", prefix));
     emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // unbox the container pointer from mixed[8]
@@ -150,16 +146,14 @@ fn emit_hash_walk_x86_64(emitter: &mut Emitter, prefix: &str, invalid: &str) {
     emitter.label(&format!("{}_walk_done", prefix));
 }
 
-/// array_ptr_seek: compute the next internal-pointer cursor for one PHP seek operation.
+/// array_ptr_seek: move the internal pointer for one PHP seek operation.
 ///
-/// The cursor is a logical ordinal; `-1` is the single canonical invalid position. PHP
-/// only ever leaves the invalid position through `reset`/`end`, so `next`/`prev` short out
-/// to `-1` whenever the incoming cursor is already out of range — which is what makes
-/// `end($a); next($a); prev($a)` report `false` three times instead of walking back in.
+/// The cursor is the ordinal of the current element; the element count is the invalid
+/// position. PHP only ever leaves it through `reset`/`end` (or by appending, which makes
+/// the new element current), so `next`/`prev` keep an invalid cursor where it is.
 ///
-/// Input:  x0 = container pointer, x1 = current cursor, x2 = seek mode
-///         (0 = reset, 1 = end, 2 = next, 3 = prev)
-/// Output: x0 = new cursor, or `-1` when the container has no element at that position
+/// Input:  x0 / rdi = container pointer (boxed Mixed cells are unwrapped),
+///         x1 / rsi = seek mode (0 = reset, 1 = end, 2 = next, 3 = prev)
 pub fn emit_array_ptr_seek(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_array_ptr_seek_linux_x86_64(emitter);
@@ -169,75 +163,77 @@ pub fn emit_array_ptr_seek(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_ptr_seek ---");
     emitter.label_global("__rt_array_ptr_seek");
-    emit_normalize_aarch64(emitter, "__rt_aptr_seek", "__rt_aptr_seek_invalid");
-    emitter.instruction("cbz x11, __rt_aptr_seek_invalid");                     // an empty container has no valid position at all
-    emitter.instruction("cmp x2, #0");                                          // is this a reset (mode 0)?
-    emitter.instruction("b.eq __rt_aptr_seek_first");                           // reset rewinds to the first ordinal
-    emitter.instruction("cmp x2, #1");                                          // is this an end (mode 1)?
-    emitter.instruction("b.eq __rt_aptr_seek_last");                            // end jumps to the final ordinal
-    emitter.instruction("cmp x1, #0");                                          // is the incoming cursor before the first ordinal?
-    emitter.instruction("b.lt __rt_aptr_seek_invalid");                         // an already-invalid cursor stays invalid
-    emitter.instruction("cmp x1, x11");                                         // is the incoming cursor past the last ordinal?
-    emitter.instruction("b.ge __rt_aptr_seek_invalid");                         // a stale past-the-end cursor stays invalid
-    emitter.instruction("cmp x2, #2");                                          // is this a next (mode 2)?
-    emitter.instruction("b.eq __rt_aptr_seek_forward");                         // forward steps add one ordinal
-    emitter.instruction("cbz x1, __rt_aptr_seek_invalid");                      // stepping back off the front lands on the invalid cursor
-    emitter.instruction("sub x0, x1, #1");                                      // x0 = previous ordinal
-    emitter.instruction("ret");                                                 // return the rewound cursor
-    emitter.label("__rt_aptr_seek_forward");
-    emitter.instruction("add x0, x1, #1");                                      // x0 = next ordinal
-    emitter.instruction("cmp x0, x11");                                         // has the cursor stepped past the last ordinal?
-    emitter.instruction("b.ge __rt_aptr_seek_invalid");                         // stepping past the end lands on the invalid cursor
-    emitter.instruction("ret");                                                 // return the advanced cursor
+    emit_normalize_aarch64(emitter, "__rt_aptr_seek", "__rt_aptr_seek_done");
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_aptr_seek_done");
+    // -- compute the new position from the current one and the element count --
+    emitter.instruction("ldr w12, [x9]");                                       // current ordinal
+    emitter.instruction("cbz x1, __rt_aptr_seek_first");                        // reset()
+    emitter.instruction("cmp x1, #1");                                          // end()?
+    emitter.instruction("b.eq __rt_aptr_seek_last");                            // jump to the last element
+    emitter.instruction("cmp x12, x11");                                        // is the pointer already invalid?
+    emitter.instruction("b.hs __rt_aptr_seek_invalid");                         // next()/prev() cannot leave that state
+    emitter.instruction("cmp x1, #2");                                          // next()?
+    emitter.instruction("b.ne __rt_aptr_seek_back");                            // otherwise prev()
+    emitter.instruction("add x12, x12, #1");                                    // one element forward
+    emitter.instruction("b __rt_aptr_seek_store");                              // publish it
+    emitter.label("__rt_aptr_seek_back");
+    emitter.instruction("cbz x12, __rt_aptr_seek_invalid");                     // stepping before the first element
+    emitter.instruction("sub x12, x12, #1");                                    // one element back
+    emitter.instruction("b __rt_aptr_seek_store");                              // publish it
     emitter.label("__rt_aptr_seek_first");
-    emitter.instruction("mov x0, #0");                                          // reset selects the first ordinal
-    emitter.instruction("ret");                                                 // return the rewound cursor
+    emitter.instruction("mov x12, #0");                                         // first element
+    emitter.instruction("b __rt_aptr_seek_store");                              // publish it
     emitter.label("__rt_aptr_seek_last");
-    emitter.instruction("sub x0, x11, #1");                                     // end selects the final ordinal
-    emitter.instruction("ret");                                                 // return the advanced cursor
+    emitter.instruction("subs x12, x11, #1");                                   // last element
+    emitter.instruction("csel x12, xzr, x12, lo");                              // an empty array stays at position 0
+    emitter.instruction("b __rt_aptr_seek_store");                              // publish it
     emitter.label("__rt_aptr_seek_invalid");
-    emitter.instruction("mov x0, #-1");                                         // -1 is the canonical invalid cursor
-    emitter.instruction("ret");                                                 // return the invalid cursor
+    emitter.instruction("mov x12, x11");                                        // the count marks the invalid position
+    emitter.label("__rt_aptr_seek_store");
+    emitter.instruction("str w12, [x9]");                                       // remember the position
+    emitter.label("__rt_aptr_seek_done");
+    emitter.instruction("ret");                                                 // the caller reads the value next
 }
 
-/// x86_64 Linux implementation of `__rt_array_ptr_seek`.
-/// Input:  rdi = container pointer, rsi = current cursor, rdx = seek mode
-/// Output: rax = new cursor, or `-1` for the invalid position
+/// Emits the x86_64 implementation of `__rt_array_ptr_seek`.
 fn emit_array_ptr_seek_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_ptr_seek ---");
     emitter.label_global("__rt_array_ptr_seek");
-    emit_normalize_x86_64(emitter, "__rt_aptr_seek", "__rt_aptr_seek_invalid");
-    emitter.instruction("test r11, r11");                                       // is the container empty?
-    emitter.instruction("je __rt_aptr_seek_invalid");                           // an empty container has no valid position at all
-    emitter.instruction("cmp rdx, 0");                                          // is this a reset (mode 0)?
-    emitter.instruction("je __rt_aptr_seek_first");                             // reset rewinds to the first ordinal
-    emitter.instruction("cmp rdx, 1");                                          // is this an end (mode 1)?
-    emitter.instruction("je __rt_aptr_seek_last");                              // end jumps to the final ordinal
-    emitter.instruction("cmp rsi, 0");                                          // is the incoming cursor before the first ordinal?
-    emitter.instruction("jl __rt_aptr_seek_invalid");                           // an already-invalid cursor stays invalid
-    emitter.instruction("cmp rsi, r11");                                        // is the incoming cursor past the last ordinal?
-    emitter.instruction("jge __rt_aptr_seek_invalid");                          // a stale past-the-end cursor stays invalid
-    emitter.instruction("cmp rdx, 2");                                          // is this a next (mode 2)?
-    emitter.instruction("je __rt_aptr_seek_forward");                           // forward steps add one ordinal
-    emitter.instruction("test rsi, rsi");                                       // is the cursor already on the first ordinal?
-    emitter.instruction("je __rt_aptr_seek_invalid");                           // stepping back off the front lands on the invalid cursor
-    emitter.instruction("lea rax, [rsi - 1]");                                  // rax = previous ordinal
-    emitter.instruction("ret");                                                 // return the rewound cursor
-    emitter.label("__rt_aptr_seek_forward");
-    emitter.instruction("lea rax, [rsi + 1]");                                  // rax = next ordinal
-    emitter.instruction("cmp rax, r11");                                        // has the cursor stepped past the last ordinal?
-    emitter.instruction("jge __rt_aptr_seek_invalid");                          // stepping past the end lands on the invalid cursor
-    emitter.instruction("ret");                                                 // return the advanced cursor
+    emit_normalize_x86_64(emitter, "__rt_aptr_seek", "__rt_aptr_seek_done");
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_aptr_seek_done");
+    // -- compute the new position from the current one and the element count --
+    emitter.instruction("mov eax, DWORD PTR [r9]");                             // current ordinal
+    emitter.instruction("test rsi, rsi");                                       // reset()?
+    emitter.instruction("jz __rt_aptr_seek_first");                             // go to the first element
+    emitter.instruction("cmp rsi, 1");                                          // end()?
+    emitter.instruction("je __rt_aptr_seek_last");                              // go to the last element
+    emitter.instruction("cmp rax, r11");                                        // is the pointer already invalid?
+    emitter.instruction("jae __rt_aptr_seek_invalid");                          // next()/prev() cannot leave that state
+    emitter.instruction("cmp rsi, 2");                                          // next()?
+    emitter.instruction("jne __rt_aptr_seek_back");                             // otherwise prev()
+    emitter.instruction("add rax, 1");                                          // one element forward
+    emitter.instruction("jmp __rt_aptr_seek_store");                            // publish it
+    emitter.label("__rt_aptr_seek_back");
+    emitter.instruction("test rax, rax");                                       // already on the first element?
+    emitter.instruction("jz __rt_aptr_seek_invalid");                           // stepping before it
+    emitter.instruction("sub rax, 1");                                          // one element back
+    emitter.instruction("jmp __rt_aptr_seek_store");                            // publish it
     emitter.label("__rt_aptr_seek_first");
-    emitter.instruction("xor eax, eax");                                        // reset selects the first ordinal
-    emitter.instruction("ret");                                                 // return the rewound cursor
+    emitter.instruction("xor eax, eax");                                        // first element
+    emitter.instruction("jmp __rt_aptr_seek_store");                            // publish it
     emitter.label("__rt_aptr_seek_last");
-    emitter.instruction("lea rax, [r11 - 1]");                                  // end selects the final ordinal
-    emitter.instruction("ret");                                                 // return the advanced cursor
+    emitter.instruction("mov rax, r11");                                        // element count
+    emitter.instruction("test rax, rax");                                       // empty array?
+    emitter.instruction("jz __rt_aptr_seek_store");                             // it stays at position 0
+    emitter.instruction("sub rax, 1");                                          // last element
+    emitter.instruction("jmp __rt_aptr_seek_store");                            // publish it
     emitter.label("__rt_aptr_seek_invalid");
-    emitter.instruction("mov rax, -1");                                         // -1 is the canonical invalid cursor
-    emitter.instruction("ret");                                                 // return the invalid cursor
+    emitter.instruction("mov rax, r11");                                        // the count marks the invalid position
+    emitter.label("__rt_aptr_seek_store");
+    emitter.instruction("mov DWORD PTR [r9], eax");                             // remember the position
+    emitter.label("__rt_aptr_seek_done");
+    emitter.instruction("ret");                                                 // the caller reads the value next
 }
 
 /// array_ptr_key: box the key at a logical cursor as a Mixed cell (`key()`).
@@ -246,7 +242,7 @@ fn emit_array_ptr_seek_linux_x86_64(emitter: &mut Emitter) {
 /// once the internal pointer has run off either end. Indexed keys are the ordinal itself
 /// because elephc's indexed storage is dense; hash keys come from the ordinal's entry.
 ///
-/// Input:  x0 = container pointer, x1 = cursor ordinal
+/// Input:  x0 = container pointer
 /// Output: x0 = boxed Mixed key, or boxed null when the cursor is invalid
 pub fn emit_array_ptr_key(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -258,6 +254,11 @@ pub fn emit_array_ptr_key(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_ptr_key ---");
     emitter.label_global("__rt_array_ptr_key");
     emit_normalize_aarch64(emitter, "__rt_aptr_key", "__rt_aptr_key_null");
+    // -- load the container's internal pointer --
+    emitter.instruction("mov x1, #0");                                          // static containers stay on the first element
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_aptr_key_loaded");
+    emitter.instruction("ldr w1, [x9]");                                        // current ordinal
+    emitter.label("__rt_aptr_key_loaded");
     emitter.instruction("cmp x1, #0");                                          // is the cursor before the first ordinal?
     emitter.instruction("b.lt __rt_aptr_key_null");                             // invalid cursors have no key
     emitter.instruction("cmp x1, x11");                                         // is the cursor past the last ordinal?
@@ -290,13 +291,18 @@ pub fn emit_array_ptr_key(emitter: &mut Emitter) {
 }
 
 /// x86_64 Linux implementation of `__rt_array_ptr_key`.
-/// Input:  rdi = container pointer, rsi = cursor ordinal
+/// Input:  rdi = container pointer
 /// Output: rax = boxed Mixed key, or boxed null when the cursor is invalid
 fn emit_array_ptr_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_ptr_key ---");
     emitter.label_global("__rt_array_ptr_key");
     emit_normalize_x86_64(emitter, "__rt_aptr_key", "__rt_aptr_key_null");
+    // -- load the container's internal pointer --
+    emitter.instruction("xor esi, esi");                                        // static containers stay on the first element
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_aptr_key_loaded");
+    emitter.instruction("mov esi, DWORD PTR [r9]");                             // current ordinal
+    emitter.label("__rt_aptr_key_loaded");
     emitter.instruction("cmp rsi, 0");                                          // is the cursor before the first ordinal?
     emitter.instruction("jl __rt_aptr_key_null");                               // invalid cursors have no key
     emitter.instruction("cmp rsi, r11");                                        // is the cursor past the last ordinal?
@@ -336,7 +342,7 @@ fn emit_array_ptr_key_linux_x86_64(emitter: &mut Emitter) {
 /// cursors box `false`, matching PHP's return value once the pointer is off the end — and
 /// PHP has the same `false`-vs-`false` ambiguity for an element that really holds `false`.
 ///
-/// Input:  x0 = container pointer, x1 = cursor ordinal
+/// Input:  x0 = container pointer
 /// Output: x0 = boxed Mixed value, or boxed `false` when the cursor is invalid
 pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
@@ -348,6 +354,11 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
     emitter.comment("--- runtime: array_ptr_value ---");
     emitter.label_global("__rt_array_ptr_value");
     emit_normalize_aarch64(emitter, "__rt_aptr_val", "__rt_aptr_val_false");
+    // -- load the container's internal pointer --
+    emitter.instruction("mov x1, #0");                                          // static containers stay on the first element
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_aptr_val_loaded");
+    emitter.instruction("ldr w1, [x9]");                                        // current ordinal
+    emitter.label("__rt_aptr_val_loaded");
     emitter.instruction("cmp x1, #0");                                          // is the cursor before the first ordinal?
     emitter.instruction("b.lt __rt_aptr_val_false");                            // invalid cursors have no value
     emitter.instruction("cmp x1, x11");                                         // is the cursor past the last ordinal?
@@ -380,13 +391,18 @@ pub fn emit_array_ptr_value(emitter: &mut Emitter) {
 }
 
 /// x86_64 Linux implementation of `__rt_array_ptr_value`.
-/// Input:  rdi = container pointer, rsi = cursor ordinal
+/// Input:  rdi = container pointer
 /// Output: rax = boxed Mixed value, or boxed `false` when the cursor is invalid
 fn emit_array_ptr_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_ptr_value ---");
     emitter.label_global("__rt_array_ptr_value");
     emit_normalize_x86_64(emitter, "__rt_aptr_val", "__rt_aptr_val_false");
+    // -- load the container's internal pointer --
+    emitter.instruction("xor esi, esi");                                        // static containers stay on the first element
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_aptr_val_loaded");
+    emitter.instruction("mov esi, DWORD PTR [r9]");                             // current ordinal
+    emitter.label("__rt_aptr_val_loaded");
     emitter.instruction("cmp rsi, 0");                                          // is the cursor before the first ordinal?
     emitter.instruction("jl __rt_aptr_val_false");                              // invalid cursors have no value
     emitter.instruction("cmp rsi, r11");                                        // is the cursor past the last ordinal?

@@ -94,6 +94,8 @@ pub struct ElephcEvalContext {
     pub(super) included_main_file: Option<String>,
     /// `declare(strict_types=...)` for the eval fragment currently executing.
     pub(super) strict_types: bool,
+    /// Whether a user sort already reported a boolean comparator since the last sort began.
+    pub(crate) user_sort_bool_warned: bool,
     pub(super) error_reporting: i64,
     pub(super) error_handler: Option<EvalErrorHandlerState>,
     pub(super) error_handler_stack: Vec<Option<EvalErrorHandlerState>>,
@@ -106,7 +108,6 @@ pub struct ElephcEvalContext {
     pub(super) dynamic_property_aliases: HashMap<(u64, String), EvalReferenceTarget>,
     pub(super) array_element_aliases: HashMap<usize, EvalArrayReferenceAliases>,
     pub(super) array_reference_retirements: crate::ffi::array_references::ArrayReferenceRetirements,
-    pub(super) array_cursors: HashMap<usize, EvalArrayCursor>,
     pub(super) pcntl_foreign_callables: HashMap<
         usize,
         (RuntimeCellHandle, pcntl_runtime::EvalPcntlContextLease),
@@ -211,6 +212,7 @@ impl ElephcEvalContext {
             included_file_order: Vec::new(),
             included_main_file: None,
             strict_types: false,
+            user_sort_bool_warned: false,
             error_reporting: crate::eval_php_profile::eval_all_error_mask(),
             error_handler: None,
             error_handler_stack: Vec::new(),
@@ -223,7 +225,6 @@ impl ElephcEvalContext {
             dynamic_property_aliases: HashMap::new(),
             array_element_aliases: HashMap::new(),
             array_reference_retirements: Default::default(),
-            array_cursors: HashMap::new(),
             pcntl_foreign_callables: HashMap::new(),
             may_have_foreign_pcntl_callables: false,
             dynamic_initialized_properties: HashSet::new(),
@@ -320,6 +321,7 @@ impl ElephcEvalContext {
             included_file_order: Vec::new(),
             included_main_file: None,
             strict_types: false,
+            user_sort_bool_warned: false,
             error_reporting: crate::eval_php_profile::eval_all_error_mask(),
             error_handler: None,
             error_handler_stack: Vec::new(),
@@ -332,7 +334,6 @@ impl ElephcEvalContext {
             dynamic_property_aliases: HashMap::new(),
             array_element_aliases: HashMap::new(),
             array_reference_retirements: Default::default(),
-            array_cursors: HashMap::new(),
             pcntl_foreign_callables: HashMap::new(),
             may_have_foreign_pcntl_callables: false,
             dynamic_initialized_properties: HashSet::new(),

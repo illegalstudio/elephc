@@ -505,7 +505,7 @@ pub(super) fn lease_managed_call_argument_ref_cell(
     }
 }
 
-/// Roots callback, validation and XML-setter operands with independently owned results.
+/// Roots callback, validation, search and XML-setter operands with independently owned results.
 pub(super) fn root_non_aliasing_callback_operands(
     ctx: &mut LoweringContext<'_, '_>,
     def: &crate::builtins::registry::BuiltinDef,
@@ -544,6 +544,9 @@ pub(super) fn root_non_aliasing_callback_operands(
             def.spec.semantics.result_ownership,
             BuiltinResultOwnership::NonHeap | BuiltinResultOwnership::Fresh | BuiltinResultOwnership::Independent
         );
+    if independent_result && search_may_convert_an_object(ctx, def, operands) {
+        return root_search_operands(ctx, operands, span);
+    }
     if !needs_unwind_roots || !independent_result {
         return Vec::new();
     }
@@ -553,6 +556,48 @@ pub(super) fn root_non_aliasing_callback_operands(
         if ctx.has_call_argument_guard(*operand) { continue; }
         let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
         let (value, root) = root_owned_call_operand(ctx, value, span);
+        *operand = value.value;
+        if let Some(slot) = root { roots.push((index, slot)); }
+    }
+    roots
+}
+
+/// Returns whether `in_array()` / `array_search()` may compare an object with a string, which runs
+/// a user `__toString()` in the middle of the scan.
+fn search_may_convert_an_object(
+    ctx: &LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &[crate::ir::ValueId],
+) -> bool {
+    use crate::builtins::semantics::BuiltinLoweringContext;
+    let [needle, haystack, ..] = operands else { return false; };
+    if !matches!(def.name, "in_array" | "array_search")
+        || !ctx.compares_through_user_string_conversion()
+    {
+        return false;
+    }
+    let needle = ctx.builder.value_php_type(*needle);
+    let element = match ctx.builder.value_php_type(*haystack).codegen_repr() {
+        PhpType::Array(value) | PhpType::AssocArray { value, .. } => *value,
+        _ => PhpType::Mixed,
+    };
+    crate::ir::may_reach_object_string_comparison(&needle, &element)
+}
+
+/// Gives a search its own references to the needle and the haystack.
+///
+/// The `__toString()` it runs may replace the variables they were read from, or throw. The slots
+/// keep both values alive for the rest of the scan and release them while unwinding.
+fn root_search_operands(
+    ctx: &mut LoweringContext<'_, '_>,
+    operands: &mut [crate::ir::ValueId],
+    span: Span,
+) -> Vec<(usize, crate::ir::LocalSlotId)> {
+    let mut roots = Vec::new();
+    for (index, operand) in operands.iter_mut().enumerate().take(2) {
+        if ctx.has_call_argument_guard(*operand) { continue; }
+        let value = LoweredValue { value: *operand, ir_type: ctx.builder.value_type(*operand) };
+        let (value, root) = root_call_operand(ctx, value, span);
         *operand = value.value;
         if let Some(slot) = root { roots.push((index, slot)); }
     }
@@ -1306,7 +1351,8 @@ pub(super) fn pin_throwing_builtin_operands(
         crate::builtins::semantics::BuiltinResultOwnership::NonHeap
             | crate::builtins::semantics::BuiltinResultOwnership::Fresh
             | crate::builtins::semantics::BuiltinResultOwnership::Independent
-    ) || !Ownership::php_type_needs_lifetime_tracking(result_type);
+    ) || !Ownership::php_type_needs_lifetime_tracking(result_type)
+        || selects_detached_copy(ctx, def, operands, result_type);
     if !independent_result {
         return Vec::new();
     }
@@ -1321,4 +1367,21 @@ pub(super) fn pin_throwing_builtin_operands(
         .map(|(_, operand)| *operand)
         .collect::<Vec<_>>();
     pin_in_flight_owners(ctx, &pinnable, span)
+}
+
+/// Returns whether a variadic `min()` / `max()` returns a detached copy of its winner while a user
+/// `__toString()` may throw out of the selection. The static contract says the result may alias
+/// an argument, which holds for the other forms and for the GMP reducer.
+fn selects_detached_copy(
+    ctx: &LoweringContext<'_, '_>,
+    def: &crate::builtins::registry::BuiltinDef,
+    operands: &[crate::ir::ValueId],
+    result_type: &PhpType,
+) -> bool {
+    use crate::builtins::semantics::BuiltinLoweringContext;
+    matches!(def.name, "min" | "max")
+        && operands.len() >= 2
+        && matches!(result_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && ctx.compares_through_user_string_conversion()
+        && !ctx.has_class("GMP")
 }

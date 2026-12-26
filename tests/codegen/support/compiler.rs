@@ -516,6 +516,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         resolved, false, php_version, &mut prelude_inventory,
     );
     let resolved = elephc::core_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
+    let resolved = elephc::byref_builtin_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::parse_str_prelude::inject_if_used(
         resolved,
         &overrides,

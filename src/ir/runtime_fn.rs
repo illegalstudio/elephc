@@ -133,8 +133,14 @@ pub enum RuntimeFnId {
     ArrayMultisort,
     ArrayPad,
     ArrayPop,
-    /// Resolves the next internal-array-pointer cursor for `reset`/`end`/`next`/`prev`.
-    ArrayPtrSeek,
+    /// Move the internal array pointer for `next()` and box the value it lands on.
+    ArrayPtrNext,
+    /// Move the internal array pointer for `prev()` and box the value it lands on.
+    ArrayPtrPrev,
+    /// Move the internal array pointer for `reset()` and box the value it lands on.
+    ArrayPtrReset,
+    /// Move the internal array pointer for `end()` and box the value it lands on.
+    ArrayPtrEnd,
     /// Boxes the key at an internal-array-pointer cursor for `key()`.
     ArrayPtrKey,
     /// Boxes the value at an internal-array-pointer cursor for `current()` and friends.
@@ -1160,8 +1166,9 @@ impl RuntimeFnId {
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
-            RuntimeFnId::ArrayPtrSeek => Some((3, Some(3))),
-            RuntimeFnId::ArrayPtrKey | RuntimeFnId::ArrayPtrValue => Some((2, Some(2))),
+            RuntimeFnId::ArrayPtrNext | RuntimeFnId::ArrayPtrPrev | RuntimeFnId::ArrayPtrReset
+            | RuntimeFnId::ArrayPtrEnd | RuntimeFnId::ArrayPtrKey
+            | RuntimeFnId::ArrayPtrValue => Some((1, Some(1))),
             RuntimeFnId::ArrayMapSumAdd | RuntimeFnId::ArrayMapSumAddInt | RuntimeFnId::ArrayMapSumProbeInt | RuntimeFnId::ArrayFilterCountMod => Some((2, Some(2))),
             RuntimeFnId::ArrayMapSumAddIntCached => Some((3, Some(3))),
             RuntimeFnId::ArrayMapSumAddSafe => Some((2, Some(2))),
@@ -3715,6 +3722,8 @@ impl RuntimeFnId {
                 // the box is independently owned and never aliases the receiving array.
                 | RuntimeFnId::ArrayPtrKey
                 | RuntimeFnId::ArrayPtrValue
+                | RuntimeFnId::ArrayPtrNext | RuntimeFnId::ArrayPtrPrev
+                | RuntimeFnId::ArrayPtrReset | RuntimeFnId::ArrayPtrEnd
                 // Array-edge value/key functions box their answer through the same
                 // `__rt_mixed_from_value` / `__rt_array_get_mixed_key` paths, so the cell is
                 // independently owned and never aliases the source array.
@@ -4140,7 +4149,10 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayMultisort => "array_multisort",
             RuntimeFnId::ArrayPad => "array_pad",
             RuntimeFnId::ArrayPop => "array_pop",
-            RuntimeFnId::ArrayPtrSeek => "array_ptr_seek",
+            RuntimeFnId::ArrayPtrNext => "array_ptr_next",
+            RuntimeFnId::ArrayPtrPrev => "array_ptr_prev",
+            RuntimeFnId::ArrayPtrReset => "array_ptr_reset",
+            RuntimeFnId::ArrayPtrEnd => "array_ptr_end",
             RuntimeFnId::ArrayPtrKey => "array_ptr_key",
             RuntimeFnId::ArrayPtrValue => "array_ptr_value",
             RuntimeFnId::ArrayProduct => "array_product",

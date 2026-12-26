@@ -1158,6 +1158,22 @@ impl<'a> FunctionContext<'a> {
         self.store_value_to_local_as(slot, value, RefCellStorePrevious::Keep)
     }
 
+    /// Whether `value` is a concrete container that `LoadLocal` unboxed out of a raw Mixed
+    /// slot, and therefore owns a reference of its own.
+    pub(super) fn value_is_unboxed_local_load(
+        &self, slot: LocalSlotId, value: ValueId,
+    ) -> Result<bool> {
+        let loaded = self.function.value(value).and_then(|value| match value.def {
+            ValueDef::Instruction { inst, .. } => self.function.instruction(inst),
+            _ => None,
+        }).is_some_and(|inst| inst.op == Op::LoadLocal);
+        Ok(loaded
+            && self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+            && matches!(self.local_php_type(slot)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+            && matches!(self.value_php_type(value)?.codegen_repr(),
+                PhpType::Array(_) | PhpType::AssocArray { .. }))
+    }
+
     /// Identifies a borrowed concrete container read from an unpromoted boxed reference local.
     pub(super) fn needs_borrowed_container_lease(
         &self, slot: LocalSlotId, value: ValueId,
@@ -1193,6 +1209,11 @@ impl<'a> FunctionContext<'a> {
                 return self.store_receiver_value_to_local(slot, value);
             }
             return self.store_owned_container_to_raw_local(slot, value);
+        }
+        // EIR releases the unboxed load after this publish, so the slot's new box takes a
+        // reference of its own instead of the value's.
+        if self.value_is_unboxed_local_load(slot, value)? && self.value_is_released_later(value) {
+            return self.store_receiver_value_to_local(slot, value);
         }
         self.store_container_writeback_to_local(slot, value)
     }

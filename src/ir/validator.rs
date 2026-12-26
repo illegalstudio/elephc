@@ -941,7 +941,7 @@ fn validate_opcode_rules(
         ConstI64 | ConstBool | ConstNull => check_count(inst_id, inst, 0, "0"),
         ConstF64 | ConstStr | ConstClassName | ConstEnumCase | LoadCalledClassId | DataAddr | ArrayNew | HashNew
         | GeneratorNew | InvokerRefArg
-        | ErrorSuppressBegin | ErrorSuppressEnd | TryPushHandler | TryPopHandler
+        | ErrorSuppressBegin | ErrorSuppressEnd | SortRethrow | TryPushHandler | TryPopHandler
         | CatchCurrent | CatchBind | FinallyEnter | FinallyExit | IncludeOnceMark
         | IncludeOnceGuard | IncludeOnceTest | FunctionVariantMark | FunctionVariantDispatch | EvalFunctionExists
         | EvalClassExists | EvalConstantExists | EvalConstantFetch | ConcatReset | GcCollect

@@ -18,7 +18,8 @@
 //! - `eval()`, `extract()`, `compact()`, `get_defined_vars()`, `parse_str()`, and a runtime
 //!   `include` can rebind any local, so a body using them records no call at all.
 //! - A call inside an operand that may be skipped (`?:` branches, the right side of `&&`, `||`,
-//!   and `??`, `match` arms) is not recorded as unconditional.
+//!   and `??`, `match` arms) is not recorded as unconditional. A key sort there is listed under
+//!   the outermost such expression, which promotes the receiver before any operand runs.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,7 +28,7 @@ use crate::parser::ast::{ArrayEntry, BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
 
 use super::alias_groups::RefAliasGroups;
-use super::changes_array_layout;
+use super::{changes_array_layout, KEY_SORTS};
 
 /// Call-shaped language constructs that never keep a reference to their operands.
 const LANGUAGE_CONSTRUCTS: &[&str] = &["unset", "isset", "empty", "exit", "die"];
@@ -41,9 +42,23 @@ const SCOPE_BUILTINS: &[&str] = &["eval", "extract", "compact", "get_defined_var
 pub(crate) struct KeySortAliasSites {
     sites: HashMap<Span, Vec<String>>,
     unconditional: HashSet<Span>,
+    /// Outermost conditional expression -> the key sorts in its skippable operands.
+    guarded: HashMap<Span, Vec<Expr>>,
+    /// The spans of every call listed in `guarded`.
+    guarded_calls: HashSet<Span>,
 }
 
 impl KeySortAliasSites {
+    /// Returns the key sorts that the conditional expression at `span` may skip.
+    pub(crate) fn guarded_sorts(&self, span: Span) -> Option<&[Expr]> {
+        self.guarded.get(&span).map(Vec::as_slice)
+    }
+
+    /// Reports whether the call at `span` is a key sort an enclosing expression may skip.
+    pub(crate) fn is_guarded(&self, span: Span) -> bool {
+        self.guarded_calls.contains(&span)
+    }
+
     /// Reports whether the call at `span` runs whenever its statement runs.
     ///
     /// A call in a `?:` branch, after `&&`, `||`, or `??`, or in a `match` arm may be skipped,
@@ -74,7 +89,13 @@ pub(crate) fn find_key_sort_alias_sites<'a>(
     if scan.scope_escape {
         return KeySortAliasSites::default();
     }
-    KeySortAliasSites { sites: scan.sites, unconditional: scan.unconditional }
+    let guarded_calls = scan.guarded.values().flatten().map(|call| call.span).collect();
+    KeySortAliasSites {
+        sites: scan.sites,
+        unconditional: scan.unconditional,
+        guarded: scan.guarded,
+        guarded_calls,
+    }
 }
 
 /// Walk state: the alias sets on the current path and the sort calls seen so far.
@@ -85,6 +106,9 @@ struct Scan {
     unconditional: HashSet<Span>,
     /// How many conditionally evaluated operands enclose the expression being walked.
     conditional: u32,
+    /// The outermost expression whose skippable operand is being walked.
+    guard: Option<Span>,
+    guarded: HashMap<Span, Vec<Expr>>,
     scope_escape: bool,
 }
 
@@ -314,11 +338,14 @@ impl Scan {
         }
     }
 
-    /// Walks `walk` as an operand that may not be evaluated.
-    fn conditionally(&mut self, walk: impl FnOnce(&mut Self)) {
+    /// Walks `walk` as an operand of the expression at `span` that may not be evaluated.
+    fn conditionally(&mut self, span: Option<Span>, walk: impl FnOnce(&mut Self)) {
+        let outer = self.guard;
+        self.guard = outer.or(span.filter(|span| span.identifies_a_node()));
         self.conditional += 1;
         walk(self);
         self.conditional -= 1;
+        self.guard = outer;
     }
 
     /// Walks one expression, recording sort calls and every way it can share a local's cell.
@@ -326,7 +353,7 @@ impl Scan {
         match &expr.kind {
             ExprKind::Ternary { condition, then_expr, else_expr } => {
                 self.expr(condition);
-                self.conditionally(|scan| {
+                self.conditionally(Some(expr.span), |scan| {
                     scan.expr(then_expr);
                     scan.expr(else_expr);
                 });
@@ -334,17 +361,17 @@ impl Scan {
             }
             ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
                 self.expr(value);
-                self.conditionally(|scan| scan.expr(default));
+                self.conditionally(Some(expr.span), |scan| scan.expr(default));
                 return;
             }
             ExprKind::BinaryOp { left, op: BinOp::And | BinOp::Or | BinOp::NullCoalesce, right } => {
                 self.expr(left);
-                self.conditionally(|scan| scan.expr(right));
+                self.conditionally(Some(expr.span), |scan| scan.expr(right));
                 return;
             }
             ExprKind::Match { subject, arms, default } => {
                 self.expr(subject);
-                self.conditionally(|scan| {
+                self.conditionally(Some(expr.span), |scan| {
                     for (conditions, value) in arms {
                         for condition in conditions {
                             scan.expr(condition);
@@ -371,7 +398,7 @@ impl Scan {
                     for arg in args {
                         self.taint_closure_captures(arg);
                     }
-                    self.record_sort(expr.span, args);
+                    self.record_sort(expr, &key, args);
                 }
                 if crate::builtins::registry::lookup(&key).is_none()
                     && !LANGUAGE_CONSTRUCTS.contains(&key.as_str())
@@ -415,7 +442,7 @@ impl Scan {
                 for name in &names {
                     self.groups.mark_imprecise(name);
                 }
-                self.conditionally(|scan| scan.block(prelude));
+                self.conditionally(None, |scan| scan.block(prelude));
                 if matches!(value.kind, ExprKind::Reference(_)) {
                     if let ExprKind::Variable(name) = &target.kind {
                         self.groups.mark_imprecise(name);
@@ -434,7 +461,8 @@ impl Scan {
     }
 
     /// Records the receiver's exact alias set at a key-sort call, when it has one.
-    fn record_sort(&mut self, span: Span, args: &[Expr]) {
+    fn record_sort(&mut self, call: &Expr, key: &str, args: &[Expr]) {
+        let span = call.span;
         let Some(receiver) = sort_receiver(args) else {
             return;
         };
@@ -442,6 +470,9 @@ impl Scan {
             self.unconditional.insert(span);
         } else {
             self.unconditional.remove(&span);
+            if let Some(guard) = self.guard.filter(|_| KEY_SORTS.contains(&key)) {
+                self.guarded.entry(guard).or_default().push(call.clone());
+            }
         }
         if self.groups.is_exact(receiver) {
             self.sites.insert(span, self.groups.members(receiver));

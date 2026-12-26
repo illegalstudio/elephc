@@ -257,6 +257,14 @@ Aliases: `(integer)`, `(double)`, `(real)`, `(boolean)`.
 | `unset()`       | `unset($var, ...$vars): void` | Unbinds one or more variables. On an eligible local a later read is a compile error, in both modes — see [Local retyping](#local-retyping) |
 | `settype()`     | `settype($var, $type): bool` | Changes variable type in place |
 
+`settype($var, "array")` and `settype($var, "object")` with a literal type are compiled
+as `$var = (array) $var` and `$var = (object) $var`, and `"null"` as `$var = null`. A local
+with a concrete static type therefore cannot change to one of those types, exactly as with
+the assignment itself; use a `mixed` variable or parameter. The place must be one that can
+be named twice without effect (a variable, a property, or an element with a literal or
+variable index). `call_user_func()` passes its arguments by value, so a by-reference builtin
+called through it works on a copy and raises PHP's warning.
+
 PHP's predicate aliases are supported and behave identically to their canonical
 forms: `is_integer()` and `is_long()` are aliases of `is_int()`, and
 `is_double()` and `is_real()` are aliases of `is_float()`.

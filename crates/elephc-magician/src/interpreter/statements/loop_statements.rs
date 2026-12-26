@@ -6,9 +6,11 @@
 //!
 //! Key details:
 //! - Break/continue control, foreach array/object/iterator traversal, and key materialization are preserved.
-//! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
+//! - By-value foreach and switch own their evaluated operand through every body exit and retire
+//!   it afterward.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::with_runtime_owners;
 
 /// Executes a PHP `static $name = expr;` declaration in the current eval scope.
 pub(in crate::interpreter) fn execute_static_var_stmt(
@@ -42,6 +44,9 @@ pub(in crate::interpreter) fn execute_static_var_stmt(
 }
 
 /// Executes a PHP switch with loose case matching, default fallback, and fallthrough.
+///
+/// The switch owns its subject until it ends: a case's `__toString()` may replace the variable
+/// that the subject was read from.
 pub(in crate::interpreter) fn execute_switch_stmt(
     expr: &EvalExpr,
     cases: &[EvalSwitchCase],
@@ -49,37 +54,64 @@ pub(in crate::interpreter) fn execute_switch_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let subject = eval_expr(expr, context, scope, values)?;
-    let mut default_index = None;
-    let mut matched_index = None;
-    for (index, case) in cases.iter().enumerate() {
-        let Some(condition) = &case.condition else {
-            if default_index.is_none() {
-                default_index = Some(index);
-            }
-            continue;
+    let subject = eval_owned_expr(expr, context, scope, values)?;
+    let result = with_runtime_owners(&subject, || {
+        let Some(start_index) = switch_start_index(subject, cases, context, scope, values)? else {
+            return Ok(EvalControl::None);
         };
-        let condition = eval_expr(condition, context, scope, values)?;
-        let matches = values.compare(EvalBinOp::LooseEq, subject, condition)?;
-        if values.truthy(matches)? {
-            matched_index = Some(index);
-            break;
+        for case in &cases[start_index..] {
+            match execute_statements(&case.body, context, scope, values)? {
+                EvalControl::None => {}
+                EvalControl::Break | EvalControl::Continue => break,
+                control => return Ok(control),
+            }
+        }
+        Ok(EvalControl::None)
+    });
+    let released = eval_release_value(context, values, subject);
+    finish_owned_statement(result, released, context, values)
+}
+
+/// Returns the first case that loosely equals the subject, else the first `default`.
+fn switch_start_index(
+    subject: RuntimeCellHandle,
+    cases: &[EvalSwitchCase],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<usize>, EvalStatus> {
+    for (index, case) in cases.iter().enumerate() {
+        let Some(condition) = &case.condition else { continue };
+        let matches = with_eval_operands(&[condition], context, scope, values, |args, context, _, values| {
+            eval_comparison_result(EvalBinOp::LooseEq, subject.borrowed(), args[0], context, values)
+        })?;
+        let truthy = values.truthy(matches);
+        let released = values.release(matches);
+        if truthy.and_then(|truthy| released.map(|()| truthy))? {
+            return Ok(Some(index));
         }
     }
-    let Some(start_index) = matched_index.or(default_index) else {
-        return Ok(EvalControl::None);
-    };
-    for case in &cases[start_index..] {
-        match execute_statements(&case.body, context, scope, values)? {
-            EvalControl::None => {}
-            EvalControl::Break | EvalControl::Continue => break,
-            EvalControl::Throw(result) => return Ok(EvalControl::Throw(result)),
-            EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
-            EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
-            EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
+    Ok(cases.iter().position(|case| case.condition.is_none()))
+}
+
+/// Combines a statement's control result with the release of the value it owned, dropping a
+/// returned or thrown value when that release fails.
+fn finish_owned_statement(
+    result: Result<EvalControl, EvalStatus>,
+    released: Result<(), EvalStatus>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalControl, EvalStatus> {
+    match (result, released) {
+        (Ok(control), Ok(())) => Ok(control),
+        (Err(status), _) => Err(status),
+        (Ok(control), Err(status)) => {
+            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
+                let _ = eval_release_value(context, values, value);
+            }
+            Err(status)
         }
     }
-    Ok(EvalControl::None)
 }
 
 /// Executes a PHP `do/while` loop, evaluating the condition after every body run.
@@ -171,16 +203,7 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
         _ => Err(EvalStatus::RuntimeFatal),
     })();
     let released = eval_release_value(context, values, array);
-    match (result, released) {
-        (Ok(control), Ok(())) => Ok(control),
-        (Err(status), _) => Err(status),
-        (Ok(control), Err(status)) => {
-            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                let _ = eval_release_value(context, values, value);
-            }
-            Err(status)
-        }
-    }
+    finish_owned_statement(result, released, context, values)
 }
 
 /// Executes `foreach` over a PHP array value using insertion-order runtime hooks.

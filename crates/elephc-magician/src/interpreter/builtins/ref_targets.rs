@@ -11,8 +11,12 @@
 //!   writeback semantics.
 
 use super::super::*;
+use crate::runtime_hooks::owner_frames::{RuntimeOwnerSlot, with_runtime_owners};
 
 /// Writes a direct by-reference builtin result back to the captured caller lvalue.
+///
+/// Consumes the owner of `value` whatever the target is: a variable adopts it, every other
+/// storage retains its own, so the caller's is released here on success and on failure.
 pub(in crate::interpreter) fn eval_write_direct_ref_target(
     target: &EvalReferenceTarget,
     value: RuntimeCellHandle,
@@ -36,6 +40,13 @@ pub(in crate::interpreter) fn eval_write_direct_ref_target(
             }
             Ok(())
         }
-        _ => write_back_method_ref_target(target, value, context, values),
+        _ => {
+            let owner = RuntimeOwnerSlot::new(value);
+            let (written, released) = with_runtime_owners(&owner, || {
+                let written = write_back_method_ref_target(target, owner.borrowed(), context, values);
+                (written, release_expr_result(owner.take(), context, values))
+            });
+            written.and(released)
+        }
     }
 }

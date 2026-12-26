@@ -582,6 +582,14 @@ pub(super) fn call_user_func_should_use_descriptor(
     if sig.is_some_and(|sig| sig.ref_params.iter().any(|is_ref| *is_ref)) {
         return true;
     }
+    // The same holds for a by-reference builtin named in a literal: its own lowering would
+    // write the caller's variable, so its generated declaration is invoked instead.
+    if let ExprKind::StringLiteral(name) = &callback.kind {
+        let wrapper = crate::byref_builtin_prelude::wrapper_name(name.trim_start_matches('\\'));
+        if ctx.functions.keys().any(|function| function.eq_ignore_ascii_case(&wrapper)) {
+            return true;
+        }
+    }
     match &callback.kind {
         ExprKind::ArrayLiteral(_)
         | ExprKind::ArrayLiteralAssoc(_)

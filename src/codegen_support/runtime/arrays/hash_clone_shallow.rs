@@ -150,6 +150,10 @@ pub fn emit_hash_clone_shallow(emitter: &mut Emitter) {
 
     // -- restore callee-saved registers and return the cloned hash --
     emitter.label("__rt_hash_clone_shallow_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("mov x0, x19");                                         // source array
+    emitter.instruction("mov x1, x20");                                         // its new storage
+    emitter.instruction("bl __rt_array_cursor_copy");                           // carry the position over
     emitter.instruction(&format!("ldr x9, [x19, #{}]", super::hash_layout::NEXT_INDEX_OFFSET)); // preserve deleted integer-key history from the source
     emitter.instruction(&format!("str x9, [x20, #{}]", super::hash_layout::NEXT_INDEX_OFFSET)); // cloning retains automatic indexing independently of live keys
     emitter.instruction("mov x0, x20");                                         // return the cloned hash pointer
@@ -273,6 +277,10 @@ fn emit_hash_clone_shallow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_clone_shallow_loop");                    // continue duplicating source entries until the insertion-order walk is exhausted
 
     emitter.label("__rt_hash_clone_shallow_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("mov rdi, r12");                                        // source array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // its new storage
+    emitter.instruction("call __rt_array_cursor_copy");                         // carry the position over
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the cloned associative-array pointer in the x86_64 integer result register
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", super::hash_layout::NEXT_INDEX_OFFSET)); // preserve deleted integer-key history from the source
     emitter.instruction(&format!("mov QWORD PTR [rax + {}], r10", super::hash_layout::NEXT_INDEX_OFFSET)); // cloned arrays retain the same next automatic key

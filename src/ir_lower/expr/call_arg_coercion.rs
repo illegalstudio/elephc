@@ -2813,14 +2813,14 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
             Op::ArrayNew.default_effects(),
             Some(arg.span),
         );
-        ctx.store_call_argument_local(&name, empty, empty_ty, Some(arg.span));
+        ctx.store_local(&name, empty, empty_ty, Some(arg.span));
     }
     if param_ty.is_php_array()
         && matches!(ctx.local_type(name).codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
     {
         let local = ctx.load_local(name, Some(arg.span));
         let boxed = ctx.box_value_as_mixed(local, param_ty.clone(), Some(arg.span));
-        ctx.store_call_argument_local(name, boxed, param_ty.clone(), Some(arg.span));
+        ctx.store_local(name, boxed, param_ty.clone(), Some(arg.span));
         promote_reference_return_local_argument(ctx, sig, index, arg);
         return Some(ctx.load_local(name, Some(arg.span)).value);
     }
@@ -2960,7 +2960,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
                 Op::HashToMixed.default_effects(),
                 Some(arg.span),
             );
-            ctx.store_call_argument_local(array_name, converted, boxed_ty, Some(arg.span));
+            ctx.store_local(array_name, converted, boxed_ty, Some(arg.span));
         }
         let hash_value = ctx.load_local(array_name, Some(array.span));
         let element_index = lower_expr(ctx, element_index);
@@ -3022,7 +3022,7 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
             Op::ArrayToMixed.default_effects(),
             Some(arg.span),
         );
-        ctx.store_call_argument_local(
+        ctx.store_local(
             array_name, converted, boxed_parent_ty, Some(arg.span),
         );
         // The parent now stores boxed slots, so this element is a managed cell like any other

@@ -324,10 +324,23 @@ fn collect_program_instance_method_bodies<'a>(
 pub(super) fn collect_instance_dispatch_metadata(stmts: &[Stmt]) -> InstanceDispatchMetadata {
     let mut metadata = InstanceDispatchMetadata {
         has_dynamic_class_barrier: crate::ir_lower::body_contains_eval_call(stmts),
+        has_string_conversion_callbacks: declares_string_conversion(stmts),
+        has_error_handler: super::error_handlers::installs_error_handler(stmts),
         ..InstanceDispatchMetadata::default()
     };
     collect_instance_dispatch_metadata_into(stmts, &mut metadata);
     metadata
+}
+
+/// Returns whether a class or trait declaration of the program has a `__toString()` body.
+pub(super) fn declares_string_conversion(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::ClassDecl { methods, .. } | StmtKind::TraitDecl { methods, .. } => methods
+            .iter()
+            .any(|method| php_symbol_key(&method.name) == "__tostring"),
+        StmtKind::NamespaceBlock { body, .. } => declares_string_conversion(body),
+        _ => false,
+    })
 }
 
 /// Recursively adds class declarations from one statement block to dispatch metadata.

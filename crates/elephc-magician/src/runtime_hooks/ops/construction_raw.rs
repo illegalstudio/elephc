@@ -120,6 +120,18 @@ macro_rules! impl_construction_raw_ops {
         usize::try_from(len).map_err(|_| EvalStatus::RuntimeFatal)
     }
 
+    /// Reads the internal array pointer the compiled runtime keeps for this array.
+    fn array_cursor(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus> {
+        let ordinal = unsafe { __elephc_eval_value_array_cursor(array.as_ptr()) };
+        usize::try_from(ordinal).map_err(|_| EvalStatus::RuntimeFatal)
+    }
+
+    /// Moves the internal array pointer through the generated runtime wrapper.
+    fn set_array_cursor(&mut self, array: RuntimeCellHandle, ordinal: usize) -> Result<(), EvalStatus> {
+        unsafe { __elephc_eval_value_array_cursor_set(array.as_ptr(), ordinal as u64) };
+        Ok(())
+    }
+
     /// Reads automatic-key history without executing PHP or unwinding through Rust.
     fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus> {
         unsafe extern "C" {

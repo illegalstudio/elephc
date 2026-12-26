@@ -10,8 +10,9 @@
 //! - Sorting relinks the insertion-order chain without moving hash buckets or payloads.
 //! - Both targets use the same stable bottom-up merge-sort contract and `O(n log n)`
 //!   comparison bound.
-//! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
-//!   staged in, installs an exception boundary around the engine, and frees the buffer on both
+//! - A user comparator can throw mid-pass, and so can a value comparison (`__toString()`, a
+//!   too deeply nested container). Both kinds of entry allocate the order buffer each pass is
+//!   staged in, install an exception boundary around the engine, and free the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
 //! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
@@ -24,7 +25,9 @@
 //!   Being frame-local, the slots follow their sort across nested sorts and fiber switches.
 
 mod aarch64;
+mod user_compare;
 mod x86_64;
+mod zend_schedule;
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -93,6 +96,15 @@ pub(super) const MODE_USER_BOXED_KEYS: i64 = 16;
 /// Mode word for `uksort()` over a hash with `mixed` keys.
 pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED_KEYS;
 
+/// Mode word for `asort($a, $flags)`: boxed values handed to a compiled PHP comparator.
+pub(super) const MODE_FLAGGED_VALUE: i64 = MODE_USER_VALUE | MODE_USER_BOXED_KEYS | MODE_FLAGS_ARGUMENT;
+
+/// Mode bit of a flagged value sort, whose third comparator argument is PHP's `$flags` word.
+///
+/// The x86_64 entry keeps that word in its own frame, because compiled comparator code can
+/// clobber the register a capture environment travels in.
+pub(super) const MODE_FLAGS_ARGUMENT: i64 = 64;
+
 /// The case-folded selectors sit directly above their base. That is what lets the key-sort
 /// entry stub add `SORT_FLAG_CASE` into the selector instead of branching on it.
 const _: () = assert!(KEY_COMPARATOR_STRING_CI == KEY_COMPARATOR_STRING + 1);
@@ -106,13 +118,63 @@ pub fn emit_hash_sort(emitter: &mut Emitter) {
         Arch::X86_64 => x86_64::emit(emitter),
         Arch::AArch64 => aarch64::emit(emitter),
     }
+    zend_schedule::emit(emitter);
+    user_compare::emit(emitter);
+    emit_guarded_entry(emitter);
 }
+
+/// Emits `__rt_hash_sort_compare_guarded`, the engine's entry into the entry comparison.
+///
+/// A value comparison can run PHP, so it goes through `__rt_sort_guarded_compare` and the sort
+/// finishes after a throw. Key and user comparisons go straight to the comparison itself.
+fn emit_guarded_entry(emitter: &mut Emitter) {
+    let mode = abi::int_arg_reg_name(emitter.target, 2);
+    emitter.blank();
+    emitter.label_global("__rt_hash_sort_compare_guarded");
+    // -- pick the comparisons that can run PHP on values --
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tbnz {mode}, #6, 1f"));               // a $flags comparator converts values
+            emitter.instruction(&format!("tbnz {mode}, #2, 2f"));               // a user comparator keeps its own rules
+            emitter.instruction(&format!("tbnz {mode}, #1, 1f"));               // a value sort compares PHP values
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {mode}, 64"));                   // a $flags comparator converts values
+            emitter.instruction("jnz 1f");                                      // so it needs the boundary
+            emitter.instruction(&format!("test {mode}, 4"));                    // a user comparator keeps its own rules
+            emitter.instruction("jnz 2f");                                      // compare without a boundary
+            emitter.instruction(&format!("test {mode}, 2"));                    // a value sort compares PHP values
+            emitter.instruction("jnz 1f");                                      // so it needs the boundary
+        }
+    }
+    emitter.label("2");
+    abi::emit_jump(emitter, "__rt_hash_sort_compare_entries");
+    emitter.label("1");
+    abi::emit_symbol_address(
+        emitter,
+        abi::int_arg_reg_name(emitter.target, 4),
+        "__rt_hash_sort_compare_entries",
+    );
+    abi::emit_jump(emitter, "__rt_sort_guarded_compare");
+}
+
+/// Mode bit making a native value sort stage each pass in an order buffer, as user sorts do,
+/// so a comparison that throws leaves a complete chain behind.
+pub(super) const MODE_STAGED: i64 = 32;
 
 /// Returns the value-sort entry points, whose mode word is fully known at emit time.
 pub(super) fn value_entry_points() -> [(&'static str, i64, &'static str); 2] {
     [
         ("__rt_hash_asort", MODE_VALUE_ASCENDING, "sort a hash by value ascending"),
         ("__rt_hash_arsort", MODE_VALUE_DESCENDING, "sort a hash by value descending"),
+    ]
+}
+
+/// Returns the flagged value-sort entry points, which take a comparator and PHP's `$flags`.
+pub(super) fn flagged_entry_points() -> [(&'static str, i64, &'static str); 2] {
+    [
+        ("__rt_hash_asort_flagged", MODE_FLAGGED_VALUE, "sort a hash by value under $flags"),
+        ("__rt_hash_arsort_flagged", MODE_FLAGGED_VALUE | 1, "reverse sort a hash by value under $flags"),
     ]
 }
 
@@ -124,7 +186,7 @@ pub(super) fn key_entry_points() -> [(&'static str, i64, &'static str); 2] {
     ]
 }
 
-/// Frame of a user-comparator entry: the try handler plus nine bookkeeping words.
+/// Frame of a staged sort entry: the try handler plus nine bookkeeping words.
 const USER_FRAME: usize = TRY_HANDLER_SLOT_SIZE + 96;
 /// Frame offset of the try handler the entry installs around the engine.
 const USER_HANDLER: usize = USER_FRAME - 16;
@@ -145,8 +207,12 @@ const USER_SAVED_ENVIRONMENT: usize = 48;
 const USER_BOXES: [usize; 2] = [64, 56];
 /// Frame offset of the caller's value of the box register.
 const USER_SAVED_BOX_REG: usize = 72;
+/// Frame offset of a flagged sort's `$flags` word, two words below the box slots' address.
+const USER_FLAGS: usize = 80;
 
-/// Emits a user-sort entry that runs the shared engine under an exception boundary.
+/// Emits a staged sort entry that runs the shared engine under an exception boundary.
+///
+/// Native value sorts use it too and ignore the comparator arguments.
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
@@ -191,6 +257,10 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::store_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::store_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
     abi::store_at_offset(emitter, table, USER_TABLE);
+    if mode & MODE_FLAGS_ARGUMENT != 0 {
+        let flags = abi::int_arg_reg_name(emitter.target, 2);
+        abi::store_at_offset(emitter, flags, USER_FLAGS);
+    }
     let boxed = mode & MODE_USER_BOXED_KEYS != 0;
     if boxed {
         // The comparison records its in-flight key boxes in this frame, through the box register.
@@ -206,17 +276,18 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     }
     match emitter.target.arch {
         Arch::X86_64 => {
+            // -- size the order buffer from the live entry count --
             emitter.instruction("mov r12, rsi");                                // r12 = user comparator, live across every comparison
             emitter.instruction("mov r13, rdx");                                // r13 = optional capture environment, or zero
             emitter.instruction("mov rdi, QWORD PTR [rdi]");                    // one order word per live entry
-            emitter.instruction("add rdi, 1");                                  // plus one so an empty table still gets a buffer
+            emitter.instruction("add rdi, 3");                                  // plus the array-shaped header a Zend-schedule sort fills
             emitter.instruction("shl rdi, 3");                                  // convert the word count to bytes
         }
         Arch::AArch64 => {
             emitter.instruction("mov x19, x1");                                 // x19 = user comparator, live across every comparison
             emitter.instruction("mov x20, x2");                                 // x20 = optional capture environment, or zero
             emitter.instruction("ldr x0, [x0]");                                // one order word per live entry
-            emitter.instruction("add x0, x0, #1");                              // plus one so an empty table still gets a buffer
+            emitter.instruction("add x0, x0, #3");                              // plus the array-shaped header a Zend-schedule sort fills
             emitter.instruction("lsl x0, x0, #3");                              // convert the word count to bytes
         }
     }
@@ -356,7 +427,15 @@ mod tests {
             let engine = section(&asm, "__rt_hash_sort_links:\n");
             assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
             assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
-            for label in ["__rt_hash_uasort", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
+            for label in [
+                "__rt_hash_asort",
+                "__rt_hash_arsort",
+                "__rt_hash_asort_flagged",
+                "__rt_hash_arsort_flagged",
+                "__rt_hash_uasort",
+                "__rt_hash_uksort",
+                "__rt_hash_uksort_boxed",
+            ] {
                 let what = format!("{name} {label}");
                 let entry = section(&asm, &format!("{label}:\n"));
                 let caught_label = format!("{label}_caught:");

@@ -48,6 +48,8 @@ pub use instr::{
     InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
     PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, scalar_param_guard_reads_receiver,
 };
+pub(crate) use module::classes_declare_string_conversion;
+pub(crate) use instr::{is_static_container, may_compare_containers, may_reach_object_string_comparison};
 pub use module::{
     ClassTable, CloneOverrideApplicator, ClosureScopeVariant, DataId, DataPool, EnumTable, ExternDecl, ExternParamDecl,
     InterfaceTable, Module, PackedLayoutTable, TraitMethodInfo,

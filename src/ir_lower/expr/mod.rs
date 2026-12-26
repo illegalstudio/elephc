@@ -455,6 +455,8 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         return value;
     }
 
+    promote_guarded_key_sort_receivers(ctx, expr);
+
     match &expr.kind {
         ExprKind::Runtime(_) => unreachable!("runtime fragment syntax must be lowered by Magician"),
         ExprKind::Reference(inner) => lower_expr(ctx, inner),
@@ -1110,23 +1112,12 @@ fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Ve
     rewritten
 }
 
-/// Lowers one of PHP's six internal-array-pointer builtins as a cursor-slot operation.
+/// Handles the receivers of PHP's internal-array-pointer builtins that the generic
+/// builtin path cannot take.
 ///
-/// The builtin is selected through the registry's typed
-/// `BuiltinArgumentLowering::ArrayInternalPointer(op)` descriptor, never by matching the
-/// PHP name here, so the six stay distinguishable as metadata all the way down.
-///
-/// The receiver's internal pointer is a hidden `Int` frame slot beside the array local
-/// (`LoweringContext::array_pointer_cursor_slot`). A read (`key`/`current`) loads that
-/// cursor and boxes the key/value at it; a seek (`next`/`prev`/`reset`/`end`) first calls
-/// `ArrayPtrSeek` to compute the new cursor, stores it back, and then boxes the value at
-/// the new position — the same two-step shape PHP's own implementations use.
-///
-/// Returns `None` for anything this path cannot own (named/spread arguments or a wrong
-/// argument count) so the generic builtin path still runs. The checker has already rejected
-/// addressable receivers such as properties and array elements with a source-level diagnostic
-/// (`crate::builtins::array::internal_pointer`); temporary call/match/ternary results reach
-/// this path and are materialized into a hidden local above.
+/// A temporary result (`end(explode(...))`) is materialized into a hidden local so the
+/// pointer has somewhere to move, and an FFI object follows php-src's deprecated object
+/// path (`false`). Returns `None` for every other call.
 fn lower_array_internal_pointer(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -1134,26 +1125,17 @@ fn lower_array_internal_pointer(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
-    let op = match crate::builtins::registry::lookup(&canonical)
-        .map(|def| def.spec.semantics.argument_lowering)
-    {
-        Some(crate::builtins::semantics::BuiltinArgumentLowering::ArrayInternalPointer(op)) => op,
-        _ => return None,
-    };
-    if args.len() != 1
+    if !matches!(canonical.as_str(), "key" | "current" | "pos" | "next" | "prev" | "reset" | "end")
+        || args.len() != 1
         || crate::types::call_args::has_named_args(args)
         || args.iter().any(is_spread_arg)
     {
         return None;
     }
-    // php-src accepts any object for these helpers, emits the deprecation, and returns
-    // false without moving a cursor. The checker admits the FFI classes; their lowering
-    // must not treat the receiver as an array container.
-    let object_receiver = match &args[0].kind {
-        ExprKind::Variable(variable) => matches!(ctx.local_type(variable), PhpType::Object(_)),
-        _ => false,
-    };
-    if object_receiver {
+    if let ExprKind::Variable(variable) = &args[0].kind {
+        if !matches!(ctx.local_type(variable), PhpType::Object(_)) {
+            return None;
+        }
         let value = lower_expr(ctx, &args[0]);
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(args[0].span));
         return Some(ctx.emit_value(
@@ -1165,62 +1147,45 @@ fn lower_array_internal_pointer(
             Some(expr.span),
         ));
     }
-    // A non-variable receiver (a call result such as `current($xml->xpath(...))`) has no
-    // caller-visible cursor, so materialize its value once into a hidden array local. The
-    // cursor then lives beside that local exactly like a source variable's.
-    let variable = match &args[0].kind {
-        ExprKind::Variable(variable) => variable.clone(),
-        _ => {
-            let value = lower_expr(ctx, &args[0]);
-            let ty = ctx.builder.value_php_type(value.value);
-            let temp = ctx.declare_hidden_temp(ty.clone());
-            store_value_into_temp(ctx, &temp, ty, value, args[0].span);
-            temp
-        }
-    };
-    let container = ctx.load_local(&variable, Some(args[0].span));
-    let cursor_slot = ctx.array_pointer_cursor_slot(&variable);
-    let cursor = ctx
-        .builder
-        .emit_load_local(cursor_slot, IrType::I64, PhpType::Int);
-    let cursor = match op.seek_mode() {
-        None => cursor,
-        Some(mode) => {
-            let mode = ctx.builder.emit_const_i64(mode);
-            let moved = ctx.emit_value(
-                Op::RuntimeCall,
-                vec![container.value, cursor, mode],
-                Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::Function(
-                    crate::ir::RuntimeFnId::ArrayPtrSeek,
-                ))),
-                PhpType::Int,
-                effects_lookup::runtime_effects(),
-                Some(expr.span),
-            );
-            ctx.builder.emit_store_local(cursor_slot, moved.value);
-            moved.value
-        }
-    };
-    let target = if op.reads_key() {
-        crate::ir::RuntimeFnId::ArrayPtrKey
+    // A dynamic property has no place the generic rewrite can type: move the pointer on a
+    // temporary and write the array back, so the property keeps it.
+    let write_back = matches!(canonical.as_str(), "next" | "prev" | "reset" | "end")
+        && matches!(
+            args[0].kind,
+            ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
+        );
+    if !write_back
+        && !matches!(
+            args[0].kind,
+            ExprKind::FunctionCall { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::NullsafeMethodCall { .. }
+                | ExprKind::NullsafeDynamicMethodCall { .. }
+                | ExprKind::StaticMethodCall { .. }
+                | ExprKind::ClosureCall { .. }
+                | ExprKind::ExprCall { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Ternary { .. }
+                | ExprKind::ShortTernary { .. }
+        )
+    {
+        return None;
+    }
+    // The write-back names the place again, so its receiver and name are evaluated once here.
+    let place = if write_back {
+        ref_place_args::stabilize_place(ctx, &args[0])
     } else {
-        crate::ir::RuntimeFnId::ArrayPtrValue
+        args[0].clone()
     };
-    let result = ctx.emit_value(
-        Op::RuntimeCall,
-        vec![container.value, cursor],
-        Some(Immediate::RuntimeCall(
-            crate::ir::RuntimeCallTarget::Function(target),
-        )),
-        PhpType::Mixed,
-        effects_lookup::runtime_effects(),
-        Some(expr.span),
-    );
-    // A later store (an `if` join boxing the local, say) can widen the slot to Mixed after
-    // this load was lowered, which turns the concrete load into an owned unbox. Retire it
-    // provisionally; builder finalization prunes the release while the slot stays concrete.
-    if ctx.value_needs_release_after_use(container) {
-        crate::ir_lower::ownership::release_if_owned(ctx, container, Some(expr.span));
+    let value = lower_expr(ctx, &place);
+    let ty = ctx.builder.value_php_type(value.value);
+    let temp = ctx.declare_hidden_temp(ty.clone());
+    store_value_into_temp(ctx, &temp, ty, value, args[0].span);
+    let receiver = Expr::new(ExprKind::Variable(temp), args[0].span);
+    let name = crate::names::Name::unqualified(name);
+    let result = lower_function_call(ctx, &name, std::slice::from_ref(&receiver), expr);
+    if write_back {
+        lower_non_local_assignment_write(ctx, &place, &receiver, args[0].span);
     }
     Some(result)
 }

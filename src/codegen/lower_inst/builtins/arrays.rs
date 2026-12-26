@@ -33,6 +33,7 @@ mod key_exists;
 mod keys;
 mod search;
 mod shift;
+mod sort_callback_adapter;
 mod unshift;
 pub(in crate::codegen::lower_inst::builtins) mod values;
 mod basic;
@@ -51,6 +52,7 @@ mod key_case;
 mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
+mod sort_flags;
 mod boxed_unshift;
 mod filter;
 mod map_dispatch;
@@ -61,6 +63,7 @@ mod mixed_array_argument_guard;
 mod callback_builtins;
 mod multisort;
 mod sort_dispatch;
+mod sort_hold;
 mod type_validation;
 mod callback_binding;
 mod callback_sources;
@@ -341,6 +344,13 @@ fn emit_splice_replacement_insert(
     // Temporary layout after both pushes: [0] = replacement array, [16] = removed array,
     // [24] = normalized insertion index.
     abi::emit_push_reg_pair(ctx.emitter, removed_reg, at_reg);
+    // The first write-back boxed the source into a Mixed local. That box is released before the
+    // second one replaces it, which also leaves the load as the sole owner for a growth.
+    if let ReceiverPlace::Local(slot) = receiver {
+        if ctx.value_is_unboxed_local_load(slot, array)? {
+            ctx.release_mutated_source_local_owner(slot, array)?;
+        }
+    }
     emit_splice_replacement_pointer(ctx, replacement)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     ctx.load_value_to_reg(array, dst_reg)?;
@@ -379,12 +389,14 @@ pub(crate) fn lower_array_ptr_key(ctx: &mut FunctionContext<'_>, inst: &Instruct
     internal_pointer::lower_array_ptr_key(ctx, inst)
 }
 
-/// Lowers `ArrayPtrSeek` through the internal-array-pointer backend.
+/// Lowers `next`/`prev`/`reset`/`end` through the internal-array-pointer backend.
 pub(crate) fn lower_array_ptr_seek(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    mode: i64,
+    name: &str,
 ) -> Result<()> {
-    internal_pointer::lower_array_ptr_seek(ctx, inst)
+    internal_pointer::lower_array_ptr_seek(ctx, inst, mode, name)
 }
 
 /// Lowers `ArrayPtrValue` through the internal-array-pointer backend.
@@ -574,6 +586,8 @@ pub(super) enum HashSortFlags {
     Regular,
     /// A key sort with an evaluated `$flags` operand.
     Value(crate::ir::ValueId),
+    /// A value sort whose `$flags` select a comparison other than `SORT_REGULAR`.
+    Compare { descending: bool, flags: crate::ir::ValueId },
 }
 
 /// Calls a `__rt_hash_*sort` helper, handing a key sort the PHP `$flags` word it resolves.
@@ -589,6 +603,7 @@ fn lower_hash_link_sort_with_flags(
 ) -> Result<()> {
     let array = expect_operand(inst, 0)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
+    let mut retain_owed = false;
     if !hash_sort_source_is_published_mixed_cell(ctx, array)? {
         // A miss-read receiver holds the in-band null-container sentinel; PHP raises a TypeError
         // for it rather than relinking a null table.
@@ -600,7 +615,17 @@ fn lower_hash_link_sort_with_flags(
         receiver.require_writable("hash link sort")?;
         receiver.prepare_consuming_storeback(ctx, array)?;
         ensure_unique_hash_sort_source(ctx, array)?;
-        receiver.store_back_after_consuming_split(ctx, array)?;
+        if matches!(flags, HashSortFlags::None | HashSortFlags::Compare { .. }) {
+            retain_owed = sort_hold::publish_before_comparisons(ctx, &receiver, array)?;
+        } else {
+            receiver.store_back_after_consuming_split(ctx, array)?;
+        }
+    }
+    // Only a value sort runs user code (`__toString()`), which can drop the sorted table.
+    let holds_source = matches!(flags, HashSortFlags::None | HashSortFlags::Compare { .. })
+        && !hash_sort_source_is_published_mixed_cell(ctx, array)?;
+    if holds_source {
+        sort_hold::emit_hold_sort_source(ctx, array)?;
     }
     let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
     ctx.load_value_to_reg(array, array_arg_reg)?;
@@ -613,8 +638,21 @@ fn lower_hash_link_sort_with_flags(
         HashSortFlags::Value(flags) => {
             ctx.load_value_to_reg(flags, flags_arg_reg)?;
         }
+        HashSortFlags::Compare { .. } => {}
     }
-    abi::emit_call_label(ctx.emitter, helper);
+    // -- relink the chain, then drop the held source --
+    match flags {
+        HashSortFlags::Compare { descending, flags } => {
+            sort_flags::emit_flagged_hash_call(ctx, descending, flags)?;
+        }
+        _ => abi::emit_call_label(ctx.emitter, helper),
+    }
+    if holds_source {
+        sort_hold::emit_release_sort_source(ctx);
+    }
+    if retain_owed {
+        ctx.retain_receiver_after_callback(array)?;
+    }
     let result = if inst.result_php_type.codegen_repr() == PhpType::Bool {
         1
     } else {

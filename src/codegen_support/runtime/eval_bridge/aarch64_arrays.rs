@@ -335,6 +335,12 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the array-set wrapper frame
     emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
 
+    // -- the internal array pointer is the compiled runtime's own --
+    label_c_global(emitter, "__elephc_eval_value_array_cursor");
+    emitter.instruction("b __rt_array_cursor_get");                             // read it for eval
+    label_c_global(emitter, "__elephc_eval_value_array_cursor_set");
+    emitter.instruction("b __rt_array_cursor_set");                             // move it for eval
+
     label_c_global(emitter, "__elephc_eval_value_array_len");
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve caller linkage for borrowed dereferencing
     emitter.instruction("bl __rt_mixed_deref");                                 // count elements in the current referenced array

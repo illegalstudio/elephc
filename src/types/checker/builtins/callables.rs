@@ -1705,7 +1705,11 @@ fn check_call_user_func_array_callback(
             return Ok(sig.return_type);
         }
     }
-    if let ExprKind::StringLiteral(cb_name) = &args[0].kind {
+    if let ExprKind::StringLiteral(literal) = &args[0].kind {
+        // A by-reference builtin named by a string is bound to its generated declaration,
+        // which accepts `[&$var]` elements the way any user function does.
+        let wrapper = crate::byref_builtin_prelude::wrapper_name(literal);
+        let cb_name = if checker.fn_decls.contains_key(&wrapper) { &wrapper } else { literal };
         if let Some(extern_name) = checker.canonical_extern_function_name_folded(cb_name) {
             if let Some(elems) = static_args.as_deref() {
                 let ret_ty =

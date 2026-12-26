@@ -28,16 +28,41 @@ pub(in crate::interpreter) fn eval_builtin_settype_call(
         let Some(converted) = eval_settype_cast_value(value, type_name, values)? else {
             return values.bool_value(false);
         };
-        if matches!(&target, EvalReferenceTarget::Variable { .. }) {
-            // Variable assignment consumes the converted owner on success and rejection.
-            eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
-            values.bool_value(true)
-        } else {
-            let result = eval_write_direct_ref_target(&target, converted, context, values, None)
-                .and_then(|()| values.bool_value(true));
-            finish_synthesized_method_arguments(result, vec![converted], context, values)
-        }
+        eval_settype_keep_references(value, converted, context, values)?;
+        // The write consumes the converted owner on success and rejection.
+        eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
+        values.bool_value(true)
     })
+}
+
+/// Keeps the properties of an array converted to an object linked to the variables its
+/// elements referenced, as PHP does, by storing each element's reference cell in the property.
+pub(in crate::interpreter) fn eval_settype_keep_references(
+    source: RuntimeCellHandle,
+    converted: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if !matches!(values.type_tag(source)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)
+        || values.type_tag(converted)? != EVAL_TAG_OBJECT
+    {
+        return Ok(());
+    }
+    for position in 0..values.array_len(source)? {
+        let key = values.array_iter_key(source, position)?;
+        let reference_key = eval_array_reference_key(key, values);
+        let name = values.string_bytes(key);
+        values.release(key)?;
+        let Some(EvalReferenceTarget::Cell { cell }) = reference_key?
+            .and_then(|key| context.array_element_alias(source, &key).cloned())
+        else {
+            continue;
+        };
+        if values.is_reference(cell)? {
+            values.property_set_bytes(converted, &name?, cell)?;
+        }
+    }
+    Ok(())
 }
 
 /// Binds already evaluated named or positional operands without repeating PHP side effects.
@@ -76,7 +101,8 @@ pub(in crate::interpreter) fn eval_settype_values_result(
     eval_settype_value_result(*value, *type_name, values)
 }
 
-/// Applies the eval-supported `settype()` scalar target conversion.
+/// Applies the `settype()` target conversion, returning an owned value, or `None` for a type
+/// name PHP does not know.
 pub(in crate::interpreter) fn eval_settype_cast_value(
     value: RuntimeCellHandle,
     type_name: RuntimeCellHandle,
@@ -89,9 +115,52 @@ pub(in crate::interpreter) fn eval_settype_cast_value(
         "float" | "double" => Some(values.cast_float(value)?),
         "int" | "integer" => Some(values.cast_int(value)?),
         "string" => Some(values.cast_string(value)?),
+        "array" => Some(values.cast_array(value)?),
+        "object" => Some(eval_settype_object_value(value, values)?),
+        "null" => Some(values.null()?),
         _ => None,
     };
     Ok(converted)
+}
+
+/// Returns `(object) $value` as an owned value.
+///
+/// An object is returned as it is, an array becomes the properties of a `stdClass`, `null`
+/// becomes an empty one, and any other value becomes its `scalar` property.
+fn eval_settype_object_value(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let tag = values.type_tag(value)?;
+    // A compiled closure is an object to PHP, although its cell carries the callable tag.
+    if matches!(tag, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE) {
+        return values.retain(value);
+    }
+    let object = values.new_object("stdClass")?;
+    let filled = (|| {
+        if tag == EVAL_TAG_ARRAY || tag == EVAL_TAG_ASSOC {
+            for position in 0..values.array_len(value)? {
+                let key = values.array_iter_key(value, position)?;
+                let element = values.array_get(value, key);
+                let name = values.string_bytes(key);
+                values.release(key)?;
+                let element = element?;
+                let inserted = name.and_then(|name| {
+                    values.property_set_bytes(object, &name, element)
+                });
+                let released = values.release(element);
+                inserted.and(released)?;
+            }
+        } else if !values.is_null(value)? {
+            values.property_set(object, "scalar", value)?;
+        }
+        Ok(())
+    })();
+    if let Err(status) = filled {
+        let _ = values.release(object);
+        return Err(status);
+    }
+    Ok(object)
 }
 
 /// Evaluates by-value `settype()` callable dispatch without mutating the source argument.

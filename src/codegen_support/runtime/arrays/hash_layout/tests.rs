@@ -60,6 +60,10 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         emitter.label_global(symbol);
         emitter.instruction(if target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject reference paths outside this growth fixture
     }
+    for symbol in ["__rt_array_cursor_copy", "__rt_array_cursor_unset"] {
+        emitter.label_global(symbol);
+        emitter.instruction("ret");                                             // this fixture moves no internal array pointer
+    }
     emitter.label_global("__rt_object_handle_acquire");
     emitter.instruction("ret");                                                 // fixture Error objects need no external handle registry
     emitter.label_global("fixture_grow_owned");

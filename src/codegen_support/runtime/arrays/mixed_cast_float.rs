@@ -32,6 +32,7 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.comment("--- runtime: mixed_cast_float ---");
     emitter.label_global("__rt_mixed_cast_float");
 
+    // -- dispatch on the boxed runtime tag --
     emitter.instruction("sub sp, sp, #32");                                     // allocate a small stack frame for nested helper calls
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // establish the helper stack frame
@@ -46,6 +47,10 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_mixed_cast_float_from_bool");                // bools widen from their 0/1 payloads
     emitter.instruction("cmp x0, #6");                                          // does the mixed payload hold an object?
     emitter.instruction("b.eq __rt_mixed_cast_float_from_object");              // objects warn and cast to 1.0 like PHP
+    emitter.instruction("cmp x0, #4");                                          // does the mixed payload hold a list?
+    emitter.instruction("b.eq __rt_mixed_cast_float_from_array");               // arrays cast by emptiness
+    emitter.instruction("cmp x0, #5");                                          // does the mixed payload hold a hash?
+    emitter.instruction("b.eq __rt_mixed_cast_float_from_array");               // arrays cast by emptiness
     emitter.instruction("mov x0, #0");                                          // null and unsupported payloads cast to 0.0 for now
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register
     emitter.instruction("b __rt_mixed_cast_float_done");                        // return the normalized 0.0 result
@@ -67,6 +72,14 @@ pub fn emit_mixed_cast_float(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x1");                                          // move the unboxed bool payload into the canonical integer result register
     abi::emit_int_result_to_float_result(emitter);                              // widen the 0/1 bool payload into the floating-point result register
     emitter.instruction("b __rt_mixed_cast_float_done");                        // return the converted bool payload
+
+    // -- an empty array casts to 0.0 and any other to 1.0 --
+    emitter.label("__rt_mixed_cast_float_from_array");
+    emitter.instruction("ldr x9, [x1]");                                        // load the element count
+    emitter.instruction("cmp x9, #0");                                          // is the array empty?
+    emitter.instruction("cset x0, ne");                                         // PHP casts a non-empty array to 1
+    abi::emit_int_result_to_float_result(emitter);                              // widen the normalized integer payload
+    emitter.instruction("b __rt_mixed_cast_float_done");                        // return the converted array
 
     emitter.label("__rt_mixed_cast_float_from_object");
     emitter.instruction("ldr x9, [x1]");                                        // load the object's runtime class id
@@ -103,6 +116,7 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: mixed_cast_float ---");
     emitter.label_global("__rt_mixed_cast_float");
 
+    // -- dispatch on the boxed runtime tag --
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer while this helper uses nested calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the helper body
     emitter.instruction("sub rsp, 16");                                         // reserve one aligned temporary slot so nested helper calls keep the SysV stack aligned
@@ -117,6 +131,10 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_mixed_cast_float_from_bool_linux_x86_64");     // bools widen from their 0/1 payloads
     emitter.instruction("cmp rax, 6");                                          // does the mixed payload hold an object?
     emitter.instruction("je __rt_mixed_cast_float_from_object_linux_x86_64");   // objects warn and cast to 1.0 like PHP
+    emitter.instruction("cmp rax, 4");                                          // does the mixed payload hold a list?
+    emitter.instruction("je __rt_mixed_cast_float_from_array_linux_x86_64");    // arrays cast by emptiness
+    emitter.instruction("cmp rax, 5");                                          // does the mixed payload hold a hash?
+    emitter.instruction("je __rt_mixed_cast_float_from_array_linux_x86_64");    // arrays cast by emptiness
     emitter.instruction("xor rax, rax");                                        // null and unsupported payloads cast to 0 before widening to 0.0
     abi::emit_int_result_to_float_result(emitter);                              // convert the normalized zero integer payload into the floating-point result register
     emitter.instruction("jmp __rt_mixed_cast_float_done_linux_x86_64");         // return the normalized 0.0 result
@@ -139,6 +157,14 @@ fn emit_mixed_cast_float_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdi");                                        // move the unboxed bool payload into the canonical integer result register
     abi::emit_int_result_to_float_result(emitter);                              // widen the 0/1 bool payload into the floating-point result register
     emitter.instruction("jmp __rt_mixed_cast_float_done_linux_x86_64");         // return the converted bool payload
+
+    // -- an empty array casts to 0.0 and any other to 1.0 --
+    emitter.label("__rt_mixed_cast_float_from_array_linux_x86_64");
+    emitter.instruction("xor eax, eax");                                        // assume an empty array
+    emitter.instruction("cmp QWORD PTR [rdi], 0");                              // is the element count zero?
+    emitter.instruction("setne al");                                            // PHP casts a non-empty array to 1
+    abi::emit_int_result_to_float_result(emitter);                              // widen the normalized integer payload
+    emitter.instruction("jmp __rt_mixed_cast_float_done_linux_x86_64");         // return the converted array
 
     emitter.label("__rt_mixed_cast_float_from_object_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the object's runtime class id

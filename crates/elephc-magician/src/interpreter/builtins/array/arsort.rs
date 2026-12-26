@@ -21,7 +21,9 @@ pub(in crate::interpreter) fn eval_arsort_declared_values_result(
     _context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [array] = evaluated_args else { return Err(EvalStatus::RuntimeFatal); };
+    let ([array] | [array, _]) = evaluated_args else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
     super::array_pop::eval_warn_array_by_value("arsort", values)?;
     super::sort::eval_array_sort_value_result(*array, values)
 }

@@ -31,7 +31,7 @@ pub(in crate::ir_lower) fn load_array_local_for_write(
         Op::MixedClone.default_effects(),
         Some(span),
     );
-    ctx.store_call_argument_local(name, detached, ty, Some(span));
+    ctx.store_local(name, detached, ty, Some(span));
     ctx.load_local_for_mutation(name, Some(span))
 }
 
@@ -127,7 +127,7 @@ pub(super) fn publish_auto_vivified_container(
     // A loop iteration may publish the same hash pointer the slot already holds. The store's
     // retain/release pair cancels for that case (and releases the previous container when a
     // fresh one was allocated), so the writer below still owns one balanced reference.
-    ctx.store_call_argument_local(name, value, ty, Some(span));
+    ctx.store_local(name, value, ty, Some(span));
     ctx.load_local_for_mutation(name, Some(span))
 }
 

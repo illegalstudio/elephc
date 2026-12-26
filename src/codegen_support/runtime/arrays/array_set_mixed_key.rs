@@ -182,6 +182,10 @@ pub fn emit_array_set_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [sp, #40]");                                   // pass the temporary hash as the union right operand
     emitter.instruction("bl __rt_array_hash_union");                            // copy the indexed entries into a new Mixed-typed hash
     emitter.instruction("str x0, [sp, #48]");                                   // save the promoted merged hash pointer
+    // -- the promoted table keeps the list's internal pointer --
+    emitter.instruction("mov x1, x0");                                          // promoted table
+    emitter.instruction("ldr x0, [sp, #0]");                                    // source list
+    emitter.instruction("bl __rt_array_cursor_copy");                           // carry the position over
     emitter.instruction("ldr x0, [sp, #40]");                                   // reload the temporary hash for release
     emitter.instruction("bl __rt_decref_hash");                                 // release the empty temporary hash after the union copy
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the source indexed array this promotion abandons
@@ -377,6 +381,10 @@ fn emit_array_set_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // pass the temporary hash as the union right operand
     emitter.instruction("call __rt_array_hash_union");                          // copy the indexed entries into a new Mixed-typed hash
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the promoted merged hash pointer
+    // -- the promoted table keeps the list's internal pointer --
+    emitter.instruction("mov rsi, rax");                                        // promoted table
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // source list
+    emitter.instruction("call __rt_array_cursor_copy");                         // carry the position over
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // reload the temporary hash for release
     emitter.instruction("call __rt_decref_hash");                               // release the empty temporary hash after the union copy
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the source indexed array this promotion abandons

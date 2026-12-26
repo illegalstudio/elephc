@@ -118,6 +118,53 @@ fn compound_assignment_expression_with_scope(target: Expr, op: BinOp, rhs: Expr,
     }, span)
 }
 
+/// Builds `$place = (type) $place` for a caller that converts a place in place, as `settype()`
+/// does. The receivers and indexes of the place are evaluated once and shared by the read and
+/// the write, as in a compound assignment.
+#[allow(unreachable_code)]
+pub fn cast_assignment_expression(target: Expr, cast: CastType, span: Span) -> Expr {
+    if validation_only() {
+        return Expr::new(ExprKind::Null, span);
+    }
+    let mut lowerer = AssignmentExpressionLowerer::new(span);
+    let nothing = Expr::new(ExprKind::Null, span);
+    let target = bind_property_receivers(&mut lowerer, target);
+    let target = lowerer.stabilize_non_local_target(target, &nothing);
+    let target = lowerer.snapshot_update_dimension(target);
+    let value = Expr::new(ExprKind::Cast { target: cast, expr: Box::new(target.clone()) }, span);
+    let result = lowerer.bind_result_value(value);
+    Expr::new(ExprKind::Assignment {
+        target: Box::new(target), value: Box::new(result.clone()),
+        result_target: Some(Box::new(result)), prelude: lowerer.finish(),
+        conditional_value_temp: None,
+    }, span)
+}
+
+/// Binds every property receiver on the way to a converted place that is not already a
+/// variable, so a getter in the chain runs once. A property receiver is an object handle, so
+/// writing through the binding reaches the same object.
+fn bind_property_receivers(lowerer: &mut AssignmentExpressionLowerer, place: Expr) -> Expr {
+    let span = place.span;
+    let bind = |lowerer: &mut AssignmentExpressionLowerer, object: Box<Expr>| match object.kind {
+        ExprKind::Variable(_) | ExprKind::This => object,
+        _ => Box::new(lowerer.bind_temp(*object)),
+    };
+    let kind = match place.kind {
+        ExprKind::PropertyAccess { object, property } => {
+            ExprKind::PropertyAccess { object: bind(lowerer, object), property }
+        }
+        ExprKind::DynamicPropertyAccess { object, property } => {
+            ExprKind::DynamicPropertyAccess { object: bind(lowerer, object), property }
+        }
+        ExprKind::ArrayAccess { array, index } => ExprKind::ArrayAccess {
+            array: Box::new(bind_property_receivers(lowerer, *array)),
+            index,
+        },
+        kind => kind,
+    };
+    Expr::new(kind, span)
+}
+
 /// Desugars `++$place` / `$place++` into a read-modify-write an expression can carry.
 ///
 /// The `Pre*`/`Post*` nodes hold a variable NAME, so a property, an array element, a static

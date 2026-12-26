@@ -155,3 +155,19 @@ var_dump($g->num);
     );
     assert!(out.stdout.contains("NULL"), "{}", out.stdout);
 }
+
+/// A class comparison handler still decides when a sort compares the object with a reference:
+/// `GMP` reads "0x20" as 32, so 16 sorts first, unlike the strings "16" and "0x20".
+#[test]
+fn test_gmp_handler_orders_referenced_strings_in_sorts() {
+    if crate::support::skip_without_gmp_native("test_gmp_handler_orders_referenced_strings_in_sorts") {
+        return;
+    }
+    let out = compile_and_run_capture_merged_with_gmp(
+        r#"<?php
+$s = "0x20"; $a = [gmp_init(16), &$s]; sort($a); echo gettype($a[0]), " ";
+$t = "0x20"; $c = ["s" => &$t, "g" => gmp_init(16)]; asort($c); echo implode(",", array_keys($c));
+"#,
+    );
+    assert_eq!(out.stdout, "object g,s");
+}

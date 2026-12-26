@@ -43,10 +43,159 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::Lt
         | EvalBinOp::LtEq
         | EvalBinOp::Gt
-        | EvalBinOp::GtEq => values.compare(op, left, right),
-        EvalBinOp::Spaceship => values.spaceship(left, right),
+        | EvalBinOp::GtEq
+        | EvalBinOp::Spaceship => eval_comparison_result(op, left, right, context, values),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Compares two borrowed values, first converting an object that PHP compares with a string.
+///
+/// The interpreter runs `__toString()` itself, so an exception the method throws stays an
+/// ordinary eval throw instead of unwinding out of the native comparison helper.
+pub(in crate::interpreter) fn eval_comparison_result<V: RuntimeValueOps>(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_comparison_rereading(op, left, right, context, values, |_, _, _| Ok(None))
+}
+
+/// Returns whether a comparison can run PHP code that changes its other operand.
+pub(in crate::interpreter) fn eval_comparison_reads_again(op: EvalBinOp) -> bool {
+    matches!(
+        op,
+        EvalBinOp::LooseEq | EvalBinOp::LooseNotEq | EvalBinOp::Lt | EvalBinOp::LtEq
+            | EvalBinOp::Gt | EvalBinOp::GtEq | EvalBinOp::Spaceship
+    )
+}
+
+/// Applies [`eval_comparison_result`] to operands that may be plain variables.
+///
+/// As in PHP, a variable beside an object is read again after the object ran `__toString()` or
+/// raised its number conversion notice. `reread` returns the current value of the left
+/// (`true`) or right operand as a borrowed cell, or `None` for an operand that is not a variable.
+pub(in crate::interpreter) fn eval_comparison_rereading<V: RuntimeValueOps>(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    reread: impl FnOnce(bool, &mut ElephcEvalContext, &mut V) -> Result<Option<RuntimeCellHandle>, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let strict = matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq);
+    let (left_tag, right_tag) = (values.type_tag(left)?, values.type_tag(right)?);
+    let number = |tag| tag == EVAL_TAG_INT || tag == EVAL_TAG_FLOAT;
+    if !strict && ((left_tag == EVAL_TAG_OBJECT && number(right_tag))
+        || (number(left_tag) && right_tag == EVAL_TAG_OBJECT))
+    {
+        return eval_object_number_comparison(op, left, right, context, values, reread);
+    }
+    let object = match (left_tag, right_tag) {
+        (EVAL_TAG_OBJECT, EVAL_TAG_STRING) if !strict => Some(left),
+        (EVAL_TAG_STRING, EVAL_TAG_OBJECT) if !strict => Some(right),
+        _ => None,
+    };
+    let converted = match object {
+        Some(object)
+            if !super::super::runtime_ops::object_operators::has_comparison_handler(values, object)?
+                && eval_object_has_to_string(object, context, values)? =>
+        {
+            Some(eval_string_context_value(object, context, values)?)
+        }
+        _ => None,
+    };
+    // The method may have changed a variable holding the string.
+    let current = match converted {
+        Some(_) => match reread(object == Some(right), context, values) {
+            Ok(Some(value)) => values.retain(value).map(Some),
+            other => other,
+        },
+        None => Ok(None),
+    };
+    let result = current.and_then(|current| {
+        let operand = |value| match (Some(value) == object, converted, current) {
+            (true, Some(converted), _) => converted,
+            (false, _, Some(current)) => current,
+            _ => value,
+        };
+        let (left, right) = (operand(left), operand(right));
+        let result = eval_compare_cells(op, left, right, values);
+        if let Some(current) = current {
+            values.release(current)?;
+        }
+        result
+    });
+    let released = match converted {
+        Some(converted) => release_expr_result(converted, context, values),
+        None => Ok(()),
+    };
+    match (result, released) {
+        (Ok(value), Err(status)) => {
+            let _ = values.release(value);
+            Err(status)
+        }
+        (result, _) => result,
+    }
+}
+
+/// Orders or equates two cells through the native comparison helpers.
+fn eval_compare_cells(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if op == EvalBinOp::Spaceship {
+        values.spaceship(left, right)
+    } else {
+        values.compare(op, left, right)
+    }
+}
+
+/// Compares an object with a number, reading a variable number again after the notice.
+///
+/// The native comparison raises the notice. When the handler changed the number, the one the
+/// object converted to, of the number's former type, is compared with the new value.
+fn eval_object_number_comparison<V: RuntimeValueOps>(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut V,
+    reread: impl FnOnce(bool, &mut ElephcEvalContext, &mut V) -> Result<Option<RuntimeCellHandle>, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object_is_left = values.type_tag(left)? == EVAL_TAG_OBJECT;
+    let (object, number) = if object_is_left { (left, right) } else { (right, left) };
+    // An enum case converts to no number, so no handler runs for it.
+    if values.object_is_enum_case(object)?
+        || super::super::runtime_ops::object_operators::has_comparison_handler(values, object)?
+    {
+        return eval_compare_cells(op, left, right, values);
+    }
+    let number_tag = values.type_tag(number)?;
+    let first = eval_compare_cells(op, left, right, values)?;
+    let current = match reread(!object_is_left, context, values) {
+        Ok(Some(current)) => current,
+        Ok(None) => return Ok(first),
+        Err(status) => {
+            let _ = values.release(first);
+            return Err(status);
+        }
+    };
+    values.release(first)?;
+    let current = values.retain(current)?;
+    let one = if number_tag == EVAL_TAG_FLOAT { values.float(1.0) } else { values.int(1) };
+    let result = one.and_then(|one| {
+        let (left, right) = if object_is_left { (one, current) } else { (current, one) };
+        let result = eval_compare_cells(op, left, right, values);
+        values.release(one)?;
+        result
+    });
+    values.release(current)?;
+    result
 }
 
 /// Concatenates borrowed operands and releases any separate cells returned by object string hooks.

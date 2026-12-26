@@ -1,19 +1,16 @@
 //! Purpose:
 //! Emits `__rt_usort` and its comparison thunk: `usort()` over an indexed array of 8-byte
-//! payload slots (integers and object pointers), sorted through `__rt_merge_sort`.
+//! payload slots (integers and object pointers), sorted through `__rt_usort_zend`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::arrays`.
 //!
 //! Key details:
-//! - The sort is stable and performs at most `n * ceil(log2 n)` comparator calls, so a callback
-//!   that costs a microsecond no longer turns a 100k-element array into a minute-long bubble sort.
 //! - The comparator is called as `callback(a, b[, env])` and its integer result decides the
-//!   order: a positive result moves `a` behind `b`, anything else keeps the original order.
-//!   An inconsistent comparator (one that answers "greater" both ways, `<=>` against `NAN`) can
-//!   only yield some permutation of the slots: the merge passes are bounded and read the array
-//!   until the last step, so nothing loops, nothing is lost and nothing is duplicated.
-//! - A comparator that throws leaves the array in its original order, as `usort()` in PHP does.
+//!   order: a positive result moves `a` behind `b`, a negative one the reverse, and zero keeps
+//!   the original order.
+//! - The comparison schedule, and therefore the result of a throwing or inconsistent
+//!   comparator, is PHP's; see `usort_zend`.
 //! - Slots are permuted in place at the end, so ownership stays with the array.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
@@ -38,7 +35,7 @@ pub fn emit_usort(emitter: &mut Emitter) {
             emitter.instruction("mov x1, x6");                                  // x1 = payload size in bytes
             emitter.instruction("mov x2, #8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "x3", "__rt_msort_cmp_user");
-            emitter.instruction("b __rt_merge_sort");                           // tail-call the shared stable merge sort
+            emitter.instruction("b __rt_usort_zend");                           // tail-call the Zend-schedule user sort
         }
         Arch::X86_64 => {
             emitter.instruction("mov r8, rdi");                                 // user comparator address for the thunk
@@ -49,7 +46,7 @@ pub fn emit_usort(emitter: &mut Emitter) {
             emitter.instruction("add rdi, 24");                                 // rdi = first payload slot, past the array header
             emitter.instruction("mov edx, 8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "rcx", "__rt_msort_cmp_user");
-            emitter.instruction("jmp __rt_merge_sort");                         // tail-jump into the shared stable merge sort
+            emitter.instruction("jmp __rt_usort_zend");                         // tail-jump into the Zend-schedule user sort
         }
     }
 

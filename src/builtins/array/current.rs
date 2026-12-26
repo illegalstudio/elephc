@@ -6,9 +6,8 @@
 //!
 //! Key details:
 //! - Returns `false` once the internal pointer has run past either end of the array.
-//! - The receiver's internal pointer lives in a compiler-allocated cursor slot beside the
-//!   array local, so the argument must be a plain variable. Both that rule and the
-//!   argument-type rule are shared with the other five pointer builtins in
+//! - The pointer belongs to the array value (`array_cursor` runtime side table); the
+//!   argument check is shared with the other pointer builtins in
 //!   `crate::builtins::array::internal_pointer`.
 
 use crate::builtins::spec::BuiltinCheckCtx;
@@ -18,8 +17,7 @@ use crate::types::PhpType;
 builtin! {
     contract: "current",
     check: check,
-    semantics: crate::builtins::semantics::array_pointer_semantics(
-        crate::builtins::semantics::ArrayPointerOp::Current,
+    semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::ArrayPtrValue,
     ),
 }

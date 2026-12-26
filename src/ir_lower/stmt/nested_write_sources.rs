@@ -94,7 +94,7 @@ pub(super) fn capture_lowered(
     let ty = ctx.builder.value_php_type(value.value);
     let name = ctx.declare_synthetic_php_local(ty.clone());
     let stored = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
-    ctx.store_call_argument_local(&name, stored, ty.clone(), Some(span));
+    ctx.store_local(&name, stored, ty.clone(), Some(span));
     if stored.value != value.value && ctx.value_is_owning_temporary(value) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }

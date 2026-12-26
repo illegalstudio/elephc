@@ -179,6 +179,13 @@ impl ReceiverPlace {
         ctx: &mut FunctionContext<'_>,
         value: ValueId,
     ) -> Result<Option<String>> {
+        // A container unboxed out of a Mixed local owns a reference next to the box's, so the
+        // box is released first; otherwise the split would copy an array nobody else holds.
+        if let Self::Local(slot) = self {
+            if ctx.value_is_unboxed_local_load(*slot, value)? {
+                ctx.release_mutated_source_local_owner(*slot, value)?;
+            }
+        }
         let Self::RefCell(slot) = self else {
             return Ok(None);
         };
@@ -256,6 +263,13 @@ impl ReceiverPlace {
             }
             Self::Opaque | Self::Property { .. } => return Ok(()),
         };
+        // A container unboxed out of a Mixed local carries the load's own reference. The reload
+        // below takes a new one, so the stale one is dropped first: keeping both would make the
+        // next helper split a container nobody else holds, and EIR's release would free it.
+        if matches!(self, Self::Local(_)) && ctx.value_is_unboxed_local_load(slot, value)? {
+            let ty = ctx.load_value_to_result(value)?;
+            abi::emit_decref_if_refcounted(ctx.emitter, &ty);
+        }
         let source_ty = ctx.load_local_to_result(slot)?;
         let result_ty = ctx.value_php_type(value)?;
         if ctx.needs_borrowed_container_lease(slot, value)? {

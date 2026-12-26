@@ -19,8 +19,8 @@ eval_builtin! {
 /// Dispatches by-value callable eval calls for the `end` internal pointer builtin.
 pub(in crate::interpreter) fn eval_end_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
+    _context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::array_pointer::eval_array_pointer_values_result("end", evaluated_args, context, values)
+    super::array_pointer::eval_array_pointer_values_result("end", evaluated_args, values)
 }

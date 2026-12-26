@@ -62,6 +62,10 @@ pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: 
         if !arm { emitter.instruction("mov rdi, rax"); }                        // adapt the private runtime unary input to C
         emitter.instruction(&format!("{} {destination}", if arm { "b" } else { "jmp" })); // delegate ownership accounting to the C fixture
     }
+    for symbol in ["__rt_array_cursor_copy", "__rt_array_cursor_unset"] {
+        emitter.label_global(symbol);
+        emitter.instruction("ret");                                             // these fixtures move no internal array pointer
+    }
     for symbol in [
         "__rt_tagged_reference_assignment_error_new",
         "__rt_cleanup_preserve_exception",

@@ -201,7 +201,6 @@ fn semantics_json(semantics: BuiltinSemantics) -> Value {
         BuiltinArgumentLowering::WriteOnlyMixedOutputs(_) => "write_only_mixed_outputs",
         BuiltinArgumentLowering::BareArrayValues { .. } => "bare_array_values",
         BuiltinArgumentLowering::WeakStringUnion { .. } => "weak_string_union",
-        BuiltinArgumentLowering::ArrayInternalPointer(_) => "array_internal_pointer",
     };
     let callable = match semantics.callable {
         BuiltinCallablePolicy::Dynamic(_) => json!({"kind": "dynamic"}),

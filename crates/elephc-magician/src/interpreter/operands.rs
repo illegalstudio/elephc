@@ -105,8 +105,19 @@ pub(in crate::interpreter) fn eval_binary_expr(
         };
         return values.bool_value(result);
     }
-    with_eval_operands(&[left, right], context, scope, values, |args, context, _, values| {
-        eval_binary_result(op, args[0], args[1], context, values)
+    let variable = |expr: &EvalExpr| match expr {
+        EvalExpr::LoadVar(name) => Some(name.clone()),
+        _ => None,
+    };
+    let names = eval_comparison_reads_again(op).then(|| (variable(left), variable(right)));
+    with_eval_operands(&[left, right], context, scope, values, |args, context, scope, values| {
+        let Some((left_name, right_name)) = names else {
+            return eval_binary_result(op, args[0], args[1], context, values);
+        };
+        eval_comparison_rereading(op, args[0], args[1], context, values, |is_left, context, _| {
+            let name = if is_left { &left_name } else { &right_name };
+            Ok(name.as_ref().and_then(|name| visible_scope_cell(context, scope, name)))
+        })
     })
 }
 

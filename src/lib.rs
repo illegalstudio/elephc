@@ -97,6 +97,7 @@ pub mod sodium_prelude;
 #[doc(hidden)]
 pub mod password_prelude;
 #[doc(hidden)]
+pub mod byref_builtin_prelude;
 pub mod parse_str_prelude;
 #[doc(hidden)]
 pub mod proc_prelude;

@@ -1263,6 +1263,22 @@ pub(super) fn stabilize_place(ctx: &mut LoweringContext<'_, '_>, place: &Expr) -
                 place.span,
             )
         }
+        // A computed property name is evaluated once, after its receiver, like an index.
+        ExprKind::DynamicPropertyAccess { object, property } => {
+            let receiver = Expr::new(
+                ExprKind::PropertyAccess { object: object.clone(), property: String::new() },
+                place.span,
+            );
+            let receiver = stabilize_place(ctx, &receiver);
+            let ExprKind::PropertyAccess { object, .. } = receiver.kind else {
+                return place.clone();
+            };
+            let property = stabilize_index(ctx, property);
+            Expr::new(
+                ExprKind::DynamicPropertyAccess { object, property: Box::new(property) },
+                place.span,
+            )
+        }
         ExprKind::ArrayAccess { array, index } => {
             let array = stabilize_place(ctx, array);
             let index = stabilize_index(ctx, index);

@@ -5,8 +5,8 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The golden signature is `first_param_ref(fixed(["array"]))`: exactly 1 argument,
-//!   the `array` param is by-reference. The `ref` marker is mandatory — it is what makes
+//! - The contract takes `$array` by reference and an optional `int $flags`.
+//!   The `ref` marker on `array` is mandatory — it is what makes
 //!   by-reference mutation lower correctly (ir_lower reads `ref_params` from the registry sig).
 //! - Concrete and declared PHP arrays are accepted; boxed sorting retains the scalar-only guard.
 
@@ -24,7 +24,7 @@ builtin! {
 
 /// Validates the argument type for an `rsort` call.
 ///
-/// Accepts concrete and declared PHP arrays. Arity (exactly 1) is
+/// Accepts concrete and declared PHP arrays. Arity (1 or 2) is
 /// pre-validated by the registry. Returns `Ok(PhpType::Bool)` on success.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;

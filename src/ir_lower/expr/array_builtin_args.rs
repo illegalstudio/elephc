@@ -13,7 +13,7 @@ mod packed_layout;
 
 use packed_layout::*;
 pub(super) use packed_layout::{
-    int_keyed_hash_receiver_type, plan_key_sort_args, reindex_lowered_splice_receiver,
+    int_keyed_hash_receiver_type, plan_key_sort_args, promote_guarded_key_sort_receivers, reindex_lowered_splice_receiver,
 };
 
 /// Reports source-located storage incompatibility when boxed parameters reach a typed hash push.
@@ -65,7 +65,11 @@ pub(super) fn lower_static_array_push(
     if !matches!(ctx.local_type(array_name).codegen_repr(), PhpType::Array(_)) {
         return None;
     }
-    if ctx.load_local(array_name, Some(args[0].span)).ir_type != IrType::Heap(IrHeapKind::Array) {
+    // A load is released after its use: a later by-name call can widen the slot to `mixed`,
+    // and a container unboxed out of it owns a reference.
+    let probe = ctx.load_local(array_name, Some(args[0].span));
+    crate::ir_lower::ownership::release_if_owned(ctx, probe, Some(args[0].span));
+    if probe.ir_type != IrType::Heap(IrHeapKind::Array) {
         return None;
     }
     // Every value is lowered BEFORE the first append. PHP evaluates a call's arguments and only
@@ -80,14 +84,16 @@ pub(super) fn lower_static_array_push(
     // PHP returns the new element count. Reading it from the final array rather than tracking it
     // across the appends also gives the value-less form its answer for free.
     let array_value = ctx.load_local(array_name, Some(args[0].span));
-    Some(ctx.emit_value(
+    let count = ctx.emit_value(
         Op::ArrayLen,
         vec![array_value.value],
         None,
         PhpType::Int,
         Op::ArrayLen.default_effects(),
         Some(expr.span),
-    ))
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(expr.span));
+    Some(count)
 }
 
 /// Appends one value to an indexed local while preserving its evolving storage type.

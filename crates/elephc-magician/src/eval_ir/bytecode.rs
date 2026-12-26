@@ -45,6 +45,9 @@ pub(crate) enum Op {
     Dup,
     /// Pops the right operand, then the left, and pushes the operator result.
     Binary(EvalBinOp),
+    /// `Binary` for a comparison with variable operands, named by their locals, which are read
+    /// again when the other operand's conversion runs PHP code.
+    Compare(EvalBinOp, Option<u16>, Option<u16>),
     /// Pops one operand and pushes the unary result.
     Unary(EvalUnaryOp),
     /// Pops a value and pushes its int cast.

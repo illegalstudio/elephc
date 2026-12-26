@@ -589,7 +589,20 @@ impl<'a> Compiler<'a> {
         }
         self.compile_expr(left)?;
         self.compile_expr(right)?;
-        self.emit(Op::Binary(op))
+        if matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq)
+            || !crate::interpreter::expressions::eval_comparison_reads_again(op)
+        {
+            return self.emit(Op::Binary(op));
+        }
+        let mut slot = |expr: &EvalExpr| match expr {
+            EvalExpr::LoadVar(name) => self.local(name).map(Some),
+            _ => Ok(None),
+        };
+        let (left, right) = (slot(left)?, slot(right)?);
+        match (left, right) {
+            (None, None) => self.emit(Op::Binary(op)),
+            _ => self.emit(Op::Compare(op, left, right)),
+        }
     }
 
     /// Builds the body after a trailing void return so falling off the end yields null.

@@ -115,6 +115,15 @@ macro_rules! impl_fake_collection_call_ops {
     ) -> Result<(), EvalStatus> {
         self.runtime_property_set(object, property, value)
     }
+    /// Writes one fake object property whose name is raw bytes; fake names are UTF-8.
+    fn property_set_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+        value: RuntimeCellHandle,
+    ) -> Result<(), EvalStatus> {
+        self.runtime_property_set(object, &String::from_utf8_lossy(property), value)
+    }
     /// Reports no fake AOT static property match.
     fn static_property_get(
         &mut self,

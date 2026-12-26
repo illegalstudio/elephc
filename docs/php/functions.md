@@ -664,6 +664,23 @@ chosen at run time) pass their arguments boxed, and a boxed list is rebuilt as t
 Assigning a list to a typed keyed-array property, static property or declared local converts a
 copy in the same way and leaves the source list as it was.
 
+### Builtins with by-reference parameters called by name
+
+A builtin that writes through an argument can be called by its name, with PHP's effect on the
+caller's variable:
+
+```php
+<?php
+$sorter = $argc > 1 ? "rsort" : "sort";
+$values = [3, 1, 2];
+$sorter($values);
+call_user_func_array("shuffle", [&$values]);
+```
+
+The name has to appear as a string literal somewhere in the program; a name assembled at run time
+is not found. `next()`, `prev()`, `reset()` and `end()` called by name move the pointer of the
+array passed to them.
+
 ## References to array elements
 
 A local can alias an element of an **indexed array** (`$b =& $a[0]`). Writing through

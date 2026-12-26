@@ -180,6 +180,14 @@ $shots = ["IMG1" => 1, "img1" => 2, "IMG10" => 3, "img2" => 4];
 ksort($shots, SORT_NATURAL | SORT_FLAG_CASE);
 echo "Ignoring case: " . implode(", ", array_keys($shots)) . "\n";
 
+// sort(), rsort(), asort() and arsort() take the same $flags for values.
+$frames = ["frame10", "frame9", "Frame1"];
+sort($frames, SORT_NATURAL | SORT_FLAG_CASE);
+echo "Frames in order: " . implode(", ", $frames) . "\n";
+$prices = ["kiwi" => "10", "fig" => "9", "plum" => "1e2"];
+arsort($prices, SORT_STRING);
+echo "Prices as text:  " . implode(", ", array_keys($prices)) . "\n";
+
 // uksort() hands each key to the comparator with its own type: an integer key stays an int and
 // a string key stays a string, so one comparator can rank both kinds in a single array.
 $inventory = ["widget" => 3, 404 => 1, "gadget" => 7, 12 => 2];

@@ -479,3 +479,9 @@ function describe_length(string $label, int $count): string {
 }
 
 echo "coerced arguments: " . describe_length(7, "3") . "\n";
+
+// A builtin that writes through its argument, called by name
+$sorter = $argc > 1 ? "sort" : "rsort";
+$ranking = [2, 3, 1];
+$sorter($ranking);
+echo "sorted by name: " . implode(", ", $ranking) . "\n";

@@ -77,6 +77,12 @@ pub fn emit_heap_free(emitter: &mut Emitter, eval_bridge: bool, mbstring: bool) 
     // hashes, or Mixed cells and have no handle, so they avoid a preserving helper call.
     emitter.instruction("sub x9, x0, x16");                                     // derive this validated payload's heap-relative byte offset
     emitter.instruction("lsr x9, x9, #4");                                      // convert the payload offset to its object-handle granule index
+    // -- rewind the internal array pointer bound to this granule --
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", super::array_cursor::CURSOR_TABLE);
+    emitter.instruction("ldr w12, [x10, x9, lsl #2]");                          // cursor left by a previous array
+    emitter.instruction("cbz w12, __rt_heap_free_cursor_done");                 // most blocks never moved one
+    emitter.instruction("str wzr, [x10, x9, lsl #2]");                          // a reused block starts rewound
+    emitter.label("__rt_heap_free_cursor_done");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_obj_handle_index");
     emitter.instruction("ldr w9, [x10, x9, lsl #2]");                           // inspect the handle bound to this allocation granule
     emitter.instruction("cbz w9, __rt_heap_free_object_handle_done");           // ordinary non-object allocations need no handle release
@@ -410,6 +416,12 @@ fn emit_heap_free_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool, mbstrin
     emitter.instruction("mov r10, rax");                                        // copy the validated payload before deriving its heap granule
     emitter.instruction("sub r10, r9");                                         // convert the payload address to a heap-relative byte offset
     emitter.instruction("shr r10, 4");                                          // convert the byte offset to its object-handle granule index
+    // -- rewind the internal array pointer bound to this granule --
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", super::array_cursor::CURSOR_TABLE);
+    emitter.instruction("cmp DWORD PTR [r9 + r10 * 4], 0");                     // did an array move its pointer here?
+    emitter.instruction("je __rt_heap_free_cursor_done");                       // most blocks never moved one
+    emitter.instruction("mov DWORD PTR [r9 + r10 * 4], 0");                     // a reused block starts rewound
+    emitter.label("__rt_heap_free_cursor_done");
     crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_obj_handle_index");
     emitter.instruction("cmp DWORD PTR [r9 + r10 * 4], 0");                     // inspect the handle bound to this allocation granule
     emitter.instruction("je __rt_heap_free_object_handle_done");                // ordinary non-object allocations need no handle release

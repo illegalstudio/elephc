@@ -94,6 +94,18 @@ pub(super) fn bitwise(
     values.operator_static_call(class.name, method, vec![left, right]).map(Some)
 }
 
+/// Reports whether an internal class compares its objects itself, before any string conversion.
+pub(in crate::interpreter) fn has_comparison_handler(
+    values: &mut (impl RuntimeValueOps + ?Sized), value: RuntimeCellHandle,
+) -> Result<bool, EvalStatus> {
+    match operator_class(values, value) {
+        Ok(class) => Ok(class.and_then(|class| class.operators).is_some_and(|ops| ops.compare.is_some())),
+        // Embedders without native class capabilities have no internal comparison handlers.
+        Err(EvalStatus::UnsupportedConstruct) => Ok(false),
+        Err(status) => Err(status),
+    }
+}
+
 /// Calls a typed shift adapter with operands in their original source order.
 pub(super) fn shift(
     values: &mut (impl RuntimeValueOps + ?Sized), op: EvalBinOp,

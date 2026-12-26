@@ -1376,6 +1376,12 @@ fn runtime_user_function_descriptor_cases(
 
     let mut cases = Vec::new();
     for (name, function) in functions {
+        // A by-reference builtin's declaration answers to the builtin's own name.
+        let symbol = name.clone();
+        let name = match crate::byref_builtin_prelude::public_name(&name) {
+            Some(public) => public.to_string(),
+            None => name,
+        };
         if !strict_php
             && crate::types::checker::builtins::catalog::strict_php_hidden_builtin_for_profile(
                 &php_symbol_key(&name),
@@ -1394,7 +1400,7 @@ fn runtime_user_function_descriptor_cases(
         let invoker_label = emit_runtime_callable_invoker_with_string_owner(ctx, &case_sig, &[], owns_string_return, true);
         let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
             ctx.data,
-            &function_symbol(&name),
+            &function_symbol(&symbol),
             Some(&name),
             callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
             Some(&case_sig),

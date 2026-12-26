@@ -90,6 +90,7 @@ impl Checker {
         expr: &Expr,
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        self.promote_guarded_key_sorts(expr, env);
         let result = match &expr.kind {
             ExprKind::Throw(value) => {
                 let thrown = self.infer_type_with_assignment_effects(value, env)?;

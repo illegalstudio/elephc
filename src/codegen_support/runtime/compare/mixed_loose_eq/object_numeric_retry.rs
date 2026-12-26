@@ -3,6 +3,7 @@
 //!
 //! Called from:
 //! - The ordinary object-versus-number arms in `super`.
+//! - `super::object_string_retry` reuses the reference reload after `__toString()`.
 //!
 //! Key details:
 //! - The original numeric tag selects int or float one before the complete comparison retries.
@@ -13,7 +14,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Retries PHP equality with numeric one and the current post-warning operand type.
 pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: bool) {
-    emit_reload_numeric_operand(emitter, left_object);
+    emit_reload_operand(emitter, left_object, "numeric");
     match emitter.target.arch {
         Arch::AArch64 => {
             if left_object {
@@ -61,13 +62,13 @@ pub(super) fn emit_compare_converted_object(emitter: &mut Emitter, left_object: 
     }
 }
 
-/// Reloads the current numeric box after a warning may have replaced reference storage.
-fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
-    let done = if right {
-        "__rt_mle_numeric_right_loaded"
-    } else {
-        "__rt_mle_numeric_left_loaded"
-    };
+/// Reloads the current box after a PHP callback may have replaced reference storage.
+///
+/// The box is left in the integer result register; the string payload registers
+/// (AArch64 `x1`/`x2`, x86_64 `rdi`/`rdx`) survive. `kind` keeps the labels of each arm unique.
+pub(super) fn emit_reload_operand(emitter: &mut Emitter, right: bool, kind: &str) {
+    let side = if right { "right" } else { "left" };
+    let done = format!("__rt_mle_{kind}_{side}_loaded");
     match emitter.target.arch {
         Arch::AArch64 => {
             let operand = if right { 8 } else { 0 };
@@ -91,5 +92,5 @@ fn emit_reload_numeric_operand(emitter: &mut Emitter, right: bool) {
             emitter.instruction("mov rax, QWORD PTR [r10]");                    // reload the box currently owned by the reference cell
         }
     }
-    emitter.label(done);
+    emitter.label(&done);
 }

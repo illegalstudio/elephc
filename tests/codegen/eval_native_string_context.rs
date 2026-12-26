@@ -195,3 +195,320 @@ throw $e;
     assert!(out.stdout.contains("Fatal error: Uncaught Inner: inner"), "{}", out.stdout);
     assert!(out.stdout.contains("Next Outer: outer"), "{}", out.stdout);
 }
+
+/// Dynamic eval compares native and eval objects with strings and catches their exceptions.
+#[test]
+fn test_eval_object_string_comparison() {
+    let source = r#"<?php
+class A { function __construct(private string $v = 'x') {} function __toString(): string { return $this->v; } }
+class T { function __toString(): string { throw new RuntimeException('boom'); } }
+class P {}
+$c = $argc > 0 ? '
+$a = new A; var_dump($a == "x", "x" == $a, $a != "x", $a < "y", $a >= "y", $a <=> "x", "a" <=> $a, new P == "x", new P <=> "x", "x" < new P);
+foreach (["==", "<", "<=>"] as $i) { try { $r = match($i) { "==" => new T == "x", "<" => new T < "x", "<=>" => "x" <=> new T }; echo "bad"; } catch (RuntimeException $e) { echo $e->getMessage(), $i, "\n"; } }
+class E1 { function __toString(): string { return "10"; } } var_dump(new E1 == "1e1", new E1 <=> "9");
+switch (new A) { case "q": echo "q"; break; case "x": echo "hit\n"; break; }
+return new E1;' : '';
+$o = eval($c);
+function h(mixed $o, mixed $s): void { var_dump($o == $s, $s <=> $o); }
+h($o, '10');
+"#;
+    assert_eq!(compile_and_run(source), r#"bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(false)
+int(0)
+int(-1)
+bool(false)
+int(1)
+bool(true)
+boom==
+boom<
+boom<=>
+bool(true)
+int(1)
+hit
+bool(true)
+int(0)
+"#);
+}
+
+/// Every eval operation that compares values catches an exception from a native or an eval
+/// `__toString()`, directly and inside arrays and objects.
+#[test]
+fn test_eval_comparison_builtins_catch_string_conversion_exceptions() {
+    let source = r#"<?php
+class A { function __construct(private string $v = 'x') {} function __toString(): string { return $this->v; } }
+class T { function __toString(): string { throw new RuntimeException('native'); } }
+class Box { public function __construct(public mixed $v) {} }
+$c = $argc > 0 ? '
+class ET { function __toString(): string { throw new LogicException("eval"); } }
+function attempt(string $n, callable $f): void { try { $r = $f(); echo $n, " bad\n"; } catch (Exception $e) { echo $n, " ", get_class($e), " ", $e->getMessage(), "\n"; } }
+foreach ([new T, new ET] as $t) {
+  attempt("min", function () use ($t) { return min($t, "a" . "b"); });
+  attempt("max", function () use ($t) { return max("ab", "b", $t); });
+  attempt("clamp", function () use ($t) { return clamp($t, "a", "c"); });
+  attempt("bound", function () use ($t) { return clamp("b", "a", $t); });
+  attempt("array", function () use ($t) { return [1, $t] == [1, "x"]; });
+  attempt("hash", function () use ($t) { return ["k" => "x"] == ["k" => $t]; });
+  attempt("deep", function () use ($t) { return [[$t]] != [["x"]]; });
+  attempt("object", function () use ($t) { return new Box($t) == new Box("x"); });
+  attempt("in_array", function () use ($t) { return in_array([$t], [["x"]]); });
+  attempt("search", function () use ($t) { return array_search(["x"], [[$t]]); });
+  attempt("switch", function () use ($t) { switch ([$t]) { case ["x"]: return 1; } return 2; });
+  attempt("sort", function () use ($t) { $a = ["b", $t, "a"]; sort($a); return $a; });
+  attempt("rsort", function () use ($t) { $a = ["b", $t, "a"]; rsort($a); return $a; });
+  attempt("asort", function () use ($t) { $a = ["b", $t, "a"]; asort($a); return $a; });
+  attempt("arsort", function () use ($t) { $a = ["b", $t, "a"]; arsort($a); return $a; });
+}
+var_dump([1, new A] == [1, "x"], ["x"] == [new A], [new A] == ["y"], new Box(new A) == new Box("x"), [1, 2] == ["1", "2"], ["a" => 1, "b" => 2] == ["b" => 2, "a" => 1], [] == false, null == []);
+var_dump(min("b", new A("a")) instanceof A, (string) max("b", new A("c")), (string) clamp(new A("q"), "a", "f"));
+' : '';
+eval($c);
+"#;
+    assert_eq!(compile_and_run(source), r#"min RuntimeException native
+max RuntimeException native
+clamp RuntimeException native
+bound RuntimeException native
+array RuntimeException native
+hash RuntimeException native
+deep RuntimeException native
+object RuntimeException native
+in_array RuntimeException native
+search RuntimeException native
+switch RuntimeException native
+sort RuntimeException native
+rsort RuntimeException native
+asort RuntimeException native
+arsort RuntimeException native
+min LogicException eval
+max LogicException eval
+clamp LogicException eval
+bound LogicException eval
+array LogicException eval
+hash LogicException eval
+deep LogicException eval
+object LogicException eval
+in_array LogicException eval
+search LogicException eval
+switch LogicException eval
+sort LogicException eval
+rsort LogicException eval
+asort LogicException eval
+arsort LogicException eval
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+string(1) "c"
+string(1) "f"
+"#);
+}
+
+/// Eval applies PHP's loose equality table to every pair of value kinds, including arrays,
+/// objects and nested elements. The values and searches come from php-src
+/// `Zend/tests/compare_001_64bit.phpt` and `ext/standard/tests/array/{in_array,array_search}_variation3.phpt`,
+/// extended with objects that convert to strings.
+#[test]
+fn test_eval_loose_equality_matrix() {
+    let source = r#"<?php
+class test {}
+class A { function __construct(private string $v) {} function __toString(): string { return $this->v; } }
+$c = $argc > 0 ? '
+$a = [[1,2,3], "", 1, 2.5, 0, "string", "123", "2.5", null, true, false, new test, new test, new stdClass, [], PHP_INT_MIN, (string) PHP_INT_MIN, new A("123"), new A("string"), [1, 2, new A("3")]];
+set_error_handler(function () { return true; });
+foreach ($a as $x) { foreach ($a as $y) { echo $x == $y ? "=" : "."; } echo "\n"; }
+$sub = ["one", [1, 2 => "two", "three" => 3], 4 => "four", "five" => 5, ["", "i"]];
+var_dump(in_array("four", $sub), in_array(3, $sub[1]), in_array(["", "i"], $sub));
+var_dump(array_search("four", $sub), array_search(3, $sub[1]), array_search(["", "i"], $sub));
+
+' : '';
+eval($c);
+"#;
+    assert_eq!(compile_and_run(source), r#"=........=..........
+.=......=.=.........
+..=......=.===...==.
+...=...=.=..........
+....=...=.=.........
+.....=...=........=.
+......=..=.......=..
+...=...=.=..........
+.=..=...=.=...=.....
+=.==.===.=.===.=====
+.=..=...=.=...=.....
+..=......=.==.......
+..=......=.==.......
+..=......=...=......
+........=.=...=.....
+.........=.....==...
+.........=.....==...
+..=...=..=.......=..
+..=..=...=........=.
+.........=.........=
+bool(true)
+bool(true)
+bool(true)
+int(4)
+string(5) "three"
+int(5)
+"#);
+}
+
+/// `==` between objects inside eval requires the same eval class, not only the native class
+/// that stores both, and matches dynamic properties by name whatever their order. Each letter
+/// is the answer of one comparison, with PHP 8.3 as the reference.
+#[test]
+fn test_eval_object_equality_uses_class_and_property_names() {
+    let source = r#"<?php
+error_reporting(0);
+set_error_handler(function () { return true; });
+class P { public $a = 1; }
+class P2 extends P {}
+class N { private $z; function __construct(mixed $z) { $this->z = $z; } }
+$c = $argc > 0 ? '$o1 = new stdClass; $o1->x=1;
+$o2=new stdClass; $o2->x=1;
+$s1 = new stdClass; $s1->k1 = 1; $s1->k2 = "b";
+$s2 = new stdClass; $s2->k2 = "b"; $s2->k1 = 1;
+$s3 = new stdClass; $s3->k2 = "b"; $s3->kz = 1;
+$i1 = new stdClass; $i1->{"5"} = 1;
+$i2 = new stdClass; $i2->{"6"} = 1;
+$i3 = new stdClass; $i3->{"5"} = "1";
+$n1 = new stdClass; $n1->{"x"} = null;
+$n2 = new stdClass; $n2->{"y"} = null;
+$p1 = new P;
+$p2 = new P;
+$p3 = new P2;class A { public $x = 1; }
+class B { public $x = 1; }
+class C1 extends P {}
+class C2 extends P {}
+class E {}
+class F {}
+class SC { public static $s = 1; const K = 2; public $v = [1, 2]; }
+class R { private $p; function __construct($p) { $this->p=$p; } }
+class R2 extends R { public $p = 5; }
+class U { public int $u; public $w = 1; }
+enum E1 { case A; case B; }
+enum E2 { case A; } $a=new A;
+$b=new B;
+$a2=new A;
+$a3=new A; $a3->x=2;
+$f = new A; $f->dyn = 1;
+$q = new SC;
+$r = new SC; $r->v[] = 3;
+$u = new U;
+$u2 = new U; $u2->u = 1;
+$u3 = new U; $u3->u = 1;
+$g = clone $f;
+$g2 = new A; $g2->dyn = null;
+$g3 = new A; $g3->other = 1;
+$cl = function () { return 1; };
+$cm = function () { return 1; };
+echo ($a==$b) ? "y" : "n";
+echo ($a==$a2) ? "y" : "n";
+echo ($a==$a3) ? "y" : "n";
+echo ($a==$a) ? "y" : "n";
+echo (new C1==new C2) ? "y" : "n";
+echo (new C1==new C1) ? "y" : "n";
+echo (new C1==$p1) ? "y" : "n";
+echo (new E==new F) ? "y" : "n";
+echo (new E==new E) ? "y" : "n";
+echo ([$a]==[$b]) ? "y" : "n";
+echo ([$a]==[$a2]) ? "y" : "n";
+echo (new E == new stdClass) ? "y" : "n";
+echo (new R(1)==new R(1)) ? "y" : "n";
+echo (new R(1)==new R(2)) ? "y" : "n";
+echo (new R(new R(1))==new R(new R("1"))) ? "y" : "n";
+echo (new R2(1)==new R2(1)) ? "y" : "n";
+echo (new R2(1)==new R2(2)) ? "y" : "n";
+echo (in_array($b, [$a])) ? "y" : "n";
+echo (in_array($a2, [$a])) ? "y" : "n";
+echo (in_array($a3,[$a])) ? "y" : "n";
+echo (array_search($b, [1, $b, $a])) ? "y" : "n";
+echo ($f == $a) ? "y" : "n";
+echo ($a == $f) ? "y" : "n";
+echo ($f==$g) ? "y" : "n";
+echo ($f==$g2) ? "y" : "n";
+echo ($f==$g3) ? "y" : "n";
+echo ($o1==$a) ? "y" : "n";
+echo ($q == $r) ? "y" : "n";
+echo (new SC == $q) ? "y" : "n";
+echo ($p1 == new C1) ? "y" : "n";
+echo (new R($a)==new R($b)) ? "y" : "n";
+echo (new R($a)==new R($a2)) ? "y" : "n";
+echo ($u==$u2) ? "y" : "n";
+echo ($u2==$u3) ? "y" : "n";
+echo ($u==new U) ? "y" : "n";
+echo (E1::A==E1::A) ? "y" : "n";
+echo (E1::A==E1::B) ? "y" : "n";
+echo (E1::A==E2::A) ? "y" : "n";
+echo ($cl==$cm) ? "y" : "n";
+echo ($cl==$cl) ? "y" : "n";
+echo ($f==$s1) ? "y" : "n";
+echo ($a != $b) ? "y" : "n";
+echo ($o1==$o2) ? "y" : "n";
+echo ($s1==$s2) ? "y" : "n";
+echo ($s2==$s1) ? "y" : "n";
+echo ($s1==$s3) ? "y" : "n";
+echo ($i1==$i2) ? "y" : "n";
+echo ($i1==$i3) ? "y" : "n";
+echo ($n1==$n2) ? "y" : "n";
+echo ($o1==$i1) ? "y" : "n";
+echo ($p1==$p2) ? "y" : "n";
+echo ($p1==$p3) ? "y" : "n";
+echo ($s1!=$s2) ? "y" : "n";
+echo ($o1==$s1) ? "y" : "n";
+echo ($s1==$o1) ? "y" : "n";
+echo (new N(1)==new N(1)) ? "y" : "n";
+echo (new N(1)==new N(2)) ? "y" : "n";
+echo ([$s1]==[$s2]) ? "y" : "n";' : '';
+eval($c);
+"#;
+    assert_eq!(compile_and_run(source), "nynynynnynynynyynnynnnnynnnnynnynyyynnnynyyyynnynnynnnnyny");
+}
+
+/// `switch`, `in_array()` and `array_search()` in eval own the values they compare, so a
+/// `__toString()` that replaces the source variables cannot free them, and nothing leaks on a
+/// match, a miss, a return or an exception.
+#[test]
+fn test_eval_switch_and_search_own_their_operands() {
+    let source = r#"<?php
+class NC { function __toString(): string { global $s, $h; $s = str_repeat('x', 2); $h = [str_repeat('w', 90)]; $t = [str_repeat('q', 1), str_repeat('v', 9)]; return 'xx'; } }
+class NT { function __toString(): string { throw new RuntimeException('t'); } }
+$n = $argc * 3; $m = 'all';
+$c = $argc > 0 ? 'class C { function __toString(): string { global $s, $h; $s = str_repeat("x", 2); $h = [str_repeat("w", 90)]; $t = str_repeat("q", 2); return "xx"; } }
+function run($o, $m) { global $s, $h;
+  if ($m == "all" || $m == "sw") { $s = "x" . strrev("x"); switch ($s) { case "a": echo "bad"; break; case $o: echo "hit", strlen($s), " "; break; default: echo "miss "; } }
+  if ($m == "all" || $m == "in") { $s = "x" . strrev("x"); echo in_array($s, ["a", $o, "b"]) ? "in" : "out", strlen($s), " "; $s = "xx"; echo array_search($s, ["p" => "a", "q" => $o]), " "; }
+  if ($m == "all" || $m == "ha") { $h = ["a", $o, "x" . strrev("x"), "k"]; echo array_search("k", $h), " "; }
+}
+function r($o) { switch ($o) { case "xx": return "ret"; default: return "def"; } }
+function t($v) { switch ($v) { case "a": break; case new NT: echo "no"; } }
+for ($i = 0; $i < $n; $i++) { run(new C, $m); run(new NC, $m); if ($m == "all" || $m == "r") echo r(new NC), r("yy" . strrev("y")), " "; try { if ($m == "all" || $m == "t") t("x" . strrev("x")); } catch (RuntimeException $e) { echo $e->getMessage(); }
+  echo "\n"; }' : '';
+eval($c);
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, r#"hit2 in2 q 3 hit2 in2 q 3 retdef t
+hit2 in2 q 3 hit2 in2 q 3 retdef t
+hit2 in2 q 3 hit2 in2 q 3 retdef t
+"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A dynamic property with an empty name takes part in object equality like any other name.
+#[test]
+fn test_object_equality_compares_empty_property_names() {
+    let source = r#"<?php
+$c = $argc > 0 ? '$a = new stdClass; $a->{""} = 1; $b = new stdClass; $b->{""} = 1; $d = new stdClass; $d->{""} = 2; $e = new stdClass; $e->{"0"} = 1; $f = new stdClass; $f->z = 1; $f->{""} = 1; $g = new stdClass; $g->{""} = 1; $g->z = 1; echo json_encode([$a == $b, $a == $d, $a == $e, $a == $f, $f == $g, in_array($b, [$a])]);' : '';
+eval($c);
+$a = new stdClass; $a->{""} = 1; $b = new stdClass; $b->{""} = 1; $d = new stdClass; $d->{""} = 2; $e = new stdClass; $e->{"0"} = 1; $f = new stdClass; $f->z = 1; $f->{""} = 1; $g = new stdClass; $g->{""} = 1; $g->z = 1; echo json_encode([$a == $b, $a == $d, $a == $e, $a == $f, $f == $g, in_array($b, [$a])]);
+"#;
+    assert_eq!(compile_and_run(source), "[true,false,false,false,true,true][true,false,false,false,true,true]");
+}

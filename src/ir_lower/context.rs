@@ -435,6 +435,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub local_slots: HashMap<String, LocalSlotId>,
     pub local_kinds: HashMap<String, LocalKind>,
     pub local_types: TypeEnv,
+    /// Call being lowered as a value sort, so the rewrites of that call leave the rethrow to it.
+    pub(crate) sort_call: Option<Span>,
     /// Nested expression depth separates a reference-assignment call from its argument calls.
     pub(crate) expression_depth: usize,
     /// Printed callable description (`Class::method`) for argument `TypeError` messages.
@@ -944,6 +946,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             pending_static_callable_result: None,
             closure_counter: 0,
             hidden_temp_counter: 0,
+            sort_call: None,
             expression_depth: 0,
             reference_call_context: None,
             scoped_write_scopes: Vec::new(),
@@ -2064,56 +2067,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.ref_bound_locals.contains(name)
     }
 
-    /// Returns the hidden internal-array-pointer cursor slot for `variable`, declaring it
-    /// on first use.
-    ///
-    /// PHP keeps the internal pointer on the hashtable itself. elephc's array and hash
-    /// headers have no room for it — widening either would shift every offset in every
-    /// runtime helper and inline lowering — so the cursor lives in a hidden `Int` frame
-    /// slot beside the array local, named after that local so repeated calls on the same
-    /// variable share one cursor.
-    ///
-    /// The slot is seeded with `0` at the END of the entry block, which is where PHP's
-    /// freshly-created array starts its pointer. Appending there (rather than at the call
-    /// site) is what makes `while (current($a) !== false) { next($a); }` work: a call-site
-    /// seed inside a loop body would rewind the cursor on every iteration. The entry block
-    /// stores its terminator separately from its instruction list, so appending after it
-    /// has been terminated still lands before the branch and dominates every use.
-    pub(crate) fn array_pointer_cursor_slot(&mut self, variable: &str) -> LocalSlotId {
-        let name = Self::array_pointer_cursor_name(variable);
-        if let Some(slot) = self.local_slots.get(&name) {
-            return *slot;
-        }
-        let slot = self.declare_local_with_kind(&name, PhpType::Int, LocalKind::HiddenTemp);
-        self.builder.seed_entry_int_local(slot, 0);
-        self.initialized_slots.insert(slot);
-        slot
-    }
-
-    /// Rewinds a local's internal-array-pointer cursor to the first element, if it has one.
-    ///
-    /// PHP resets the internal pointer whenever the variable is bound to a different array
-    /// (`$a = [1,2,3]; next($a); $a = [4,5,6];` leaves `key($a)` at `0`), because the new
-    /// value carries its own hashtable. Assignments lowered BEFORE the variable's first
-    /// pointer call see no slot yet and skip this, which is harmless: the cursor is still
-    /// sitting on its entry-block seed of `0` at that point.
-    pub(crate) fn reset_array_pointer_cursor(&mut self, variable: &str) {
-        let name = Self::array_pointer_cursor_name(variable);
-        let Some(slot) = self.local_slots.get(&name).copied() else {
-            return;
-        };
-        let zero = self.builder.emit_const_i64(0);
-        self.builder.emit_store_local(slot, zero);
-    }
-
-    /// Builds the reserved frame-slot name holding one local's internal-array-pointer cursor.
-    ///
-    /// The `__eir_` prefix cannot appear in PHP source, so the cursor can never collide
-    /// with a user variable.
-    fn array_pointer_cursor_name(variable: &str) -> String {
-        format!("__eir_aptr_{}", variable)
-    }
-
     /// Declares a fresh hidden temporary slot and returns its synthetic name.
     pub(crate) fn declare_hidden_temp(&mut self, php_type: PhpType) -> String {
         let name = format!("__eir_tmp{}", self.hidden_temp_counter);
@@ -3135,45 +3088,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         php_type: PhpType,
         span: Option<Span>,
     ) -> LoweredValue {
-        self.store_local_impl(name, value, php_type, span, true)
+        self.store_local_impl(name, value, php_type, span)
     }
 
-    /// Replaces a call argument's representation without resetting its PHP internal array pointer.
-    /// Unlike consuming array conversions, boxing retains the old payload and needs normal cleanup.
-    pub(crate) fn store_call_argument_local(
-        &mut self,
-        name: &str,
-        value: LoweredValue,
-        php_type: PhpType,
-        span: Option<Span>,
-    ) -> LoweredValue {
-        self.store_local_impl(name, value, php_type, span, false)
-    }
-
-    /// Re-stores a local's CURRENT value in a new representation without rebinding it.
-    ///
-    /// Boxing a value into a `Mixed` cell (an `if` arm's value on its merge edge, say) keeps the
-    /// variable bound to the same array or hash, so PHP's internal pointer must survive it:
-    /// `$a = [1, 2]; next($a); if ($c) { $a = null; } current($a);` still reads `2` on the arm
-    /// that kept the array. The store otherwise follows `store_local`'s retaining contract.
-    pub(crate) fn store_local_representation(
-        &mut self,
-        name: &str,
-        value: LoweredValue,
-        php_type: PhpType,
-        span: Option<Span>,
-    ) -> LoweredValue {
-        self.store_local_impl(name, value, php_type, span, false)
-    }
-
-    /// Stores a new local owner, optionally resetting the cursor for a PHP-visible assignment.
+    /// Stores a new local owner and records its storage type.
     fn store_local_impl(
         &mut self,
         name: &str,
         value: LoweredValue,
         php_type: PhpType,
         span: Option<Span>,
-        reset_array_cursor: bool,
     ) -> LoweredValue {
         if self.append_update_cell_aliases.contains(name) {
             return crate::ir_lower::expr::store_append_update_cell(self, name, value, span);
@@ -3196,12 +3120,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         if self.should_store_to_eval_scope(name) {
             return self.store_eval_scope_name(name, value, span);
-        }
-        // Binding the variable to a different array gives it a different hashtable, and
-        // PHP's internal pointer belongs to the hashtable: rewind the hidden cursor so
-        // `$a = [1,2,3]; next($a); $a = [4,5,6];` leaves `key($a)` at `0` like PHP.
-        if reset_array_cursor {
-            self.reset_array_pointer_cursor(name);
         }
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
@@ -3927,7 +3845,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 Op::ZeroLocalSlot.default_effects(),
                 span,
             );
-            self.reset_array_pointer_cursor(name);
             self.ref_cell_owner_locals.remove(name);
             self.initialized_slots.insert(slot);
             self.abandon_local_binding(name);
@@ -4064,7 +3981,6 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.clear_reflection_method_local(name);
         self.clear_reflection_arg_array_local(name);
         self.clear_fiber_start_sig(name);
-        self.reset_array_pointer_cursor(name);
         let storage = self.builder.local_php_type(slot);
         let function = self.builder.function();
         let has_store_owner = slot.as_raw() as usize >= function.params.len()
@@ -6464,6 +6380,12 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         self.classes
             .keys()
             .any(|class| class.eq_ignore_ascii_case(name))
+    }
+
+    /// Any class with a string conversion counts, as does a program that can declare one in eval.
+    fn compares_through_user_string_conversion(&self) -> bool {
+        crate::ir_lower::program_eval::contains_eval()
+            || crate::ir::classes_declare_string_conversion(self.classes)
     }
 
     /// Reports whether the compiled program declares the named userland function.

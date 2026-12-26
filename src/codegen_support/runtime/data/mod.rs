@@ -150,9 +150,9 @@ pub(crate) const COMPARE_CYCLE_ERROR_MSG: &str =
 pub(crate) const HASH_APPEND_ERROR_MSG: &str =
     "Cannot add element to the array as the next element is already occupied";
 /// Fatal error emitted when `sort()` or `rsort()` receives a runtime-typed array
-/// containing values whose PHP ordering is not implemented by the Mixed sorter.
-pub(crate) const MIXED_SORT_NON_SCALAR_MSG: &str =
-    "Fatal error: sorting Mixed arrays containing non-scalar values is not supported\n";
+/// containing a resource, which the shared ordering cannot rank like PHP.
+pub(crate) const MIXED_SORT_RESOURCE_MSG: &str =
+    "Fatal error: sorting arrays containing resources is not supported\n";
 /// Fatal error message when `range()` cannot represent the requested interval,
 /// because `end - start + 1` overflows a signed 64-bit element count. Matches
 /// PHP's `ValueError: The supplied range exceeds the maximum array size`.
@@ -387,6 +387,8 @@ pub(crate) const UNSER_OBJECT_STRING_ERROR_SUFFIX: &str =
 /// PHP warning emitted when a printf-family `%s` conversion stringifies an array.
 pub(crate) const SPRINTF_ARRAY_TO_STRING_WARNING: &str =
     "Warning: Array to string conversion\n";
+/// Prefix for the notice PHP raises when a comparison converts an object to a number.
+pub(crate) const COMPARE_OBJECT_NUMERIC_NOTICE_PREFIX: &str = "Notice: Object of class ";
 /// Prefix for printf-family object-to-number coercion warnings.
 pub(crate) const SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX: &str =
     "Warning: Object of class ";

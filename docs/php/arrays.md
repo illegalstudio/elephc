@@ -579,12 +579,12 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `prev()` | `prev(&$arr): mixed` | Rewind the internal pointer one position and return the new element, or `false` |
 | `reset()` | `reset(&$arr): mixed` | Move the internal pointer to the first element and return it, or `false` for an empty array |
 | `end()` | `end(&$arr): mixed` | Move the internal pointer to the last element and return it, or `false` for an empty array |
-| `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
-| `rsort()` | `rsort($arr): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
+| `sort()` | `sort($arr, $flags = SORT_REGULAR): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
+| `rsort()` | `rsort($arr, $flags = SORT_REGULAR): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
 
-`sort()` and `rsort()` of integer and string arrays, and `usort()` of integer, string and object arrays, are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). A comparator that throws leaves the array in its original order, and one that answers inconsistently (always `1`, or `<=>` against `NAN`) still terminates and keeps every element, though the resulting order may differ from PHP's, whose quicksort schedule is not reproduced for such comparators. The float and mixed sorts follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case.
-| `asort()` | `asort($arr): bool` | Sort by value, maintain keys |
-| `arsort()` | `arsort($arr): bool` | Sort by value desc, maintain keys |
+`sort()` and `rsort()` of integer and string arrays are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). When a comparison of values in `sort()`, `rsort()`, `asort()` or `arsort()` throws (a `__toString()` or an error handler), the sort finishes as PHP does, without converting another object or calling the handler, stores the array, and then lets the exception through. `usort()`, `uasort()` and `uksort()`, like the float and mixed sorts, follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case. So a comparator that throws leaves the array PHP leaves: the sort finishes without calling it again, stores the array, and then lets the exception through. A comparator that answers inconsistently (always `1`, or `<=>` against `NAN`) gives PHP's result too. A comparator that returns a boolean raises PHP's deprecation once per sort (a sort run inside the comparator makes the outer one report it again, as in PHP), and is asked again with its operands swapped when it answers `false`.
+| `asort()` | `asort($arr, $flags = SORT_REGULAR): bool` | Sort by value, maintain keys |
+| `arsort()` | `arsort($arr, $flags = SORT_REGULAR): bool` | Sort by value desc, maintain keys |
 | `ksort()` | `ksort($arr, $flags = SORT_REGULAR): bool` | Sort by key ascending, comparing keys under `$flags`. On an indexed array this is a no-op, because its keys are already the ascending slot positions `0..n-1` |
 | `krsort()` | `krsort($arr, $flags = SORT_REGULAR): bool` | Sort by key descending, comparing keys under `$flags`. A non-empty indexed array is promoted to associative storage so its numeric keys can appear in descending iteration order |
 | `natsort()` | `natsort($arr): bool` | Natural order sort |
@@ -661,25 +661,19 @@ resets the next append index, including for typed associative arrays. See
 [`examples/mixed_hash_array_builtins/main.php`](../../examples/mixed_hash_array_builtins/main.php)
 for a mixed-key example.
 
-### Sorting runtime-typed indexed arrays
+### Sorting mixed, object and array elements
 
-In compiled (AOT) code, [`sort()`](./builtins/array/sort.md) and
-[`rsort()`](./builtins/array/rsort.md) accept indexed arrays whose elements use
-boxed `mixed` storage (`Array(Mixed)` internally). Scalars (`bool`, `int`,
-`float`, and `string`) and `null` are supported and use the runtime's PHP scalar
-comparison helper.
+[`sort()`](./builtins/array/sort.md) and [`rsort()`](./builtins/array/rsort.md) order elements of
+boxed `mixed` storage, objects and nested arrays with the comparison that `<` and `<=>` use, in
+PHP's sorting schedule. Enum cases move behind the values they cannot be compared with, and an
+object with `__toString()` compares as its string beside a string.
 
-Before sorting, elephc checks every element. If any element is non-scalar, such
-as a nested array, object, resource, or boxed callable, execution terminates
-with:
+In compiled code, a resource element terminates the program before anything is reordered, because
+elephc cannot rank resources like PHP:
 
 ```text
-Fatal error: sorting Mixed arrays containing non-scalar values is not supported
+Fatal error: sorting arrays containing resources is not supported
 ```
-
-This is a deliberate AOT restriction: full PHP container ordering is not yet
-implemented, so these values produce an explicit fatal error instead of a
-silently incorrect order.
 
 ### Sorting an associative array
 
@@ -696,10 +690,10 @@ echo implode(",", array_keys($byName));   // a,b,c
 echo implode(",", array_keys($snapshot)); // b,a,c
 ```
 
-#### Key sort flags
+#### Sort flags
 
-`ksort()` and `krsort()` take PHP's optional `$flags` argument, which chooses how two keys are
-compared. It changes the answer, not just the path:
+`sort()`, `rsort()`, `asort()`, `arsort()`, `ksort()` and `krsort()` take PHP's optional `$flags`
+argument, which chooses how two values, or two keys, are compared. It changes the answer, not just the path:
 
 ```php
 $sizes = [10 => "l", 9 => "m", 100 => "xl"];
@@ -710,15 +704,15 @@ ksort($sizes, SORT_STRING);    // keys 10, 100, 9 — compared as the text "10",
 | Flag | Comparison |
 | --- | --- |
 | `SORT_REGULAR` (default) | PHP's standard comparison, the same one `<` and `<=>` use |
-| `SORT_NUMERIC` | Both keys as numbers; a string key contributes its leading numeric run, or `0` |
-| `SORT_STRING` | Both keys as byte strings; an integer key is compared as its decimal text |
+| `SORT_NUMERIC` | Both operands as numbers; a string contributes its leading numeric run, or `0`, and an object is `1.0` with PHP's warning |
+| `SORT_STRING` | Both operands as byte strings, converted like `(string)`: an object runs `__toString()` and an array is `"Array"` with PHP's warning |
 | `SORT_LOCALE_STRING` | As `strcoll()` in the current locale |
 | `SORT_NATURAL` | As `strnatcmp()`: digit runs compare as numbers, so `img2` sorts before `img10` |
 | `SORT_FLAG_CASE` | Combined with `SORT_STRING` or `SORT_NATURAL`, folds ASCII case |
 
 PHP selects the comparison from `$flags & ~SORT_FLAG_CASE` and silently ignores anything else,
 so `SORT_ASC`, `SORT_DESC`, a bare `SORT_FLAG_CASE` and an arbitrary number such as `999` all
-behave as `SORT_REGULAR`. Keys that compare equal keep their insertion order in both
+behave as `SORT_REGULAR`. Operands that compare equal keep their insertion order in both
 directions, matching PHP 8's stable sorts.
 
 Two boundaries are worth stating:
@@ -727,16 +721,17 @@ Two boundaries are worth stating:
   [`setlocale()`](./strings.md) selects — `ksort($a, SORT_LOCALE_STRING)` after
   `setlocale(LC_COLLATE, "de_DE.UTF-8")` uses German ordering. A program that never calls
   `setlocale()` keeps `LC_COLLATE=C`, where collation is byte order; the one place it then
-  differs from `SORT_STRING` is a key with an embedded NUL, which a C string ends at.
+  differs from `SORT_STRING` is a string with an embedded NUL, which a C string ends at.
 - `SORT_NATURAL | SORT_FLAG_CASE` folds ASCII `a`–`z` and nothing else. php-src folds each
   byte through the process's `LC_CTYPE` table, so its answer above `0x7F` follows the host C
   library. Under `LC_CTYPE=C` PHP folds ASCII only and agrees with elephc byte for byte; the
   CLI forces `C.UTF-8` at startup, where glibc still folds ASCII only but Darwin's single-byte
   table also maps Latin-1, so PHP on macOS sorts `"\xFF"` before `"\x80"` and PHP on Linux
   after it. Elephc gives the `C` answer on every target rather than the answer of whichever
-  machine compiled the program. ASCII keys are unaffected either way.
+  machine compiled the program. ASCII strings are unaffected either way.
 
-The sort flags are not accepted by `sort()`, `rsort()`, `asort()` or `arsort()` yet.
+A value sort under a flag other than `SORT_REGULAR` converts both operands on every comparison,
+through a compiled comparator. When a conversion throws, the array keeps all its elements.
 
 For indexed storage, ascending `ksort()` with `SORT_REGULAR`, `SORT_NUMERIC`, or `SORT_NATURAL`
 leaves keys `0..n-1` in place: those flags already order the decimal keys numerically.
@@ -839,55 +834,34 @@ echo end($stock);                        // 0
 echo key($stock);                        // plums
 ```
 
-Semantics match PHP exactly for the supported receiver shape:
+The semantics are PHP's:
 
 - A freshly built array starts with its pointer on the first element, so `current()` and
   `key()` work without calling `reset()` first.
-- There is a single invalid position, and it is one-way. Running off the back with
-  `next()` or off the front with `prev()` leaves the pointer invalid; the opposite
-  direction does **not** walk back in. Only `reset()` and `end()` restore a valid pointer.
+- There is a single invalid position. Running off the back with `next()` or off the front
+  with `prev()` leaves the pointer invalid, and the opposite direction does **not** walk
+  back in. `reset()` and `end()` restore it, and so does an append, which becomes the
+  current element.
 - While invalid, `current()`/`next()`/`prev()`/`reset()`/`end()` return `false` and `key()`
   returns `null`. An empty array is always in that state.
-- `foreach` never moves the pointer, by value or by reference — PHP 7+ iterates an
-  internal copy, and elephc's `foreach` keeps its cursor in the stack frame.
-- Binding the variable to a different array rewinds its pointer to the first element,
-  because in PHP the pointer belongs to the hashtable that was replaced.
+- `foreach` never moves the pointer, by value or by reference.
 - Associative arrays are walked in insertion order and `key()` reports the real key.
 
-### Receiver must be a plain variable
-
-PHP stores the pointer inside the array's hashtable. elephc's array and hash headers have
-no room for it — widening either would shift every offset in every runtime helper — so the
-pointer lives in a hidden cursor slot the compiler allocates **beside the array local**.
-
-The direct consequence is that the argument must be a plain variable. A property, an array
-element, a call result, or any other expression has nowhere to keep a cursor, so elephc
-reports a compile error rather than silently operating on a detached one:
+The pointer is part of the array value, as in PHP. A copy, a by-value parameter and a
+property or element holding the array see it, `next()` on one copy leaves the others
+alone, and `eval()` reads and moves the same pointer as compiled code. Writing an element,
+appending, `unset()` and `array_push()` keep it. `sort()` and its variants, `shuffle()`,
+`array_pop()`, `array_shift()`, `array_unshift()`, `array_splice()` and
+`array_multisort()` rewind it. The receiver may be a variable, a property or an array
+element:
 
 ```php
-echo key($obj->rows);      // compile error: key() argument must be an array variable
-echo current(rows());      // compile error: current() argument must be an array variable
-next($grid[0]);            // compile error: next() argument must be an array variable
+next($obj->rows);
+echo current($obj->rows);
+next($grid[0]);
 ```
 
-Copy the value into a local first (`$rows = $obj->rows;`) and walk that.
-
-### Known incompatibilities
-
-Because the cursor is attached to the variable instead of to the array value, three PHP
-behaviours differ. All three involve a pointer that has been moved away from the first
-element and then observed through a *different* variable.
-
-| Situation | PHP | elephc |
-|---|---|---|
-| `$a = [1,2,3]; next($a); $b = $a; echo key($b);` | `1` — the copy inherits the pointer at copy time | `0` — `$b` starts its own cursor |
-| `function f($x) { return key($x); } $a = [1,2,3]; next($a); echo f($a);` | `1` — the by-value parameter inherits the caller's pointer | `0` — the parameter's cursor starts fresh |
-| `$a = [3,1,2]; next($a); sort($a); echo key($a);` | `0` — `sort()`/`array_shift()`/`array_splice()` rewind the pointer | `1` — those builtins leave the cursor untouched |
-
-Everything else — including `$a[] = x` and `$a[$k] = v` **keeping** the pointer where it
-is, which PHP also does — behaves the same.
-
-One performance note: reading through the cursor is `O(1)` for indexed arrays but walks
+One performance note: reading through the pointer is `O(1)` for indexed arrays but walks
 the insertion-order chain for associative arrays, so `current()`/`key()` on a hash cost
 `O(position)`. A full `while (current(...)) { next(...); }` traversal of a large hash is
 therefore quadratic; prefer `foreach` when you do not need the pointer.

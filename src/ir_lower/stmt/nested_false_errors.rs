@@ -44,7 +44,7 @@ pub(super) fn capture(
     super::exceptions::emit_try_pop_handler(ctx, handler.as_raw() as i64, span);
     let caught = ctx.emit_owned_value(Op::CatchBind, Vec::new(), None,
         PhpType::Object("Throwable".into()), Op::CatchBind.default_effects(), Some(span));
-    ctx.store_call_argument_local(&exception, caught, PhpType::Object("Throwable".into()), Some(span));
+    ctx.store_local(&exception, caught, PhpType::Object("Throwable".into()), Some(span));
     let present = lower_expr(ctx, &Expr::new(ExprKind::BoolLiteral(true), span));
     ctx.store_local(&flag, present, PhpType::Bool, Some(span));
     branch_to(ctx, after);
@@ -138,7 +138,7 @@ fn raise_invalid_key_type_error(
     let ty = ctx.builder.value_php_type(key.value);
     let name = ctx.declare_synthetic_php_local(ty.clone());
     let held = crate::ir_lower::ownership::acquire_if_refcounted(ctx, key, Some(span));
-    ctx.store_call_argument_local(&name, held, ty, Some(span));
+    ctx.store_local(&name, held, ty, Some(span));
     let slot = ctx.local_slots[&name];
     ctx.emit_void(Op::PushCallOperandOwner, Vec::new(), Some(Immediate::LocalSlot(slot)),
         Op::PushCallOperandOwner.default_effects(), Some(span));

@@ -87,6 +87,7 @@ pub(in crate::interpreter) fn eval_array_push_indexed_replacement(
         let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, value)?;
     }
+    super::array_pointer::carry_array_pointer(array, result, None, values)?;
     Ok(result)
 }
 
@@ -112,6 +113,7 @@ pub(in crate::interpreter) fn eval_array_push_assoc_replacement(
         next_key = next_key.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
         result = values.array_set(result, key, value)?;
     }
+    super::array_pointer::carry_array_pointer(array, result, None, values)?;
     Ok(result)
 }
 

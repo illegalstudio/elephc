@@ -21,6 +21,17 @@ macro_rules! impl_lifecycle_scalar_ops {
         }
     }
 
+    /// Asks the eval registry first: an eval enum case is stored under a generic native class.
+    fn object_is_enum_case(&mut self, object: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        let identity = self.object_identity(object)?;
+        if crate::ffi::object_construction::eval_object_is_enum(identity) { return Ok(true); }
+        let class = self.object_class_name(object)?;
+        let name = self.string_bytes(class);
+        self.release(class)?;
+        let name = String::from_utf8(name?).map_err(|_| EvalStatus::RuntimeFatal)?;
+        self.enum_exists(&name)
+    }
+
     /// Returns the PHP object handle reported by `spl_object_id()`.
     fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus> {
         let handle = unsafe { __elephc_eval_value_object_handle(object.as_ptr()) };
@@ -173,10 +184,9 @@ macro_rules! impl_lifecycle_scalar_ops {
             terminated = format!("{message}\n");
             &terminated
         };
-        unsafe {
-            __elephc_eval_warning(message.as_ptr(), message.len() as u64);
-        }
-        Ok(())
+        // A user error handler may throw, which must not unwind through the interpreter.
+        let status = unsafe { __elephc_eval_warning_v1(message.as_ptr(), message.len() as u64) };
+        self.handle_native_cleanup_status(status)
     }
 
     /// Emits one PHP warning reported at an explicit line inside the scanned source.

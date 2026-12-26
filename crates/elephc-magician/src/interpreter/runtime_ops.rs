@@ -520,6 +520,15 @@ pub trait RuntimeValueOps {
         value: RuntimeCellHandle,
     ) -> Result<(), EvalStatus>;
 
+    /// Writes a property whose name is any byte string, as array keys turned into
+    /// properties can be. Operands are borrowed as in `property_set`.
+    fn property_set_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+        value: RuntimeCellHandle,
+    ) -> Result<(), EvalStatus>;
+
     /// Mirrors an eval `__set` pair into the generated runtime's Fiber-local guard chain.
     fn native_magic_set_guard_push(
         &mut self,
@@ -835,6 +844,13 @@ pub trait RuntimeValueOps {
     /// Returns the visible element count for an array-like runtime cell.
     fn array_len(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus>;
 
+    /// Returns the ordinal of the array's internal pointer. An ordinal at or past the element
+    /// count means there is no current element.
+    fn array_cursor(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus>;
+
+    /// Moves the internal pointer of a non-empty array, separating it from its copies.
+    fn set_array_cursor(&mut self, array: RuntimeCellHandle, ordinal: usize) -> Result<(), EvalStatus>;
+
     /// Borrows the host's persistent next integer index; None reports an exhausted append.
     fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus>;
 
@@ -927,6 +943,9 @@ pub trait RuntimeValueOps {
 
     /// Returns the unboxed object payload pointer used for PHP object identity.
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
+
+    /// Reports whether an object cell is a case of a compiled or eval-declared enum.
+    fn object_is_enum_case(&mut self, object: RuntimeCellHandle) -> Result<bool, EvalStatus>;
 
     /// Returns the PHP OBJECT HANDLE — the small dense integer `spl_object_id()`
     /// reports and `var_dump()` prints as `object(C)#N`. This is deliberately not
@@ -1217,6 +1236,10 @@ pub trait RuntimeValueOps {
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
+
+    /// While `skip` is set, native comparisons run no `__toString()` or error handler and rank
+    /// such an object above any string, as PHP does once an exception is pending.
+    fn set_compare_skips_to_string(&mut self, _skip: bool) {}
 
     /// Compares two normalized PHP array keys with native `SORT_REGULAR` semantics.
     fn regular_key_compare(

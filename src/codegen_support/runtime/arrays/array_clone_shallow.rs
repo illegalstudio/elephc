@@ -125,6 +125,10 @@ pub fn emit_array_clone_shallow(emitter: &mut Emitter) {
 
     // -- restore callee-saved registers and return the cloned array --
     emitter.label("__rt_array_clone_shallow_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // source array
+    emitter.instruction("mov x1, x20");                                         // its new storage
+    emitter.instruction("bl __rt_array_cursor_copy");                           // carry the position over
     emitter.instruction("mov x0, x20");                                         // return the cloned array pointer
     emitter.instruction("ldp x23, x24, [sp, #32]");                             // restore callee-saved x23/x24
     emitter.instruction("ldp x21, x22, [sp, #48]");                             // restore callee-saved x21/x22
@@ -249,6 +253,10 @@ fn emit_array_clone_shallow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], r10");                       // persist the next child slot index across the following retain call
     emitter.instruction("jmp __rt_array_clone_shallow_refs_loop");              // continue retaining live child pointers for the cloned indexed array
     emitter.label("__rt_array_clone_shallow_done");
+    // -- the copy inherits the internal pointer --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // source array
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // its new storage
+    emitter.instruction("call __rt_array_cursor_copy");                         // carry the position over
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // return the cloned indexed-array pointer in the x86_64 integer result register
     emitter.instruction("add rsp, 32");                                         // release the spill slots used below the saved callee-saved registers
     emitter.instruction("pop r15");                                             // restore r15 after using it for packed heap-kind metadata across nested helper calls

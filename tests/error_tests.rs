@@ -89,6 +89,7 @@ fn check_source_with_defines_and_options(
     let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
     let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = elephc::parse_str_prelude::inject_if_used(ast, &[], &mut prelude_inventory);
+    let ast = elephc::byref_builtin_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);

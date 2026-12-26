@@ -1,0 +1,401 @@
+//! Purpose:
+//! Owns the side table that holds PHP's internal array pointer for every indexed
+//! and associative array, and the helpers that copy, rewind and adjust it.
+//!
+//! Called from:
+//! - Array clone, growth and promotion emitters, `__rt_hash_unset`, the pointer
+//!   builtins' helpers, `__rt_heap_free` and the web-request heap reset.
+//!
+//! Key details:
+//! - `_array_cursor_index` is direct-mapped like `_obj_handle_index`: one `u32` per
+//!   16-byte granule of `_heap_buf`, so no array header changes shape and nothing is
+//!   allocated. Two live blocks never share a granule.
+//! - A cursor is the ordinal of the current element in iteration order. It is invalid
+//!   when it is not below the element count, so appending to an array whose pointer
+//!   ran off the end makes the new element current, as PHP does.
+//! - Static and foreign pointers have no slot: they read as `0` and ignore writes.
+//! - `__rt_heap_free` clears a block's slot, so a reused block starts rewound.
+
+use crate::codegen_support::abi;
+use crate::codegen_support::emit::Emitter;
+use crate::codegen_support::platform::Arch;
+use crate::codegen_support::runtime::arrays::hash_layout;
+
+use super::array_internal_pointer::{emit_normalize_aarch64, emit_normalize_x86_64};
+
+/// Data symbol of the per-granule cursor table.
+pub(crate) const CURSOR_TABLE: &str = "_array_cursor_index";
+
+/// Leaves the address of `pointer`'s cursor slot in `slot`, or branches to `miss`.
+///
+/// AArch64 only; clobbers `slot`, `scratch` and the condition flags.
+pub(super) fn emit_slot_aarch64(
+    emitter: &mut Emitter,
+    pointer: &str,
+    slot: &str,
+    scratch: &str,
+    miss: &str,
+) {
+    // -- map a managed-heap payload to its cursor slot --
+    abi::emit_symbol_address(emitter, slot, "_heap_buf");
+    emitter.instruction(&format!("subs {slot}, {pointer}, {slot}"));            // heap-relative payload offset
+    emitter.instruction(&format!("b.lo {miss}"));                               // static storage below the heap has no slot
+    abi::emit_symbol_address(emitter, scratch, "_heap_off");
+    emitter.instruction(&format!("ldr {scratch}, [{scratch}]"));                // current heap extent
+    emitter.instruction(&format!("cmp {slot}, {scratch}"));                     // is the pointer inside the live heap?
+    emitter.instruction(&format!("b.hs {miss}"));                               // foreign pointers have no slot
+    emitter.instruction(&format!("lsr {slot}, {slot}, #4"));                    // 16-byte granule index
+    abi::emit_symbol_address(emitter, scratch, CURSOR_TABLE);
+    emitter.instruction(&format!("add {slot}, {scratch}, {slot}, lsl #2"));     // address of the u32 cursor
+}
+
+/// Leaves the address of `pointer`'s cursor slot in `slot`, or branches to `miss`.
+///
+/// x86_64 only; clobbers `slot`, `scratch` and the flags.
+pub(super) fn emit_slot_x86_64(
+    emitter: &mut Emitter,
+    pointer: &str,
+    slot: &str,
+    scratch: &str,
+    miss: &str,
+) {
+    // -- map a managed-heap payload to its cursor slot --
+    abi::emit_symbol_address(emitter, scratch, "_heap_buf");
+    emitter.instruction(&format!("mov {slot}, {pointer}"));                     // candidate payload address
+    emitter.instruction(&format!("sub {slot}, {scratch}"));                     // heap-relative payload offset
+    emitter.instruction(&format!("jb {miss}"));                                 // static storage below the heap has no slot
+    abi::emit_symbol_address(emitter, scratch, "_heap_off");
+    emitter.instruction(&format!("cmp {slot}, QWORD PTR [{scratch}]"));         // is the pointer inside the live heap?
+    emitter.instruction(&format!("jae {miss}"));                                // foreign pointers have no slot
+    emitter.instruction(&format!("shr {slot}, 4"));                             // 16-byte granule index
+    abi::emit_symbol_address(emitter, scratch, CURSOR_TABLE);
+    emitter.instruction(&format!("lea {slot}, [{scratch} + {slot} * 4]"));      // address of the u32 cursor
+}
+
+/// Emits `__rt_array_cursor_copy`, `__rt_array_cursor_rewind` and
+/// `__rt_array_cursor_unset`.
+pub fn emit_array_cursor(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emit_copy_aarch64(emitter);
+            emit_rewind_aarch64(emitter);
+            emit_unset_aarch64(emitter);
+            emit_unshare_aarch64(emitter);
+            emit_get_set_aarch64(emitter);
+        }
+        Arch::X86_64 => {
+            emit_copy_x86_64(emitter);
+            emit_rewind_x86_64(emitter);
+            emit_unset_x86_64(emitter);
+            emit_unshare_x86_64(emitter);
+            emit_get_set_x86_64(emitter);
+        }
+    }
+}
+
+/// `__rt_array_cursor_copy`: x0 = source array, x1 = its new copy. Preserves every
+/// register; the condition flags are clobbered.
+fn emit_copy_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_copy ---");
+    emitter.label_global("__rt_array_cursor_copy");
+    // -- carry the source pointer position over to the new storage --
+    emitter.instruction("stp x9, x10, [sp, #-32]!");                            // preserve the scratch pair
+    emitter.instruction("str x11, [sp, #16]");                                  // preserve the cursor register
+    emitter.instruction("mov w11, #0");                                         // a static source is rewound
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_array_cursor_copy_read");
+    emitter.instruction("ldr w11, [x9]");                                       // source cursor
+    emitter.label("__rt_array_cursor_copy_read");
+    emit_slot_aarch64(emitter, "x1", "x9", "x10", "__rt_array_cursor_copy_done");
+    emitter.instruction("str w11, [x9]");                                       // install it on the copy
+    emitter.label("__rt_array_cursor_copy_done");
+    // -- restore the caller registers --
+    emitter.instruction("ldr x11, [sp, #16]");                                  // restore the cursor register
+    emitter.instruction("ldp x9, x10, [sp], #32");                              // restore the scratch pair
+    emitter.instruction("ret");                                                 // return with every argument untouched
+}
+
+/// `__rt_array_cursor_copy`: rdi = source array, rsi = its new copy. Preserves every
+/// general register; the flags are clobbered.
+fn emit_copy_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_copy ---");
+    emitter.label_global("__rt_array_cursor_copy");
+    // -- carry the source pointer position over to the new storage --
+    emitter.instruction("push r9");                                             // preserve the slot register
+    emitter.instruction("push r10");                                            // preserve the scratch register
+    emitter.instruction("push r11");                                            // preserve the cursor register
+    emitter.instruction("xor r11d, r11d");                                      // a static source is rewound
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_array_cursor_copy_read");
+    emitter.instruction("mov r11d, DWORD PTR [r9]");                            // source cursor
+    emitter.label("__rt_array_cursor_copy_read");
+    emit_slot_x86_64(emitter, "rsi", "r9", "r10", "__rt_array_cursor_copy_done");
+    emitter.instruction("mov DWORD PTR [r9], r11d");                            // install it on the copy
+    emitter.label("__rt_array_cursor_copy_done");
+    // -- restore the caller registers --
+    emitter.instruction("pop r11");                                             // restore the cursor register
+    emitter.instruction("pop r10");                                             // restore the scratch register
+    emitter.instruction("pop r9");                                              // restore the slot register
+    emitter.instruction("ret");                                                 // return with every argument untouched
+}
+
+/// `__rt_array_cursor_rewind`: x0 = array, hash or boxed Mixed cell holding one.
+fn emit_rewind_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_rewind ---");
+    emitter.label_global("__rt_array_cursor_rewind");
+    emit_normalize_aarch64(emitter, "__rt_acur_rewind", "__rt_acur_rewind_done");
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_acur_rewind_done");
+    // -- point at the first element again --
+    emitter.instruction("str wzr, [x9]");                                       // cursor 0
+    emitter.label("__rt_acur_rewind_done");
+    emitter.instruction("ret");                                                 // nothing to report
+}
+
+/// `__rt_array_cursor_rewind`: rdi = array, hash or boxed Mixed cell holding one.
+fn emit_rewind_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_rewind ---");
+    emitter.label_global("__rt_array_cursor_rewind");
+    emit_normalize_x86_64(emitter, "__rt_acur_rewind", "__rt_acur_rewind_done");
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_acur_rewind_done");
+    // -- point at the first element again --
+    emitter.instruction("mov DWORD PTR [r9], 0");                               // cursor 0
+    emitter.label("__rt_acur_rewind_done");
+    emitter.instruction("ret");                                                 // nothing to report
+}
+
+/// `__rt_array_cursor_unset`: x0 = hash, x1 = physical slot about to be unlinked.
+///
+/// Removing an element before the current one shifts its ordinal down by one; removing
+/// the current one leaves the ordinal on its successor. Preserves x0-x7 and x30.
+fn emit_unset_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_unset ---");
+    emitter.label_global("__rt_array_cursor_unset");
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_acur_unset_done");
+    // -- a rewound pointer never moves on removal --
+    emitter.instruction("ldr w11, [x9]");                                       // current ordinal
+    emitter.instruction("cbz w11, __rt_acur_unset_done");                       // nothing precedes the first element
+    // -- find the removed entry's ordinal, up to the current one --
+    emitter.instruction("ldr x12, [x0, #24]");                                  // insertion-order head slot
+    emitter.instruction("mov w13, #0");                                         // ordinal being visited
+    emitter.label("__rt_acur_unset_walk");
+    emitter.instruction("cmp w13, w11");                                        // reached the current element?
+    emitter.instruction("b.hs __rt_acur_unset_done");                           // the removed entry is not before it
+    emitter.instruction("cmp x12, x1");                                         // is this the removed entry?
+    emitter.instruction("b.eq __rt_acur_unset_shift");                          // an earlier element goes away
+    emitter.instruction("mov x10, #64");                                        // entry stride for the address helper
+    hash_layout::emit_entry_address(emitter, "x10", "x0", "x12");
+    emitter.instruction("ldr x12, [x10, #56]");                                 // next slot in insertion order
+    emitter.instruction("add w13, w13, #1");                                    // advance the ordinal
+    emitter.instruction("b __rt_acur_unset_walk");                              // keep searching
+    emitter.label("__rt_acur_unset_shift");
+    emitter.instruction("sub w11, w11, #1");                                    // the current element moved down by one
+    emitter.instruction("str w11, [x9]");                                       // publish the adjusted ordinal
+    emitter.label("__rt_acur_unset_done");
+    emitter.instruction("ret");                                                 // the table itself is unchanged
+}
+
+/// `__rt_array_cursor_unset`: rdi = hash, rsi = physical slot about to be unlinked.
+///
+/// Mirrors the AArch64 rule and preserves every argument register.
+fn emit_unset_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_unset ---");
+    emitter.label_global("__rt_array_cursor_unset");
+    // -- preserve the scratch registers of the caller --
+    emitter.instruction("push rax");                                            // preserve rax
+    emitter.instruction("push rcx");                                            // preserve rcx
+    emitter.instruction("push r9");                                             // preserve r9
+    emitter.instruction("push r10");                                            // preserve r10
+    emitter.instruction("push r11");                                            // preserve r11
+    emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_acur_unset_done");
+    // -- a rewound pointer never moves on removal --
+    emitter.instruction("mov r11d, DWORD PTR [r9]");                            // current ordinal
+    emitter.instruction("test r11d, r11d");                                     // is the pointer on the first element?
+    emitter.instruction("jz __rt_acur_unset_done");                             // nothing precedes it
+    // -- find the removed entry's ordinal, up to the current one --
+    emitter.instruction("mov rax, QWORD PTR [rdi + 24]");                       // insertion-order head slot
+    emitter.instruction("xor ecx, ecx");                                        // ordinal being visited
+    emitter.label("__rt_acur_unset_walk");
+    emitter.instruction("cmp ecx, r11d");                                       // reached the current element?
+    emitter.instruction("jae __rt_acur_unset_done");                            // the removed entry is not before it
+    emitter.instruction("cmp rax, rsi");                                        // is this the removed entry?
+    emitter.instruction("je __rt_acur_unset_shift");                            // an earlier element goes away
+    hash_layout::emit_entry_address(emitter, "r10", "rdi", "rax");
+    emitter.instruction("mov rax, QWORD PTR [r10 + 56]");                       // next slot in insertion order
+    emitter.instruction("add ecx, 1");                                          // advance the ordinal
+    emitter.instruction("jmp __rt_acur_unset_walk");                            // keep searching
+    emitter.label("__rt_acur_unset_shift");
+    emitter.instruction("sub r11d, 1");                                         // the current element moved down by one
+    emitter.instruction("mov DWORD PTR [r9], r11d");                            // publish the adjusted ordinal
+    emitter.label("__rt_acur_unset_done");
+    // -- restore the caller registers --
+    emitter.instruction("pop r11");                                             // restore r11
+    emitter.instruction("pop r10");                                             // restore r10
+    emitter.instruction("pop r9");                                              // restore r9
+    emitter.instruction("pop rcx");                                             // restore rcx
+    emitter.instruction("pop rax");                                             // restore rax
+    emitter.instruction("ret");                                                 // the table itself is unchanged
+}
+
+/// `__rt_array_ptr_unshare`: x0 = separated Mixed cell. Gives it a private array payload
+/// before its pointer moves, so other holders keep their position.
+fn emit_unshare_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_ptr_unshare ---");
+    emitter.label_global("__rt_array_ptr_unshare");
+    // -- look for an array payload; its heap kind, not the cell tag, names the layout --
+    emitter.instruction("ldr x9, [x0]");                                        // cell runtime tag
+    emitter.instruction("sub x9, x9, #4");                                      // array tags are 4 and 5
+    emitter.instruction("cmp x9, #1");                                          // is it an array?
+    emitter.instruction("b.hi __rt_aptr_unshare_done");                         // nothing else has a pointer
+    // -- separate the payload and publish it in the cell --
+    emitter.instruction("stp x29, x30, [sp, #-32]!");                           // frame for the split
+    emitter.instruction("str x0, [sp, #16]");                                   // keep the cell
+    emitter.instruction("ldr x0, [x0, #8]");                                    // shared payload
+    emitter.instruction("ldr x9, [x0, #-8]");                                   // payload heap kind
+    emitter.instruction("and x9, x9, #0xff");                                   // isolate the kind byte
+    emitter.instruction("cmp x9, #3");                                          // associative storage?
+    emitter.instruction("b.eq __rt_aptr_unshare_hash");                         // split the table
+    emitter.instruction("bl __rt_array_ensure_unique");                         // private array
+    emitter.instruction("b __rt_aptr_unshare_publish");                         // store it
+    emitter.label("__rt_aptr_unshare_hash");
+    emitter.instruction("bl __rt_hash_ensure_unique");                          // private table
+    emitter.label("__rt_aptr_unshare_publish");
+    emitter.instruction("ldr x9, [sp, #16]");                                   // cell
+    emitter.instruction("str x0, [x9, #8]");                                    // publish the private payload
+    emitter.instruction("ldp x29, x30, [sp], #32");                             // release the frame
+    emitter.label("__rt_aptr_unshare_done");
+    emitter.instruction("ret");                                                 // done
+}
+
+/// `__rt_array_ptr_unshare`: rdi = separated Mixed cell; mirrors the AArch64 helper.
+fn emit_unshare_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_ptr_unshare ---");
+    emitter.label_global("__rt_array_ptr_unshare");
+    // -- look for an array payload; its heap kind, not the cell tag, names the layout --
+    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // cell runtime tag
+    emitter.instruction("sub rax, 4");                                          // array tags are 4 and 5
+    emitter.instruction("cmp rax, 1");                                          // is it an array?
+    emitter.instruction("ja __rt_aptr_unshare_done");                           // nothing else has a pointer
+    // -- separate the payload and publish it in the cell --
+    emitter.instruction("push rbp");                                            // frame for the split
+    emitter.instruction("mov rbp, rsp");                                        // stable base
+    emitter.instruction("push rdi");                                            // keep the cell
+    emitter.instruction("sub rsp, 8");                                          // align the stack
+    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // shared payload
+    emitter.instruction("cmp BYTE PTR [rdi - 8], 3");                           // associative storage?
+    emitter.instruction("je __rt_aptr_unshare_hash");                           // split the table
+    emitter.instruction("call __rt_array_ensure_unique");                       // private array
+    emitter.instruction("jmp __rt_aptr_unshare_publish");                       // store it
+    emitter.label("__rt_aptr_unshare_hash");
+    emitter.instruction("call __rt_hash_ensure_unique");                        // private table
+    emitter.label("__rt_aptr_unshare_publish");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // cell
+    emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // publish the private payload
+    emitter.instruction("leave");                                               // release the frame
+    emitter.label("__rt_aptr_unshare_done");
+    emitter.instruction("ret");                                                 // done
+}
+
+/// `__rt_array_cursor_get` (x0 = array, hash or boxed cell; returns the ordinal) and
+/// `__rt_array_cursor_set` (x0 = boxed array cell, x1 = ordinal), the pointer as `eval()`
+/// reaches it. An ordinal at or past the element count means no current element.
+fn emit_get_set_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_get / array_cursor_set ---");
+    emitter.label_global("__rt_array_cursor_get");
+    // -- read the pointer of whatever container the operand reaches --
+    super::array_internal_pointer::emit_normalize_aarch64(emitter, "__rt_acur_get", "__rt_acur_get_zero");
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_acur_get_zero");
+    emitter.instruction("ldr w0, [x9]");                                        // stored ordinal
+    emitter.instruction("ret");                                                 // hand it back
+    emitter.label("__rt_acur_get_zero");
+    emitter.instruction("mov x0, #0");                                          // anything else is rewound
+    emitter.instruction("ret");                                                 // done
+    emitter.label_global("__rt_array_cursor_set");
+    // -- separate the array from its copies before moving its pointer --
+    emitter.instruction("stp x29, x30, [sp, #-32]!");                           // frame for the split
+    emitter.instruction("str x1, [sp, #16]");                                   // keep the ordinal
+    emitter.instruction("bl __rt_mixed_deref");                                 // follow a referenced cell
+    emitter.instruction("str x0, [sp, #24]");                                   // keep the array cell
+    emitter.instruction("bl __rt_array_ptr_unshare");                           // private payload
+    emitter.instruction("ldr x0, [sp, #24]");                                   // array cell
+    emitter.instruction("ldr x1, [sp, #16]");                                   // ordinal
+    emitter.instruction("ldp x29, x30, [sp], #32");                             // release the frame
+    super::array_internal_pointer::emit_normalize_aarch64(emitter, "__rt_acur_set", "__rt_acur_set_done");
+    emit_slot_aarch64(emitter, "x0", "x9", "x10", "__rt_acur_set_done");
+    emitter.instruction("str w1, [x9]");                                        // install the ordinal
+    emitter.label("__rt_acur_set_done");
+    emitter.instruction("ret");                                                 // done
+}
+
+/// `__rt_array_cursor_get` (rdi = array, hash or boxed cell; returns the ordinal) and
+/// `__rt_array_cursor_set` (rdi = boxed array cell, rsi = ordinal).
+fn emit_get_set_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: array_cursor_get / array_cursor_set ---");
+    emitter.label_global("__rt_array_cursor_get");
+    // -- read the pointer of whatever container the operand reaches --
+    super::array_internal_pointer::emit_normalize_x86_64(emitter, "__rt_acur_get", "__rt_acur_get_zero");
+    emit_slot_x86_64(emitter, "rdi", "r10", "r11", "__rt_acur_get_zero");
+    emitter.instruction("mov eax, DWORD PTR [r10]");                            // stored ordinal
+    emitter.instruction("ret");                                                 // hand it back
+    emitter.label("__rt_acur_get_zero");
+    emitter.instruction("xor eax, eax");                                        // anything else is rewound
+    emitter.instruction("ret");                                                 // done
+    emitter.label_global("__rt_array_cursor_set");
+    // -- separate the array from its copies before moving its pointer --
+    emitter.instruction("push rbp");                                            // frame for the split
+    emitter.instruction("mov rbp, rsp");                                        // stable base
+    emitter.instruction("sub rsp, 16");                                         // two locals
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // keep the ordinal
+    emitter.instruction("mov rax, rdi");                                        // referenced cell
+    emitter.instruction("call __rt_mixed_deref");                               // follow a referenced cell
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // keep the array cell
+    emitter.instruction("mov rdi, rax");                                        // array cell
+    emitter.instruction("call __rt_array_ptr_unshare");                         // private payload
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // array cell
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // ordinal
+    emitter.instruction("leave");                                               // release the frame
+    super::array_internal_pointer::emit_normalize_x86_64(emitter, "__rt_acur_set", "__rt_acur_set_done");
+    emit_slot_x86_64(emitter, "rdi", "r10", "r11", "__rt_acur_set_done");
+    emitter.instruction("mov DWORD PTR [r10], esi");                            // install the ordinal
+    emitter.label("__rt_acur_set_done");
+    emitter.instruction("ret");                                                 // done
+}
+
+/// Clears the slots of the used arena before the web request resets its bump extent.
+pub(crate) fn emit_cursor_reset(emitter: &mut Emitter) {
+    match emitter.target.arch {
+        Arch::X86_64 => {
+            // -- rewind every slot covered by the previous request's arena --
+            abi::emit_load_symbol_to_reg(emitter, "rcx", "_heap_off", 0);
+            emitter.instruction("add rcx, 15");                                 // round the used extent up to granules
+            emitter.instruction("shr rcx, 4");                                  // number of used granules
+            abi::emit_symbol_address(emitter, "r8", CURSOR_TABLE);
+            emitter.label("__rt_web_reset_cursor_loop");
+            emitter.instruction("test rcx, rcx");                               // all used slots cleared?
+            emitter.instruction("jz __rt_web_reset_cursor_done");               // finish
+            emitter.instruction("sub rcx, 1");                                  // next used slot from the end
+            emitter.instruction("mov DWORD PTR [r8 + rcx * 4], 0");             // rewind it
+            emitter.instruction("jmp __rt_web_reset_cursor_loop");              // continue
+        }
+        Arch::AArch64 => {
+            // -- rewind every slot covered by the previous request's arena --
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_heap_off", 0);
+            emitter.instruction("add x9, x9, #15");                             // round the used extent up to granules
+            emitter.instruction("lsr x9, x9, #4");                              // number of used granules
+            abi::emit_symbol_address(emitter, "x10", CURSOR_TABLE);
+            emitter.label("__rt_web_reset_cursor_loop");
+            emitter.instruction("cbz x9, __rt_web_reset_cursor_done");          // all used slots cleared?
+            emitter.instruction("sub x9, x9, #1");                              // next used slot from the end
+            emitter.instruction("str wzr, [x10, x9, lsl #2]");                  // rewind it
+            emitter.instruction("b __rt_web_reset_cursor_loop");                // continue
+        }
+    }
+    emitter.label("__rt_web_reset_cursor_done");
+}

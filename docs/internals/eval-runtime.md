@@ -470,6 +470,21 @@ Mixed result; status two leaves a pending Throwable for the interpreter's normal
 catch machinery. The callback restores exception, call-frame, diagnostic, and
 GC suppression state before returning. There is no unprotected legacy alias.
 
+Comparisons use `__elephc_eval_value_compare_v1(left, right, op, result_out)`
+and `__elephc_eval_value_spaceship_v1(left, right, result_out)` with the same
+protocol, because a compiled `__toString()` can throw while two values, or two
+elements nested in them, are compared. `min()`, `max()`, `clamp()`, `in_array()`,
+`array_search()`, `switch` and the sorting builtins therefore receive that
+exception as an ordinary eval exception. Loose equality is the shared
+`__rt_mixed_loose_eq` helper, not an eval-specific copy. Eval classes are stored on
+`stdClass` or a compiled parent, so `__rt_obj_loose_eq` and `__rt_obj_order` also ask
+`__elephc_eval_objects_share_class(left, right)` before they compare properties.
+
+Eval's array ordering builtins port `zend_sort()`, because PHP's comparison of mixed values is
+not transitive and the resulting order depends on which pairs are compared. The entries own their
+keys and values until the replacement array is built, since a comparison can run PHP code that
+replaces the sorted array.
+
 The Rust-only `RuntimeCellHandle` records whether an expression borrows a stored
 cell or transfers an owner. Native C-ABI arguments and by-reference slots remain
 raw cell pointers, never the Rust handle structure. Core adapters and scalar

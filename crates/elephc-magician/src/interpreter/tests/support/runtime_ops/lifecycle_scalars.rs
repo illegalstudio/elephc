@@ -15,6 +15,10 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
     fn object_identity(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus> {
         self.runtime_object_identity(object)
     }
+    /// The fake runtime models no enum case as an object cell of its own.
+    fn object_is_enum_case(&mut self, _object: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        Ok(false)
+    }
     /// Returns the fake object handle as the PHP object handle: the fake runtime
     /// mints one small stable integer per object, which is the same shape PHP's
     /// handles have, so identity-comparison tests behave identically.
@@ -120,6 +124,10 @@ macro_rules! impl_fake_lifecycle_scalar_ops {
                 let history = self.array_next_indices.get(&(value.as_ptr() as usize)).copied();
                 let copied = self.alloc(data);
                 if let Some(next) = history { self.array_next_indices.insert(copied.as_ptr() as usize, next); }
+                // A copy shares its source's storage at runtime, internal pointer included.
+                if let Some(cursor) = self.array_cursors.get(&(value.as_ptr() as usize)).copied() {
+                    self.array_cursors.insert(copied.as_ptr() as usize, cursor);
+                }
                 Ok(copied)
             }
         }

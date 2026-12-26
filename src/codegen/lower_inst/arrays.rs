@@ -295,6 +295,10 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_push_reg(ctx.emitter, "x1");
             abi::emit_call_label(ctx.emitter, "__rt_array_hash_union");
             abi::emit_push_reg(ctx.emitter, "x0");
+            // -- the converted table keeps the list's internal pointer --
+            ctx.emitter.instruction("ldr x0, [sp, #32]");                       // source list
+            ctx.emitter.instruction("ldr x1, [sp]");                            // converted table
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_copy");
             ctx.emitter.instruction("ldr x0, [sp, #16]");                       // reload the empty temporary hash from the stack
             abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             ctx.emitter.instruction("ldr x0, [sp, #32]");                       // reload the temporary source indexed array from the stack
@@ -342,6 +346,10 @@ pub(super) fn lower_array_to_hash(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_push_reg(ctx.emitter, "rsi");
             abi::emit_call_label(ctx.emitter, "__rt_array_hash_union");
             abi::emit_push_reg(ctx.emitter, "rax");
+            // -- the converted table keeps the list's internal pointer --
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 32]");           // source list
+            ctx.emitter.instruction("mov rsi, rax");                            // converted table
+            abi::emit_call_label(ctx.emitter, "__rt_array_cursor_copy");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // reload the empty temporary hash from the stack
             abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 32]");           // reload the temporary source indexed array from the stack

@@ -10,7 +10,6 @@
 //!   source order and emitting high-level EIR operations.
 //! - EIR is the only production backend; unsupported lowering must fail explicitly.
 
-mod array_pointer_scan;
 mod boxed_array_appends;
 mod builtin_datetime;
 mod clone_overrides;
@@ -37,6 +36,7 @@ pub(crate) use function::dynamic_constructor_thunk_name;
 pub(crate) use function::eval_native_default_helper_name;
 pub(crate) use function::is_reflection_default_helper;
 pub(crate) use function::{lower_array_merge_callable, lower_boxed_usort_callable, lower_prepared_builtin_callable};
+pub(crate) use function::lower_sort_flag_comparator;
 mod ownership;
 mod object_boundaries;
 mod object_boundary_checks;

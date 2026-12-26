@@ -86,6 +86,15 @@ macro_rules! impl_fake_construction_raw_ops {
     fn array_len(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus> {
         self.runtime_array_len(array)
     }
+    /// Returns the fake internal pointer recorded for one array cell.
+    fn array_cursor(&mut self, array: RuntimeCellHandle) -> Result<usize, EvalStatus> {
+        Ok(*self.array_cursors.get(&(array.as_ptr() as usize)).unwrap_or(&0))
+    }
+    /// Records the fake internal pointer of one array cell.
+    fn set_array_cursor(&mut self, array: RuntimeCellHandle, ordinal: usize) -> Result<(), EvalStatus> {
+        self.array_cursors.insert(array.as_ptr() as usize, ordinal);
+        Ok(())
+    }
     /// Uses fake storage history for automatic keys instead of recreating interpreter key scans.
     fn array_next_index(&mut self, array: RuntimeCellHandle) -> Result<Option<i64>, EvalStatus> {
         self.runtime_array_next_index(array)

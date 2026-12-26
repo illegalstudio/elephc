@@ -1484,6 +1484,7 @@ and modules with magic getters retain the existing conservative gates.
 | `EchoValue`, `PrintValue`, `WriteStdout` | value | `Void` or `I64` for print | `output`, value conversion effects |
 | `VarDump`, `PrintR` | value | `Void` or string/int per builtin | `output` or `alloc_concat` |
 | `ErrorSuppressBegin`, `ErrorSuppressEnd` | none | `Void` | diagnostic state effects |
+| `SortRethrow` | none | `Void` | `may_throw`; raises the exception a finished `sort()`, `rsort()`, `asort()` or `arsort()` kept, after the sorted array is stored |
 | `Warn(message_id)` | args | `Void` | `may_warn`, `output`/diagnostic effect |
 | `ThrowException` | exception object | terminator path | `may_throw`, `writes_global` exception state |
 | `TryPushHandler`, `TryPopHandler` | handler slot metadata | `Void` | `writes_local`, `writes_global` exception stack |

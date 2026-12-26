@@ -368,13 +368,15 @@ fn test_error_mixed_receiver_array_builtins_still_reject_non_arrays() {
 /// Verifies that error sort wrong args.
 #[test]
 fn test_error_sort_wrong_args() {
-    expect_error("<?php sort();", "sort() takes exactly 1 argument");
+    expect_error("<?php sort();", "sort() takes 1 or 2 arguments");
+    expect_error("<?php $a = [1]; sort($a, SORT_STRING, 1);", "sort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error rsort wrong args.
 #[test]
 fn test_error_rsort_wrong_args() {
-    expect_error("<?php rsort();", "rsort() takes exactly 1 argument");
+    expect_error("<?php rsort();", "rsort() takes 1 or 2 arguments");
+    expect_error("<?php $a = [1]; rsort($a, SORT_STRING, 1);", "rsort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error isset wrong args.
@@ -579,13 +581,15 @@ fn test_error_array_rand_wrong_args() {
 /// Verifies that error asort wrong args.
 #[test]
 fn test_error_asort_wrong_args() {
-    expect_error("<?php asort();", "asort() takes exactly 1 argument");
+    expect_error("<?php asort();", "asort() takes 1 or 2 arguments");
+    expect_error("<?php $a = [1]; asort($a, SORT_STRING, 1);", "asort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error arsort wrong args.
 #[test]
 fn test_error_arsort_wrong_args() {
-    expect_error("<?php arsort();", "arsort() takes exactly 1 argument");
+    expect_error("<?php arsort();", "arsort() takes 1 or 2 arguments");
+    expect_error("<?php $a = [1]; arsort($a, SORT_STRING, 1);", "arsort() takes 1 or 2 arguments");
 }
 
 /// Verifies that error ksort wrong args.
@@ -1302,28 +1306,14 @@ fn test_error_array_pointer_non_array_receiver() {
     }
 }
 
-/// Verifies an object-property receiver is a named compile error rather than a silently
-/// detached cursor.
-///
-/// elephc keeps the internal pointer in a hidden slot beside the array LOCAL, so a
-/// property has nowhere to store one. PHP accepts this shape, so the divergence is
-/// deliberate and must stay loud.
+/// Verifies property and element receivers are accepted: the pointer belongs to the array
+/// they hold, so there is nowhere the compiler has to invent one.
 #[test]
-fn test_error_array_pointer_property_receiver() {
-    expect_error(
-        r#"<?php class C { public array $p = [1, 2]; } $o = new C(); echo key($o->p);"#,
-        "key() argument must be an array variable",
+fn test_array_pointer_property_and_element_receivers_are_accepted() {
+    expect_no_error(
+        r#"<?php class C { public array $p = [1, 2]; } $o = new C(); next($o->p); echo key($o->p);"#,
     );
-}
-
-/// Verifies an array-element receiver is a named compile error for the same reason.
-/// Fixture: `next($a[0])` on a nested indexed array.
-#[test]
-fn test_error_array_pointer_element_receiver() {
-    expect_error(
-        r#"<?php $a = [[1, 2], [3, 4]]; next($a[0]);"#,
-        "next() argument must be an array variable",
-    );
+    expect_no_error(r#"<?php $a = [[1, 2], [3, 4]]; next($a[0]); echo current($a[0]);"#);
 }
 
 /// Verifies a call-result receiver is accepted: its temporary owns no caller-visible pointer.

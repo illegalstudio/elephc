@@ -869,7 +869,7 @@ fn box_arm_locals_as_mixed(ctx: &mut LoweringContext<'_, '_>, names: &[String], 
         if release_callable_view {
             crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
         }
-        ctx.store_local_representation(name, boxed, PhpType::Mixed, Some(span));
+        ctx.store_local(name, boxed, PhpType::Mixed, Some(span));
     }
 }
 
@@ -1244,7 +1244,7 @@ pub(super) fn apply_loop_storage_contracts(
                 // pointer `next`/`end` moved before the loop must survive the loop-entry box.
                 let source = ctx.load_local(&name, span);
                 let converted = ctx.box_value_as_mixed(source, target_ty.clone(), span);
-                ctx.store_local_representation(&name, converted, target_ty, span);
+                ctx.store_local(&name, converted, target_ty, span);
             }
             // A local that enters holding `null` (or a packed record address) and is assigned
             // pointers in the loop is one pointer word (`pointer_word_storage` in

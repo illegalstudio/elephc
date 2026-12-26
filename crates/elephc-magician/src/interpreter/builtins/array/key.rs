@@ -46,13 +46,13 @@ pub(in crate::interpreter) fn eval_key_declared_values_result(
 /// Returns the key at the array's internal pointer, or PHP null when invalidated.
 pub(in crate::interpreter) fn eval_key_result(
     array: RuntimeCellHandle,
-    context: &ElephcEvalContext,
+    _context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if !matches!(values.type_tag(array)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    match super::array_pointer::eval_array_pointer_position(array, context, values)? {
+    match super::array_pointer::eval_array_pointer_position(array, values)? {
         Some(position) => values.array_iter_key(array, position),
         None => values.null(),
     }

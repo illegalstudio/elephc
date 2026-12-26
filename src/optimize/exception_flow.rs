@@ -96,6 +96,10 @@ thread_local! {
 pub(super) struct ExceptionFlowAnalysis {
     /// Object arithmetic can throw independently of its operand expressions or divisor.
     has_internal_object_operators: bool,
+    /// Ordering an object against a string can throw from a declared `__toString()`.
+    has_string_conversion_callbacks: bool,
+    /// The program installs an error handler, which a comparison notice can run.
+    has_error_handler: bool,
     hierarchy: ExceptionHierarchy,
     function_throws: HashMap<String, ThrownTypes>,
     /// Canonical function/method names declared `never`, consulted for implicit-end analysis.
@@ -499,6 +503,10 @@ impl ExceptionFlowAnalysis {
             reference_parameters,
             has_internal_object_operators: class_contexts.keys().any(|name|
                 elephc_builtin_contract::lookup_class(name).is_some_and(|class| class.operators.is_some())),
+            has_error_handler: super::error_handlers::installs_error_handler(program)
+                || crate::ir_lower::body_contains_eval_call(program),
+            has_string_conversion_callbacks: super::effect_analysis::declares_string_conversion(program)
+                || crate::ir_lower::body_contains_eval_call(program),
             hierarchy,
             function_throws: empty_summaries(function_bodies.keys()),
             never_callables: {
@@ -1070,8 +1078,16 @@ impl ExceptionFlowAnalysis {
                         .combined(self.internal_conversion_throws(right));
                 } else if let Some(class_name) = binary_op_exact_throw_type(left, op, right) {
                     thrown = thrown.combined(ThrownTypes::exact(class_name));
-                } else if binary_op_has_dynamic_throw(left, op, right) {
+                } else if binary_op_has_dynamic_throw(left, op, right)
+                    || self.has_string_conversion_callbacks
+                        && effects::string_callback_ordering_candidate(left, op, right)
+                    || self.has_error_handler
+                        && effects::object_number_ordering_candidate(left, op, right)
+                {
                     thrown = thrown.combined(ThrownTypes::unknown());
+                }
+                if effects::container_ordering_candidate(left, op, right) {
+                    thrown = thrown.combined(ThrownTypes::exact("Error"));
                 }
                 if effects::array_arithmetic_candidate(left, op, right) {
                     thrown = thrown.combined(ThrownTypes::exact("TypeError"));

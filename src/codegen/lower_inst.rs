@@ -527,6 +527,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::CatchBind => lower_catch_bind(ctx, &inst),
         Op::ErrorSuppressBegin => lower_runtime_void_call(ctx, "__rt_diag_push_suppression"),
         Op::ErrorSuppressEnd => lower_runtime_void_call(ctx, "__rt_diag_pop_suppression"),
+        Op::SortRethrow => lower_runtime_void_call(ctx, "__rt_sort_rethrow"),
         Op::IncludeOnceMark => lower_include_once_mark(ctx, &inst),
         Op::IncludeOnceGuard => lower_include_once_guard(ctx, &inst),
         Op::IncludeOnceTest => lower_include_once_test(ctx, &inst),

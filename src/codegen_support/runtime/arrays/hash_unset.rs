@@ -129,6 +129,10 @@ pub fn emit_hash_unset(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // recover normalized integer or string key identity
     emitter.instruction("bl __rt_hash_write_guard_claim");                      // skip an owner already being destroyed by capture construction
     emitter.instruction("str x0, [sp, #32]");                                   // reuse the finished probe counter for value ownership
+    // -- keep the internal pointer on the same element --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // the hash losing an entry
+    emitter.instruction("ldr x1, [sp, #24]");                                   // the slot about to be unlinked
+    emitter.instruction("bl __rt_array_cursor_unset");                          // shift the pointer when an earlier element goes
     emitter.instruction("ldr x5, [sp, #0]");                                    // reload table pointer (key_eq clobbered registers)
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload matched probe index
     emitter.instruction("mov x11, #64");                                        // entry size = 64 bytes per slot
@@ -333,6 +337,10 @@ fn emit_hash_unset_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // recover normalized integer or string key identity
     emitter.instruction("call __rt_hash_write_guard_claim");                    // skip a value owner already held by an outer release
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // reuse the finished probe counter for value ownership
+    // -- keep the internal pointer on the same element --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // the hash losing an entry
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // the slot about to be unlinked
+    emitter.instruction("call __rt_array_cursor_unset");                        // shift the pointer when an earlier element goes
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload table pointer (key_eq clobbered it)
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload matched probe index
     hash_layout::emit_entry_address(emitter, "r8", "r10", "r11");
