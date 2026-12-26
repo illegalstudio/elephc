@@ -538,7 +538,8 @@ fn unserialize_array_body() -> Vec<Stmt> {
             ],
         ),
         foreach_stmt(var_expr("members"), Some("k"), "v", vec![dynamic_property_assign_stmt(
-            var_expr("k"),
+            // php object property names are strings: an int key like 7 becomes "7".
+            function_call("strval", vec![var_expr("k")]),
             var_expr("v"),
         )]),
         property_assign_stmt(this_expr(), "__elephcPosition", int_expr(0)),
