@@ -823,6 +823,24 @@ The result is that a hint-less union return is byte-identical to writing the hin
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
 
+**A function can read a method return that is not inferred yet.** Function bodies are first
+walked from the top level, before any method body, so an undeclared method return is still the
+syntactic guess taken from its body (`int` for `return $value;`). The driver settles the
+signatures afterwards (`src/types/checker/driver/settle.rs`) by repeating, until nothing moves:
+
+1. the method pass, `type_check_methods_until_stable`;
+2. a new walk of every function that names a member whose inferred type moved
+   (`src/types/checker/driver/stale_members.rs` matches by member name), then of the callers of
+   each function whose signature changed;
+3. the top-level pass.
+
+One round carries a type across at least one function/method boundary, so a chain that alternates
+between functions and methods takes a round per boundary, up to `MAX_SETTLE_ROUNDS`. Only the last
+round's diagnostics are reported. The first walk can also refuse a valid body over the guess
+(`return $o->getClosure()();`); its errors are retired only when the body names a moved member and
+then checks cleanly with the parameter types that failed. Functions that name no moved member are
+not walked again, because a walk specializes the parameters of its callees and is not idempotent.
+
 ### Return-to-argument alias summaries
 
 After checking, a lightweight AST pass (`src/types/return_alias.rs`) records, for every

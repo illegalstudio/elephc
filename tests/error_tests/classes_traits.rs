@@ -2234,3 +2234,22 @@ fn test_error_trait_alias_as_final_abstract_method_edge_cases() {
     assert!(message.contains("Cannot override final method A::foo"), "{message}");
     assert!(!message.contains("Cannot change method kind"), "{message}");
 }
+
+/// A body refused in the first pass is walked again once method returns are inferred. An error
+/// that does not depend on the `int` placeholder must survive that walk, in a called function, in
+/// one no call reaches, and in one whose caller repeats it.
+#[test]
+fn test_error_in_function_reading_undeclared_method_result_is_kept() {
+    let class = "class L { public function show(string $v) { return $v; } \
+                 public function arr(array $v) { return $v; } }\n";
+    let cases = [
+        ("function f(L $l) { $s = $l->show('a'); return strlen($s, 2, 3); } echo f(new L());", "strlen() takes exactly 1 argument"),
+        ("function f(L $l) { $s = $l->show('a'); return strlen($s, 2, 3); }", "strlen() takes exactly 1 argument"),
+        ("function f(L $l) { return strlen($l->show('a'), 2); } function a(L $l) { return f($l); } echo a(new L());", "strlen() takes exactly 1 argument"),
+        ("function f(L $l) { $n = $l->show('a'); return $n->foo; } echo f(new L());", "Property access requires an object or typed pointer"),
+        ("function f(L $l): int { return $l->arr([1]); } echo f(new L());", "Function 'f' return type expects int"),
+    ];
+    for (body, expected) in cases {
+        expect_error(&format!("<?php\n{class}{body}"), expected);
+    }
+}

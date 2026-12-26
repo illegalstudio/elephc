@@ -77,7 +77,10 @@ impl Checker {
 
     /// Copies the signature of a refreshed include variant to the groups it belongs to, once all
     /// their variants agree on it, and returns those groups.
-    fn republish_groups_of_variant(&mut self, variant: &str) -> Vec<String> {
+    pub(in crate::types::checker) fn republish_groups_of_variant(
+        &mut self,
+        variant: &str,
+    ) -> Vec<String> {
         let Some(sig) = self.functions.get(variant).cloned() else {
             return Vec::new();
         };

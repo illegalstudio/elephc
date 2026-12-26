@@ -284,9 +284,14 @@ impl Checker {
     /// (`rewalk_failed_body_at_next_call`) and the final pass walks its body again at its next
     /// direct call, from the argument types that call settles on; an error that walk raises is
     /// a final-pass error of the calling statement and is reported.
+    ///
+    /// The driver repeats the final pass until inferred types settle. `rechecked` keeps the
+    /// functions an earlier round picked: a still failing body can word its error differently
+    /// once a type moved, and must be walked again although no initial error matches it.
     pub(super) fn recheck_failed_function_bodies(
         &mut self,
         initial_top_level_errors: &[Vec<CompileError>],
+        rechecked: &mut HashSet<String>,
     ) -> Vec<(String, Vec<CompileError>)> {
         let droppable: Vec<&CompileError> = initial_top_level_errors
             .iter()
@@ -300,17 +305,19 @@ impl Checker {
             .filter(|(name, recorded)| {
                 !self.completed_function_signatures.contains(*name)
                     && self.fn_decls.contains_key(*name)
-                    && recorded.iter().any(|error| {
-                        droppable.iter().any(|dropped| {
-                            dropped.span == error.span
-                                && dropped.file == error.file
-                                && dropped.message == error.message
-                        })
-                    })
+                    && (rechecked.contains(*name)
+                        || recorded.iter().any(|error| {
+                            droppable.iter().any(|dropped| {
+                                dropped.span == error.span
+                                    && dropped.file == error.file
+                                    && dropped.message == error.message
+                            })
+                        }))
             })
             .map(|(name, _)| name.clone())
             .collect();
         names.sort();
+        rechecked.extend(names.iter().cloned());
         let (typed, untyped): (Vec<String>, Vec<String>) = names.into_iter().partition(|name| {
             self.fn_decls.get(name).is_some_and(Self::declares_every_parameter_type)
         });
@@ -407,30 +414,32 @@ impl Checker {
     /// `mixed`, the caller's local would become `mixed`, the next call would re-specialize the
     /// parameter to `mixed`, and `array_push($arr, …)` inside the body would stop type-checking.
     pub(super) fn widen_dynamic_only_passthrough_returns(&mut self) {
-        let candidates: Vec<String> = self
-            .fn_decls
-            .keys()
-            .filter(|name| !self.function_was_called_directly(name))
-            .cloned()
-            .collect();
+        let candidates: Vec<String> = self.fn_decls.keys().cloned().collect();
         for name in candidates {
-            let Some(decl) = self.fn_decls.get(&name).cloned() else {
-                continue;
-            };
-            let Some(signature) = self.functions.get(&name) else {
-                continue;
-            };
-            if !crate::types::dynamic_params::return_exposes_dynamic_param(
-                &decl.body,
-                signature,
-                &name,
-                &self.callable_param_sigs,
-            ) {
-                continue;
-            }
-            if let Some(signature) = self.functions.get_mut(&name) {
-                signature.return_type = crate::types::PhpType::Mixed;
-            }
+            self.widen_dynamic_only_passthrough_return(&name);
+        }
+    }
+
+    /// Applies `widen_dynamic_only_passthrough_returns` to one function, whose body may just have
+    /// been walked again and so carry the un-widened return.
+    pub(super) fn widen_dynamic_only_passthrough_return(&mut self, name: &str) {
+        if self.function_was_called_directly(name) {
+            return;
+        }
+        let (Some(decl), Some(signature)) = (self.fn_decls.get(name), self.functions.get(name))
+        else {
+            return;
+        };
+        if !crate::types::dynamic_params::return_exposes_dynamic_param(
+            &decl.body,
+            signature,
+            name,
+            &self.callable_param_sigs,
+        ) {
+            return;
+        }
+        if let Some(signature) = self.functions.get_mut(name) {
+            signature.return_type = crate::types::PhpType::Mixed;
         }
     }
 
