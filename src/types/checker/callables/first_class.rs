@@ -260,6 +260,15 @@ impl Checker {
                             &method_key,
                             false,
                         );
+                        if let Some(sig) = self
+                            .interfaces
+                            .get(class_name.trim_start_matches('\\'))
+                            .and_then(|interface| interface.methods.get(&method_key))
+                        {
+                            let effective_sig =
+                                Self::callable_sig_for_declared_params(sig, &sig.declared_params);
+                            return Ok(Self::callable_wrapper_sig(&effective_sig));
+                        }
                         let class_info = self.classes.get(&class_name).ok_or_else(|| {
                             CompileError::new(span, &format!("Undefined class: {}", class_name))
                         })?;
@@ -295,8 +304,21 @@ impl Checker {
                             &method_key,
                             false,
                         );
-                        let effective_sig =
+                        let mut effective_sig =
                             Self::callable_sig_for_declared_params(sig, &declared_flags);
+                        // Without a declared return type nothing constrains an override's
+                        // result, so the type inferred from this body does not describe it.
+                        if !effective_sig.declared_return
+                            && crate::types::receiver_methods::runtime_class_selects_method(
+                                &self.classes,
+                                &self.interfaces,
+                                &class_name,
+                                &method_key,
+                                self.current_class.as_deref(),
+                            )
+                        {
+                            effective_sig.return_type = PhpType::Mixed;
+                        }
                         Ok(Self::callable_wrapper_sig(&effective_sig))
                     }
                     _ => Err(CompileError::new(
@@ -519,31 +541,42 @@ impl Checker {
     /// Mutating the stored signature therefore makes that loop observe a change and re-check the
     /// body against the promoted container by itself. Returning early when nothing moves is what
     /// keeps the fixed point reachable.
+    ///
+    /// An instance callable runs the receiver's runtime class, and an ordinary virtual call can
+    /// reach the same bodies, so every class in the method's family moves together. Interfaces
+    /// keep their declared container: a call through one reaches a promoted implementation
+    /// through its generated interface method adapter.
     pub(crate) fn promote_descriptor_variadic_container_for_method(
         &mut self,
         class_name: &str,
         method: &str,
         is_static: bool,
     ) {
+        let folded = crate::names::php_symbol_key(method);
+        if !is_static {
+            let family = crate::types::receiver_methods::method_family(
+                &self.classes,
+                &self.interfaces,
+                class_name,
+                &folded,
+            );
+            for name in family {
+                if let Some(sig) =
+                    self.classes.get_mut(&name).and_then(|info| info.methods.get_mut(&folded))
+                {
+                    crate::types::signatures::promote_variadic_to_descriptor_container(sig);
+                }
+            }
+            return;
+        }
         let Some(class_info) = self.classes.get_mut(class_name) else {
             return;
         };
-        let table = if is_static {
-            &mut class_info.static_methods
-        } else {
-            &mut class_info.methods
-        };
         // Method tables are keyed by the folded PHP symbol key, but the callers reach this with
         // the spelling their own syntax carried: first-class callable syntax hands over the
-        // source name, and a `[$o, 'Add']` callable array hands over a string literal PHP
-        // matches case-insensitively. Trying the given spelling first keeps the exact-match
-        // path allocation-free and makes the fold a fallback rather than a reformatting step.
-        let key = if table.contains_key(method) {
-            method.to_string()
-        } else {
-            crate::names::php_symbol_key(method)
-        };
-        let Some(sig) = table.get_mut(&key) else {
+        // source name, and a `['C', 'Add']` callable array hands over a string literal PHP
+        // matches case-insensitively.
+        let Some(sig) = class_info.static_methods.get_mut(&folded) else {
             return;
         };
         crate::types::signatures::promote_variadic_to_descriptor_container(sig);

@@ -428,6 +428,13 @@ pub(super) fn lower_static_call_user_func(
                 if callback_args.iter().any(|arg| is_native_selection_reference_argument(ctx, arg)) {
                     return lower_eval_call_user_func_array_fallback(ctx, callback_arg, arg_array, expr);
                 }
+                // An override's own signature decides how the arguments bind, so only the
+                // descriptor created for the receiver can lower them.
+                if static_callable_binding_for_expr(ctx, callback_arg)
+                    .is_some_and(|target| instance_callable_dispatches_on_runtime_class(ctx, &target))
+                {
+                    return None;
+                }
                 if let Some(callback) = instance_call_user_func_callback(ctx, callback_arg) {
                     return lower_instance_callable_call_user_func(
                         ctx,

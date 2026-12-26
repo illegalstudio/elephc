@@ -437,6 +437,33 @@ pub(super) fn lower_user_sort_static_callback(
             store_if_result(ctx, inst)?;
             return Ok(());
         }
+        _ if callable_array_method_is_open(ctx, callback, &callback_owner)? => {
+            lower_callable_array_callback_runtime(
+                ctx,
+                callback,
+                callback_arg_types.to_vec(),
+                PhpType::Int,
+                name,
+                |ctx, wrapper_label, env_bytes| {
+                    emit_user_sort_invocation(
+                        ctx,
+                        array,
+                        wrapper_label,
+                        env_bytes,
+                        sort_helper,
+                        preserving_hash,
+                        retain_owed,
+                    )
+                },
+            )?;
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                1,
+            );
+            store_if_result(ctx, inst)?;
+            return Ok(());
+        }
         _ => {}
     }
     let callback_binding = static_sort_callback_binding(
