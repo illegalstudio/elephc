@@ -289,3 +289,49 @@ fn drain_owned_cells_returns_visible_owned_entries() {
     assert!(scope.entry("owned").is_none());
     assert!(scope.entry("borrowed").is_none());
 }
+
+/// A bound scope reads, writes and unsets compiled storage in place, seeing outside changes.
+#[test]
+fn bound_program_globals_share_compiled_storage() {
+    let cell = |address: usize| address as *mut crate::value::RuntimeCell;
+    let (mut value, mut written) = (cell(1), 1u64);
+    let name = "q";
+    let table = [NativeGlobalRow {
+        name_ptr: name.as_ptr(), name_len: name.len() as u64, value: &mut value, written: &mut written,
+    }];
+    let (value, written) = (table[0].value, table[0].written);
+    let mut scope = ElephcEvalScope::new();
+    assert!(unsafe { scope.bind_native_globals(table.as_ptr(), table.len()) });
+    assert_eq!(scope.visible_cell("q"), Some(RuntimeCellHandle::from_raw(cell(1))));
+
+    unsafe { *value = cell(2) };
+    assert_eq!(scope.visible_cell("q"), Some(RuntimeCellHandle::from_raw(cell(2))));
+    assert_eq!(scope.visible_entries(), vec![("q".to_string(), RuntimeCellHandle::from_raw(cell(2)))]);
+
+    let replaced = scope.set("q", RuntimeCellHandle::from_raw(cell(3)), ScopeCellOwnership::Owned);
+    assert_eq!(replaced, Some(RuntimeCellHandle::from_raw(cell(2))));
+    assert_eq!(unsafe { *value }, cell(3));
+    assert!(scope.dirty_names().is_empty(), "compiled storage needs no write-back");
+
+    assert_eq!(scope.unset("q"), Some(RuntimeCellHandle::from_raw(cell(3))));
+    assert_eq!(unsafe { (*value, *written) }, (std::ptr::null_mut(), 0));
+    assert_eq!(scope.visible_cell("q"), None);
+
+    unsafe { (*value, *written) = (cell(4), 1) };
+    assert_eq!(scope.visible_cell("q"), Some(RuntimeCellHandle::from_raw(cell(4))));
+}
+
+/// Compiled code republishing the cell it read keeps an unset name unset.
+#[test]
+fn republishing_a_program_global_does_not_define_it() {
+    let (mut value, mut written) = (std::ptr::null_mut(), 0u64);
+    let name = "gone";
+    let table = [NativeGlobalRow {
+        name_ptr: name.as_ptr(), name_len: name.len() as u64, value: &mut value, written: &mut written,
+    }];
+    let mut scope = ElephcEvalScope::new();
+    assert!(unsafe { scope.bind_native_globals(table.as_ptr(), table.len()) });
+    let empty = RuntimeCellHandle::from_raw(std::ptr::null_mut());
+    assert_eq!(scope.set_from_aot("gone", empty, ScopeCellOwnership::Owned), None);
+    assert!(!scope.contains_visible("gone"));
+}

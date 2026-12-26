@@ -112,6 +112,51 @@ pub(super) fn eval_sync_globals(ctx: &FunctionContext<'_>) -> Vec<EvalSyncGlobal
     globals
 }
 
+/// Tells whether the interpreter can use a program global's compiled storage directly.
+/// Typed `--web` request storage holds raw payloads and is still copied in and out.
+fn eval_global_is_bound(global: &EvalSyncGlobal) -> bool {
+    matches!(global.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+}
+
+/// Keeps the program globals that need copying around each interpreted fragment.
+pub(super) fn copied_eval_globals(globals: Vec<EvalSyncGlobal>) -> Vec<EvalSyncGlobal> {
+    globals.into_iter().filter(|global| !eval_global_is_bound(global)).collect()
+}
+
+/// Points the eval global scope at the storage compiled code uses for boxed program globals.
+///
+/// Compiled code called by the fragment, or between two fragments, then shares every global with
+/// interpreted code instead of racing a copy that is written back afterwards. A top-level frame
+/// keeps the names its own locals supply out of the table.
+pub(super) fn bind_eval_native_globals(ctx: &mut FunctionContext<'_>, globals: &[EvalSyncGlobal]) {
+    let mut words = Vec::new();
+    for global in globals {
+        if !eval_global_is_bound(global) || main_eval_local_supplies_global(ctx, &global.name) {
+            continue;
+        }
+        let (name, name_len) = ctx.data.add_string(global.name.as_bytes());
+        let value = ir_global_symbol(&global.name);
+        // The second word belongs to the persistent reference protocol of the compiled store.
+        ctx.data.add_comm(value.clone(), 16);
+        let written = ir_global_written_symbol(&global.name);
+        ctx.data.add_comm(written.clone(), 8);
+        words.extend([
+            DataWord::Symbol(name), DataWord::U64(name_len as u64),
+            DataWord::Symbol(value), DataWord::Symbol(written),
+        ]);
+    }
+    if words.is_empty() { return; }
+    let count = (words.len() / 4) as i64;
+    let table = ctx.data.add_words(words);
+    ctx.emitter.comment("-- bind compiled program globals into the eval global scope --");
+    load_eval_global_scope_to_arg(ctx, 0);
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &table);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), count);
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_bind_native_globals_v1");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
 /// Keeps only eval-sync globals whose PHP name appears in `names`.
 pub(super) fn filter_eval_sync_globals_by_name(
     globals: Vec<EvalSyncGlobal>,
@@ -149,6 +194,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
         .module
         .functions
         .iter()
+        .chain(ctx.module.class_methods.iter())
         .chain(ctx.module.closures.iter())
     {
         for inst in &function.instructions {
@@ -158,7 +204,10 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             // Only real global storage instructions make a name a program
             // global; eval scope ops reference names through the same data
             // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
+            let defines_only = matches!(inst.op, Op::MarkGlobalWritten | Op::ClearGlobalWritten);
+            if !defines_only
+                && !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal)
+            {
                 continue;
             }
             if !is_typed_superglobal {
@@ -168,6 +217,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
                 // written as scalars and read back as Mixed after a barrier.
                 return Some(PhpType::Mixed);
             }
+            if defines_only { continue; }
             let candidate = global_instruction_value_type(function, inst)?;
             let candidate = candidate.codegen_repr();
             if !eval_sync_global_type_supported(&candidate) {

@@ -10,11 +10,19 @@
 //! Key details:
 //! - Scope entries store runtime-cell handles only; the eval bridge does not
 //!   introduce a second PHP value representation.
+//! - Names compiled code keeps in program-global storage resolve to that storage directly in a
+//!   scope bound to it (`native_globals`); such a name never has an entry of its own in use.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::context::EvalReferenceTarget;
 use crate::value::RuntimeCellHandle;
+
+mod native_globals;
+
+pub use native_globals::NativeGlobalRow;
+use native_globals::{NativeGlobalSlot, NativeGlobals};
 
 /// Records whether a scope entry owns or borrows its runtime cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +155,7 @@ pub struct ElephcEvalScope {
     aot_visible_names: HashSet<String>,
     global_aliases: HashMap<String, String>,
     reference_targets: HashMap<String, EvalReferenceTarget>,
+    native_globals: Option<Rc<NativeGlobals>>,
     generation: u64,
 }
 
@@ -161,8 +170,35 @@ impl ElephcEvalScope {
             aot_visible_names: HashSet::new(),
             global_aliases: HashMap::new(),
             reference_targets: HashMap::new(),
+            native_globals: None,
             generation: 0,
         }
+    }
+
+    /// Makes this global scope resolve a compiled module's program globals in their own storage.
+    ///
+    /// Entries an earlier literal fragment copied into the scope are shadowed from here on: they
+    /// were already written back, and their leases retire with the scope. Rebinding the same table
+    /// is free, so every `eval()` call can request it. Returns false for an unreadable table.
+    ///
+    /// # Safety
+    /// `table` must address `count` rows of static module data that satisfy
+    /// [`NativeGlobals::for_table`].
+    pub(crate) unsafe fn bind_native_globals(&mut self, table: *const NativeGlobalRow, count: usize) -> bool {
+        if self.native_globals.as_ref().is_some_and(|globals| globals.is_table(table)) { return true; }
+        let Some(globals) = (unsafe { NativeGlobals::for_table(table, count) }) else { return false; };
+        self.native_globals = Some(globals);
+        true
+    }
+
+    /// Returns the compiled storage behind a name of this scope, if it has any.
+    fn native_global(&self, name: &str) -> Option<NativeGlobalSlot> {
+        self.native_globals.as_ref()?.slot(name)
+    }
+
+    /// Tells whether a name of this scope lives in compiled program-global storage.
+    pub(crate) fn is_native_global(&self, name: &str) -> bool {
+        self.native_global(name).is_some()
     }
 
     /// Pins the contract of one explicitly typed local.
@@ -226,8 +262,10 @@ impl ElephcEvalScope {
         ownership: ScopeCellOwnership,
     ) -> Option<RuntimeCellHandle> {
         self.bump_generation();
+        let name = name.into();
+        if let Some(native) = self.native_global(&name) { return native.set(cell, ownership); }
         let previous = self.entries.insert(
-            name.into(),
+            name,
             ScopeEntry::present(cell, ownership, self.generation),
         );
         owned_cell_except(previous, cell)
@@ -241,6 +279,10 @@ impl ElephcEvalScope {
         ownership: ScopeCellOwnership,
     ) -> Option<RuntimeCellHandle> {
         let name = name.into();
+        if let Some(native) = self.native_global(&name) {
+            self.bump_generation();
+            return native.set_from_aot(cell, ownership);
+        }
         self.aot_visible_names.insert(name.clone());
         let previous = self.entries.get(&name).copied().filter(|entry| {
             entry.flags().is_visible() && entry.flags().ownership == ScopeCellOwnership::Owned
@@ -259,7 +301,7 @@ impl ElephcEvalScope {
         ownership: ScopeCellOwnership,
     ) -> Vec<RuntimeCellHandle> {
         let name = name.into();
-        let Some(entry) = self.entries.get(&name).copied() else {
+        let Some(entry) = self.entry(&name) else {
             return self.set(name, cell, ownership).into_iter().collect();
         };
         if !entry.flags().is_visible() || !entry.flags().by_ref {
@@ -297,7 +339,7 @@ impl ElephcEvalScope {
         cell: RuntimeCellHandle,
     ) -> Vec<RuntimeCellHandle> {
         let name = name.into();
-        let same_owner = self.entries.get(&name).is_some_and(|entry| {
+        let same_owner = self.entry(&name).is_some_and(|entry| {
             entry.flags().is_visible() && entry.cell() == cell
                 && (entry.flags().ownership == ScopeCellOwnership::Owned
                     || (entry.flags().by_ref && self.entries.values().any(|alias| {
@@ -314,6 +356,10 @@ impl ElephcEvalScope {
     }
 
     /// Binds a target variable name as a PHP reference to a source variable name.
+    ///
+    /// Compiled storage cannot join a scope alias group, whose members share one lease: a name it
+    /// holds may only be bound to itself here, which defines it. `set_reference_alias` binds such
+    /// names to other variables through a persistent reference cell instead.
     pub fn set_reference(
         &mut self,
         target: impl Into<String>,
@@ -324,6 +370,11 @@ impl ElephcEvalScope {
         let target = target.into();
         let source = source.into();
         self.bump_generation();
+        if let Some(native) = self.native_global(&source) {
+            debug_assert_eq!(target, source, "compiled globals alias through reference cells");
+            if native.entry(self.generation).is_some() { return Vec::new(); }
+            return native.set(default_cell, default_ownership).into_iter().collect();
+        }
         let source_entry = self
             .entries
             .get(&source)
@@ -369,6 +420,7 @@ impl ElephcEvalScope {
         self.native_storage_types.remove(&name);
         if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
         self.reference_targets.remove(&name);
+        if let Some(native) = self.native_global(&name) { return native.unset(); }
         let previous = self
             .entries
             .insert(name, ScopeEntry::unset(self.generation));
@@ -383,7 +435,7 @@ impl ElephcEvalScope {
         let name = name.into();
         self.native_storage_types.remove(&name);
         if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
-        let Some(entry) = self.entries.get(&name).copied() else {
+        let Some(entry) = self.entry(&name) else {
             return self.unset(name);
         };
         if !entry.flags().is_visible() || !entry.flags().by_ref {
@@ -422,6 +474,8 @@ impl ElephcEvalScope {
 
     /// Marks a mutated reference and its local aliases dirty without transferring their ownership.
     pub fn mark_reference_changed(&mut self, name: &str) {
+        // The mutation already happened in the only storage a compiled global has.
+        if self.is_native_global(name) { return; }
         let Some(cell) = self.visible_cell(name) else { return; };
         self.bump_generation();
         for (entry_name, entry) in &mut self.entries {
@@ -438,6 +492,7 @@ impl ElephcEvalScope {
 
     /// Returns the entry for a named variable, including unset markers.
     pub fn entry(&self, name: &str) -> Option<ScopeEntry> {
+        if let Some(native) = self.native_global(name) { return native.entry(self.generation); }
         self.entries.get(name).copied()
     }
 
@@ -453,8 +508,16 @@ impl ElephcEvalScope {
     pub fn aot_visible_cells(&self) -> Vec<RuntimeCellHandle> {
         self.aot_visible_names
             .iter()
+            .filter(|name| !self.is_native_global(name))
             .filter_map(|name| self.visible_cell(name))
+            .chain(self.native_entries().map(|(_, entry)| entry.cell()).filter(|cell| !cell.is_null()))
             .collect()
+    }
+
+    /// Reads every defined program global from its compiled storage.
+    fn native_entries(&self) -> impl Iterator<Item = (&str, ScopeEntry)> {
+        self.native_globals.iter().flat_map(|globals| globals.slots())
+            .filter_map(|(name, native)| Some((name, native.entry(self.generation)?)))
     }
 
     /// Returns true when the scope contains a visible value for the named variable.
@@ -462,7 +525,8 @@ impl ElephcEvalScope {
         self.visible_cell(name).is_some()
     }
 
-    /// Borrows scope entries without allocating or changing their ownership and reference flags.
+    /// Borrows the entries this scope itself stores, compiled globals excluded, without
+    /// allocating or changing their ownership and reference flags.
     pub(crate) fn entries_iter(&self) -> impl Iterator<Item = (&str, ScopeEntry)> {
         self.entries.iter().map(|(name, entry)| (name.as_str(), *entry))
     }
@@ -472,11 +536,14 @@ impl ElephcEvalScope {
         let mut entries = self
             .entries
             .iter()
+            .filter(|(name, _)| !self.is_native_global(name))
+            .map(|(name, entry)| (name.as_str(), *entry))
+            .chain(self.native_entries())
             .filter_map(|(name, entry)| {
                 entry
                     .flags()
                     .is_visible()
-                    .then_some((name.clone(), entry.cell()))
+                    .then_some((name.to_string(), entry.cell()))
             })
             .collect::<Vec<_>>();
         entries.sort_by(|left, right| left.0.cmp(&right.0));

@@ -26,16 +26,60 @@ pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
 /// Lowers a global storage load into the result register and SSA destination slot.
 pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?;
-    let symbol = ir_global_symbol(name);
+    let name = ctx.global_name_data(data)?.to_string();
+    let symbol = ir_global_symbol(&name);
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
     ctx.data
         .add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
-    abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
+    let referenced = global_may_hold_reference(ctx, &name, &ty);
+    load_global_value(ctx, &symbol, &ty, referenced);
     store_if_result(ctx, inst)
+}
+
+/// Loads a global's current value, reading through the wrapper of a PHP reference set.
+///
+/// Only a boxed global can hold a wrapper. Returning the wrapper itself would make a copy of
+/// the value an alias of the global.
+pub(in crate::codegen) fn load_global_value(
+    ctx: &mut FunctionContext<'_>,
+    symbol: &str,
+    ty: &PhpType,
+    referenced: bool,
+) {
+    if !referenced {
+        abi::emit_load_symbol_to_result(ctx.emitter, symbol, ty);
+        return;
+    }
+    let address = global_value_address(ctx, symbol);
+    abi::emit_load_from_address(ctx.emitter, abi::int_result_reg(ctx.emitter), address, 0);
+}
+
+/// Tells whether a global's storage may hold a persistent PHP reference wrapper.
+pub(in crate::codegen) fn global_may_hold_reference(
+    ctx: &FunctionContext<'_>,
+    name: &str,
+    ty: &PhpType,
+) -> bool {
+    ty.codegen_repr() == PhpType::Mixed && ctx.shared.global_has_reference(ctx.module, name)
+}
+
+/// Computes the address of the word that owns a boxed global's current value.
+///
+/// That is the symbol itself, or the child slot of the reference wrapper it holds. Uses the
+/// symbol, secondary and tertiary scratch registers and returns the first one.
+pub(in crate::codegen) fn global_value_address(ctx: &mut FunctionContext<'_>, symbol: &str) -> &'static str {
+    let address = abi::symbol_scratch_reg(ctx.emitter);
+    let value = abi::secondary_scratch_reg(ctx.emitter);
+    let marker = abi::tertiary_scratch_reg(ctx.emitter);
+    let done = ctx.next_label("global_value_address");
+    abi::emit_symbol_address(ctx.emitter, address, symbol);
+    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
+        ctx.emitter, address, value, marker, &done,
+    );
+    address
 }
 
 /// Lowers a global storage store from one SSA operand.
@@ -362,7 +406,11 @@ pub(super) fn lower_mark_global_written(
     Ok(())
 }
 
-/// Lowers the `clear_global_written` marker reset after an unset.
+/// Lowers the `clear_global_written` marker reset around an unset.
+///
+/// PHP's `unset` removes the name from its reference set and leaves the other members alone, so
+/// a wrapper held by the symbol is dropped here. The null store that follows would otherwise
+/// write through the wrapper into every alias.
 pub(super) fn lower_clear_global_written(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -370,5 +418,18 @@ pub(super) fn lower_clear_global_written(
     let data = expect_global_name(inst)?;
     let name = ctx.global_name_data(data)?.to_string();
     emit_global_written_marker(ctx, &name, 0);
+    let symbol = ir_global_symbol(&name);
+    if global_may_hold_reference(ctx, &name, &PhpType::Mixed) {
+        ctx.data.add_comm(symbol.clone(), 16);
+        let kept = ctx.next_label("global_unset_unbound");
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
+        abi::emit_call_label(ctx.emitter, "__rt_reference_is");
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &kept);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
+        abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
+        abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+        ctx.emitter.label(&kept);
+    }
     Ok(())
 }

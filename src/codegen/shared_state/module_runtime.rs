@@ -22,7 +22,10 @@ pub(in crate::codegen) struct ModuleRuntimeFacts {
 
 impl SharedCodegenState {
     /// Discovers borrowed global addresses once, including every emitted function table.
+    /// Interpreted code can bind any program global into a reference set, so a module that links
+    /// the interpreter must assume every global may hold a reference cell.
     pub(in crate::codegen) fn global_has_reference(&self, module: &Module, name: &str) -> bool {
+        if module.required_runtime_features.eval_bridge { return true; }
         self.global_reference_names.get_or_init(|| {
             module.functions.iter().chain(&module.class_methods).chain(&module.closures)
                 .chain(&module.fiber_wrappers).chain(&module.callback_wrappers)
