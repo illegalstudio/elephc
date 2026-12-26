@@ -15,6 +15,7 @@ mod branch_reach;
 mod callable_strings;
 mod declared_callable_values;
 mod scope_method_callables;
+mod closure_array_access_returns;
 mod closure_array_returns;
 mod closure_call_returns;
 mod closure_binding_scopes;
