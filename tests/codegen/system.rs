@@ -4275,3 +4275,49 @@ echo "done";
     assert!(zero.success, "{}", zero.stderr);
     assert_eq!(zero.stdout, "sleep-no-throw|usleep-no-throw|done");
 }
+
+/// Outside `--web` there is no response, so as in the PHP CLI the header list stays empty and
+/// `header_remove()` accepts every call form. Rewrites the CLI part of php-src's
+/// `ext/standard/tests/general_functions/head.phpt`, compiled and through `eval()`.
+#[test]
+fn test_headers_list_is_empty_and_header_remove_is_silent_in_cli() {
+    let script = r#"
+header("X-A: 1");
+ob_start();
+echo count(headers_list()), \Headers_List() === [] ? "empty" : "filled";
+var_dump(header_remove("X-A"), HEADER_REMOVE(name: null), \header_remove());
+$name = $argc > 5 ? "X-A" : null;
+header_remove($name);
+call_user_func("header_remove", "X-A");
+$list = headers_list(...);
+var_dump($list());
+var_dump(function_exists("header_remove"), function_exists("headers_list"));
+"#;
+    let expected = "0emptyNULL\nNULL\nNULL\narray(0) {\n}\nbool(true)\nbool(true)\n";
+    assert_eq!(compile_and_run(&format!("<?php{script}")), expected);
+    let dynamic = format!("<?php\n$code = $argc > 0 ? <<<'CODE'\n{script}\nCODE : '';\neval($code);\n");
+    assert_eq!(compile_and_run(&dynamic), expected);
+}
+
+/// The list and the names converted for a removal are released, compiled and through `eval()`.
+#[test]
+fn test_header_list_builtins_release_their_values() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class HeaderName { public function __toString(): string { return str_repeat("X", 3); } }
+function names($i): mixed { return $i % 2 ? "X-" . $i : null; }
+$code = $argc > 0 ? '$l = headers_list(); header_remove("X-" . $i); header_remove(names($i)); header_remove($i); header_remove(new HeaderName());' : '';
+for ($i = 0; $i < 20; $i++) {
+    $l = headers_list();
+    header_remove("X-" . $i);
+    header_remove(names($i));
+    header_remove($i % 3 ? $i : null);
+    eval($code);
+}
+echo count($l);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "0");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

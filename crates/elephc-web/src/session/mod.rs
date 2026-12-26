@@ -20,8 +20,10 @@
 
 mod file_io;
 mod id;
+mod published_id;
 mod state;
 pub(crate) mod upload_progress;
+mod wire_convert;
 mod wire_format;
 
 // Session state getters/setters + per-request reset (owns SESSION_NAME,
@@ -47,7 +49,8 @@ pub use state::{
     elephc_web_session_get_upload_progress_min_freq, elephc_web_session_get_upload_progress_name,
     elephc_web_session_get_upload_progress_prefix, elephc_web_session_get_use_cookies,
     elephc_web_session_get_use_only_cookies, elephc_web_session_get_use_trans_sid,
-    elephc_web_session_clear_id,
+    elephc_web_session_clear_id, elephc_web_session_bool_text_get,
+    elephc_web_session_bool_text_has, elephc_web_session_bool_text_set,
     elephc_web_session_reset, elephc_web_session_set_auto_start,
     elephc_web_session_set_cache_expire, elephc_web_session_set_cache_limiter,
     elephc_web_session_set_cookie_params, elephc_web_session_set_gc_divisor,
@@ -64,12 +67,18 @@ pub use state::{
     elephc_web_session_set_use_only_cookies, elephc_web_session_set_use_trans_sid,
 };
 
+// What a started session announces outside its cookie: `SID` and URL rewriting.
+pub(crate) use published_id::url_pair;
+pub use published_id::{
+    elephc_web_session_publish_id, elephc_web_session_sid, elephc_web_session_sid_defined,
+};
+
 // Flock'd session file I/O: read/write/destroy/abort/gc, the session_reset/
 // lazy_write snapshot+touch primitives, the strict-mode existence check, and
 // the auto-GC probability gate.
 pub use file_io::{
     elephc_web_session_abort, elephc_web_session_destroy, elephc_web_session_file_exists,
-    elephc_web_session_gc, elephc_web_session_last_read_ok, elephc_web_session_read,
+    elephc_web_session_file_warning, elephc_web_session_gc, elephc_web_session_last_read_ok, elephc_web_session_read,
     elephc_web_session_read_bytes,
     elephc_web_session_should_gc, elephc_web_session_snapshot, elephc_web_session_snapshot_bytes,
     elephc_web_session_touch, elephc_web_session_write, elephc_web_session_write_bytes,
@@ -87,4 +96,10 @@ pub use wire_format::{
     elephc_web_session_entry_key_bin_bytes, elephc_web_session_entry_key_bytes,
     elephc_web_session_entry_value, elephc_web_session_entry_value_bin,
     elephc_web_session_entry_value_bin_bytes, elephc_web_session_entry_value_bytes,
+};
+
+// Conversion between one serialized array and the session wire formats.
+pub use wire_convert::{
+    elephc_web_session_array_to_wire, elephc_web_session_wire_complete,
+    elephc_web_session_wire_to_array,
 };

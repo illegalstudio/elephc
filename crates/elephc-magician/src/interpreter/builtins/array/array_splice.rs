@@ -96,19 +96,19 @@ pub(in crate::interpreter) fn eval_array_splice_direct_args(
                 if offset.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                offset = Some(eval_expr(arg.value(), context, scope, values)?);
+                offset = Some(eval_located_arg(arg, context, scope, values)?);
             }
             "length" => {
                 if length.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                length = Some(eval_expr(arg.value(), context, scope, values)?);
+                length = Some(eval_located_arg(arg, context, scope, values)?);
             }
             "replacement" => {
                 if replacement.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                replacement = Some(eval_expr(arg.value(), context, scope, values)?);
+                replacement = Some(eval_located_arg(arg, context, scope, values)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }

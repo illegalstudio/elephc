@@ -28,7 +28,7 @@ use super::{
     PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_MSG,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
-    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_OVERFLOW_MSG,
+    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_FATAL_MIDDLE, STACK_FATAL_PREFIX,
     STR_REPEAT_TIMES_MSG, UNSER_ALLOWED_CLASSES_ENTRY_PREFIX,
     UNSER_ALLOWED_CLASSES_POLICY_PREFIX, UNSER_OBJECT_STRING_ERROR_PREFIX,
     UNSER_OBJECT_STRING_ERROR_SUFFIX, UNSER_OPTIONS_TYPE_PREFIX, UNSER_PROPERTY_ASSIGN_PREFIX,
@@ -479,7 +479,12 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_ser_obj_ptrs", 524288, target));
     out.push_str(&comm_directive("_ser_obj_idxs", 524288, target));
     out.push_str(&comm_directive("_unser_count", 8, target));
+    // One-shot marks that the next serialize() / unserialize() root array takes no reference
+    // slot, as for the entries of a PHP session.
+    out.push_str(&comm_directive("_ser_root_unnumbered", 8, target));
+    out.push_str(&comm_directive("_unser_root_unnumbered", 8, target));
     out.push_str(&comm_directive("_unser_values", 524288, target));
+    out.push_str(&comm_directive("_unser_keeps_values", 8, target));
     out.push_str(&comm_directive("_strtotime_clock", 8, target));
     // Scratch copy a one-digit-month/day ISO date (`2020-1-5`) is zero-padded into before the
     // fixed-offset ISO parser reads it (see `system::strtotime::iso_date`).
@@ -536,6 +541,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_php_backtrace_next_line", 8, target));
     for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
         out.push_str(&comm_directive(symbol, 8, target));
+    }
+    // Whether the response headers are sent, where output started, and the CLI response status.
+    for (symbol, bytes) in [
+        (crate::codegen_support::runtime::io::headers_sent::HEADERS_SENT, 8),
+        (crate::codegen_support::runtime::io::headers_sent::OUTPUT_START, crate::codegen_support::runtime::io::headers_sent::OUTPUT_START_BYTES),
+        (crate::codegen_support::runtime::io::headers_sent::CLI_STATUS, 8),
+    ] {
+        out.push_str(&comm_directive(symbol, bytes, target));
     }
     // A producer sets this word before finishing a `Warning: ` diagnostic that php raises as
     // E_COMPILE_WARNING (a scanner warning of `highlight_*()`); the dispatcher consumes it.
@@ -1019,9 +1032,16 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _heap_dbg_double_free_msg\n_heap_dbg_double_free_msg:\n    .ascii \"Fatal error: heap debug detected double free\\n\"\n");
     out.push_str(".globl _heap_dbg_free_list_msg\n_heap_dbg_free_list_msg:\n    .ascii \"Fatal error: heap debug detected free-list corruption\\n\"\n");
     out.push_str(&format!(
-        ".globl _stack_err_msg\n_stack_err_msg:\n    .ascii {:?}\n",
-        STACK_OVERFLOW_MSG
+        ".globl _stack_fatal_prefix\n_stack_fatal_prefix:\n    .ascii {:?}\n",
+        STACK_FATAL_PREFIX
     ));
+    out.push_str(&format!(
+        ".globl _stack_fatal_middle\n_stack_fatal_middle:\n    .ascii {:?}\n",
+        STACK_FATAL_MIDDLE
+    ));
+    out.push_str(".globl _stack_fatal_thrown_in\n_stack_fatal_thrown_in:\n    .ascii \"  thrown in \"\n");
+    out.push_str(&comm_directive("_stack_fatal_active", 8, target));
+    out.push_str(&comm_directive("_stack_limit_bytes", 8, target));
     out.push_str(&format!(
         ".globl _arr_cap_err_msg\n_arr_cap_err_msg:\n    .ascii {:?}\n",
         ARRAY_ALLOC_SIZE_MSG
@@ -1334,8 +1354,14 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_location_in", " in "),
         ("_diag_location_line", " on line "),
         ("_diag_newline", "\n"),
+        ("_diag_header_colon", crate::codegen_support::runtime::io::HEADER_COLON_WARNING),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
-    ] {
+    ]
+    .iter()
+    .chain(crate::codegen_support::runtime::io::headers_sent::FRAGMENTS)
+    .chain(crate::codegen_support::runtime::io::header_line::TEXTS)
+    .chain(crate::codegen_support::runtime::io::ob_conflict::FRAGMENTS)
+    {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");

@@ -437,6 +437,19 @@ pub(super) fn resolve_expr(
                 imports,
                 symbols,
             ));
+            // A web request decides `SID` when its session starts.
+            if resolved.as_str() == "SID"
+                && !in_constant_expression()
+                && symbols.declares_function(crate::web_prelude::SID_FUNCTION)
+            {
+                return Expr {
+                    kind: ExprKind::FunctionCall {
+                        name: resolved_name(crate::web_prelude::SID_FUNCTION.to_string()),
+                        args: Vec::new(),
+                    },
+                    span: expr.span,
+                };
+            }
             let deprecated_read = (!in_constant_expression())
                 .then(|| global_constant_read_deprecation(&resolved))
                 .flatten()

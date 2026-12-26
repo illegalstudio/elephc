@@ -16,6 +16,7 @@
 //! - The capture branch calls a C function, so a minimal frame is set up on every
 //!   path: save/restore `x29`/`x30` (AArch64) and keep `rsp` 16-byte aligned across
 //!   the `call` (x86_64), then `ret`.
+//! - The first nonempty terminal write is recorded for `headers_sent()` and the late-header warnings.
 //! - Mbstring response commitment follows return-mode capture, handler suppression, and buffers.
 
 use crate::codegen_support::emit::Emitter;
@@ -104,6 +105,7 @@ pub fn emit_stdout_write(emitter: &mut Emitter, web: bool, mbstring: bool, ffi: 
     emitter.instruction("b __rt_stdout_write_done");                            // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
 
+    super::headers_sent::emit_mark_output(emitter);
     if mbstring { super::response_metadata::commit(emitter); }
 
     if ffi {
@@ -237,6 +239,7 @@ fn emit_stdout_write_x86_64(emitter: &mut Emitter, web: bool, mbstring: bool, ff
     emitter.instruction("jmp __rt_stdout_write_done");                          // capture handled the bytes - skip the syscall path
     emitter.label("__rt_stdout_write_ob_inactive");
 
+    super::headers_sent::emit_mark_output(emitter);
     if mbstring { super::response_metadata::commit(emitter); }
 
     if ffi {

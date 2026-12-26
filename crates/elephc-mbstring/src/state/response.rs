@@ -9,6 +9,11 @@
 //! - Header validation precedes metadata changes; the first nonempty terminal write commits headers.
 //! - Default MIME and charset preserve empty values and reject NUL or line breaks.
 
+use elephc_builtin_contract::mbstring_abi::ini::core::response_default_is_valid;
+
+/// PHP's refusal of a header edited after the headers were sent.
+pub(crate) const HEADERS_SENT: &str = "Cannot modify header information - headers already sent";
+
 /// Request-local response metadata, independent of output converter activation and decoder state.
 #[derive(Clone)]
 pub struct Response {
@@ -33,13 +38,19 @@ impl Response {
         Self { default_mimetype: self.default_mimetype.clone(), default_charset: self.default_charset.clone(), ..Self::default() }
     }
 
+    /// Follows a runtime change of the two header defaults, which PHP reads when it sends the head.
+    pub(crate) fn set_defaults(&mut self, [mimetype, charset]: [&[u8]; 2]) {
+        self.default_mimetype = mimetype.to_vec();
+        self.default_charset = charset.to_vec();
+    }
+
     /// Applies the last raw startup override for each Core header default, preserving rejected defaults.
     pub fn with_overrides(overrides: &[(Vec<u8>, Vec<u8>)]) -> Self {
         let mut response = Self::default();
         for (name, destination) in [(b"default_mimetype".as_slice(), &mut response.default_mimetype),
             (b"default_charset".as_slice(), &mut response.default_charset)] {
             if let Some((_, value)) = overrides.iter().rev().find(|(key, _)| key == name) {
-                if !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) { *destination = value.clone(); }
+                if response_default_is_valid(value) { *destination = value.clone(); }
             }
         }
         response
@@ -48,7 +59,7 @@ impl Response {
     /// Validates a header and returns its accepted wire spelling, or a nonthrowing PHP warning.
     /// None is ordinary rejection of an empty input line; callers still own header-list/status work.
     pub fn header(&mut self, line: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
-        if self.sent { return Err("Cannot modify header information - headers already sent"); }
+        if self.sent { return Err(HEADERS_SENT); }
         if line.is_empty() { return Ok(None); }
         let line = line.trim_ascii_end();
         for byte in line {

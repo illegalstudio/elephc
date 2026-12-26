@@ -45,6 +45,46 @@ use std::path::PathBuf;
 /// Result of the most recent binary-safe files-handler read operation.
 static mut LAST_READ_OK: i64 = 1;
 
+/// The warning php-src's files handler would raise for the latest open, or an
+/// empty string.
+static mut FILE_WARNING: String = String::new();
+
+/// Records the warning of a session file that could not be opened.
+unsafe fn set_file_warning(text: String) {
+    *core::ptr::addr_of_mut!(FILE_WARNING) = text;
+}
+
+/// The warning for a session ID the files handler refuses.
+const INVALID_ID_WARNING: &str = "Session ID is too long or contains illegal characters. Only the \
+A-Z, a-z, 0-9, \"-\", and \",\" characters are allowed";
+
+/// The warning for an ID and save path that make no usable file path.
+fn path_warning() -> String {
+    format!(
+        "Failed to create session data file path. Too short session ID, invalid save_path or \
+         path length exceeds {} characters",
+        libc::PATH_MAX
+    )
+}
+
+/// The warning for a session file `open()` refused.
+fn open_warning(path: &std::path::Path, error: &std::io::Error) -> String {
+    let Some(code) = error.raw_os_error() else {
+        return "Session data file is not created by your uid".to_string();
+    };
+    let reason = unsafe { std::ffi::CStr::from_ptr(libc::strerror(code)) }.to_string_lossy();
+    format!("open({}, O_RDWR) failed: {reason} ({code})", path.display())
+}
+
+/// Returns the warning recorded by the latest files-handler read or write, and
+/// forgets it. The pointer is valid until the next session C-ABI call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_file_warning() -> *const c_char {
+    let text = core::mem::take(&mut *core::ptr::addr_of_mut!(FILE_WARNING));
+    set_cstr(core::ptr::addr_of_mut!(RET_STRING), &text);
+    opt_ptr(core::ptr::addr_of!(RET_STRING))
+}
+
 /// Releases the held session-file lock (`flock(LOCK_UN)`) and closes the file
 /// descriptor. No-op when no fd is held. Single-threaded per worker.
 pub(super) unsafe fn release_lock() {
@@ -173,6 +213,7 @@ pub unsafe extern "C" fn elephc_web_session_read_bytes(
     read_and_close: i64,
 ) -> i64 {
     core::ptr::write(core::ptr::addr_of_mut!(LAST_READ_OK), 0);
+    set_file_warning(String::new());
     let id = cstr_to_string(id_ptr);
     let sp = cstr_to_string(save_path_ptr);
     if id.is_empty() {
@@ -180,19 +221,24 @@ pub unsafe extern "C" fn elephc_web_session_read_bytes(
     }
     // Validate the session ID before touching the filesystem (spec 3.8).
     if !validate_session_id(&id) {
+        set_file_warning(INVALID_ID_WARNING.to_string());
         return publish_bytes(&[]);
     }
     let Some(config) = parse_save_path(&sp) else {
         return publish_bytes(&[]);
     };
     let Some(path) = configured_session_file_path(&sp, &id) else {
+        set_file_warning(path_warning());
         return publish_bytes(&[]);
     };
 
     // Open with O_RDWR | O_CREAT, mode 0600.
     let file = match open_session_file(&path, config.mode) {
         Ok(f) => f,
-        Err(_) => return publish_bytes(&[]),
+        Err(error) => {
+            set_file_warning(open_warning(&path, &error));
+            return publish_bytes(&[]);
+        }
     };
 
     let fd = file.as_raw_fd();
@@ -271,18 +317,21 @@ pub unsafe extern "C" fn elephc_web_session_write_bytes(
     data_ptr: *const u8,
     data_len: i64,
 ) -> i64 {
+    set_file_warning(String::new());
     let id = cstr_to_string(id_ptr);
     let sp = cstr_to_string(save_path_ptr);
     if id.is_empty() {
         return 0;
     }
     if !validate_session_id(&id) {
+        set_file_warning(INVALID_ID_WARNING.to_string());
         return 0;
     }
     let Some(config) = parse_save_path(&sp) else {
         return 0;
     };
     let Some(path) = configured_session_file_path(&sp, &id) else {
+        set_file_warning(path_warning());
         return 0;
     };
     let data = input_bytes(data_ptr, data_len);
@@ -338,11 +387,10 @@ pub unsafe extern "C" fn elephc_web_session_write_bytes(
     // release, but call it anyway for symmetry/defense-in-depth in case a
     // future caller path changes.
     release_lock();
-    if result.is_ok() {
-        1
-    } else {
-        0
+    if let Err(error) = &result {
+        set_file_warning(open_warning(&path, error));
     }
+    i64::from(result.is_ok())
 }
 
 /// Backward-compatible C-string writer. Generated PHP uses the binary-safe

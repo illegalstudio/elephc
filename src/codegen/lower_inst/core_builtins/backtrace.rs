@@ -86,7 +86,12 @@ pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Inst
 /// through `include`/`require`, so the diagnostic names that file instead of the program entry.
 fn publish_span_site(ctx: &mut FunctionContext<'_>, span: Option<crate::span::Span>) {
     let scratch = abi::int_result_reg(ctx.emitter);
-    let span_file = span.and_then(|span| ctx.module.source_paths.get(&span.source_id()).cloned());
+    // Code the compiler adds around the program, such as the end of a web request, belongs to no
+    // file: php names it `Unknown on line 0`.
+    let span_file = match span {
+        Some(span) if span.line > 0 => ctx.module.source_paths.get(&span.source_id()).cloned(),
+        _ => Some("Unknown".to_string()),
+    };
     // The entry file already has a canonical data symbol; reuse it instead of adding a
     // second copy of the same path (and keep it out of the per-site data block).
     if let Some(file) = span_file.filter(|file| {
@@ -158,7 +163,10 @@ fn publish_call_site(
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
     let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
-    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
+    // The first output's line is what `headers_sent()` and the late-header warnings report.
+    let may_start_output = ctx.output_start_observed
+        && matches!(inst.op, Op::EchoValue | Op::PrintValue | Op::WriteStrStdout | Op::WriteStdout);
+    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site || may_start_output {
         // The callee (or the warning handler) publishes its own sites over this one.
         ctx.alloc_site_line = None;
         if !compiler_generated {
@@ -254,11 +262,20 @@ fn publish_allocation_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
 /// Reads the file published by the nearest real PHP call site into the string result registers.
 ///
 /// The zero-initialized slot means "no call site published yet"; the program entry file is the
-/// same fallback a span-less diagnostic uses.
+/// same fallback a span-less diagnostic uses. Without any PHP call site on the stack, as at the end
+/// of a web request, the file is `Unknown`, like the line 0 beside it.
 pub(super) fn lower_diagnostic_caller_file(ctx: &mut FunctionContext<'_>) {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     let fallback = ctx.next_label("diagnostic_caller_file_fallback");
+    let called = ctx.next_label("diagnostic_caller_file_called");
     let done = ctx.next_label("diagnostic_caller_file_done");
+    lower_diagnostic_caller_line(ctx);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &called);
+    let (unknown, unknown_len) = ctx.data.add_string(b"Unknown");
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &unknown);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, unknown_len as i64);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&called);
     abi::emit_load_symbol_to_reg(ctx.emitter, ptr_reg, "_php_diagnostic_file", 0);
     emit_branch_if_zero(ctx, ptr_reg, &fallback);
     abi::emit_load_symbol_to_reg(ctx.emitter, len_reg, "_php_diagnostic_file_len", 0);

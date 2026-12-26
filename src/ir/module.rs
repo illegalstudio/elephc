@@ -171,6 +171,8 @@ pub struct Module {
     pub global_constants: HashMap<String, (ExprKind, PhpType)>,
     /// User-declared global constant names, separated from the seeded builtin inventory.
     pub user_defined_constants: Vec<String>,
+    /// Constants that exist only once a compiled `define()` ran, which its flag records.
+    pub runtime_defines: std::collections::BTreeSet<String>,
     pub class_infos: HashMap<String, ClassInfo>,
     pub interface_infos: HashMap<String, InterfaceInfo>,
     pub enum_infos: HashMap<String, EnumInfo>,
@@ -293,6 +295,7 @@ impl Module {
             declared_trait_final_constants: HashMap::new(),
             global_constants: HashMap::new(),
             user_defined_constants: Vec::new(),
+            runtime_defines: Default::default(),
             class_infos: HashMap::new(),
             interface_infos: HashMap::new(),
             enum_infos: HashMap::new(),
@@ -400,6 +403,23 @@ impl Module {
             || self
                 .function_bodies()
                 .any(Function::keeps_backtrace_argument_snapshot)
+    }
+
+    /// Returns whether the program can observe where its output started: through `headers_sent()`,
+    /// or through the warning of a header or status edited after the headers were sent.
+    pub(crate) fn observes_output_start(&self) -> bool {
+        use crate::ir::{CoreBuiltinOp, Immediate, RuntimeCallTarget, RuntimeFnId};
+        self.required_runtime_features.eval_bridge
+            || self.function_bodies().flat_map(|function| function.instructions.iter()).any(|inst| match inst.immediate {
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
+                    RuntimeFnId::Header | RuntimeFnId::HeaderRemove | RuntimeFnId::HttpResponseCode,
+                ))) => true,
+                Some(Immediate::I64(selector)) if inst.op == crate::ir::Op::CoreBuiltin => matches!(
+                    CoreBuiltinOp::from_i64(selector),
+                    Some(CoreBuiltinOp::OutputStartFile | CoreBuiltinOp::OutputStartLine)
+                ),
+                _ => false,
+            })
     }
 
     /// Returns whether a backtrace or generated diagnostic observes the physical PHP call chain.

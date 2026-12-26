@@ -326,8 +326,8 @@ fn uncaught_reports_the_construction_site_not_the_throw_site() {
 ///
 /// `intdiv($n, 0)` raises a `DivisionByZeroError` synthesized by a codegen guard, which stamps the
 /// line of the instruction it guards. A module with no `throw` keeps no frame readers (they would
-/// cost every program code size), so the guard writes its own short report without a
-/// `Stack trace:` block. The uncaught paths must also agree on `$?`: the short codegen path once
+/// cost every program code size), so the guard writes its own report, whose trace names `{main}`
+/// only. The uncaught paths must also agree on `$?`: the short codegen path once
 /// exited `1` while `throw new ...` exited `255`.
 #[test]
 fn synthesized_error_is_located_at_the_call_and_still_exits_255() {
@@ -340,7 +340,10 @@ fn synthesized_error_is_located_at_the_call_and_still_exits_255() {
     let file = canonical_script(&dir, &format!("{prefix}.php"));
     assert_eq!(
         reported,
-        format!("\nFatal error: Uncaught DivisionByZeroError: Division by zero in {file}:4\n")
+        format!(
+            "\nFatal error: Uncaught DivisionByZeroError: Division by zero in {file}:4\n\
+             Stack trace:\n#0 {{main}}\n  thrown in {file} on line 4\n"
+        )
     );
     assert_eq!(
         code,

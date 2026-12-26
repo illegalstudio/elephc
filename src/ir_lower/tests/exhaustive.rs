@@ -135,6 +135,8 @@ fn dummy_check_result() -> CheckResult {
         program_can_hydrate_objects: false,
         program_names_unserialize: false,
         native_defined_constants: Default::default(),
+        define_storage: Default::default(),
+        define_types: Default::default(),
         generic_call_sites: HashMap::new(),
         global_env: HashMap::new(),
         functions,

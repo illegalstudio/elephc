@@ -284,3 +284,32 @@ echo viaK($c)->v, "\n";
     );
     assert_eq!(out, "5\n");
 }
+
+/// An override may drop the type of a parameter its interface, abstract parent or concrete parent
+/// declares. Calls through the parent type, through the child and up to the parent body must all
+/// agree on how that argument travels: a string used to be read as an integer, and crashed.
+#[test]
+fn test_override_may_drop_parameter_types() {
+    let out = compile_and_run(
+        r#"<?php
+interface Formats { function f(string $a, array $b = []); }
+class Formatter implements Formats {
+    function f($a, $b = []) { return "[$a]" . strlen($a) . count($b); }
+}
+abstract class Base {
+    abstract function g(string $x);
+    function h(string $y, int $z) { return $y . $z; }
+}
+class Child extends Base {
+    function g($x) { return parent::h($x, 3); }
+    function h($y, $z) { return strtoupper($y) . $z; }
+}
+class Grandchild extends Child { function h($y, $z, $more = 'm') { return parent::h($y, $z) . $more; } }
+function viaFormats(Formats $i): string { return $i->f("abc", ["x" => 1]) . $i->f("d"); }
+function viaBase(Base $p): string { return $p->g("foo") . $p->h("bar", 4); }
+echo viaFormats(new Formatter), " ", viaBase(new Child), " ", viaBase(new Grandchild), " ";
+echo (new Child)->h("direct", 5), " ", (new Formatter)->f(12), "\n";
+"#,
+    );
+    assert_eq!(out, "[abc]31[d]10 foo3BAR4 foo3BAR4m DIRECT5 [12]20\n");
+}

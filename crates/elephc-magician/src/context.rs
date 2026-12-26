@@ -53,7 +53,7 @@ use crate::value::{RuntimeCell, RuntimeCellHandle};
 pub use alias_metadata::*;
 pub use closure_metadata::*;
 pub use core::*;
-pub use functions::{EvalNativeGlobalConstant, EvalNativeUserConstant};
+pub use functions::{EvalNativeDefine, EvalNativeGlobalConstant, EvalNativeUserConstant};
 pub(crate) use global_registry::*;
 pub(crate) use reflection_registry::{
     forget_released_reflection_identity, untrack_reflection_identities_for_context,

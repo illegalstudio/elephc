@@ -397,8 +397,12 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         ExprKind::ConstRef(name) => {
             if elephc_builtin_contract::global_constant_deprecation(name.as_str()).is_some() {
                 Effect::PURE.with_side_effects().with_may_throw().with_writes_globals()
-            } else {
+            } else if elephc_builtin_contract::lookup_constant(name.as_str()).is_some() {
                 Effect::PURE
+            } else {
+                // A program constant exists once its `define()` ran: an earlier read throws
+                // `Error: Undefined constant`, which a surrounding `catch` must still see.
+                Effect::PURE.with_may_throw()
             }
         }
         ExprKind::Negate(inner) | ExprKind::BitNot(inner) => {

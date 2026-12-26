@@ -33,7 +33,7 @@ use crate::codegen::platform::Arch;
 use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::{ir_global_symbol, ir_global_written_symbol};
+use crate::names::{define_seen_symbol, ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
@@ -171,6 +171,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
+    // The default timezone is request state: the next date call applies UTC again.
+    abi::emit_store_zero_to_symbol(emitter, "_php_default_tz_len", 0);
     emit_gc_state_reset(emitter);
 
     // The heap arena reset MUST be the final reset step: the static/global releases
@@ -197,6 +199,12 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         let entry = emitter.target.extern_symbol("__elephc_reference_sources_reset_v1");
         abi::emit_call_label(emitter, &entry);
         abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
+    }
+    if module.required_runtime_features.eval_bridge {
+        // Classes `eval()` declared and the registries keyed by heap addresses belong to the
+        // finished request. No cleanup after this point may run PHP.
+        let entry = emitter.target.extern_symbol("__elephc_eval_request_reset");
+        abi::emit_call_label(emitter, &entry);
     }
     emit_heap_arena_reset(emitter);
     if module.web_application {
@@ -250,6 +258,11 @@ fn emit_web_roots_routine(
         if !data.has_comm(&symbol) {
             continue;
         }
+        // A constant lasts one request: without this, the next request's `define()` would find
+        // it "already defined" and keep the previous value.
+        if let Some(constant) = crate::names::define_value_global_constant(name) {
+            abi::emit_store_zero_to_symbol(emitter, &define_seen_symbol(constant), 0);
+        }
         emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
     }
     abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
@@ -274,6 +287,7 @@ fn emit_output_buffer_reset(emitter: &mut Emitter) {
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
+    crate::codegen_support::runtime::emit_headers_sent_reset(emitter);
 }
 
 /// Restores print_r capture state to its process-start defaults.
@@ -488,6 +502,12 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_heap_off", 0);
     abi::emit_store_zero_to_symbol(emitter, "_heap_free_list", 0);
     abi::emit_call_label(emitter, "__rt_heap_bins_clear");
+    // Every object is gone, so object ids start again at 1, as in a new PHP request. An object that
+    // was still alive would otherwise keep its id for good.
+    abi::emit_store_zero_to_symbol(emitter, "_obj_handle_free_top", 0);
+    let first = abi::int_result_reg(emitter);
+    abi::emit_load_int_immediate(emitter, first, 1);
+    abi::emit_store_reg_to_symbol(emitter, first, "_obj_handle_next", 0);
     // A request that called `ini_set('memory_limit', …)` moved `_heap_limit`; the next
     // request must start from the compile-time ceiling again, exactly like PHP's INI reset.
     abi::emit_load_symbol_to_reg(
@@ -780,6 +800,9 @@ fn emit_static_property_release(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 8);
     emit_branch_if_equals_sentinel(emitter, &skip_label);
     emit_release_symbol_value(emitter, symbol, &ty);
+    // The next request's initializer releases what it finds here before it stores. Its
+    // allocations replay this request's addresses, so a stale pointer would free the new value.
+    abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     emitter.label(&skip_label);
 }
 

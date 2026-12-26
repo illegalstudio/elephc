@@ -59,6 +59,11 @@ function greet() {
 }
 ```
 
+`$session = &$_SESSION` and by-reference parameters write to the superglobal itself, in any
+scope and before or after `session_start()`. References *between* entries are not stored:
+`$_SESSION['b'] = &$_SESSION['a']` saves two copies, while PHP saves `R:1;`. An object held by two
+entries stays one object, as in PHP.
+
 ## Session status constants
 
 | Constant | Value | Meaning |
@@ -195,7 +200,14 @@ session_start();
 
 Each callable may be a function-name string, a closure, an invokable object, an
 instance array callable (`[$object, 'method']`), or a static array callable
-(`['Class', 'method']`).
+(`['Class', 'method']`). An optional callback left out keeps the one an earlier call registered.
+
+The end of a request follows PHP's order. The session is still open in the functions
+`register_shutdown_function()` registered and in the destructors, so both can change `$_SESSION`.
+A handler object writes right after the shutdown functions, unless
+`session_set_save_handler($handler, false)` left that to the program; the default file storage
+and handlers registered as callbacks write after the destructors. An `exit()` inside a handler closes the session, and the response keeps
+what was printed.
 
 ## Serialize handlers, strict mode, and GC
 
@@ -426,8 +438,9 @@ Behavior:
   carry the session name are left untouched. The SID is inserted before any
   `#fragment`, using `?` when the URL has no query or `&` otherwise.
 - A same-origin `Location:` redirect header is rewritten the same way.
-- The `SID` constant intentionally stays empty in elephc; with automatic URL
-  rewriting there is no need to append `SID` manually.
+- The `SID` constant holds `name=id` while the request came without the session cookie, and
+  is empty otherwise. PHP 8.4 deprecates it, and so does elephc from that profile on. Reading it
+  before a session started throws `Undefined constant "SID"`.
 
 ## Examples
 
@@ -449,16 +462,17 @@ standalone server binary.
 
 - **`--web` only** — sessions require the HTTP request lifecycle. A CLI-compiled
   binary has no session context.
-- **Warning surface** — session misuse now emits the real PHP `E_WARNING`/`E_NOTICE`
-  text (e.g. `session_start(): Ignoring session_start() because a session is already
-  active`, `session_id(): Session ID cannot be changed when a session is active`) to
-  the worker's stderr via `trigger_error()`. `error_log()` and `trigger_error()` are
-  available under `--web`: `trigger_error()` renders `"<Prefix>: <message>"` to stderr,
-  and `error_log()` supports the stderr channel (`message_type` 0) and file appends
-  (`message_type` 3); the mail channel (`message_type` 1) is unsupported and returns
-  `false`. There is no `error_reporting`/`display_errors` layer, so these messages are
-  always written. PHP's "headers already sent" warning genuinely cannot occur because
-  output is buffered until the request completes.
+- **`get_defined_constants(true)`** groups the session constants, `SID` included, under `Core`,
+  not under `session`.
+- **An empty session ID** — `session_start()` returns `false` when a handler's `create_sid()`
+  returns an empty string. PHP starts a session it can never store.
+- **`session_set_save_handler($handler, false)`** — a session still open at the end of the request
+  is saved before the destructor of the handler runs. PHP runs that destructor first.
+
+Session warnings are ordinary PHP diagnostics: a user error handler, `@`, `error_reporting` and
+`display_errors` apply to them, and one raised while the request ends names
+`Unknown on line 0`. `session_start()` after the first output returns
+`false` with PHP's "headers have already been sent" warning.
 
 <!-- elephc:generated:symbols:begin -->
 

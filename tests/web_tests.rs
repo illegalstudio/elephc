@@ -23,6 +23,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "web/request_surface.rs"]
+mod request_surface;
+
 #[path = "web/apm.rs"]
 mod apm;
 
@@ -34,6 +37,21 @@ mod exit;
 
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
+
+#[path = "web/request_isolation.rs"]
+mod request_isolation;
+
+#[path = "web/request_parse_body.rs"]
+mod request_parse_body;
+
+#[path = "web/response_defaults.rs"]
+mod response_defaults;
+
+#[path = "web/response_headers.rs"]
+mod response_headers;
+
+#[path = "web/superglobal_references.rs"]
+mod superglobal_references;
 
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
@@ -1921,18 +1939,16 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(response.starts_with("HTTP/1.1 200"), "late status changed response: {response:?}");
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
     assert!(raw_response_body(&response).contains("body"));
-    // Every web binary builds its superglobals through the query engine of the mbstring
-    // bridge, so `header()` takes that bridge's response path: its late warning is php's
-    // displayed diagnostic in the response body, not the legacy line on stderr.
+    // Both warnings are ordinary PHP diagnostics, displayed in the body with the first output.
     let body = raw_response_body(&response);
-    assert!(
-        body.contains("Warning: header(): Cannot modify header information - headers already sent"),
-        "missing late header warning: body {body:?}, stderr {diagnostics:?}"
-    );
-    assert!(
-        diagnostics.contains("http_response_code()") && diagnostics.contains("headers already sent"),
-        "missing late response-code warning: {diagnostics:?}"
-    );
+    for expected in [
+        "Warning: Cannot modify header information - headers already sent by (output started at ",
+        "Warning: http_response_code(): Cannot set response code - headers already sent (output started at ",
+    ] {
+        let (_, rest) = body.split_once(expected).unwrap_or_else(|| panic!("missing {expected:?}: {body:?}"));
+        assert!(rest.split(") in ").next().unwrap().ends_with("app.php:1"), "{body:?}");
+    }
+    assert!(!diagnostics.contains("headers already sent"), "{diagnostics:?}");
 }
 
 /// Verifies header("Location: ...") implies a 302 redirect, matching PHP.
@@ -2863,11 +2879,11 @@ fn web_setcookie_emits_header() {
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
 }
 
-/// Verifies $_ENV (A7) is populated from the process environment.
+/// Verifies $_ENV (A7) is populated from the process environment and `$_SERVER` is not (`php -n -S`).
 #[test]
 fn web_env_superglobal_populated() {
     let dir = make_test_dir("web_env");
-    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?');";
+    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?').'|'.($_SERVER['ELEPHC_WEB_TEST_ENV'] ?? '?');";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2880,7 +2896,11 @@ fn web_env_superglobal_populated() {
     let resp = http_request(&addr, "GET", "/", &[], "");
     let _ = child.kill();
     let _ = child.wait();
-    assert!(resp.ends_with("present"), "$_ENV not populated: {:?}", resp);
+    assert!(
+        resp.ends_with("present|?"),
+        "process environment must reach $_ENV and stay out of $_SERVER, like php -S: {:?}",
+        resp
+    );
 }
 
 /// Verifies the produced binary answers --help and --version (exit 0) (D4).

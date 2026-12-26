@@ -731,9 +731,22 @@ pub(super) fn resolve_static_string_callable(
         return Some(StaticCallableBinding::Builtin(function_name));
     }
     if let Some(function_name) = lookup_folded_name(ctx.functions.keys(), callback) {
+        let function_name = strict_cookie_wrapper(ctx, &function_name).unwrap_or(function_name);
         return Some(StaticCallableBinding::UserFunction(function_name));
     }
     None
+}
+
+/// Returns the wrapper a `strict_types` file calls in place of `setcookie()` or `setrawcookie()`,
+/// for a callable created there as for a direct call. A program that declares its own function of
+/// that name carries no wrapper.
+pub(super) fn strict_cookie_wrapper(ctx: &LoweringContext<'_, '_>, function: &str) -> Option<String> {
+    if !crate::source::current_strict_types() {
+        return None;
+    }
+    crate::response_prelude::strict_wrapper_name(&function.to_ascii_lowercase())
+        .filter(|wrapper| ctx.functions.contains_key(*wrapper))
+        .map(str::to_string)
 }
 
 /// Appends captured closure values after caller-visible operands for hidden ABI params.

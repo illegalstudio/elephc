@@ -9,6 +9,7 @@
 //! - Concrete declarations use ordinary EvalIR execution, ownership, and PHP call binding.
 
 use super::*;
+use crate::diagnostic_site::DiagnosticSite;
 use crate::eval_ir::{generic_type, EvalGenericTemplate};
 use elephc_generics::{Bindings, Type};
 
@@ -136,6 +137,8 @@ fn specialize_generic_function(template: &EvalGenericTemplate, written: Option<&
         // specialization may run from a caller in a different mode.
         let previous_strict_types = context.strict_types();
         context.set_strict_types(template.strict_types);
+        // The body reports the file of its template, not the one that asked for these types.
+        let _site = SiteGuard::enter(template.source_file, DiagnosticSite::current().line());
         let declared = execute_stmt(&declaration, context, &mut ElephcEvalScope::new(), values);
         context.set_strict_types(previous_strict_types);
         declared?;
@@ -194,7 +197,11 @@ pub(super) fn ensure_generic_class(
     }
     let result = crate::parser::generics::instantiate(&template, &bindings, &concrete)
         .map_err(|_| EvalStatus::ParseError)
-        .and_then(|declaration| execute_stmt(&declaration, context, scope, values).map(|_| ()));
+        .and_then(|declaration| {
+            // Methods report the file of their template, not the one that asked for these types.
+            let _site = SiteGuard::enter(template.source_file, DiagnosticSite::current().line());
+            execute_stmt(&declaration, context, scope, values).map(|_| ())
+        });
     context.end_generic_specialization(&concrete);
     result.map(|()| concrete)
 }
@@ -264,9 +271,10 @@ pub(super) fn specialize_generic_method(class_name: &str, method: &EvalClassMeth
     let name = specialization_name(template, &bindings);
     let key = format!("{class_name}::{name}").to_ascii_lowercase();
     if let Some(method) = context.generic_method(&key) { return Ok(method.clone()); }
-    let specialized = crate::parser::generics::instantiate_method(template, &bindings, &name, method)
+    let mut specialized = crate::parser::generics::instantiate_method(template, &bindings, &name, method)
         .map(|specialized| specialized.with_attributes(method.attributes().to_vec()).with_original_trait_origin(method))
         .map_err(|_| EvalStatus::ParseError)?;
+    specialized.declared_in(method.source_file());
     context.cache_generic_method(key, specialized.clone());
     Ok(specialized)
 }

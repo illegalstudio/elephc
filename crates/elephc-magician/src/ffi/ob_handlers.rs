@@ -112,6 +112,14 @@ pub(crate) fn unregister_ob_handlers_for_context(context: *mut ElephcEvalContext
         RuntimeCellHandle::from_raw(entry.callback as *mut crate::value::RuntimeCell)).collect()
 }
 
+/// Forgets every handler of a finished web request, whose output buffers no longer exist.
+#[cfg(not(test))]
+pub(crate) fn reset_ob_handlers() {
+    if let Ok(mut handlers) = ob_handlers().lock() {
+        handlers.entries.clear();
+    }
+}
+
 /// Looks up one registered handler's owning context and callable cell.
 #[cfg(not(test))]
 fn ob_handler_entry(id: u64) -> Option<(usize, usize)> {

@@ -79,7 +79,7 @@ fn ini_restore_decl() -> Stmt {
             s_global("__elephc_zip_open_basedir"),
             crate::shared_ini_prelude::memory_limit_restore(),
             crate::shared_ini_prelude::directive(
-                elephc_builtin_contract::mbstring_abi::ini::INI_RESTORE,
+                elephc_builtin_contract::mbstring_abi::ini::INI_RESTORE, false
             ),
             s_assign("option", e_cast(CastType::String, e_var("option"))),
         ])

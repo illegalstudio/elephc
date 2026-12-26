@@ -108,7 +108,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r8d, 114");                                        // back-reference marker (r)?
     emitter.instruction("je __rt_unser_validate_ref_x");                        // validate the back-reference index
     emitter.instruction("cmp r8d, 82");                                         // by-reference marker (R)?
-    emitter.instruction("je __rt_unser_validate_ref_x");                        // r and R share one index grammar
+    emitter.instruction("je __rt_unser_validate_value_ref_x");                  // r and R share one index grammar
     emitter.instruction("mov rdx, rsi");                                        // unknown type markers report the value start
     emitter.instruction("jmp __rt_unser_validate_at_fail_x");                   // unknown type marker
 
@@ -395,6 +395,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add rdx, 1");                                          // position after complete container
     emitter.instruction("jmp __rt_unser_validate_at_ok_x");                     // container fully bounded
 
+    emitter.label("__rt_unser_validate_value_ref_x");
+    emitter.instruction("mov r8d, 1");                                          // R: can name a scalar
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_keeps_values", 0); // so the decoder keeps every value readable
     emitter.label("__rt_unser_validate_ref_x");
     emitter.instruction("lea r8, [rsi + 1]");                                   // colon after r/R
     emitter.instruction("cmp r8, rdx");                                         // is the colon in bounds?

@@ -2076,3 +2076,46 @@ put(null, true);
     assert_eq!(out.stdout, "{\"\":1,\"1\":2}{\"\":3}\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies `return self::$slot ??= value` on untyped and typed static properties: the probe only
+/// borrows the slot, so discarding it must not free the cell the insert then writes. Text, closure,
+/// array, object and element values are created, read back, reset and created again without a leak.
+#[test]
+fn test_static_property_null_coalesce_assignment_result_keeps_its_slot() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Node { public function __construct(public string $name) {} public function __destruct() { echo "-", $this->name; } }
+class Lazy {
+    private static $text;
+    private static $call;
+    private static $list;
+    private static ?Node $node = null;
+    private static array $map = [];
+    public static function make(string $id): string { return "made:" . $id; }
+    public static function text(string $id): string { return (self::$text ??= 'a' . $id); }
+    public static function call(string $id): string { return (self::$call ??= self::make(...))($id); }
+    public static function items(string $id): array { return self::$list ??= [$id, $id . '2']; }
+    public static function node(string $id): Node { return self::$node ??= new Node($id); }
+    public static function map(string $id): string { return self::$map[$id] ??= $id . '!'; }
+    public static function reset(): void { self::$text = null; self::$node = null; self::$map = []; }
+}
+for ($i = 0; $i < 3; $i++) {
+    echo Lazy::text('q' . $i), Lazy::text('r'), '|', Lazy::call('c' . $i), Lazy::call('d'), '|';
+    echo implode(',', Lazy::items('i' . $i)), implode(',', Lazy::items('j')), '|';
+    echo Lazy::node('n' . $i)->name, Lazy::node('m')->name, '|', Lazy::map('k' . $i), Lazy::map('k' . $i);
+    Lazy::reset();
+    echo "\n";
+}
+"#,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "aq0aq0|made:c0made:d|i0,i02i0,i02|n0n0|k0!k0!-n0\n",
+            "aq1aq1|made:c1made:d|i0,i02i0,i02|n1n1|k1!k1!-n1\n",
+            "aq2aq2|made:c2made:d|i0,i02i0,i02|n2n2|k2!k2!-n2\n",
+        )
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

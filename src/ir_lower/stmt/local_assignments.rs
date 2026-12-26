@@ -10,7 +10,7 @@
 use super::*;
 
 /// Lowers a plain PHP local assignment.
-pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
+pub(in crate::ir_lower) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
     // A declared scalar local binds a literal the parameter rule decides as that literal.
     if let Some(bound) = ctx.declared_scalar_store(name, value.span)
         .and_then(|declared| crate::ir_lower::expr::declared_scalar_literal(&declared, value))
@@ -237,7 +237,7 @@ pub(super) fn contextualize_local_assignment(
     let source_repr = source_ty.codegen_repr();
     let lowered = crate::ir_lower::ownership::copy_assignment_value(ctx, lowered, Some(span));
 
-    let contextual_ty = if crate::superglobals::is_superglobal(name) {
+    let contextual_ty = if crate::superglobals::is_superglobal(name) || ctx.stores_superglobal_hash(name) {
         crate::superglobals::superglobal_type()
     } else {
         ctx.local_type(name)
@@ -251,10 +251,10 @@ pub(super) fn contextualize_local_assignment(
     if let Some(storage) = union_local_storage_type(ctx, name, value, &source_ty) {
         return (lowered, storage);
     }
-    // HTTP request globals use raw hash storage, including when a declared array
+    // HTTP request globals, and references to them, use raw hash storage, including when a declared array
     // or mixed return supplies the replacement through a boxed container.
     if contextual_ty.is_php_array()
-        || (ctx.web && crate::superglobals::is_superglobal(name))
+        || ctx.stores_superglobal_hash(name)
     {
         let converted = coerce_typed_assign_value(ctx, lowered, &contextual_ty, span);
         return (converted, contextual_ty);

@@ -38,9 +38,9 @@ fn parse_digits(data: &[u8], start: usize, end: usize) -> Option<usize> {
 
 /// Skips one complete PHP serialized value starting at byte position `pos` in
 /// `data`, returning the byte position immediately after the value. Understands
-/// all PHP serialize types: `N`, `b`, `i`, `d`, `s`, `a`, `O`, `C`. Returns the
-/// original `pos` (no advancement) on invalid or truncated input.
-fn skip_serialized_value(data: &[u8], pos: usize) -> usize {
+/// all PHP serialize types: `N`, `b`, `i`, `d`, `s`, `a`, `O`, `C`, `E`, `r`, `R`.
+/// Returns the original `pos` (no advancement) on invalid or truncated input.
+pub(super) fn skip_serialized_value(data: &[u8], pos: usize) -> usize {
     if pos >= data.len() {
         return pos;
     }
@@ -49,6 +49,23 @@ fn skip_serialized_value(data: &[u8], pos: usize) -> usize {
             // N; — null
             if pos + 1 < data.len() && data[pos + 1] == b';' {
                 pos + 2
+            } else {
+                pos
+            }
+        }
+        b'r' | b'R' => {
+            // r:<slot>; / R:<slot>; — an object or reference met earlier
+            let mut p = pos + 1;
+            if data.get(p) != Some(&b':') {
+                return pos;
+            }
+            p += 1;
+            let digits_start = p;
+            while data.get(p).is_some_and(u8::is_ascii_digit) {
+                p += 1;
+            }
+            if p > digits_start && data.get(p) == Some(&b';') {
+                p + 1
             } else {
                 pos
             }
@@ -149,8 +166,8 @@ fn skip_serialized_value(data: &[u8], pos: usize) -> usize {
                 pos
             }
         }
-        b's' => {
-            // s:<len>:"<bytes>";
+        b's' | b'E' => {
+            // s:<len>:"<bytes>"; — an enum case `E:` has the same shape
             let mut p = pos + 1;
             if p < data.len() && data[p] == b':' {
                 p += 1;
@@ -391,21 +408,22 @@ fn skip_serialized_value(data: &[u8], pos: usize) -> usize {
 /// value stops a file written with one serializer from being reinterpreted as
 /// entries by a reader configured for another (the php2shell handler-mismatch
 /// chain), even when an application stored serialized-looking data.
-fn whole_buffer_is_serialized_value(data: &[u8]) -> bool {
+pub(super) fn whole_buffer_is_serialized_value(data: &[u8]) -> bool {
     !data.is_empty()
         && matches!(
             data[0],
-            b'N' | b'b' | b'i' | b'd' | b's' | b'a' | b'O' | b'C'
+            b'N' | b'b' | b'i' | b'd' | b's' | b'a' | b'O' | b'C' | b'E'
         )
         && skip_serialized_value(data, 0) == data.len()
 }
 
 /// Parses the session data format (`key|serialized_value` pairs) and returns a
 /// list of `(key_bytes, value_bytes)` slices. The key is everything before the
-/// first `|`; the value is one complete serialized value after the `|`.
-fn parse_session_entries(data: &[u8]) -> Vec<(&[u8], &[u8])> {
+/// first `|`; the value is one complete serialized value after the `|`. The
+/// flag is false when some of the data could not be read as an entry.
+pub(super) fn parse_session_entries_checked(data: &[u8]) -> (Vec<(&[u8], &[u8])>, bool) {
     if whole_buffer_is_serialized_value(data) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut entries = Vec::new();
     let mut pos = 0;
@@ -431,7 +449,13 @@ fn parse_session_entries(data: &[u8]) -> Vec<(&[u8], &[u8])> {
         entries.push((key, value));
         pos = val_end;
     }
-    entries
+    let complete = pos >= data.len();
+    (entries, complete)
+}
+
+/// The entries of [`parse_session_entries_checked`], up to the first malformed one.
+fn parse_session_entries(data: &[u8]) -> Vec<(&[u8], &[u8])> {
+    parse_session_entries_checked(data).0
 }
 
 /// Parses one php_binary-format session data buffer (§2.4): each entry is
@@ -439,10 +463,11 @@ fn parse_session_entries(data: &[u8]) -> Vec<(&[u8], &[u8])> {
 /// php_binary keys are limited to 127 bytes so the 1-byte length prefix
 /// cannot overflow into the following key/value data. Reuses
 /// `skip_serialized_value` for the value grammar (identical to the `php`
-/// handler).
-fn parse_session_entries_binary(data: &[u8]) -> Vec<(&[u8], &[u8])> {
+/// handler). The flag is false when some of the data could not be read as an
+/// entry.
+pub(super) fn parse_session_entries_binary_checked(data: &[u8]) -> (Vec<(&[u8], &[u8])>, bool) {
     if whole_buffer_is_serialized_value(data) {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let mut entries = Vec::new();
     let mut pos = 0;
@@ -463,7 +488,13 @@ fn parse_session_entries_binary(data: &[u8]) -> Vec<(&[u8], &[u8])> {
         entries.push((key, value));
         pos = val_end;
     }
-    entries
+    let complete = pos >= data.len();
+    (entries, complete)
+}
+
+/// The entries of [`parse_session_entries_binary_checked`], up to the first malformed one.
+fn parse_session_entries_binary(data: &[u8]) -> Vec<(&[u8], &[u8])> {
+    parse_session_entries_binary_checked(data).0
 }
 
 /// Returns the number of `chr(len)+key+serialize(value)` entries in a

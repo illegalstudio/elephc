@@ -1128,7 +1128,7 @@ fn remove_entry_php_serialize(data: &[u8], full_key: &[u8]) -> Vec<u8> {
 
 /// Skips one complete PHP serialized value at `pos`, returning the position
 /// immediately after it (or `pos` on invalid/truncated input). Understands
-/// `N b i d s a O C`; recurses for arrays/objects. Never panics.
+/// `N b i d s a O C E r R`; recurses for arrays/objects. Never panics.
 fn skip_value(data: &[u8], pos: usize) -> usize {
     if pos >= data.len() {
         return pos;
@@ -1144,7 +1144,8 @@ fn skip_value(data: &[u8], pos: usize) -> usize {
         b'b' => scan_scalar(data, pos),
         b'i' => scan_scalar(data, pos),
         b'd' => scan_scalar(data, pos),
-        b's' => skip_string(data, pos),
+        b'r' | b'R' => scan_scalar(data, pos),
+        b's' | b'E' => skip_string(data, pos),
         b'a' => skip_collection(data, pos, false),
         b'O' => skip_collection(data, pos, true),
         b'C' => skip_custom(data, pos),

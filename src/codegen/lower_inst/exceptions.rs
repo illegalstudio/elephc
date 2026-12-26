@@ -396,14 +396,12 @@ fn emit_static_exception_at(
     message: &str,
     location: Option<(String, u32)>,
 ) {
-    let suffix = match &location {
-        Some((file, line)) => format!(" in {}:{}", file, line),
-        None => String::new(),
-    };
     let creation_line = location.as_ref().map_or(0, |(_, line)| *line);
     let fatal_message = format!(
-        "\nFatal error: Uncaught {}: {}{}\n",
-        class_name, message, suffix
+        "\nFatal error: Uncaught {}: {}{}",
+        class_name,
+        message,
+        uncaught_report_tail(location.as_ref())
     );
     if ctx.backtrace_enabled {
         emit_uncaught_profile_publish_if_no_handler(ctx);
@@ -417,6 +415,19 @@ fn emit_static_exception_at(
     // This is an inline PHP-frame guard, so the runtime entry needs an ordinary call.
     // On x86_64 its prologue relies on the return address for SysV stack alignment.
     abi::emit_call_label(ctx.emitter, "__rt_throw_current");
+}
+
+/// Spells the end of the short uncaught report, after its message.
+///
+/// The trace lists no frame: this form is only written by a module that keeps no frame readers.
+/// An unknown location leaves out the lines that would name it.
+fn uncaught_report_tail(location: Option<&(String, u32)>) -> String {
+    match location {
+        Some((file, line)) => format!(
+            " in {file}:{line}\nStack trace:\n#0 {{main}}\n  thrown in {file} on line {line}\n"
+        ),
+        None => "\n".to_string(),
+    }
 }
 
 /// Allocates an owned TypeError without throwing before guarded eval writeback has completed.
@@ -564,7 +575,8 @@ fn emit_uncaught_dynamic_throwable_fatal_if_no_handler(
     let throw_label = ctx.next_label("dynamic_error_throw");
     let prefix = format!("\nFatal error: Uncaught {}: ", class_name);
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    let (suffix_label, suffix_len) = ctx.data.add_string(b"\n");
+    let suffix = uncaught_report_tail(ctx.current_source_location().as_ref());
+    let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
@@ -623,6 +635,7 @@ fn emit_uncaught_exit(ctx: &mut FunctionContext<'_>) {
 /// `_spl_value_error_class_id`, …). The message pointer/length come from the 16-byte temporary
 /// the caller pushed, which is released once both words have been copied into the object.
 fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol: &str) {
+    let line = ctx.current_source_location().map_or(0, |(_, line)| line);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", 56); // compact Throwable: message/code/previous
@@ -637,7 +650,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
             ctx.emitter.instruction("str x9, [x0, #16]");                       // store the runtime exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
+            super::objects::throwable_new::emit_throwable_creation_line_aarch64(ctx, "x0", "x9", line);
             ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
@@ -656,7 +669,7 @@ fn emit_dynamic_throwable_object(ctx: &mut FunctionContext<'_>, class_id_symbol:
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
             ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the runtime exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
+            super::objects::throwable_new::emit_throwable_creation_line_x86_64(ctx, "rax", line);
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);

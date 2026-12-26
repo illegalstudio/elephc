@@ -55,13 +55,8 @@ unsafe fn read_cstr(p: *const c_char) -> String {
 /// established this request (non-empty id and name), and the request did not
 /// already carry the session cookie (nothing to propagate).
 ///
-/// Note on status: the web prelude auto-runs `session_write_close()` in its
-/// per-request `finally`, which sets `session_status()` back to `PHP_SESSION_NONE`
-/// (1) before this response hook runs — so a live `== PHP_SESSION_ACTIVE` check
-/// would never pass here. The prelude instead resets all session state (including
-/// the id) at the *start* of each request, so a non-empty id at this point
-/// reliably means a session was started during this request — and that retained
-/// id is what we use as the "a session was active" signal.
+/// The session is closed, and possibly destroyed, by the time the response is sent. The pair
+/// recorded when `session_start()` settled the ID is what decides, as in php-src.
 fn activation() -> Option<Activation> {
     unsafe {
         if crate::session::elephc_web_session_get_use_trans_sid() != 1 {
@@ -70,28 +65,9 @@ fn activation() -> Option<Activation> {
         if crate::session::elephc_web_session_get_use_only_cookies() != 0 {
             return None;
         }
-        // A session must have run this request. The id is the reliable signal:
-        // the prelude clears it at request start and only session_start() sets it,
-        // so a non-empty id here means an active session this request (even though
-        // its status has since been flipped to NONE by the finally's write-close).
-        let id = read_cstr(crate::session::elephc_web_session_get_id());
-        if id.is_empty() {
+        let (name, id) = crate::session::url_pair()?;
+        if name.is_empty() || id.is_empty() {
             return None;
-        }
-        let name = read_cstr(crate::session::elephc_web_session_get_name());
-        if name.is_empty() {
-            return None;
-        }
-        // If the client already sent the session cookie, URL propagation is
-        // unnecessary — the id round-trips via the cookie. Read it here rather
-        // than before the handler so an inactive request never materializes the
-        // Cookie header.
-        if crate::session::elephc_web_session_get_use_cookies() == 1 {
-            if let Some(cookie) = crate::request_state::request_header_owned("cookie") {
-                if cookie_contains_name(&cookie, &name) {
-                    return None;
-                }
-            }
         }
         let tags = parse_tags(&read_cstr(crate::session::elephc_web_session_get_trans_sid_tags()));
         let hosts = parse_hosts(&read_cstr(crate::session::elephc_web_session_get_trans_sid_hosts()));
@@ -158,7 +134,8 @@ pub fn maybe_rewrite_response(
     }
 }
 
-/// Rewrites a same-origin `Location` header using an activated session.
+/// Rewrites a same-origin `Location` header using an activated session, keeping the whitespace the
+/// script wrote before the URL.
 fn rewrite_location_header(
     headers: &mut Vec<(String, String)>,
     activation: &Activation,
@@ -166,14 +143,16 @@ fn rewrite_location_header(
 ) {
     for (n, v) in headers.iter_mut() {
         if n.eq_ignore_ascii_case("location") {
+            let url = v.trim_start();
+            let spacing = v.len() - url.len();
             if let Some(new) = rewrite_url(
-                v,
+                url,
                 &activation.name,
                 &activation.id,
                 &activation.hosts,
                 req_host,
             ) {
-                *v = new;
+                *v = format!("{}{new}", &v[..spacing]);
             }
         }
     }
@@ -181,7 +160,7 @@ fn rewrite_location_header(
 
 /// Returns true when a `Cookie` header value carries a cookie named `name`
 /// (i.e. the client already holds the session id, so no URL propagation needed).
-fn cookie_contains_name(cookie: &str, name: &str) -> bool {
+pub(crate) fn cookie_contains_name(cookie: &str, name: &str) -> bool {
     cookie.split(';').any(|pair| {
         let key = pair.trim().split('=').next().unwrap_or("");
         key == name

@@ -47,12 +47,16 @@ mod simplexml_wrapper_failure;
 mod fputcsv;
 mod fread;
 mod fwrite;
+mod header_list;
+pub(crate) mod header_line;
+pub(crate) mod headers_sent;
 mod http_response;
 mod response_metadata;
 mod php_input;
 mod stdout_write;
 mod stream_write_notice;
 mod ob_buffer;
+pub(crate) mod ob_conflict;
 mod ob_pop;
 mod ob_process;
 mod ob_eval_handler;
@@ -198,6 +202,9 @@ pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
 pub(crate) use fwrite::emit_fwrite;
+pub(crate) use header_list::{
+    emit_header_remove, emit_headers_list, HEADER_COLON_WARNING,
+};
 pub(crate) use http_response::{emit_flush, emit_header, emit_http_response_code};
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;

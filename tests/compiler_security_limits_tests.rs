@@ -116,18 +116,18 @@ echo descend(0);
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "the recursion guard must terminate execution");
     assert_eq!(
         output.status.code(),
         Some(255),
-        "the call-stack fatal must use PHP's fatal-error status: {stderr}"
+        "the call-stack fatal must use PHP's fatal-error status: {report}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
-        "expected a controlled runtime recursion diagnostic, got status {:?}: {}",
-        output.status,
-        stderr
+        report.starts_with("\nFatal error: Uncaught Error: Maximum call stack size of ")
+            && report.contains(" reached. Infinite recursion? in "),
+        "expected a controlled runtime recursion diagnostic, got status {:?}: {report}",
+        output.status
     );
 }
 
@@ -167,16 +167,17 @@ fn large_frames_report_runtime_recursion_limit_before_stack_overflow() {
     let output = Command::new(dir.join("main"))
         .output()
         .expect("run large-frame recursion fixture");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let report = String::from_utf8_lossy(&output.stdout);
     assert!(!output.status.success(), "large-frame recursion must be bounded");
     assert_eq!(
         output.status.code(),
         Some(255),
-        "the large-frame call-stack fatal must use PHP's fatal-error status: {stderr}"
+        "the large-frame call-stack fatal must use PHP's fatal-error status: {report}"
     );
     assert!(
-        stderr.contains("Maximum call stack size reached. Infinite recursion?"),
-        "expected a controlled stack-limit diagnostic, got status {:?}: {stderr}",
+        report.starts_with("\nFatal error: Uncaught Error: Maximum call stack size of ")
+            && report.contains(" reached. Infinite recursion? in "),
+        "expected a controlled stack-limit diagnostic, got status {:?}: {report}",
         output.status
     );
 }

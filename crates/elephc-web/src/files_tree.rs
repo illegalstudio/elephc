@@ -1,9 +1,11 @@
 //! Purpose:
 //! Builds php's `$_FILES` array for a multipart request without going through the `parse_str`
-//! engine, and renders it as JSON for the prelude to `json_decode`.
+//! engine, and renders it as JSON for the prelude to `json_decode`. `request_parse_body()` uses
+//! the same tables for both of its arrays and reads them back with `unserialize()`.
 //!
 //! Called from:
 //! - `crate::uploads::process`, which registers every accepted file part.
+//! - `crate::parse_body`, for the form fields of `request_parse_body()`.
 //!
 //! Key details:
 //! - php registers the attributes it generates for an upload (`name`, `type`, ...) without
@@ -16,6 +18,8 @@
 //!   overflow removes the root again.
 //! - JSON object keys are decoded by `json_decode(..., true)` into the same integer-or-string
 //!   keys, and the integer leaves (`error`, `size`) stay integers.
+//! - Names and values are bytes. The serialized form keeps them all; JSON replaces what is not
+//!   UTF-8.
 
 use std::collections::HashMap;
 
@@ -25,14 +29,14 @@ pub(crate) enum Key {
     /// An integer key.
     Int(i64),
     /// A string key.
-    Str(String),
+    Str(Vec<u8>),
 }
 
 /// One value of the tree: a string or integer leaf, or a nested array.
 #[derive(Debug)]
 pub(crate) enum Value {
     /// A string leaf (`name`, `type`, `tmp_name`, ...).
-    Str(String),
+    Str(Vec<u8>),
     /// An integer leaf (`error`, `size`).
     Int(i64),
     /// A nested array.
@@ -112,8 +116,8 @@ impl Table {
     }
 
     /// Registers `value` under the php variable `name`, as `$_FILES[...]` registration does.
-    pub(crate) fn register(&mut self, name: &str, max_nesting: i64, value: Value) {
-        let steps = registration(name.as_bytes(), max_nesting);
+    pub(crate) fn register(&mut self, name: &[u8], max_nesting: i64, value: Value) {
+        let steps = registration(name, max_nesting);
         // A nesting overflow keeps the parents it already created and then drops the root,
         // which lives in this (the outermost) table, not in the child the steps entered.
         match steps.split_last() {
@@ -170,17 +174,46 @@ impl Table {
             first = false;
             match key {
                 Key::Int(number) => json_string(&number.to_string(), out),
-                Key::Str(text) => json_string(text, out),
+                Key::Str(text) => json_string(&String::from_utf8_lossy(text), out),
             }
             out.push(':');
             match value {
-                Value::Str(text) => json_string(text, out),
+                Value::Str(text) => json_string(&String::from_utf8_lossy(text), out),
                 Value::Int(number) => out.push_str(&number.to_string()),
                 Value::Table(table) => table.write_json(out),
             }
         }
         out.push('}');
     }
+
+    /// Appends this table in the format `unserialize()` reads.
+    pub(crate) fn serialize(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(format!("a:{}:{{", self.index.len()).as_bytes());
+        for (key, value) in self.items.iter().flatten() {
+            match key {
+                Key::Int(number) => serialize_int(*number, out),
+                Key::Str(text) => serialize_string(text, out),
+            }
+            match value {
+                Value::Str(text) => serialize_string(text, out),
+                Value::Int(number) => serialize_int(*number, out),
+                Value::Table(table) => table.serialize(out),
+            }
+        }
+        out.push(b'}');
+    }
+}
+
+/// Appends one integer in the format `unserialize()` reads.
+fn serialize_int(number: i64, out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("i:{number};").as_bytes());
+}
+
+/// Appends one byte string in the format `unserialize()` reads.
+fn serialize_string(text: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("s:{}:\"", text.len()).as_bytes());
+    out.extend_from_slice(text);
+    out.extend_from_slice(b"\";");
 }
 
 /// Appends `text` as a JSON string literal.
@@ -198,20 +231,20 @@ fn json_string(text: &str, out: &mut String) {
 }
 
 /// Normalizes a name part: only canonical signed decimal 64-bit integers become integer keys.
-fn key_of(text: &str) -> Key {
-    match text.parse::<i64>() {
-        Ok(number) if number.to_string() == text => Key::Int(number),
-        _ => Key::Str(text.to_string()),
+fn key_of(text: &[u8]) -> Key {
+    match std::str::from_utf8(text).map(str::parse::<i64>) {
+        Ok(Ok(number)) if number.to_string().as_bytes() == text => Key::Int(number),
+        _ => Key::Str(text.to_vec()),
     }
 }
 
 /// php's cookie-prefix guard: mangling must not conjure `__Host-` / `__Secure-` names.
-fn forbidden(name: &str, original: &str) -> bool {
-    ["__Host-", "__Secure-"].iter().any(|prefix| name.starts_with(prefix) && !original.starts_with(prefix))
+fn forbidden(name: &[u8], original: &[u8]) -> bool {
+    [&b"__Host-"[..], b"__Secure-"].iter().any(|prefix| name.starts_with(prefix) && !original.starts_with(prefix))
 }
 
 /// Pushes an enter/store step unless the name is forbidden; `false` stops the plan.
-fn push(steps: &mut Vec<Step>, name: Option<&str>, original: &str, enter: bool) -> bool {
+fn push(steps: &mut Vec<Step>, name: Option<&[u8]>, original: &[u8], enter: bool) -> bool {
     if name.is_some_and(|name| forbidden(name, original)) {
         return false;
     }
@@ -224,8 +257,8 @@ fn push(steps: &mut Vec<Step>, name: Option<&str>, original: &str, enter: bool) 
 fn registration(name: &[u8], max_nesting: i64) -> Vec<Step> {
     let original_bytes = cut_nul(name);
     let leading = original_bytes.iter().take_while(|&&byte| byte == b' ').count();
-    let original = String::from_utf8_lossy(&original_bytes[leading..]).into_owned();
-    let mut bytes = original.as_bytes().to_vec();
+    let original = &original_bytes[leading..];
+    let mut bytes = original.to_vec();
     let bracket = bytes.iter().position(|&byte| byte == b'[');
     let root_end = bracket.unwrap_or(bytes.len());
     for byte in &mut bytes[..root_end] {
@@ -237,12 +270,10 @@ fn registration(name: &[u8], max_nesting: i64) -> Vec<Step> {
     if root_end == 0 {
         return steps;
     }
-    let text = |from: usize, bytes: &[u8]| -> String {
-        String::from_utf8_lossy(cut_nul(&bytes[from..])).into_owned()
-    };
+    let text = |from: usize, bytes: &[u8]| cut_nul(&bytes[from..]).to_vec();
     let root = key_of(&text(0, &bytes[..root_end]));
     let Some(mut cursor) = bracket else {
-        push(&mut steps, Some(&text(0, &bytes)), &original, false);
+        push(&mut steps, Some(&text(0, &bytes)), original, false);
         return steps;
     };
     bytes[cursor] = 0;
@@ -263,19 +294,19 @@ fn registration(name: &[u8], max_nesting: i64) -> Vec<Step> {
                     *byte = b'_';
                 }
             }
-            push(&mut steps, index.map(|from| text(from, &bytes)).as_deref(), &original, false);
+            push(&mut steps, index.map(|from| text(from, &bytes)).as_deref(), original, false);
             return steps;
         };
         let next_index = (close != probe).then_some(start);
         bytes[close] = 0;
         let current = index.map(|from| text(from, &bytes));
-        if !push(&mut steps, current.as_deref(), &original, true) {
+        if !push(&mut steps, current.as_deref(), original, true) {
             return steps;
         }
         index = next_index;
         cursor = close + 1;
         if bytes.get(cursor) != Some(&b'[') {
-            push(&mut steps, index.map(|from| text(from, &bytes)).as_deref(), &original, false);
+            push(&mut steps, index.map(|from| text(from, &bytes)).as_deref(), original, false);
             return steps;
         }
         bytes[cursor] = 0;
@@ -295,7 +326,7 @@ mod tests {
     fn build(names: &[&str], nesting: i64) -> String {
         let mut table = Table::default();
         for (n, name) in names.iter().enumerate() {
-            table.register(name, nesting, Value::Str(format!("v{n}")));
+            table.register(name.as_bytes(), nesting, Value::Str(format!("v{n}").into_bytes()));
         }
         table.to_json()
     }
@@ -340,9 +371,9 @@ mod tests {
     #[test]
     fn depth_counts_the_nested_objects() {
         let mut table = Table::default();
-        table.register("f", 64, Value::Str("v".to_string()));
+        table.register(b"f", 64, Value::Str(b"v".to_vec()));
         assert_eq!(table.depth(), 2);
-        table.register("g[a][b]", 64, Value::Str("v".to_string()));
+        table.register(b"g[a][b]", 64, Value::Str(b"v".to_vec()));
         assert_eq!(table.depth(), 4);
     }
 
@@ -350,8 +381,19 @@ mod tests {
     #[test]
     fn json_escapes_text_and_keeps_integers() {
         let mut table = Table::default();
-        table.register("f", 64, Value::Str("a\"b\\c\n".to_string()));
-        table.register("g", 64, Value::Int(-4));
+        table.register(b"f", 64, Value::Str(b"a\"b\\c\n".to_vec()));
+        table.register(b"g", 64, Value::Int(-4));
         assert_eq!(table.to_json(), "{\"f\":\"a\\\"b\\\\c\\u000a\",\"g\":-4}");
+    }
+
+    /// The serialized form keeps integer keys, integer leaves and bytes that are not UTF-8.
+    #[test]
+    fn serializes_for_unserialize() {
+        let mut table = Table::default();
+        table.register(b"f[]", 64, Value::Str(b"\xff\"".to_vec()));
+        table.register(b"n\xfe", 64, Value::Int(-4));
+        let mut out = Vec::new();
+        table.serialize(&mut out);
+        assert_eq!(out, b"a:2:{s:1:\"f\";a:1:{i:0;s:2:\"\xff\"\";}s:2:\"n\xfe\";i:-4;}");
     }
 }

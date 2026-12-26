@@ -25,5 +25,7 @@ mod math_builtins;
 mod constants;
 #[path = "casts_and_constants/constant_array_merges.rs"]
 mod constant_array_merges;
+#[path = "casts_and_constants/defines.rs"]
+mod defines;
 #[path = "casts_and_constants/core_constants.rs"]
 mod core_constants;

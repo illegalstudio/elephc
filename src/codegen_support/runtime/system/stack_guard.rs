@@ -1,8 +1,7 @@
 //! Purpose:
-//! Emits the runtime half of the call-stack overflow guard: `__rt_stack_limit_init`
-//! measures the running stack and publishes the low-water address every compiled
-//! function prologue compares against, and `__rt_stack_overflow` is the controlled
-//! fatal reached when a prologue finds the stack pointer below that address.
+//! Emits `__rt_stack_limit_init`, which measures the running stack and publishes the
+//! low-water address every compiled function prologue compares against. The fatal a prologue
+//! branches to below that address is `exceptions::stack_fatal`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::system`.
@@ -14,10 +13,7 @@
 //! - `_stack_limit_main` remembers the OS-thread floor so `__rt_fiber_switch` can restore
 //!   it when control leaves a coroutine stack; fiber stacks get their own floor derived
 //!   from the fiber's mmap base.
-//! - `__rt_stack_overflow` never returns normally and never needs a valid frame: prologues
-//!   reach it with a plain branch, and cdylibs escape through the active host boundary.
 
-use crate::codegen_support::runtime::data::STACK_OVERFLOW_MSG;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Symbol holding the low-water stack address for the currently running context.
@@ -33,10 +29,18 @@ pub(crate) const STACK_LIMIT_MAIN_SYMBOL: &str = "_stack_limit_main";
 /// The prologue check runs *after* the frame has been reserved, so this margin only has to
 /// cover what a single guarded frame can still consume before the next guarded call:
 /// outgoing stack-argument areas, `__rt_*` helper frames, and the libc calls those make.
-/// 32 KiB is far above any of those, costs 0.4% of a default 8 MiB OS stack, and stays at
+/// 32 KiB is far above any of those, and stays at
 /// one eighth of the 256 KiB coroutine stack a Fiber or Generator body runs on — the one
 /// place where an over-generous reserve would visibly cut the usable recursion depth.
 pub(crate) const STACK_GUARD_RESERVE_BYTES: i64 = 32 * 1024;
+
+/// Bytes kept in reserve on the OS stack.
+///
+/// The kernel counts the environment and the arguments, which lie above the entry stack pointer,
+/// against `RLIMIT_STACK`, so the stack ends that much earlier than the entry pointer minus the
+/// budget. With the coroutine reserve alone, some 15 KiB of environment left the overflow report
+/// without a stack to run on. Costs 1.6% of a default 8 MiB stack.
+const OS_STACK_RESERVE_BYTES: i64 = 4 * STACK_GUARD_RESERVE_BYTES;
 
 /// `RLIMIT_STACK` resource number. Identical (3) on Linux and macOS.
 const RLIMIT_STACK: i64 = 3;
@@ -57,6 +61,10 @@ const STACK_BUDGET_FALLBACK_BYTES: i64 = 8 * 1024 * 1024;
 /// current stack pointer.
 const STACK_BUDGET_MIN_BYTES: i64 = 256 * 1024;
 
+/// Bytes php keeps out of the stack budget before it reports the overflow, so the reported size
+/// is php's for the same `ulimit -s` (8 MiB gives 8339456).
+const STACK_REPORT_SLACK_BYTES: i64 = 49152;
+
 /// Emits `__rt_stack_limit_init`, which measures the running OS stack once at process
 /// start and publishes the resulting floor into `_stack_limit` and `_stack_limit_main`.
 ///
@@ -65,7 +73,7 @@ const STACK_BUDGET_MIN_BYTES: i64 = 256 * 1024;
 /// live argument register matters (the `main` prologue calls it after argc/argv have been
 /// stored to globals).
 ///
-/// The published floor is `entry_sp - min(rlim_cur, 64 MiB) + 64 KiB`. When `getrlimit`
+/// The published floor is `entry_sp - min(rlim_cur, 64 MiB) + 128 KiB`. When `getrlimit`
 /// fails, the reported limit is implausibly small, or the subtraction would wrap, zero is
 /// published instead and the guard stays inert for the whole process.
 pub fn emit_stack_limit_init(emitter: &mut Emitter) {
@@ -108,7 +116,10 @@ fn emit_stack_limit_init_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.lo __rt_stack_limit_init_disable");                  // yes — leave the guard disabled rather than publish a bogus floor
 
     // -- floor = entry stack pointer - (budget - reserve) --
-    abi::emit_load_int_immediate(emitter, "x2", STACK_GUARD_RESERVE_BYTES);
+    abi::emit_load_int_immediate(emitter, "x3", STACK_REPORT_SLACK_BYTES);
+    emitter.instruction("sub x3, x1, x3");                                      // the stack size php reports for this budget
+    abi::emit_store_reg_to_symbol(emitter, "x3", "_stack_limit_bytes", 0);
+    abi::emit_load_int_immediate(emitter, "x2", OS_STACK_RESERVE_BYTES);
     emitter.instruction("sub x1, x1, x2");                                      // subtract the reserve kept for helper frames and the fatal path
     emitter.instruction("sub x0, x29, x1");                                     // x0 = the lowest stack address compiled prologues may reach
     emitter.instruction("cmp x0, x29");                                         // did the subtraction wrap below address zero?
@@ -159,7 +170,10 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jb __rt_stack_limit_init_disable");                    // yes — leave the guard disabled rather than publish a bogus floor
 
     // -- floor = entry stack pointer - (budget - reserve) --
-    emitter.instruction(&format!("sub rcx, {}", STACK_GUARD_RESERVE_BYTES));    // subtract the reserve kept for helper frames and the fatal path
+    emitter.instruction("mov rax, rcx");                                        // start from the whole budget
+    emitter.instruction(&format!("sub rax, {}", STACK_REPORT_SLACK_BYTES));     // the stack size php reports for this budget
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_stack_limit_bytes", 0);
+    emitter.instruction(&format!("sub rcx, {}", OS_STACK_RESERVE_BYTES));       // subtract the reserve kept for helper frames and the fatal path
     emitter.instruction("mov rax, rbp");                                        // start from the remembered stack-top reference
     emitter.instruction("sub rax, rcx");                                        // rax = the lowest stack address compiled prologues may reach
     emitter.instruction("cmp rax, rbp");                                        // did the subtraction wrap below address zero?
@@ -178,51 +192,12 @@ fn emit_stack_limit_init_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the process entry prologue
 }
 
-/// Emits `__rt_stack_overflow`, the controlled fatal for call-stack exhaustion.
-///
-/// Reached by a plain branch (never a call) from a function prologue that found the stack
-/// pointer below `_stack_limit`, so it must not assume a usable frame and never returns.
-/// Writes PHP's stack-overflow wording to stderr, then escapes an active cdylib boundary or
-/// exits a standalone process with status 255, the status PHP uses for an uncaught fatal.
-pub fn emit_stack_overflow(emitter: &mut Emitter) {
-    let msg_len = STACK_OVERFLOW_MSG.len();
-    emitter.blank();
-    emitter.comment("--- runtime: stack_overflow (controlled call-depth fatal) ---");
-    emitter.label_global("__rt_stack_overflow");
-    if emitter.phpext_output {
-        // A PHP host receives the recoverable error after native cleanup, without a raw fatal line.
-        abi::emit_cdylib_exit_escape(emitter);
-    }
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(emitter, "x1", "_stack_err_msg");
-            emitter.instruction(&format!("mov x2, #{}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov x0, #2");                                  // write the diagnostic to stderr
-            emitter.syscall(4);
-            abi::emit_cdylib_exit_escape(emitter);
-            emitter.instruction("mov x0, #255");                                // exit status 255, matching PHP's uncaught fatal error
-            emitter.syscall(1);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(emitter, "rsi", "_stack_err_msg");
-            emitter.instruction(&format!("mov edx, {}", msg_len));              // byte length of the call-stack overflow message
-            emitter.instruction("mov edi, 2");                                  // write the diagnostic to stderr
-            emitter.instruction("mov eax, 1");                                  // Linux x86_64 syscall number 1 = write
-            emitter.instruction("syscall");                                     // emit the call-stack overflow diagnostic
-            abi::emit_cdylib_exit_escape(emitter);
-            emitter.instruction("mov edi, 255");                                // exit status 255, matching PHP's uncaught fatal error
-            emitter.instruction("mov eax, 60");                                 // Linux x86_64 syscall number 60 = exit
-            emitter.instruction("syscall");                                     // terminate the process after reporting the overflow
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::codegen_support::platform::{Platform, Target};
 
-    /// Every supported target must emit both guard helpers, and the initializer must reach
+    /// Every supported target must emit the initializer, which reaches
     /// `getrlimit` through the platform's C-symbol spelling rather than a hardcoded name.
     #[test]
     fn test_stack_guard_helpers_emit_for_every_supported_target() {
@@ -233,65 +208,13 @@ mod tests {
         ] {
             let mut emitter = Emitter::new(target);
             emit_stack_limit_init(&mut emitter);
-            emit_stack_overflow(&mut emitter);
             let asm = emitter.output();
             assert!(asm.contains("__rt_stack_limit_init:"), "{target:?}: {asm}");
-            assert!(asm.contains("__rt_stack_overflow:"), "{target:?}: {asm}");
             assert!(asm.contains(getrlimit_call), "{target:?}: {asm}");
             assert!(asm.contains("_stack_limit"), "{target:?}: {asm}");
             assert!(asm.contains("_stack_limit_main"), "{target:?}: {asm}");
-            assert!(asm.contains("_stack_err_msg"), "{target:?}: {asm}");
+            assert!(asm.contains("_stack_limit_bytes"), "{target:?}: {asm}");
         }
-    }
-
-    /// Cdylib stack exhaustion must unwind through the active host boundary while
-    /// retaining the standalone exit sequence as the inactive-boundary fallback.
-    #[test]
-    fn test_stack_overflow_escapes_active_cdylib_boundary() {
-        for target in [
-            Target::new(Platform::MacOS, Arch::AArch64),
-            Target::new(Platform::Linux, Arch::AArch64),
-            Target::new(Platform::Linux, Arch::X86_64),
-        ] {
-            let mut emitter = Emitter::new_cdylib(target);
-            emit_stack_overflow(&mut emitter);
-            let asm = emitter.output();
-            assert!(
-                asm.contains(crate::codegen_support::cdylib::BOUNDARY_ACTIVE),
-                "{target:?}: {asm}"
-            );
-            assert!(
-                asm.contains(crate::codegen_support::cdylib::BOUNDARY_STATUS),
-                "{target:?}: {asm}"
-            );
-            assert!(asm.contains("__rt_throw_current"), "{target:?}: {asm}");
-            assert!(
-                asm.contains(if target.arch == Arch::X86_64 {
-                    "mov edi, 255"
-                } else {
-                    "mov x0, #255"
-                }),
-                "{target:?}: {asm}"
-            );
-        }
-    }
-
-    /// The fatal must exit with 255, the status PHP reports for an uncaught fatal error,
-    /// and must write exactly as many bytes as the message actually has.
-    #[test]
-    fn test_stack_overflow_reports_php_exit_status_and_exact_length() {
-        let len = STACK_OVERFLOW_MSG.len();
-        let mut arm = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_stack_overflow(&mut arm);
-        let arm = arm.output();
-        assert!(arm.contains(&format!("mov x2, #{len}")), "{arm}");
-        assert!(arm.contains("mov x0, #255"), "{arm}");
-
-        let mut x86 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_stack_overflow(&mut x86);
-        let x86 = x86.output();
-        assert!(x86.contains(&format!("mov edx, {len}")), "{x86}");
-        assert!(x86.contains("mov edi, 255"), "{x86}");
     }
 
     /// The reserve has to stay well below the default fiber stack, or the floor published
@@ -305,7 +228,7 @@ mod tests {
             STACK_GUARD_RESERVE_BYTES * 8 <= fiber_usable,
             "reserve {STACK_GUARD_RESERVE_BYTES} is too large for a {fiber_usable}-byte fiber stack"
         );
-        assert!(STACK_BUDGET_MIN_BYTES > STACK_GUARD_RESERVE_BYTES);
+        assert!(STACK_BUDGET_MIN_BYTES > OS_STACK_RESERVE_BYTES);
         assert!(STACK_BUDGET_FALLBACK_BYTES <= STACK_BUDGET_CAP_BYTES);
     }
 }

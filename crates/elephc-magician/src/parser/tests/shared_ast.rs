@@ -10,7 +10,8 @@
 use crate::eval_ir::{EvalExpr, EvalStmt};
 use crate::lexer::{tokenize, TokenKind};
 use crate::errors::EvalParseError;
-use crate::parser::{parse_fragment, state::FragmentInput};
+use crate::parser::state::FragmentInput;
+use super::support::parse_fragment;
 
 /// Checks that lexical namespaces, aliases, and global fallback use the shared AST path.
 #[test]

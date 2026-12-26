@@ -210,6 +210,7 @@ pub(super) fn retain_template(
         name_index: name_index.checked_sub(start)?,
         native_syntax,
         strict_types: scope.strict_types,
+        source_file: None,
     })
 }
 

@@ -16,7 +16,7 @@
 //!   path, 1 discard, 2 raw stderr, 3 raw stderr whose first write still carries the
 //!   stdout-form leading newline (php-src's stderr form starts at `Fatal error:`). The report writers keep calling `__rt_stdout_write`, so this
 //!   file never changes how a report's text or location is produced.
-//! - Both helpers are leaves that clobber only caller-saved scratch registers (`x9`/`x10`,
+//! - Both helpers are leaves that clobber only caller-saved scratch registers (`x9`-`x11`,
 //!   `r10`/`r11`), so they can run before the reports have built any frame.
 
 use crate::codegen_support::emit::Emitter;
@@ -29,7 +29,8 @@ use crate::codegen_support::abi;
 /// (0 -> discard, 2 -> stderr with the leading newline still pending (route 3), anything else ->
 /// the normal output layer).
 /// `__rt_fatal_raw_write` writes `x1`/`rsi` (pointer) and `x2`/`rdx` (length) to the stream
-/// the same mode selects, or nothing when display_errors is off.
+/// the same mode selects, or nothing when display_errors is off. On stderr it drops the leading
+/// newline of a report, as route 3 does for the reports written in parts.
 pub fn emit_fatal_route(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_x86_64(emitter);
@@ -58,6 +59,14 @@ pub fn emit_fatal_route(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #2");                                         // does php send the fatal to stderr?
     emitter.instruction("b.ne 4f");                                             // keep stdout for the other modes
     emitter.instruction("mov x0, #2");                                          // fd = stderr for display_errors=stderr
+    emitter.instruction("cmp x2, #2");                                          // can the text start with a report prefix?
+    emitter.instruction("b.lo 4f");                                             // a lone newline ends a report: write it unchanged
+    emitter.instruction("ldrh w10, [x1]");                                      // read the first two bytes
+    emitter.instruction("mov w11, #0x460a");                                    // the bytes of "\nF", the stdout form of a report
+    emitter.instruction("cmp w10, w11");                                        // does the report still carry the stdout-form newline?
+    emitter.instruction("b.ne 4f");                                             // any other text is written unchanged
+    emitter.instruction("add x1, x1, #1");                                      // php starts the stderr form at `Fatal error:`
+    emitter.instruction("sub x2, x2, #1");                                      // one byte less to write
     emitter.label("4");
     emitter.syscall(4);
     emitter.label("3");
@@ -91,6 +100,12 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, 2");                                          // does php send the fatal to stderr?
     emitter.instruction("jne 4f");                                              // keep stdout for the other modes
     emitter.instruction("mov edi, 2");                                          // fd = stderr for display_errors=stderr
+    emitter.instruction("cmp rdx, 2");                                          // can the text start with a report prefix?
+    emitter.instruction("jb 4f");                                               // a lone newline ends a report: write it unchanged
+    emitter.instruction("cmp WORD PTR [rsi], 0x460a");                          // does the report still carry the stdout-form newline, "\nF"?
+    emitter.instruction("jne 4f");                                              // any other text is written unchanged
+    emitter.instruction("add rsi, 1");                                          // php starts the stderr form at `Fatal error:`
+    emitter.instruction("sub rdx, 1");                                          // one byte less to write
     emitter.label("4");
     emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
     emitter.instruction("syscall");                                             // write rsi/rdx to the selected stream

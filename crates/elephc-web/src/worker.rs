@@ -736,7 +736,9 @@ fn run_handler(handler: extern "C" fn()) -> Vec<u8> {
     if secs > 0 {
         unsafe { libc::alarm(secs); }
     }
+    crate::request_env::capture();
     handler();
+    crate::request_env::restore();
     if secs > 0 {
         unsafe { libc::alarm(0); }
     }

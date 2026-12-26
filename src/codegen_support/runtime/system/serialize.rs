@@ -24,6 +24,8 @@
 //! - A Closure (runtime tag 10) throws PHP's catchable `Serialization of 'Closure' is not
 //!   allowed` wherever it sits; objects of refused classes throw through their
 //!   `_class_serialize_ptrs` entry.
+//! - Properties an object gained at run time follow its declared ones (`dynamic_props`).
+//! - An array entry bound by reference is written once, then as `R:<index>;` (`references`).
 //! - The default property walk leaves out a typed property that was never initialized (its
 //!   slot's high word holds `UNINITIALIZED_TYPED_PROPERTY_SENTINEL`) and counts only the rest,
 //!   as PHP does; an unset `Closure` property therefore serializes instead of throwing.
@@ -40,8 +42,15 @@ use crate::codegen_support::sentinels::{
 mod magic_result;
 mod custom;
 mod context;
+mod dynamic_props;
+mod references;
 mod sleep_result;
 mod stream;
+
+/// Selects the target encoding for one shared serializer operation.
+fn emit_serialize_ins(emitter: &mut Emitter, arm: &str, x86: &str) {
+    emitter.instruction(if emitter.target.arch == Arch::AArch64 { arm } else { x86 }); // emit the target-specific form of this shared serialization step
+}
 
 /// Emits `__rt_serialize_value`, the tag-dispatching serializer, and the
 /// `__rt_serialize_mixed` wrapper that unpacks a boxed Mixed cell first.
@@ -60,6 +69,8 @@ pub(crate) fn emit_serialize(emitter: &mut Emitter) {
     sleep_result::emit_sleep_result(emitter);
     custom::emit(emitter);
     context::emit(emitter);
+    dynamic_props::emit_dynamic_hash(emitter);
+    references::emit_serialize_ref(emitter);
     super::serialization_hooks::emit(emitter);
     stream::emit_serialize_stream(emitter);
 }
@@ -160,6 +171,8 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_serialize_null");                            // serialize null as N;
     emitter.instruction("cmp x0, #10");                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("b.eq __rt_serialize_closure");                         // PHP refuses to serialize a Closure
+    emitter.instruction("cmp x0, #9");                                          // is the value a resource?
+    emitter.instruction("b.eq __rt_serialize_resource");                        // resources serialize as i:0;
     emitter.instruction("b __rt_serialize_null");                               // unsupported tags serialize as null
 
     // -- Closure: throw PHP's catchable `Serialization of 'Closure' is not allowed` --
@@ -223,6 +236,10 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x11, x11, #4");                                    // advance past "b:X;"
     emitter.instruction("str x11, [sp, #8]");                                   // save the updated write pointer
     emitter.instruction("b __rt_serialize_done");                               // finish the serialized value
+
+    // -- resource: the integer zero, a handle means nothing outside this process --
+    emitter.label("__rt_serialize_resource");
+    emitter.instruction("str xzr, [sp, #24]");                                  // replace the handle with zero
 
     // -- int: "i:" + digits + ";" --
     emitter.label("__rt_serialize_int");
@@ -510,16 +527,31 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     // __rt_serialize_hash_body: append <count>:{ <key><value>... } WITHOUT the
     // leading "a:", so object bodies (O:...:<count>:{...}) can reuse it.
     emitter.label_global("__rt_serialize_hash_body");
-    // [0]=hash [8]=count [16]=cursor [24]=written [32]=key [40]=keylen [48]=vlo [56]=vhi [64]=vtag
-    emitter.instruction("sub sp, sp, #96");                                     // frame for the hash serializer
-    emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // establish the new frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // save the hash pointer
+    emitter.instruction("stp x29, x30, [sp, #-32]!");                           // open a frame for the hash pointer
+    emitter.instruction("mov x29, sp");                                         // establish the new frame pointer
+    emitter.instruction("str x0, [sp, #16]");                                   // save the hash pointer
     emitter.instruction("bl __rt_hash_count");                                  // count entries -> x0
-    emitter.instruction("str x0, [sp, #8]");                                    // save the entry count
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the entry count
     emitter.instruction("bl __rt_serialize_uint");                              // append the entry count digits
     emit_append_literal_aarch64(emitter, &[b':', b'{'], "the array body open");
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the hash pointer
+    emitter.instruction("mov x1, #0");                                          // array keys keep their integer form
+    emitter.instruction("bl __rt_serialize_hash_entries");                      // append every key and value
+    emit_append_literal_aarch64(emitter, &[b'}'], "the array body close");
+    emitter.instruction("ldp x29, x30, [sp], #32");                             // close the frame
+    emitter.instruction("ret");                                                 // return with the hash appended
+
+    // __rt_serialize_hash_entries(x0=hash, x1=1 to write integer keys as strings): append
+    // <key><value>... alone, which is also how an object's run-time properties are written.
+    emitter.label_global("__rt_serialize_hash_entries");
+    // [0]=hash [8]=count [16]=cursor [24]=written [32]=key [40]=keylen [48]=vlo [56]=vhi
+    // [64]=vtag [72]=string-key flag [80]=21 digit bytes
+    emitter.instruction("sub sp, sp, #128");                                    // frame for the hash serializer
+    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #112");                                   // establish the new frame pointer
+    emitter.instruction("str x0, [sp, #0]");                                    // save the hash pointer
+    emitter.instruction("str x1, [sp, #72]");                                   // save the string-key flag
+    emitter.instruction("bl __rt_hash_count");                                  // count entries -> x0
+    emitter.instruction("str x0, [sp, #8]");                                    // save the entry count
     emitter.instruction("str xzr, [sp, #16]");                                  // initialize the iterator cursor
     emitter.instruction("str xzr, [sp, #24]");                                  // initialize the written-entry count
     emitter.label("__rt_serialize_hash_loop");
@@ -529,7 +561,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_serialize_hash_close");                      // close the container when done
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the hash pointer
     emitter.instruction("ldr x1, [sp, #16]");                                   // reload the iterator cursor
-    emitter.instruction("bl __rt_hash_iter_next_value");                        // next entry -> x0..x5
+    emitter.instruction("bl __rt_hash_iter_next");                              // next raw entry -> x0..x5; tag 11 is a reference
     emitter.instruction("str x0, [sp, #16]");                                   // save the advanced cursor
     emitter.instruction("str x1, [sp, #32]");                                   // save the key pointer / integer key
     emitter.instruction("str x2, [sp, #40]");                                   // save the key length (-1 for int keys)
@@ -545,25 +577,44 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_serialize_value");                             // append the s:len:"key"; key
     emitter.instruction("b __rt_serialize_hash_key_done");                      // continue to the value
     emitter.label("__rt_serialize_hash_key_int");
+    emitter.instruction("ldr x9, [sp, #72]");                                   // must integer keys be written as strings?
+    emitter.instruction("cbz x9, __rt_serialize_hash_key_plain");               // no: this is an array
+    emitter.instruction("ldr x0, [sp, #32]");                                   // integer property name
+    emitter.instruction("add x1, sp, #80");                                     // digit bytes inside this frame
+    emitter.instruction("bl __rt_itoa_into");                                   // x0/x1 = its decimal text
+    emitter.instruction("bl __rt_serialize_pstr");                              // append the s:len:\"digits\"; key
+    emitter.instruction("b __rt_serialize_hash_value");                         // this key was never counted as a value
+    emitter.label("__rt_serialize_hash_key_plain");
     emitter.instruction("ldr x1, [sp, #32]");                                   // integer key payload
     emitter.instruction("mov x0, #0");                                          // key value tag = int
     emitter.instruction("mov x2, #0");                                          // key high payload word unused
     emitter.instruction("bl __rt_serialize_value");                             // append the i:K; key
     emitter.label("__rt_serialize_hash_key_done");
     emit_uncount_key_aarch64(emitter);                                          // keys do not consume a reference index
+    emitter.label("__rt_serialize_hash_value");
     emitter.instruction("ldr x0, [sp, #64]");                                   // reload the value tag
+    emitter.instruction("cmp x0, #11");                                         // is this entry bound by reference?
+    emitter.instruction("b.ne __rt_serialize_hash_plain_value");                // ordinary entries hold their value
+    emitter.instruction("ldr x0, [sp, #48]");                                   // reference cell
+    emitter.instruction("bl __rt_serialize_ref");                               // write R:<index>; when it was already serialized
+    emitter.instruction("cbnz x0, __rt_serialize_hash_next");                   // the back-reference stands for the value
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the reference cell
+    emitter.instruction("ldr x9, [x9]");                                        // boxed value the cell owns
+    emitter.instruction("stp x9, xzr, [sp, #48]");                              // serialize that value instead
+    emitter.instruction("mov x0, #7");                                          // it is a boxed Mixed
+    emitter.label("__rt_serialize_hash_plain_value");
     emitter.instruction("ldr x1, [sp, #48]");                                   // reload the value low payload word
     emitter.instruction("ldr x2, [sp, #56]");                                   // reload the value high payload word
     emitter.instruction("bl __rt_serialize_value");                             // append the serialized value
+    emitter.label("__rt_serialize_hash_next");
     emitter.instruction("ldr x4, [sp, #24]");                                   // reload the written-entry count
     emitter.instruction("add x4, x4, #1");                                      // count this entry as written
     emitter.instruction("str x4, [sp, #24]");                                   // persist the written-entry count
     emitter.instruction("b __rt_serialize_hash_loop");                          // continue the entry loop
     emitter.label("__rt_serialize_hash_close");
-    emit_append_literal_aarch64(emitter, &[b'}'], "the array body close");
-    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // deallocate the hash frame
-    emitter.instruction("ret");                                                 // return with the hash appended
+    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #128");                                    // deallocate the hash frame
+    emitter.instruction("ret");                                                 // return with the entries appended
 
     // -- __rt_ser_append: append x1 raw bytes from x0 to the serialize stream --
     emitter.label_global("__rt_ser_append");
@@ -772,6 +823,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x4, x4, #1");                                      // advance to the next row
     emitter.instruction("b __rt_serialize_object_count");                       // continue counting
     emitter.label("__rt_serialize_object_counted");
+    dynamic_props::emit_add_count(emitter, "[sp, #0]", "[sp, #64]");
     emitter.instruction("bl __rt_serialize_uint");                              // append the property count digits
     emit_append_literal_aarch64(emitter, &[b':', b'{'], "the object body open");
     emitter.instruction("str xzr, [sp, #32]");                                  // property cursor = 0
@@ -814,6 +866,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x4, [sp, #32]");                                   // persist the cursor
     emitter.instruction("b __rt_serialize_object_loop");                        // continue the property loop
     emitter.label("__rt_serialize_object_close");
+    dynamic_props::emit_entries(emitter, "[sp, #0]");
     emit_append_literal_aarch64(emitter, &[b'}'], "the object body close");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
@@ -846,7 +899,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [sp, #40]");                                   // reload the row index
     emitter.instruction("ldr x3, [sp, #32]");                                   // reload the property count
     emitter.instruction("cmp x4, x3");                                          // scanned every row?
-    emitter.instruction("b.ge __rt_serialize_named_prop_none");                 // unknown name → emit nothing
+    emitter.instruction("b.ge __rt_serialize_named_prop_dynamic");              // not declared → look among the run-time properties
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload the property-info pointer
     emitter.instruction("add x14, x10, #8");                                    // skip the count word to the rows
     emitter.instruction("add x14, x14, x4, lsl #5");                            // row = rows + index*32
@@ -918,6 +971,8 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x4, x4, #1");                                      // advance to the next row
     emitter.instruction("str x4, [sp, #40]");                                   // persist the row index
     emitter.instruction("b __rt_serialize_named_prop_loop");                    // continue scanning
+    emitter.label("__rt_serialize_named_prop_dynamic");
+    dynamic_props::emit_named(emitter, "[sp, #0]", "[sp, #8]", "[sp, #16]", "__rt_serialize_named_prop_done");
     emitter.label("__rt_serialize_named_prop_none");
     emitter.instruction("mov x0, #0");                                          // report that nothing was written
     emitter.label("__rt_serialize_named_prop_done");
@@ -1170,6 +1225,8 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_serialize_null");                              // serialize null as N;
     emitter.instruction("cmp rdi, 10");                                         // is the value a Closure (callable descriptor)?
     emitter.instruction("je __rt_serialize_closure");                           // PHP refuses to serialize a Closure
+    emitter.instruction("cmp rdi, 9");                                          // is the value a resource?
+    emitter.instruction("je __rt_serialize_resource");                          // resources serialize as i:0;
     emitter.instruction("jmp __rt_serialize_null");                             // unsupported tags serialize as null
 
     // -- Closure: throw PHP's catchable `Serialization of 'Closure' is not allowed` --
@@ -1229,6 +1286,10 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r11, 4");                                          // advance past "b:X;"
     emitter.instruction("mov QWORD PTR [rbp - 16], r11");                       // save the updated write pointer
     emitter.instruction("jmp __rt_serialize_done");                             // finish the serialized value
+
+    // -- resource: the integer zero, a handle means nothing outside this process --
+    emitter.label("__rt_serialize_resource");
+    emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // replace the handle with zero
 
     // -- int: "i:" + digits + ";" --
     emitter.label("__rt_serialize_int");
@@ -1487,17 +1548,34 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     // __rt_serialize_hash_body: append <count>:{ <key><value>... } WITHOUT the
     // leading "a:", so object bodies (O:...:<count>:{...}) can reuse it.
     emitter.label_global("__rt_serialize_hash_body");
-    // [rbp-8]=hash [16]=count [24]=cursor [32]=written [40]=key [48]=keylen [56]=vlo [64]=vhi [72]=vtag
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
-    emitter.instruction("sub rsp, 80");                                         // frame for the hash serializer
+    emitter.instruction("sub rsp, 16");                                         // room for the hash pointer
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the hash pointer
     emitter.instruction("mov rdi, rax");                                        // hash count argument
     emitter.instruction("call __rt_hash_count");                                // count entries -> rax
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the entry count
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the entry count
     emitter.instruction("call __rt_serialize_uint");                            // append the entry count digits
     emit_append_literal_x86_64(emitter, &[b':', b'{'], "the array body open");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the hash pointer
+    emitter.instruction("xor esi, esi");                                        // array keys keep their integer form
+    emitter.instruction("call __rt_serialize_hash_entries");                    // append every key and value
+    emit_append_literal_x86_64(emitter, &[b'}'], "the array body close");
+    emitter.instruction("leave");                                               // close the frame
+    emitter.instruction("ret");                                                 // return with the hash appended
+
+    // __rt_serialize_hash_entries(rax=hash, rsi=1 to write integer keys as strings): append
+    // <key><value>... alone, which is also how an object's run-time properties are written.
+    emitter.label_global("__rt_serialize_hash_entries");
+    // [rbp-8]=hash [16]=count [24]=cursor [32]=written [40]=key [48]=keylen [56]=vlo [64]=vhi
+    // [72]=vtag [80]=string-key flag [112]=21 digit bytes
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base
+    emitter.instruction("sub rsp, 112");                                        // frame for the hash serializer
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the hash pointer
+    emitter.instruction("mov QWORD PTR [rbp - 80], rsi");                       // save the string-key flag
+    emitter.instruction("mov rdi, rax");                                        // hash count argument
+    emitter.instruction("call __rt_hash_count");                                // count entries -> rax
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the entry count
     emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the iterator cursor
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the written-entry count
     emitter.label("__rt_serialize_hash_loop");
@@ -1506,7 +1584,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jae __rt_serialize_hash_close");                       // close the container when done
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // reload the iterator cursor
-    emitter.instruction("call __rt_hash_iter_next_value");                      // next entry -> rax,rdi,rdx,rcx,r8,r9
+    emitter.instruction("call __rt_hash_iter_next");                            // next raw entry -> rax,rdi,rdx,rcx,r8,r9; tag 11 is a reference
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the advanced cursor
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the key pointer / integer key
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save the key length (-1 for int keys)
@@ -1521,25 +1599,47 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_serialize_value");                           // append the s:len:"key"; key
     emitter.instruction("jmp __rt_serialize_hash_key_done");                    // continue to the value
     emitter.label("__rt_serialize_hash_key_int");
+    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // must integer keys be written as strings?
+    emitter.instruction("je __rt_serialize_hash_key_plain");                    // no: this is an array
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // integer property name
+    emitter.instruction("lea rsi, [rbp - 112]");                                // digit bytes inside this frame
+    emitter.instruction("call __rt_itoa_into");                                 // rax/rdx = its decimal text
+    emitter.instruction("mov rdi, rax");                                        // digit text pointer
+    emitter.instruction("mov rsi, rdx");                                        // digit text length
+    emitter.instruction("call __rt_serialize_pstr");                            // append the s:len:\"digits\"; key
+    emitter.instruction("jmp __rt_serialize_hash_value");                       // this key was never counted as a value
+    emitter.label("__rt_serialize_hash_key_plain");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // integer key payload
     emitter.instruction("mov rdi, 0");                                          // key value tag = int
     emitter.instruction("mov rdx, 0");                                          // key high payload word unused
     emitter.instruction("call __rt_serialize_value");                           // append the i:K; key
     emitter.label("__rt_serialize_hash_key_done");
     emit_uncount_key_x86_64(emitter);                                           // keys do not consume a reference index
+    emitter.label("__rt_serialize_hash_value");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // reload the value tag
+    emitter.instruction("cmp rdi, 11");                                         // is this entry bound by reference?
+    emitter.instruction("jne __rt_serialize_hash_plain_value");                 // ordinary entries hold their value
+    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reference cell
+    emitter.instruction("call __rt_serialize_ref");                             // write R:<index>; when it was already serialized
+    emitter.instruction("test rax, rax");                                       // was the back-reference written?
+    emitter.instruction("jnz __rt_serialize_hash_next");                        // it stands for the value
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // reload the reference cell
+    emitter.instruction("mov rcx, QWORD PTR [rcx]");                            // boxed value the cell owns
+    emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // serialize that value instead
+    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // a box has no high payload word
+    emitter.instruction("mov rdi, 7");                                          // it is a boxed Mixed
+    emitter.label("__rt_serialize_hash_plain_value");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // reload the value low payload word
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // reload the value high payload word
     emitter.instruction("call __rt_serialize_value");                           // append the serialized value
+    emitter.label("__rt_serialize_hash_next");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the written-entry count
     emitter.instruction("add rcx, 1");                                          // count this entry as written
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // persist the written-entry count
     emitter.instruction("jmp __rt_serialize_hash_loop");                        // continue the entry loop
     emitter.label("__rt_serialize_hash_close");
-    emit_append_literal_x86_64(emitter, &[b'}'], "the array body close");
-    emitter.instruction("add rsp, 80");                                         // deallocate the hash frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return with the hash appended
+    emitter.instruction("leave");                                               // deallocate the hash frame
+    emitter.instruction("ret");                                                 // return with the entries appended
 
     // -- __rt_ser_append: append rsi raw bytes from rdi to the serialize stream --
     emitter.label_global("__rt_ser_append");
@@ -1754,6 +1854,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rcx, 1");                                          // advance to the next row
     emitter.instruction("jmp __rt_serialize_object_count");                     // continue counting
     emitter.label("__rt_serialize_object_counted");
+    dynamic_props::emit_add_count(emitter, "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 48]");
     emitter.instruction("call __rt_serialize_uint");                            // append the property count digits
     emit_append_literal_x86_64(emitter, &[b':', b'{'], "the object body open");
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // property cursor = 0
@@ -1797,6 +1898,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rcx");                       // persist the cursor
     emitter.instruction("jmp __rt_serialize_object_loop");                      // continue the property loop
     emitter.label("__rt_serialize_object_close");
+    dynamic_props::emit_entries(emitter, "QWORD PTR [rbp - 8]");
     emit_append_literal_x86_64(emitter, &[b'}'], "the object body close");
     emitter.instruction("add rsp, 64");                                         // deallocate the object frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -1827,7 +1929,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_serialize_named_prop_loop");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the row index
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 40]");                       // scanned every row?
-    emitter.instruction("jae __rt_serialize_named_prop_none");                  // unknown name → emit nothing
+    emitter.instruction("jae __rt_serialize_named_prop_dynamic");               // not declared → look among the run-time properties
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the property-info pointer
     emitter.instruction("add r10, 8");                                          // skip the count word to the rows
     emitter.instruction("mov rax, rcx");                                        // row index
@@ -1902,6 +2004,8 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rcx, 1");                                          // advance to the next row
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // persist the row index
     emitter.instruction("jmp __rt_serialize_named_prop_loop");                  // continue scanning
+    emitter.label("__rt_serialize_named_prop_dynamic");
+    dynamic_props::emit_named(emitter, "QWORD PTR [rbp - 8]", "QWORD PTR [rbp - 16]", "QWORD PTR [rbp - 24]", "__rt_serialize_named_prop_done");
     emitter.label("__rt_serialize_named_prop_none");
     emitter.instruction("xor eax, eax");                                        // report that nothing was written
     emitter.label("__rt_serialize_named_prop_done");

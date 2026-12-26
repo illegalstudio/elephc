@@ -17,6 +17,7 @@ use elephc_builtin_contract::{lookup_constant, ConstValue};
 
 use crate::codegen_support::platform::{Platform, Target};
 use crate::parser::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
+use crate::types::define_storage::is_repeatable_value;
 use crate::types::iconv_constants::{iconv_impl, ICONV_VERSION};
 use crate::types::pcntl_constants::pcntl_int_constants;
 use crate::types::predefined_constants::{literal_of, php_type_of, registered_constants};
@@ -172,6 +173,10 @@ fn fold_constant_refs(
             let Some((target, _)) = table.get(&key) else {
                 return value.clone();
             };
+            // `define('A', f());` ran `f()` once: a constant built on `A` reads what it stored.
+            if !is_repeatable_value(target) {
+                return value.clone();
+            }
             visiting.push(key);
             let resolved = fold_constant_refs(target, table, visiting);
             visiting.pop();
@@ -237,6 +242,7 @@ fn collect_constant_decls(
                     {
                         constants
                             .get(reference.as_str().trim_start_matches('\\'))
+                            .filter(|(target, _)| is_repeatable_value(target))
                             .cloned()
                             .unwrap_or_else(|| {
                                 (value.kind.clone(), constant_expr_type(&value.kind))

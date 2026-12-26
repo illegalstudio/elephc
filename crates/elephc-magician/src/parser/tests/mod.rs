@@ -27,4 +27,5 @@ mod jumps;
 mod support;
 mod trait_adaptations;
 mod small_stack;
+mod source_lines;
 mod shared_ast;

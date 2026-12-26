@@ -165,6 +165,10 @@ pub(in crate::interpreter) fn eval_native_user_constant<V: RuntimeValueOps>(
                 eval_native_user_constant_element::<V>,
             )
         }
+        EvalNativeUserConstant::Define(define) => {
+            // The program storage keeps its own reference; the caller gets another one.
+            values.retain(define.value().ok_or(EvalStatus::RuntimeFatal)?)
+        }
     }
 }
 

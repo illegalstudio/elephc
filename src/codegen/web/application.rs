@@ -67,6 +67,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     ] {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
+    crate::codegen_support::runtime::emit_headers_sent_reset(emitter);
     abi::emit_store_imm_to_symbol(emitter, "_gc_enabled", 0, 1);
     if module.required_runtime_features.mbstring || module.required_runtime_features.eval_bridge {
         abi::emit_call_label(emitter, "__rt_mbstring_request_reset");

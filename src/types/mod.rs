@@ -70,6 +70,7 @@ pub(crate) mod builtin_classes;
 pub(crate) mod predefined_constants;
 /// `defined('Class::CONST')` existence lookup over class/interface/enum metadata.
 mod defined;
+pub(crate) mod define_storage;
 /// Type checker diagnostics and warnings.
 mod warnings;
 

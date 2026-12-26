@@ -34,7 +34,12 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         let object = lower_expr(ctx, object);
         return lower_instance_callable_descriptor(ctx, object, method, expr.span, op);
     }
-    let data = ctx.intern_string(&callable_target_name(target));
+    let name = callable_target_name(target);
+    let name = match target {
+        CallableTarget::Function(_) => strict_cookie_wrapper(ctx, &name).unwrap_or(name),
+        _ => name,
+    };
+    let data = ctx.intern_string(&name);
     ctx.emit_value(
         op,
         Vec::new(),

@@ -137,7 +137,6 @@ pub struct ElephcEvalContext {
     pub(super) json_last_error: i64,
     pub(super) json_last_error_msg: String,
     pub(super) default_timezone: String,
-    pub(super) http_response_code: i64,
     pub(super) call_file: String,
     pub(super) call_dir: String,
     pub(super) call_line: i64,
@@ -250,7 +249,6 @@ impl ElephcEvalContext {
             json_last_error: 0,
             json_last_error_msg: String::from("No error"),
             default_timezone: String::from("UTC"),
-            http_response_code: 200,
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
@@ -359,7 +357,6 @@ impl ElephcEvalContext {
             json_last_error: 0,
             json_last_error_msg: String::from("No error"),
             default_timezone: String::from("UTC"),
-            http_response_code: 200,
             call_file: String::new(),
             call_dir: String::new(),
             call_line: 0,
@@ -386,6 +383,12 @@ impl ElephcEvalContext {
     /// Reports whether a deferred context acquired a new opaque ABI callback owner.
     pub(crate) fn has_abi_owners(&self) -> bool {
         self.abi_owner_count != 0
+    }
+
+    /// Drops every ABI owner at once, when the request that held them is over.
+    pub(crate) fn forget_abi_owners(&mut self) {
+        self.abi_owner_count = 0;
+        self.teardown_active = false;
     }
 
     /// Drops one opaque ABI owner and reports whether the heap context can be destroyed.

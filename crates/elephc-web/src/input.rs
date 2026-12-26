@@ -142,6 +142,12 @@ fn raw_url_decode(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `urldecode`: valid `%XX` escapes, and `+` for a space.
+pub(crate) fn url_decode(bytes: &[u8]) -> Vec<u8> {
+    let spaced: Vec<u8> = bytes.iter().map(|&byte| if byte == b'+' { b' ' } else { byte }).collect();
+    raw_url_decode(&spaced)
+}
+
 /// What registering a cookie name does at the top level of `$_COOKIE`, as the `parse_str`
 /// engine's name rules define it: the key it writes or the root it descends into, and whether
 /// it writes a plain value there (no usable bracket pair) rather than opening an array.
@@ -211,7 +217,7 @@ pub(crate) fn cookie_query(header: &[u8], max_vars: usize) -> (Vec<u8>, bool) {
 }
 
 /// php's startup warning for an exceeded `max_input_vars`, as logged for a request.
-pub(crate) fn exceeded_message(limit: usize) -> String {
+pub(crate) fn exceeded_message(limit: &dyn std::fmt::Display) -> String {
     format!(
         "Input variables exceeded {limit}. To increase the limit change max_input_vars in php.ini."
     )
@@ -257,7 +263,7 @@ pub unsafe extern "C" fn elephc_web_cookie_query(header: *const c_char) -> *cons
     let limit = max_input_vars();
     let (query, exceeded) = cookie_query(header, limit);
     if exceeded {
-        log_startup_warning(&exceeded_message(limit));
+        log_startup_warning(&exceeded_message(&limit));
     }
     // The query holds only `%XX` escapes and ASCII alphanumerics, `=` and `&`: no NUL byte.
     let stored = replace_slot(&mut *core::ptr::addr_of_mut!(COOKIE_QUERY), CString::new(query).unwrap_or_default());
@@ -275,7 +281,7 @@ fn replace_slot<T>(slot: &mut Option<T>, value: T) -> &T {
 #[no_mangle]
 pub extern "C" fn elephc_web_input_exceeded(limit_plus_one: i64) {
     if limit_plus_one > 0 {
-        log_startup_warning(&exceeded_message(usize::try_from(limit_plus_one - 1).unwrap_or(0)));
+        log_startup_warning(&exceeded_message(&(limit_plus_one - 1)));
     }
 }
 
