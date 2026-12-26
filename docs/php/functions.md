@@ -1016,7 +1016,8 @@ called with `1` collects `1.0`, and an element PHP cannot convert throws a `Type
 check follows the `strict_types` mode of the file that declares the closure, not the caller's.
 
 Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
-collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
+collector, which then behaves as an ordinary PHP `array` in the body: it can be read by key,
+passed to array functions, and forwarded with its names through `other(...$values)`.
 
 ## Argument introspection
 

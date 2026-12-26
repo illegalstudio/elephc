@@ -608,6 +608,7 @@ impl Checker {
                 &format!("Method {}::{}", interface_name, method), interface_name,
             )?;
         }
+        self.widen_interface_method_variadic(interface_name, &method_key, args, env);
         let late_static_return = self.instance_method_late_static_return(interface_name, &method_key);
         match late_static_return {
             Some(return_type) => self.resolve_late_static_return_type_hint(
@@ -934,11 +935,13 @@ impl Checker {
             .and_then(|class_info| class_info.method_impl_classes.get(&method_key))
             .cloned()
             .unwrap_or_else(|| class_name.to_string());
+        self.widen_method_variadic(&impl_class_name, &method_key, false, &normalized_args, env);
         let declared_flags = self
             .classes
             .get(&impl_class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
             .unwrap_or_default();
+        let exact_view = self.method_view_is_exact(&impl_class_name, &method_key);
         if let Some(class_info) = self.classes.get_mut(&impl_class_name) {
             if let Some(sig) = class_info.methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -984,6 +987,7 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
+                    && !exact_view
                     && method_variadic_tail_needs_iterable(
                         &normalized_args,
                         sig,
@@ -1708,11 +1712,22 @@ impl Checker {
         } else {
             String::new()
         };
+        let static_impl_class_name = self
+            .classes
+            .get(class_name)
+            .and_then(|class_info| class_info.static_method_impl_classes.get(&method_key))
+            .cloned()
+            .unwrap_or_else(|| class_name.to_string());
+        self.widen_method_variadic(&static_impl_class_name, &method_key, true, &normalized_args, env);
+        if parent_call || self_call {
+            self.widen_method_variadic(&direct_impl_class_name, &method_key, false, &normalized_args, env);
+        }
         let static_declared_flags = self
             .classes
             .get(class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, true))
             .unwrap_or_default();
+        let exact_view = self.method_view_is_exact(class_name, &method_key);
         if let Some(class_info) = self.classes.get_mut(class_name) {
             if let Some(sig) = class_info.static_methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -1751,6 +1766,7 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
+                    && !exact_view
                     && method_variadic_tail_needs_iterable(
                         &normalized_args,
                         sig,
@@ -1943,7 +1959,7 @@ impl Checker {
 }
 
 /// Returns true when a method variadic parameter must keep runtime key information.
-fn method_variadic_tail_needs_iterable(
+pub(super) fn method_variadic_tail_needs_iterable(
     args: &[Expr],
     sig: &FunctionSig,
     regular_param_count: usize,

@@ -80,9 +80,10 @@ pub struct Function {
     pub lexical_class: Option<String>,
     /// Normalized expression evaluated by this native callable-default helper, if any.
     pub callable_default: Option<crate::parser::ast::Expr>,
-    /// Scalar (or nullable scalar) a closure declares for each variadic element. Its callers
-    /// fill `array<mixed>` storage unconverted, so the body converts the elements on entry.
-    pub closure_variadic_element: Option<PhpType>,
+    /// Element type a by-value variadic declares when its callers may fill the `array<mixed>`
+    /// storage unconverted, so the body checks the elements on entry and converts scalars. A
+    /// closure sets it for a scalar (or nullable scalar) only.
+    pub variadic_entry_element: Option<PhpType>,
     pub flags: FunctionFlags,
     /// PHP-visible label of a closure (`{closure:<context>:<line>}`), when it differs from `name`.
     ///
@@ -161,7 +162,7 @@ impl Function {
             attribute_args: Vec::new(),
             lexical_class: None,
             callable_default: None,
-            closure_variadic_element: None,
+            variadic_entry_element: None,
             source_defaults: Vec::new(),
             flags: FunctionFlags::default(),
             display_name: None,

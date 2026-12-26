@@ -854,3 +854,13 @@ fn test_by_ref_null_recovery_compiles() {
     )
     .is_err());
 }
+
+/// Verifies that storing a named tail in boxed storage does not loosen the declared element type
+/// of a method's variadic.
+#[test]
+fn test_error_named_method_variadic_argument_keeps_declared_element_type() {
+    expect_error(
+        "<?php class P { public function f(int ...$r) {} } function v(P $p) { $p->f(x: 1); $p->f(y: [1]); } v(new P);",
+        "Method P::f variadic parameter $r expects int, got array",
+    );
+}

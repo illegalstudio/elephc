@@ -1,19 +1,24 @@
 //! Purpose:
-//! Decides which closures read their by-value variadic collector as PHP's exact `array`.
+//! Decides which callables read their by-value variadic collector as PHP's exact `array`.
 //! `array<mixed>` is the collector's ABI storage, but a call that passes string keys fills it
 //! with a hash, while the builtin lowerings read `array<mixed>` as an indexed list.
 //!
 //! Called from:
-//! - `crate::types::checker::driver::check_types_impl()` picks the closures.
+//! - `crate::types::checker::driver::check_types_impl()` picks the callables.
 //! - `Checker::infer_type()` reports the calls that may pass names to a callable value.
-//! - `Checker::prepare_closure_signature_context_with_param_hints()` types the body.
+//! - Function and method call inference reports the collectors a call may fill with keys.
+//! - `Checker::prepare_closure_signature_context_with_param_hints()`, the function body walk and
+//!   the method pass type the bodies.
 //!
 //! Key details:
 //! - Only the BODY view changes; callers and descriptors keep `descriptor_variadic_container()`.
 //! - A closure value escapes, so its callers cannot be listed. Every variadic closure is a
-//!   candidate once any call in the program may pass string keys to a callable value.
-//! - Some builtins refuse an exact `array` at compile time. A closure whose exact view makes the
-//!   program fail to check keeps `array<mixed>`, so no accepted program is refused.
+//!   candidate once any call in the program may pass string keys to a callable value, and so is
+//!   every function or method a descriptor names.
+//! - A function or method is also a candidate when a direct call may pass it string keys. Its
+//!   body may forward the collector, so the candidates are collected to a fixed point.
+//! - Some builtins refuse an exact `array` at compile time. A callable whose exact view makes the
+//!   program fail to check keeps its former storage, so no accepted program is refused.
 
 use std::collections::HashSet;
 
@@ -25,45 +30,145 @@ use crate::types::{PhpType, TypeEnv};
 
 use super::super::Checker;
 
-/// The outcome of one whole-program check.
-type Checked = Result<(Checker, TypeEnv), CompileError>;
+/// The outcome of one whole-program check. The checker is kept beside an error because it holds
+/// the candidates the walk met.
+type Checked = (Checker, Result<TypeEnv, CompileError>);
+
+/// The callables whose body reads its variadic collector as an exact `array`.
+#[derive(Clone, Debug, Default)]
+pub struct ExactCollectors {
+    /// Closure literals, by the span of the closure expression.
+    pub closures: HashSet<Span>,
+    /// Functions by canonical name, and methods as `Class::folded_method`.
+    pub callables: HashSet<String>,
+}
+
+impl ExactCollectors {
+    /// Returns whether no callable is selected.
+    fn is_empty(&self) -> bool {
+        self.closures.is_empty() && self.callables.is_empty()
+    }
+
+    /// Adds every callable of `other`, reporting whether the set grew.
+    fn absorb(&mut self, other: ExactCollectors) -> bool {
+        let before = self.closures.len() + self.callables.len();
+        self.closures.extend(other.closures);
+        self.callables.extend(other.callables);
+        self.closures.len() + self.callables.len() > before
+    }
+
+    /// Splits the set into single-callable sets in a deterministic order.
+    fn split(self) -> Vec<ExactCollectors> {
+        let mut closures: Vec<Span> = self.closures.into_iter().collect();
+        closures.sort_by_key(|span| (span.source_id(), span.line, span.col));
+        let mut callables: Vec<String> = self.callables.into_iter().collect();
+        callables.sort();
+        let closures = closures.into_iter().map(|span| ExactCollectors {
+            closures: HashSet::from([span]),
+            ..ExactCollectors::default()
+        });
+        let callables = callables.into_iter().map(|name| ExactCollectors {
+            callables: HashSet::from([name]),
+            ..ExactCollectors::default()
+        });
+        closures.chain(callables).collect()
+    }
+}
 
 /// Checks a program, then checks it again with the exact-`array` body view installed for the
-/// closures that may receive string keys.
+/// callables that may receive string keys.
 ///
-/// `check` runs one whole-program check with the given closures on the exact view. The first
-/// run is authoritative: its errors are reported, and it answers whenever no call may pass a
-/// string key to a closure. When all candidates together are refused, each is added on its own
-/// so that one body using a list-only builtin does not cost the others their correct view.
-pub(crate) fn check_with_keyed_closures(check: impl Fn(&HashSet<Span>) -> Checked) -> Checked {
-    let base = check(&HashSet::new())?;
-    if !base.0.callable_value_may_receive_names || base.0.variadic_closures.is_empty() {
-        return Ok(base);
+/// `check` runs one whole-program check with the given callables on the exact view. The first
+/// run answers whenever no call may pass a string key to a variadic. When all candidates together
+/// are refused, each is added on its own so that one body using a list-only builtin does not cost
+/// the others their correct view.
+///
+/// The first run may itself refuse a function whose keyed collector is an `iterable`
+/// (`count($xs)`, `f(...$xs)`), which the exact view accepts. Its error is reported unless the
+/// program checks with every keyed function and method on the exact view.
+pub(crate) fn check_with_keyed_closures(check: impl Fn(&ExactCollectors) -> Checked) -> Checked {
+    let base = check(&ExactCollectors::default());
+    let refused = base.1.is_err();
+    let candidates_of = |checker: &Checker| {
+        let mut candidates = checker.exact_collector_candidates();
+        if refused {
+            candidates.closures.clear();
+        }
+        candidates
+    };
+    let mut candidates = candidates_of(&base.0);
+    if candidates.is_empty() {
+        return base;
     }
-    let candidates = base.0.variadic_closures.clone();
-    if let Ok(exact) = check(&candidates) {
-        return Ok(exact);
+    let exact = loop {
+        let exact = check(&candidates);
+        if !candidates.absorb(candidates_of(&exact.0)) {
+            break exact;
+        }
+    };
+    if exact.1.is_ok() {
+        return exact;
     }
-    if candidates.len() == 1 {
-        return Ok(base);
+    let ordered = candidates.split();
+    if refused || ordered.len() == 1 {
+        return base;
     }
-    let mut ordered: Vec<Span> = candidates.into_iter().collect();
-    ordered.sort_by_key(|span| (span.source_id(), span.line, span.col));
     let mut best = base;
-    let mut kept = HashSet::new();
-    for span in ordered {
-        kept.insert(span);
-        match check(&kept) {
-            Ok(exact) => best = exact,
-            Err(_) => {
-                kept.remove(&span);
-            }
+    let mut kept = ExactCollectors::default();
+    for candidate in ordered {
+        let mut attempt = kept.clone();
+        attempt.absorb(candidate);
+        let exact = check(&attempt);
+        if exact.1.is_ok() {
+            best = exact;
+            kept = attempt;
         }
     }
-    Ok(best)
+    best
 }
 
 impl Checker {
+    /// Returns the callables this walk found whose collector may be filled with string keys.
+    fn exact_collector_candidates(&self) -> ExactCollectors {
+        let mut found = ExactCollectors {
+            closures: HashSet::new(),
+            callables: self.keyed_variadic_callables.clone(),
+        };
+        if self.callable_value_may_receive_names {
+            found.closures.extend(self.variadic_closures.iter().copied());
+            found.callables.extend(self.descriptor_variadic_callables.iter().cloned());
+        }
+        found
+    }
+
+    /// Returns the type a function or method body reads its by-value collector with, given the
+    /// `storage` its signature publishes.
+    pub(crate) fn callable_collector_body_type(&self, name: &str, storage: &PhpType) -> PhpType {
+        if self.exact_collectors.callables.contains(name)
+            && *storage == crate::types::signatures::descriptor_variadic_container()
+        {
+            PhpType::php_array()
+        } else {
+            storage.clone()
+        }
+    }
+
+    /// Returns whether unpacking `source` may deliver string keys, or boxed values, that its
+    /// static type does not rule out: PHP's exact `array`, a `mixed` value, and a list of
+    /// `mixed` when `boxed_lists` asks for it.
+    pub(crate) fn unpack_source_is_opaque(
+        &mut self,
+        source: &Expr,
+        env: &TypeEnv,
+        boxed_lists: bool,
+    ) -> bool {
+        match self.infer_type(source, env) {
+            Ok(PhpType::Array(element)) => boxed_lists && element.codegen_repr() == PhpType::Mixed,
+            Ok(ty) => ty.is_php_array() || ty == PhpType::Mixed,
+            Err(_) => false,
+        }
+    }
+
     /// Records the closure at `span` as one whose collector may be filled with string keys, and
     /// returns the type its body reads that collector with.
     pub(crate) fn closure_collector_body_type(
@@ -79,7 +184,7 @@ impl Checker {
             return storage.clone();
         }
         self.variadic_closures.insert(span);
-        if self.keyed_variadic_closures.contains(&span) {
+        if self.exact_collectors.closures.contains(&span) {
             PhpType::php_array()
         } else {
             storage.clone()
