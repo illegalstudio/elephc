@@ -149,7 +149,7 @@ pub(super) fn lower_reflection_class_new_instance(
         refuse_runtime_directory_name(ctx, class_name, counted, expr.span, |ctx| {
             let pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
             let counted_at_run_time = if runtime_spread {
-                lower_discarded_args_bind_positional(ctx, &args, expr.span)
+                lower_discarded_args_count(ctx, &args, counts_named, expr.span)
             } else {
                 evaluate_discarded_reflection_arguments(ctx, &args);
                 None
