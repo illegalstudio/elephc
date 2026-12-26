@@ -1341,7 +1341,37 @@ pub(crate) fn emit_runtime_data_user(
                     row.print_r_key = "pathName:SplFileInfo:private".to_string();
                 }
             }
-            vd_rows.retain(|row| row.plain_key == "path" || row.plain_key == "fileName");
+            // php lists only the internal property-table rows per class: SplFileObject's
+            // CSV controls, DirectoryIterator's glob/subPathName, and SplFileInfo's
+            // pathName/fileName. The storage slots elephc hangs off these classes are
+            // implementation details php never lists.
+            let keep: &[&str] = if class_name == "SplFileObject" || class_name == "SplTempFileObject"
+                || inherits_from(class_info, classes, "SplFileObject")
+            {
+                &["path", "fileName", "openMode", "delimiter", "enclosure"]
+            } else if class_name == "DirectoryIterator" {
+                &["path", "fileName", "glob", "subPathName"]
+            } else if class_name == "RecursiveDirectoryIterator"
+                || inherits_from(class_info, classes, "RecursiveDirectoryIterator")
+            {
+                &["path", "fileName", "subPathName"]
+            } else {
+                &["path", "fileName"]
+            };
+            vd_rows.retain(|row| keep.contains(&row.plain_key.as_str()));
+            for row in vd_rows.iter_mut() {
+                match row.plain_key.as_str() {
+                    "openMode" | "delimiter" | "enclosure" => {
+                        row.key = format!("\"{}\":\"SplFileObject\":private", row.plain_key);
+                        row.print_r_key = format!("{}:SplFileObject:private", row.plain_key);
+                    }
+                    "subPathName" => {
+                        row.key = "\"subPathName\":\"RecursiveDirectoryIterator\":private".to_string();
+                        row.print_r_key = "subPathName:RecursiveDirectoryIterator:private".to_string();
+                    }
+                    _ => {}
+                }
+            }
         }
         for (row_index, row) in vd_rows.iter().enumerate() {
             out.push_str(&format!(

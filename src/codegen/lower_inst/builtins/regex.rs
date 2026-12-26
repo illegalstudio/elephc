@@ -65,14 +65,14 @@ pub(crate) fn lower_preg_replace(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let subject = super::expect_operand(inst, 2)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace pattern")?;
-            load_string_arg(ctx, replacement, "x3", "x4", "preg_replace replacement")?;
             load_string_arg(ctx, subject, "x5", "x6", "preg_replace subject")?;
+            load_string_arg(ctx, replacement, "x3", "x4", "preg_replace replacement")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace pattern")?;
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace pattern")?;
-            load_string_arg(ctx, replacement, "rdx", "rcx", "preg_replace replacement")?;
             load_string_arg(ctx, subject, "r8", "r9", "preg_replace subject")?;
+            load_string_arg(ctx, replacement, "rdx", "rcx", "preg_replace replacement")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace pattern")?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace");
@@ -95,16 +95,16 @@ pub(crate) fn lower_preg_replace_callback(
     )?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
-            abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
-            load_static_callback_env_arg(ctx, "x4", env_bytes);
             load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
+            load_static_callback_env_arg(ctx, "x4", env_bytes);
+            abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
+            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
-            abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
-            load_static_callback_env_arg(ctx, "rcx", env_bytes);
             load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
+            load_static_callback_env_arg(ctx, "rcx", env_bytes);
+            abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace_callback");
@@ -382,8 +382,8 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let flags = inst.operands.get(3).copied();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
             load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "x5")?;
             load_flags_arg(ctx, flags, "x6")?;
             ctx.emitter
@@ -391,8 +391,8 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
             // force boxed-Mixed split slots for EIR result layout
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
             load_limit_arg(ctx, limit, "r8")?;
             load_flags_arg(ctx, flags, "r9")?;
             ctx.emitter
@@ -412,12 +412,15 @@ fn load_pattern_and_subject(
 ) -> Result<()> {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")?;
-            load_string_arg(ctx, subject, "x3", "x4", "preg subject")
+            // The subject is loaded first: an object subject routes through a
+            // __toString() call that clobbers the argument registers, so the plain
+            // pattern moves must happen afterwards.
+            load_string_arg(ctx, subject, "x3", "x4", "preg subject")?;
+            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")?;
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")
+            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")?;
+            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")
         }
     }
 }
@@ -501,23 +504,24 @@ fn load_string_arg(
         if super::super::output_values::object_class_has_tostring(ctx, normalized) {
             super::super::output_values::emit_object_tostring_call(ctx, value, normalized)?;
             let (res_ptr, res_len) = abi::string_result_regs(ctx.emitter);
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    if res_ptr != ptr_reg {
-                        ctx.emitter.instruction(&format!("mov {ptr_reg}, {res_ptr}"));
-                    }
-                    if res_len != len_reg {
-                        ctx.emitter.instruction(&format!("mov {len_reg}, {res_len}"));
-                    }
-                }
-                Arch::X86_64 => {
-                    if res_ptr != ptr_reg {
-                        ctx.emitter.instruction(&format!("mov {ptr_reg}, {res_ptr}"));
-                    }
-                    if res_len != len_reg {
-                        ctx.emitter.instruction(&format!("mov {len_reg}, {res_len}"));
+            // Move the length first when the pointer destination aliases the length
+            // source register (x86_64: res=(rax,rdx) into (rdx,rcx) would clobber rdx).
+            let len_first = res_ptr != ptr_reg && res_len != len_reg && ptr_reg == res_len;
+            let mut move_reg = |dst: &str, src: &str| {
+                if dst != src {
+                    match ctx.emitter.target.arch {
+                        Arch::AArch64 | Arch::X86_64 => {
+                            ctx.emitter.instruction(&format!("mov {dst}, {src}"));
+                        }
                     }
                 }
+            };
+            if len_first {
+                move_reg(len_reg, res_len);
+                move_reg(ptr_reg, res_ptr);
+            } else {
+                move_reg(ptr_reg, res_ptr);
+                move_reg(len_reg, res_len);
             }
             return Ok(());
         }

@@ -272,6 +272,9 @@ fn directory_iterator_properties() -> Vec<ClassProperty> {
         protected_storage_property("position", TypeExpr::Int),
         protected_storage_property("fsFlags", TypeExpr::Int),
         protected_storage_property("entriesArePathnames", TypeExpr::Bool),
+        // php lists these two in var_dump/print_r alongside SplFileInfo's pathName/fileName.
+        storage_property_default("glob", TypeExpr::Bool, bool_expr(false)),
+        storage_property_default("subPathName", TypeExpr::Str, string_expr("")),
     ]
 }
 
@@ -2374,28 +2377,30 @@ fn directory_refresh_path_body() -> Vec<Stmt> {
     vec![
         if_stmt(
             binary_expr(directory_position_expr(), BinOp::Lt, count_expr(directory_entries_expr())),
-            vec![
-                if_stmt(
-                    entries_are_pathnames_expr(),
-                    vec![
-                        property_assign_stmt(this_expr(), "path", string_copy_expr(directory_current_entry_expr())),
-                        return_void_stmt(),
-                    ],
-                    None,
-                ),
-                property_assign_stmt(
+            vec![if_stmt(
+                entries_are_pathnames_expr(),
+                vec![property_assign_stmt(
+                    this_expr(),
+                    "path",
+                    string_copy_expr(directory_current_entry_expr()),
+                )],
+                Some(vec![property_assign_stmt(
                     this_expr(),
                     "path",
                     path_join_expr(
                         string_copy_expr(directory_path_expr()),
                         string_copy_expr(directory_current_entry_expr()),
                     ),
-                ),
-                return_void_stmt(),
-            ],
-            None,
+                )]),
+            )],
+            Some(vec![property_assign_stmt(this_expr(), "path", string_expr(""))]),
         ),
-        property_assign_stmt(this_expr(), "path", string_expr("")),
+        // SplFileInfo keeps fileName in sync with the current path on every advance.
+        property_assign_stmt(
+            this_expr(),
+            "fileName",
+            function_call("basename", vec![property_access(this_expr(), "path")]),
+        ),
     ]
 }
 
