@@ -137,7 +137,16 @@ fn contextual_closure_sig(
     }
 
     let (return_type, declared_return) =
-        checker.resolve_closure_return_type(body, return_type, callback.span, &closure_env)?;
+        checker.with_closure_return_frame(
+            params,
+            variadic,
+            body,
+            captures,
+            callback.span,
+            |checker| {
+                checker.resolve_closure_return_type(body, return_type, callback.span, &closure_env)
+            },
+        )?;
     Ok(Some(FunctionSig {
         params: param_types,
         param_type_exprs,

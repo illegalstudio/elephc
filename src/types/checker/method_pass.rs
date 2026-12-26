@@ -138,6 +138,7 @@ impl Checker {
                     }
                     let method_key = php_symbol_key(&method.name);
                     let mut method_env = Self::seed_method_env();
+                    let mut callable_params = Vec::new();
                     if !method.is_static {
                         method_env.insert("this".to_string(), PhpType::Object(class.name.clone()));
                     }
@@ -232,9 +233,7 @@ impl Checker {
                             .as_ref()
                             .and_then(|t| self.declared_callable_signature(t, method.span))
                         {
-                            self.closure_return_types
-                                .insert(pname.clone(), sig.return_type.clone());
-                            self.callable_sigs.insert(pname.clone(), sig);
+                            callable_params.push((pname.clone(), sig));
                         }
                         method_env.insert(pname.clone(), ty);
                     }
@@ -298,6 +297,12 @@ impl Checker {
                             .collect();
                     let return_facts = crate::optimize::ReturnBoundaryFacts::new(method.return_type.as_ref(),
                         method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body);
+                    // The method's locals and parameters are its own: nothing recorded for a
+                    // same-named variable of another body describes them.
+                    self.enter_callable_frame();
+                    for (pname, sig) in callable_params {
+                        self.seed_callable_param_sig(&pname, sig);
+                    }
                     let body_walk = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
                         method_ref_params,
                         method_param_names,
@@ -318,13 +323,17 @@ impl Checker {
                     ));
                     let method_scope = self.current_loop_storage_scope.clone();
                     self.end_promotable_walk(&method_scope);
-                    body_walk?;
+                    if let Err(error) = body_walk {
+                        self.exit_callable_frame();
+                        return Err(error);
+                    }
                     let method_has_errors = !method_errors.is_empty();
                     pass_errors.extend(method_errors);
 
                     if !method_has_errors {
                         self.update_method_return_type(class, method, &method_env, &mut pass_errors);
                     }
+                    self.exit_callable_frame();
                     self.current_class = None;
                     self.current_method = None;
                     self.current_method_is_static = false;
