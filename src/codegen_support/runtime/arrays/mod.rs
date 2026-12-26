@@ -65,8 +65,6 @@ mod array_key_exists;
 mod array_key_exists_mixed_key;
 mod array_map;
 mod array_map_boxed;
-mod array_map_mixed;
-mod array_map_str;
 mod array_merge;
 mod array_merge_boxed;
 mod array_merge_into;
@@ -349,12 +347,10 @@ pub use array_key_exists::emit_array_key_exists;
 /// Emit the storage-kind-dispatching presence-only array key existence helper.
 pub use array_key_exists_mixed_key::emit_array_key_exists_mixed_key;
 /// Emit array map helper.
-pub use array_map::emit_array_map;
+pub use array_map::{
+    emit_array_map, emit_array_map_mixed, emit_array_map_str, emit_array_map_str_owned,
+};
 pub use array_map_boxed::emit_array_map_boxed;
-/// Emit mixed-result array map helper.
-pub use array_map_mixed::emit_array_map_mixed;
-/// Emit string-returning array map helpers.
-pub use array_map_str::{emit_array_map_str, emit_array_map_str_owned};
 /// Emit array merge helper.
 pub use array_merge::emit_array_merge;
 /// Emits key-preserving merges of borrowed packed or associative PHP arrays.

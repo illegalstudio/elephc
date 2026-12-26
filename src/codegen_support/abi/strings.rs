@@ -6,7 +6,9 @@
 //!
 //! Key details:
 //! - Input is a borrowed Mixed cell in the integer result register.
-//! - String payloads bypass the allocating cast; all paths persist exactly once.
+//! - String payloads bypass the allocating cast; all paths end with exactly one owner.
+//! - `__rt_mixed_cast_string` reports in `x15`/`r11` whether its result is already owned (a
+//!   `__toString()` result): persisting that one would leave the original without an owner.
 //! - Callers supply unique labels and remain responsible for the source box owner.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -29,6 +31,16 @@ pub fn emit_owned_mixed_string(emitter: &mut Emitter, string_label: &str, persis
     }
     abi::emit_load_temporary_stack_slot(emitter, result, 0);
     abi::emit_call_label(emitter, "__rt_mixed_cast_string");
+    let owned_label = format!("{persist_label}_owned");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbnz x15, {owned_label}"));           // the cast already created the string's owner
+        }
+        Arch::X86_64 => {
+            emitter.instruction("test r11d, r11d");                             // did the cast create the string's owner?
+            emitter.instruction(&format!("jnz {owned_label}"));                 // an owned result needs no second copy
+        }
+    }
     abi::emit_jump(emitter, persist_label);
     emitter.label(string_label);
     if emitter.target.arch == Arch::X86_64 {
@@ -36,6 +48,7 @@ pub fn emit_owned_mixed_string(emitter: &mut Emitter, string_label: &str, persis
     }
     emitter.label(persist_label);
     abi::emit_call_label(emitter, "__rt_str_persist");
+    emitter.label(&owned_label);
     abi::emit_pop_reg(emitter, abi::secondary_scratch_reg(emitter));
 }
 
