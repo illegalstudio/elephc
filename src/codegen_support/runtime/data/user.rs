@@ -1983,7 +1983,9 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.vtable_methods {
-                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, classes) {
+                if let Some(entry) = narrowed_vtable_entry(
+                    class_info, method_name, MethodKind::Instance, false, classes,
+                ) {
                     out.push_str(&format!("    .quad {}\n", entry));
                 } else if let Some(impl_class) = class_info.method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", method_symbol(impl_class, method_name)));
@@ -2015,7 +2017,11 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.static_vtable_methods {
-                if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
+                if let Some(entry) = narrowed_vtable_entry(
+                    class_info, method_name, MethodKind::Static, false, classes,
+                ) {
+                    out.push_str(&format!("    .quad {}\n", entry));
+                } else if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", static_method_symbol(impl_class, method_name)));
                 } else {
                     out.push_str("    .quad 0\n");
@@ -4222,7 +4228,12 @@ fn source_instance_vtable_entry(
     method_name: &str,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<String, String> {
-    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, classes) {
+    if let Some(method) = class_info.direct_narrowed_slot_method(method_name, false, classes) {
+        return source_instance_vtable_entry(class_info, method, classes);
+    }
+    if let Some(entry) =
+        narrowed_vtable_entry(class_info, method_name, MethodKind::Instance, true, classes)
+    {
         return Ok(entry);
     }
     let Some(impl_class) = class_info.method_impl_classes.get(method_name) else {
@@ -4244,30 +4255,44 @@ fn source_instance_vtable_entry(
     )
 }
 
-/// Returns the adapter entry of a slot retired by a widening override, or `None` for a method.
+/// Returns the entry of a slot retired by a widening override, or `None` for a method's own slot.
 ///
-/// The adapter is the EIR function `crate::ir_lower::function::lower_narrowed_vtable_adapters`
-/// built for the implementing class; an abstract implementation leaves the slot null, exactly
-/// like the method's own slot. `source_abi` selects the source-visible vtable's entry, which
-/// differs only when the retired signature carries generated `func_args` slots and is not a
-/// source variadic.
+/// The entry is the EIR adapter `crate::ir_lower::function::lower_narrowed_vtable_adapters`
+/// built for the implementing class, or the implementation itself when its final ABI turned out
+/// to be the retired slot's (`ClassInfo::direct_narrowed_slot_method`). An abstract
+/// implementation leaves the slot null, exactly like the method's own slot. `source_abi` selects
+/// the source-visible vtable's entry, which differs only when the retired signature carries
+/// generated `func_args` slots and is not a source variadic.
 fn narrowed_vtable_entry(
     class_info: &ClassInfo,
     slot_key: &str,
+    kind: MethodKind,
     source_abi: bool,
     classes: &HashMap<String, ClassInfo>,
 ) -> Option<String> {
-    let slot = class_info.narrowed_vtable_slots.get(slot_key)?;
-    let caller = class_info.narrowed_slot_signature(slot_key, classes)?;
-    let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
+    let is_static = kind == MethodKind::Static;
+    let slot = class_info.narrowed_slots(is_static).get(slot_key)?;
+    let caller = class_info.narrowed_slot_signature(slot_key, is_static, classes)?;
+    let implementations = match kind {
+        MethodKind::Instance => &class_info.method_impl_classes,
+        MethodKind::Static => &class_info.static_method_impl_classes,
+    };
+    let Some(owner) = implementations.get(&slot.method) else {
         return Some("0".to_string());
     };
+    if class_info.direct_narrowed_slot_method(slot_key, is_static, classes).is_some() {
+        return Some(match kind {
+            MethodKind::Instance => method_symbol(owner, &slot.method),
+            MethodKind::Static => static_method_symbol(owner, &slot.method),
+        });
+    }
     // A source variadic keeps its physical adapter, as `source_vtable_entry_symbol` keeps its
     // physical entry: every vtable caller of it already passes the generated slots.
     let source_abi = source_abi
         && source_method_adapters::uses_physical_func_args_abi(caller)
         && source_method_adapters::source_visible_signature(caller).is_ok();
-    let adapter = crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi);
+    let adapter =
+        crate::names::narrowed_vtable_adapter_name(owner, slot_key, is_static, source_abi);
     Some(crate::names::function_symbol(&adapter))
 }
 
@@ -4277,6 +4302,14 @@ fn source_static_vtable_entry(
     method_name: &str,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<String, String> {
+    if let Some(method) = class_info.direct_narrowed_slot_method(method_name, true, classes) {
+        return source_static_vtable_entry(class_info, method, classes);
+    }
+    if let Some(entry) =
+        narrowed_vtable_entry(class_info, method_name, MethodKind::Static, true, classes)
+    {
+        return Ok(entry);
+    }
     let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) else {
         return Ok("0".to_string());
     };
@@ -5499,6 +5532,7 @@ mod tests {
             abstract_static_methods: HashSet::new(),
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces: Vec::new(),
             interfaces: Vec::new(),
             constructor_param_to_prop: Vec::new(),

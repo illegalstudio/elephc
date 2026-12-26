@@ -326,7 +326,7 @@ pub struct InterfaceInfo {
     pub reflection_hidden: bool,
 }
 
-/// One retired, narrower instance-vtable slot left behind by a widening override.
+/// One retired instance- or static-vtable slot left behind by a widening override.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NarrowedVtableSlot {
     /// PHP's case-insensitive key of the method the slot dispatches.
@@ -517,11 +517,12 @@ pub struct ClassInfo {
     pub vtable_methods: Vec<String>,
     pub vtable_slots: HashMap<String, usize>,
     /// Inherited instance-vtable slots an override retired by adding trailing optional
-    /// parameters, keyed by the slot's generated key in `vtable_methods`.
+    /// parameters or by changing how a parameter or the return value travels, keyed by the
+    /// slot's generated key in `vtable_methods`.
     ///
-    /// A call through the ancestor that owns such a slot passes the ancestor's argument count,
-    /// so the slot holds an EIR adapter that supplies the override's defaults, while the method
-    /// key itself names the new, wider slot (see `docs/internals/the-type-checker.md`).
+    /// A call through the ancestor that owns such a slot passes the ancestor's arguments, so
+    /// the slot holds an EIR adapter that converts them and supplies the override's defaults,
+    /// while the method key itself names the new slot (see `docs/internals/the-type-checker.md`).
     pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>,
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
@@ -533,6 +534,9 @@ pub struct ClassInfo {
     pub abstract_static_methods: HashSet<String>,
     pub static_vtable_methods: Vec<String>,
     pub static_vtable_slots: HashMap<String, usize>,
+    /// Static counterpart of `narrowed_vtable_slots`, keyed as in `static_vtable_methods`:
+    /// `static::m()` in an ancestor passes the ancestor's representations.
+    pub narrowed_static_vtable_slots: HashMap<String, NarrowedVtableSlot>,
     /// Direct interface clauses in source order, including implicit enum contracts.
     /// Reflection prototype selection needs this before inheritance flattening and deduplication.
     pub declared_interfaces: Vec<String>,

@@ -375,3 +375,5 @@ mod consuming_reference_cow;
 mod magic_call_argument_owners;
 #[path = "runtime_gc/formatter_argument_owners.rs"]
 mod formatter_argument_owners;
+#[path = "runtime_gc/parameter_representation_owners.rs"]
+mod parameter_representation_owners;

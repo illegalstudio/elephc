@@ -851,6 +851,7 @@ pub(crate) fn insert_enum_metadata(
             abstract_static_methods,
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces,
             interfaces,
             constructor_param_to_prop: Vec::new(),
