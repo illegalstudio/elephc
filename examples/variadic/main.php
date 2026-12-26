@@ -98,3 +98,16 @@ echo "\n";
 $row = ["Ada", 36];
 printf("%s is %d\n", ...$row);
 var_dump(...$row);
+
+// An override may rename the variadic parameter; string keys still reach it
+class Tags {
+    public function render(string ...$tags): string { return json_encode($tags); }
+}
+class LabeledTags extends Tags {
+    public function render(string ...$labels): string { return "labels " . json_encode($labels); }
+}
+function show(Tags $tags, array $values): void {
+    echo $tags->render("a", "b") . " " . $tags->render(...$values) . "\n";
+}
+show(new Tags(), ["lang" => "php"]);
+show(new LabeledTags(), ["lang" => "php"]);

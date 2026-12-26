@@ -272,3 +272,90 @@ a7[8] a7[8] c1a7[8] c1a7[8] a1{"k":5} b1,k=5
 "#
     );
 }
+
+/// By-reference parameters of the selected override write to the caller's variables.
+#[test]
+fn test_method_callable_override_writes_references() {
+    let out = compile_and_run(
+        r#"<?php
+class R {
+ public function a(array &$a) { $a[] = "r"; }
+ public function n(?int &$n) { $n = 5; }
+ public function s(string &$s) { $s .= "r"; }
+ public function u(&$u) { $u = "ru"; }
+ public function m(mixed &$m) { $m = [1]; }
+ public function f(float &$f) { $f += 1.5; }
+ public function k(int $x, array &$a) { $a["k"] = $x; }
+}
+class R2 extends R {
+ public function a(array &$a) { $a["z"] = 2.5; }
+ public function s(string &$s) { $s .= "2"; }
+ public function u(&$u) { $u = 7; }
+ public function m(mixed &$m) { $m = null; }
+ public function f(float &$f) { $f += 2.5; }
+ public function k(int $x, array &$a) { $a["kk"] = $x; }
+}
+function f(R $x) {
+ $a=[0]; $c=$x->a(...); $c($a); $c($a); echo json_encode($a);
+ $s="s"; $c=$x->s(...); $c($s); ($x->s(...))($s); echo $s;
+ $u=1; $c=$x->u(...); $c($u); echo json_encode($u);
+ $m="q"; $c=$x->m(...); $c($m); echo json_encode($m);
+ $g=1.0; $c=$x->f(...); $c($g); ($x->f(...))($g); echo $g;
+ $b=[1]; $c=$x->k(...); $c(3, a: $b); echo json_encode($b);
+ $d=[1]; ($x->k(...))(a: $d, x: 4); echo json_encode($d), count($d);
+ $e=["p"=>1]; $c=$x->a(...); $c($e); foreach ($e as $kk=>$v) echo $kk,$v; echo "\n";
+}
+f(new R); f(new R2);"#,
+    );
+    assert_eq!(
+        out,
+        r#"[0,"r","r"]srr"ru"[1]4{"0":1,"k":3}{"0":1,"k":4}2p10r
+{"0":0,"z":2.5}s227null6{"0":1,"kk":3}{"0":1,"kk":4}2p1z2.5
+"#
+    );
+}
+
+/// A reference is passed as an address, so float and string references do not shift later arguments.
+#[test]
+fn test_method_callable_reference_arguments_keep_their_registers() {
+    let out = compile_and_run(
+        r#"<?php
+class R {
+    public function s(string &$s, int $n, float &$f, string $t) { $s .= $t . $n; $f += $n; }
+    public static function z(string &$s, int $n, float &$f, string $t) { $s .= "z" . $t . $n; $f += $n; }
+}
+class R2 extends R {
+    public function s(string &$s, int $n, float &$f, string $t) { $s .= "!" . $t . $n; $f -= $n; }
+}
+function call(callable $c) { $s = "a"; $f = 1.5; $c($s, 3, $f, "t"); echo $s, $f, "|"; }
+function f(R $x) {
+    $s = "a"; $f = 1.5; $m = $x->s(...);
+    $m($s, 3, $f, "t"); ($x->s(...))($s, 4, $f, "u"); echo $s, $f, "|";
+    call($x->s(...));
+}
+f(new R); f(new R2); call(R::z(...)); call([new R2, "s"]); call("R::z");"#,
+    );
+    assert_eq!(
+        out,
+        r#"at3u48.5|at34.5|a!t3!u4-5.5|a!t3-1.5|azt34.5|a!t3-1.5|azt34.5|"#
+    );
+}
+
+/// Nullable integer and array locals get the storage the parameter needs, overridden or not.
+#[test]
+fn test_method_callable_prepares_reference_locals() {
+    let out = compile_and_run(
+        r#"<?php
+class R { public function n(?int &$n) { $n = 5; } public function p(array &$a) { $a[] = 1; } }
+class R2 extends R { public function n(?int &$n) { $n = null; } }
+function f(R $x) {
+    $n = 1; $c = $x->n(...); $c($n); echo json_encode($n);
+    $a = [0]; ($x->p(...))($a); echo json_encode($a);
+}
+f(new R); f(new R2);"#,
+    );
+    assert_eq!(
+        out,
+        r#"5[0,1]null[0,1]"#
+    );
+}

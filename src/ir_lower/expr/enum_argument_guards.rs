@@ -330,7 +330,7 @@ fn scalar_element_member(ty: &PhpType) -> Option<&PhpType> {
 
 /// Whether a closure's declared variadic element type is converted on entry. Wider unions keep
 /// the value unconverted, as every other scalar-union parameter does.
-pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
+pub(crate) fn is_declared_scalar_element(ty: &PhpType) -> bool {
     scalar_element_member(ty).is_some()
 }
 

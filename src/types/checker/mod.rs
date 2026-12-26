@@ -146,9 +146,11 @@ pub(crate) struct Checker {
     pub closure_return_types: HashMap<String, PhpType>,
     /// Contextual parameter types inferred for inline array-callback closures, keyed by span.
     pub closure_param_hints: HashMap<Span, Vec<PhpType>>,
-    /// Closures whose body reads its by-value variadic collector as an exact `array`. Installed
+    /// Closures and methods whose by-value variadic collector may hold string keys. Installed
     /// before the walk by `callables::keyed_closure_tail`.
-    pub(crate) keyed_variadic_closures: HashSet<Span>,
+    pub(crate) keyed_collectors: callables::keyed_closure_tail::KeyedCollectors,
+    /// Folded names of the methods this walk saw called with arguments that may carry string keys.
+    pub(crate) keyed_method_names: HashSet<String>,
     /// Every closure literal with a by-value variadic collector this walk has met.
     pub(crate) variadic_closures: HashSet<Span>,
     /// Whether some call through a callable value may pass string keys.
@@ -1975,7 +1977,8 @@ fn check_types_on_compiler_stack(
         builtin_call_types: checker.builtin_call_types,
         closure_generator_spans: checker.closure_generator_spans,
         closure_param_hints: checker.closure_param_hints,
-        keyed_variadic_closures: checker.keyed_variadic_closures,
+        keyed_variadic_closures: checker.keyed_collectors.closures,
+        keyed_variadic_methods: checker.keyed_collectors.methods,
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,

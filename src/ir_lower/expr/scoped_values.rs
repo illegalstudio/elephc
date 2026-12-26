@@ -32,7 +32,13 @@ pub(super) fn lower_callable_array_value(ctx: &mut LoweringContext<'_, '_>, targ
 fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &CallableTarget, expr: &Expr, op: Op) -> LoweredValue {
     if let CallableTarget::Method { object, method } = target {
         let object = lower_expr(ctx, object);
-        return lower_instance_callable_descriptor(ctx, object, method, expr.span, op);
+        let receiver = view_receiver_as_private_scope(ctx, object, method, expr.span);
+        let callable = lower_instance_callable_descriptor(ctx, receiver, method, expr.span, op);
+        if receiver.value != object.value {
+            // The descriptor retained the borrowed view, so a temporary receiver is released here.
+            crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
+        }
+        return callable;
     }
     let data = ctx.intern_string(&callable_target_name(target));
     ctx.emit_value(
@@ -45,6 +51,42 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         PhpType::Callable,
         op.default_effects(),
         Some(expr.span),
+    )
+}
+
+/// Returns the calling class when `$object->method(...)` binds that class's own private method.
+///
+/// PHP prefers the private method the calling scope declares over a method of the same name in a
+/// subclass, even when the receiver's static class is that subclass.
+pub(super) fn private_callable_scope(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method: &str,
+) -> Option<String> {
+    let scope = ctx.current_class.as_deref()?.trim_start_matches('\\');
+    if class_name == scope || !is_same_or_descendant_class(ctx, class_name, scope) {
+        return None;
+    }
+    let info = ctx.classes.get(scope)?;
+    let method = php_symbol_key(method);
+    let private = info.method_visibilities.get(&method) == Some(&crate::parser::ast::Visibility::Private)
+        && info.method_declaring_classes.get(&method).is_some_and(|owner| owner == scope);
+    private.then(|| scope.to_string())
+}
+
+/// Types the receiver as the calling class when that class's private method is the one bound.
+fn view_receiver_as_private_scope(
+    ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, method: &str, span: crate::span::Span,
+) -> LoweredValue {
+    let PhpType::Object(class_name) = ctx.builder.value_php_type(receiver.value).codegen_repr() else {
+        return receiver;
+    };
+    let Some(scope) = private_callable_scope(ctx, class_name.trim_start_matches('\\'), method) else {
+        return receiver;
+    };
+    ctx.emit_value(
+        Op::Borrow, vec![receiver.value], None, PhpType::Object(scope),
+        Op::Borrow.default_effects(), Some(span),
     )
 }
 

@@ -389,6 +389,17 @@ pub(crate) fn lower_class_method(
         is_null_return: is_null_only_return_type(return_type),
         ..FunctionFlags::default()
     };
+    if check_result.keyed_variadic_methods
+        .contains(&format!("{}::{}", class_name, crate::names::php_symbol_key(method_name)))
+    {
+        // The body reads the collector as an exact `array`, and its `array<mixed>` storage holds
+        // the caller's values unconverted: box it and bind the declared scalar on entry.
+        function.flags.boxes_variadic_collector = true;
+        function.closure_variadic_element =
+            crate::types::signatures::variadic_source_element_type_expr(&signature)
+                .map(type_expr_to_php_type)
+                .filter(super::expr::is_declared_scalar_element);
+    }
     function.source_signature = Some(source_signature(&name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
     let mut env = env_from_signature(&signature, web);

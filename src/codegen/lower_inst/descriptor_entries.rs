@@ -78,9 +78,22 @@ pub(super) fn emit_instance_method_descriptor_entry_wrapper(
     Ok(wrapper_label)
 }
 
-/// Returns codegen-representation parameter types for a descriptor entry wrapper.
+/// Returns the parameter types a descriptor entry wrapper receives and forwards.
+///
+/// A by-reference parameter travels as one address word whatever it refers to: a `float &$f`
+/// is not in a floating-point register, and a `string &$s` does not take two registers.
 pub(super) fn descriptor_visible_arg_types(sig: &FunctionSig) -> Vec<PhpType> {
-    sig.params.iter().map(|(_, ty)| ty.codegen_repr()).collect()
+    sig.params
+        .iter()
+        .enumerate()
+        .map(|(index, (_, ty))| {
+            if sig.ref_params.get(index).copied().unwrap_or(false) {
+                PhpType::Int
+            } else {
+                ty.codegen_repr()
+            }
+        })
+        .collect()
 }
 
 /// Emits a descriptor entry wrapper body by reordering visible args after the receiver.

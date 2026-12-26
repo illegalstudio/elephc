@@ -152,6 +152,18 @@ pub(crate) fn hash_view_of_exact_array(arg: &Expr, ty: PhpType, in_place: bool) 
     PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
 }
 
+/// Returns whether `arg` is a local variable holding an exact PHP `array` of type `ty`, the one
+/// operand shape `ir_lower::expr::composed_array_builtins` accepts for `array_unique()`,
+/// `array_pad()` and `array_fill_keys()`. `args` are in parameter order: the call's names and
+/// static spreads are already resolved.
+pub(crate) fn is_exact_array_local(args: &[Expr], ty: &PhpType) -> bool {
+    ty.is_php_array()
+        && matches!(args.first().map(|arg| &arg.kind), Some(ExprKind::Variable(_)))
+        && !args.iter().any(|arg| {
+            matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_))
+        })
+}
+
 /// Returns the array key type carried by an array/associative-array type.
 ///
 /// Indexed arrays are integer-keyed; an associative array reports its declared key type.

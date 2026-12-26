@@ -253,6 +253,9 @@ impl Checker {
                 let object_ty = self.infer_type(object, env)?;
                 match object_ty {
                     PhpType::Object(class_name) => {
+                        let class_name = self
+                            .private_callable_scope(&class_name, &method_key)
+                            .unwrap_or(class_name);
                         // See the static-method arm: promote before publishing the wrapper, so
                         // the descriptor and the method frame agree on one collector container.
                         self.promote_descriptor_variadic_container_for_method(
@@ -307,15 +310,17 @@ impl Checker {
                         let mut effective_sig =
                             Self::callable_sig_for_declared_params(sig, &declared_flags);
                         // Without a declared return type nothing constrains an override's
-                        // result, so the type inferred from this body does not describe it.
+                        // result, so the type inferred from this body does not describe it. An
+                        // abstract method has no body, so its return is only a placeholder.
                         if !effective_sig.declared_return
-                            && crate::types::receiver_methods::runtime_class_selects_method(
-                                &self.classes,
-                                &self.interfaces,
-                                &class_name,
-                                &method_key,
-                                self.current_class.as_deref(),
-                            )
+                            && (class_info.abstract_methods.contains(&method_key)
+                                || crate::types::receiver_methods::runtime_class_selects_method(
+                                    &self.classes,
+                                    &self.interfaces,
+                                    &class_name,
+                                    &method_key,
+                                    self.current_class.as_deref(),
+                                ))
                         {
                             effective_sig.return_type = PhpType::Mixed;
                         }
@@ -401,10 +406,38 @@ impl Checker {
                     },
                     span,
                 );
-                self.infer_type(&call_expr, env)?;
+                let scope = match self.infer_type(object, env)? {
+                    PhpType::Object(class_name) => self
+                        .private_callable_scope(&class_name, &crate::names::php_symbol_key(method)),
+                    _ => None,
+                };
+                match scope {
+                    Some(scope) => {
+                        self.infer_method_call_on_class_type(&scope, method, args, &call_expr, env)?;
+                    }
+                    None => {
+                        self.infer_type(&call_expr, env)?;
+                    }
+                }
             }
         }
         self.resolve_first_class_callable_sig(target, span, env)
+    }
+
+    /// Returns the calling class when `$object->method(...)` binds that class's own private
+    /// method, which PHP prefers over a method of the same name in the receiver's subclass.
+    ///
+    /// `ir_lower::expr::scoped_values::private_callable_scope` applies the same rule.
+    fn private_callable_scope(&self, class_name: &str, method_key: &str) -> Option<String> {
+        let scope = self.current_class.as_deref()?;
+        if !self.is_subclass_of(class_name, scope) {
+            return None;
+        }
+        let info = self.classes.get(scope)?;
+        let private = info.method_visibilities.get(method_key)
+            == Some(&crate::parser::ast::Visibility::Private)
+            && info.method_declaring_classes.get(method_key).is_some_and(|owner| owner == scope);
+        private.then(|| scope.to_string())
     }
 
     /// Specializes a first-class target for a descriptor invocation such as `call_user_func()`.

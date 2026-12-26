@@ -18,8 +18,11 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_pad",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayPad,
+    semantics: crate::builtins::semantics::with_argument_lowering(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayPad),
+        crate::builtins::semantics::BuiltinArgumentLowering::ExactArrayLocal(
+            crate::builtins::semantics::ExactArrayOp::Pad,
+        ),
     ),
 }
 
@@ -31,6 +34,9 @@ builtin! {
 /// (exactly 3) is pre-validated by the registry.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    if crate::types::checker::builtins::is_exact_array_local(cx.args, &ty) {
+        return Ok(PhpType::php_array());
+    }
     if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
         return Err(CompileError::new(
             cx.span,

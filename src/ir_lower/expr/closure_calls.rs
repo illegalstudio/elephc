@@ -70,6 +70,8 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
         // arguments must reach the descriptor as written instead of in the static signature's ABI.
         if !instance_callable_dispatches_on_runtime_class(ctx, &target) {
             instance_signature = instance_callable_signature(&target).cloned();
+        } else if let Some(signature) = instance_callable_signature(&target) {
+            super::call_arg_coercion::prepare_descriptor_reference_locals(ctx, signature, args);
         }
         if let StaticCallableBinding::InstanceMethod { object, method, .. } = &target {
             instance_guard_description = instance_callable_guard_description(ctx, &target);

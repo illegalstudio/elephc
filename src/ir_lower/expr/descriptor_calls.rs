@@ -295,6 +295,9 @@ pub(super) fn lower_first_class_callable_expr_call(
                 .map(|signature| normalize_value_php_type(crate::types::eir_value_php_type(&signature.return_type)))
                 .unwrap_or_else(|| dynamic_callable_result_type(ctx, callable.value, expr));
             let mut callable = root_descriptor_callback(ctx, callable, result_type, expr.span);
+            if let Some(signature) = &signature {
+                super::call_arg_coercion::prepare_descriptor_reference_locals(ctx, signature, args);
+            }
             let arg_container =
                 lower_untyped_descriptor_invoker_arg_container_for_callable(ctx, &mut callable, args, expr.span);
             Some(emit_callable_descriptor_invoke(

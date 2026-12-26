@@ -2954,7 +2954,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `MethodCall` | Lower receiver and args; emit method dispatch/vtable/descriptor path. |
 | `NullsafeMethodCall` | Null-check receiver; null path returns null, object path emits method call. |
 | `StaticMethodCall` | Resolve receiver metadata or late-static dispatch; emit static method call. |
-| `FirstClassCallable` | Emit descriptor/wrapper metadata for function, static method, or method target; object-method targets carry the evaluated receiver as the `FirstClassCallableNew` operand. |
+| `FirstClassCallable` | Emit descriptor/wrapper metadata for function, static method, or method target; object-method targets carry the evaluated receiver as the `FirstClassCallableNew` operand. The backend emits one descriptor per overriding method and selects it by the receiver's runtime class (`method_callable_overrides.rs`); direct calls recovered from the instruction use the vtable. |
 | `This` | Load current object receiver. |
 | `PtrCast` | Lower expression; preserve pointer bits and change `php_type` metadata. |
 | `BufferNew` | Lower length and emit `BufferNew`. |
