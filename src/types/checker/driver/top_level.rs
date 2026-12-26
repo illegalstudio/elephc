@@ -218,7 +218,9 @@ impl Checker {
                 | "Cannot index non-array"
                 | "Property access requires an object or typed pointer"
         ) || message.starts_with("Undefined property: ")
-            || (message.starts_with("Cannot call $") && message.contains("not a callable"))
+            || ((message.starts_with("Cannot call $")
+                || message.starts_with("Cannot call expression"))
+                && message.contains("not a callable"))
             // Spelled as the diagnostic reads, which is PHP's own vocabulary: this branch of the
             // checker renders types with `Display` (`callable`, `null`) rather than `Debug`
             // (`Callable`, `Void`). Matching a rendered message is a coupling, so it is worth

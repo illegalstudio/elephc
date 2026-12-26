@@ -456,6 +456,13 @@ impl Checker {
             for return_info in &return_infos[1..] {
                 widest = Self::wider_type(&widest, &return_info.ty);
             }
+            // One `__get()` serves unrelated properties, so an `int` one must not be folded into
+            // the `string` another returns: `$o->count` would read back as text.
+            if php_symbol_key(&method.name) == "__get"
+                && returns_distinct_values(return_infos.iter().map(|info| &info.ty))
+            {
+                widest = PhpType::Mixed;
+            }
             Some(widest)
         };
         let inferred_return = raw_inferred.clone().unwrap_or(PhpType::Void);
@@ -723,6 +730,20 @@ impl Checker {
             }
         }
     }
+}
+
+/// Reports whether the returns carry more than one type besides `null`.
+fn returns_distinct_values<'a>(return_types: impl Iterator<Item = &'a PhpType>) -> bool {
+    let mut value_types = return_types
+        .flat_map(|ty| match ty {
+            PhpType::Union(members) => members.as_slice(),
+            ty => std::slice::from_ref(ty),
+        })
+        .filter(|ty| !matches!(ty, PhpType::Void | PhpType::Never));
+    let Some(first) = value_types.next() else {
+        return false;
+    };
+    value_types.any(|ty| ty != first)
 }
 
 /// Returns true when a method return type is a homogeneous array of callables.

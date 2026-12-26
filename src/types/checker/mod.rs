@@ -101,6 +101,15 @@ pub(crate) fn deprecated_constant_message(name: &str) -> Option<&'static str> {
     }
 }
 
+/// One failed walk of a function body or of its return contract.
+#[derive(Clone)]
+pub(crate) struct FailedFunctionWalk {
+    /// Parameter types the body was walked with.
+    pub params: Vec<(String, PhpType)>,
+    /// Every error the walk returned, including those of functions it resolved on the way.
+    pub errors: Vec<CompileError>,
+}
+
 pub(crate) struct Checker {
     /// Target platform for codegen (affects ABI, sizes, and platform checks).
     /// Full compilation target. `platform` drives OS constants; `apple_variant`
@@ -118,6 +127,9 @@ pub(crate) struct Checker {
     pub completed_function_signatures: HashSet<String>,
     /// Body errors of each function's latest failed walk, cleared when the body is walked again.
     pub failed_function_body_errors: HashMap<String, Vec<CompileError>>,
+    /// Every failed function walk made before method returns are inferred: the parameter types it
+    /// used and its errors, by function name. `None` once the driver starts settling signatures.
+    pub first_pass_function_failures: Option<HashMap<String, Vec<FailedFunctionWalk>>>,
     /// Failed untyped-parameter functions the final top-level pass walks again at their next
     /// direct call, with the argument types that call settles on.
     pub rewalk_failed_body_at_next_call: HashSet<String>,
