@@ -589,9 +589,7 @@ pub(in crate::optimize) fn fold_expr(expr: Expr) -> Expr {
         ExprKind::ArrayLiteralMixed(entries) => {
             let literal = ExprKind::ArrayLiteralMixed(entries.into_iter()
                 .map(|entry| entry.map_exprs(fold_expr)).collect());
-            crate::types::fold_spreadless_mixed_array_literal(
-                &literal, crate::codegen_support::compile_php_version(),
-            ).unwrap_or(literal)
+            crate::types::fold_spreadless_mixed_array_literal(&literal).unwrap_or(literal)
         }
         ExprKind::Match {
             subject,
