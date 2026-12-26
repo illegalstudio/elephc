@@ -44,8 +44,19 @@ pub struct PromotableArrays {
     pub raw_sites: HashSet<(String, Span)>,
 }
 
-/// Fixed-point loop storage contracts keyed by `(function-like scope, loop span)`.
-pub(crate) type LoopStorageTypes = HashMap<(String, Span), TypeEnv>;
+/// What the checker proved about the locals one loop carries around its back edge.
+#[derive(Debug, Clone, Default)]
+pub struct LoopStorageContract {
+    /// Fixed-point representations, materialized before the loop is entered.
+    pub types: TypeEnv,
+    /// Locals some store in the loop may set to `null` (a `?T` call result or property, a
+    /// `mixed` value, the literal), judged by the stored value's type where it is checked, so
+    /// a value a guard proved non-null does not count.
+    pub null_stores: HashSet<String>,
+}
+
+/// Loop storage contracts keyed by `(function-like scope, loop span)`.
+pub(crate) type LoopStorageTypes = HashMap<(String, Span), LoopStorageContract>;
 
 /// Value reads keyed by body scope, source span and local name; visits join conservatively.
 pub(crate) type LocalValueReadTypes = HashMap<(String, Span, String), PhpType>;
