@@ -84,7 +84,7 @@ fn synthesized_magic_call_args(
 /// (directly or through a parent class). Interface `extends` is a third, resolved by
 /// [`interface_extends`]. Missing the `implements` edge makes a call through an interface
 /// receiver look like an undefined method even when a descendant supplies it.
-fn descends_from(ctx: &LoweringContext<'_, '_>, type_name: &str, ancestor: &str) -> bool {
+pub(super) fn descends_from(ctx: &LoweringContext<'_, '_>, type_name: &str, ancestor: &str) -> bool {
     let ancestor_key = crate::names::php_symbol_key(ancestor.trim_start_matches('\\'));
     let mut current = Some(type_name.trim_start_matches('\\'));
     let mut visited = std::collections::HashSet::new();
@@ -503,6 +503,11 @@ pub(super) fn lower_method_call(
         }
     }
     if let Some(call) = enum_interface_calls::lower_enum_interface_call(ctx, object, method, args, op, expr) {
+        return call;
+    }
+    if let Some(call) = override_dispatch::lower_instance(
+        ctx, object, method, args, op, expr, unrecorded_scalar_guards,
+    ) {
         return call;
     }
     if let Some(synthesized) = descendant_magic_call {

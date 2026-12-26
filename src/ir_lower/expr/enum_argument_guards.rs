@@ -54,6 +54,9 @@ fn guard_parameter_at(
         name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
     ).count() + 1;
     let expected = diagnostic_type(ty);
+    let given = ctx.selected_guard_site.map_or_else(|| " given".to_string(), |site| format!(
+        " given, called in {} on line {}", ctx.source_path().unwrap_or("unknown"), site.line,
+    ));
     let literal = |text| Expr::new(ExprKind::StringLiteral(text), span);
     let prefix = if let Some(position) = position {
         concat(literal(format!("{class}::{method}(): Argument #")),
@@ -62,7 +65,7 @@ fn guard_parameter_at(
         literal(format!("{class}::{method}(): Argument #{argument} (${name}) must be of type {expected}, "))
     };
     let message = concat(prefix, concat(runtime_type(variable, ty, span),
-        Expr::new(ExprKind::StringLiteral(" given".to_string()), span), span), span);
+        Expr::new(ExprKind::StringLiteral(given), span), span), span);
     throw_message(ctx, "TypeError", message, span);
     ctx.builder.position_at_end(ok);
     bind_implicit_integer(ctx, ty, variable, span);

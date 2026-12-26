@@ -594,7 +594,7 @@ fn magic_call_args(method: &str, args: &[Expr], span: Span) -> Vec<Expr> {
 /// Stores one arm's call result into the merge temporary (or, under `$r =& static::m()`, gives a
 /// by-value result its own reference cell) and joins the merge block.
 #[allow(clippy::too_many_arguments)]
-fn finish_private_late_static_arm(
+pub(super) fn finish_private_late_static_arm(
     ctx: &mut LoweringContext<'_, '_>,
     temp_name: Option<&str>,
     result_type: &PhpType,

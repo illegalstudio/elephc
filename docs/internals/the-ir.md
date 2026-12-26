@@ -1381,6 +1381,15 @@ pieces must stay in agreement:
    the branch that runs the scope's own method is `Exact`. A callable whose
    method is resolved from the receiver's static class (#2466) leaves such a
    method unchecked.
+   A virtual call with named, omitted or unpacked arguments binds them against
+   the runtime method (`override_dispatch.rs`). `override_binding.rs` compares
+   the shared `CallArgPlan` of the static signature with that of each override;
+   only an override that binds differently gets an arm, reached by `instanceof`
+   (`static::` compares the called-class id) and lowered against its own
+   signature. Every other class keeps the ordinary virtual call, and a call all
+   overrides bind alike emits no dispatch. Arguments containing calls are
+   evaluated once before the tests, and an arm whose parameter types the checker
+   did not validate checks them at run time.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose

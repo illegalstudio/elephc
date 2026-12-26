@@ -44,7 +44,9 @@ pub(super) fn lower(
     let select_all = key == "__invoke" || ctx.classes.values().any(|info|
         !info.methods.contains_key(&key) && info.methods.contains_key("__call"))
         || ctx.classes.values().any(|info| info.methods.get(&key).is_some_and(|sig|
-            sig.variadic.is_none() && args.len() > sig.params.len()));
+            sig.variadic.is_none() && args.len() > sig.params.len()))
+        // Without a common signature, names, unpacks and omitted defaults bind per method.
+        || signature.is_none() && binds_by_signature(ctx, &key, args);
     if signature.is_some() && !select_all { return None; }
     let candidates = candidates(ctx, method, select_all);
     if candidates.is_empty() && key != "__invoke" { return None; }
@@ -52,6 +54,13 @@ pub(super) fn lower(
         lower_guarded_nullsafe_receiver(ctx, object, PhpType::Mixed, expr, |ctx, object|
             dispatch(ctx, object, method, args, &candidates, expr))
     } else { dispatch(ctx, object, method, args, &candidates, expr) })
+}
+
+/// Whether the values `args` supplies depend on which class's method `key` receives them.
+fn binds_by_signature(ctx: &LoweringContext<'_, '_>, key: &str, args: &[Expr]) -> bool {
+    args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)))
+        || ctx.classes.values().any(|info| info.methods.get(key).is_some_and(|signature|
+            args.len() < crate::types::call_args::regular_param_count(signature)))
 }
 
 /// Includes accessible native classes while leaving different or eval-only signatures untouched.
@@ -71,7 +80,7 @@ fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> 
         }
         let declaring = info.method_declaring_classes.get(selected_key).map(String::as_str).unwrap_or(&name);
         if info.method_visibilities.get(selected_key).is_some_and(|visibility|
-            !ir_can_access_member(ctx, declaring, visibility)) { continue; }
+            !can_call(ctx, declaring, visibility, selected_key)) { continue; }
         let implementation = info.method_impl_classes.get(selected_key)
             .filter(|implementation| ctx.classes.contains_key(*implementation))
             .cloned().unwrap_or_else(|| name.clone());
@@ -84,6 +93,20 @@ fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> 
         }
     }
     groups
+}
+
+/// Whether the current scope may call `declaring`'s method `key`.
+///
+/// PHP checks a protected override against the class that first declared the method, so an
+/// ancestor or a sibling of `declaring` may call it too.
+fn can_call(ctx: &LoweringContext<'_, '_>, declaring: &str, visibility: &Visibility, key: &str) -> bool {
+    if ir_can_access_member(ctx, declaring, visibility) { return true; }
+    let Some(scope) = ctx.current_class.as_deref() else { return false; };
+    *visibility == Visibility::Protected && (class_extends_class(ctx, declaring, scope)
+        || ctx.classes.iter().any(|(ancestor, info)|
+            info.method_visibilities.get(key) == Some(&Visibility::Protected)
+                && class_extends_class(ctx, declaring, ancestor)
+                && class_extends_class(ctx, scope, ancestor)))
 }
 
 /// Publishes empty result and class-name slots before the receiver or selected call can throw.

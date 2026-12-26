@@ -353,6 +353,9 @@ pub(super) fn lower_method_call_with_receiver(
     if let Some(call) = enum_interface_calls::lower_enum_interface_call(ctx, object, method, args, op, expr) {
         return call;
     }
+    if let Some(call) = override_dispatch::lower_instance(ctx, object, method, args, op, expr, false) {
+        return call;
+    }
     if let Some(call) = selected_native_methods::lower(ctx, object, method, args, op, expr) {
         return call;
     }
@@ -409,6 +412,7 @@ fn lower_method_call_with_binding(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, method: &str,
     args: &[Expr], op: Op, expr: &Expr, selected_enum: bool,
 ) -> LoweredValue {
+    let guard_selected = std::mem::take(&mut ctx.guard_selected_arguments);
     if let Some(call) = magic_method_calls::lower(ctx, object, method, args, op, expr) {
         return call;
     }
@@ -455,12 +459,16 @@ fn lower_method_call_with_binding(
         .expect("call argument scope")
         .live_property_reference_arguments = !args.iter().any(is_spread_arg);
     let enum_args = singular_object_class(&ctx.builder.value_php_type(object.value))
-        .and_then(|(class, _)| ctx.enums.contains_key(class).then(|| class.to_string()))
-        .and_then(|class| sig.as_ref().and_then(|signature|
+        .and_then(|(class, _)| (guard_selected || ctx.enums.contains_key(class)).then(|| class.to_string()))
+        .and_then(|class| sig.as_ref().and_then(|signature| if guard_selected {
+            Some(selected_method_arguments::lower_guarded(
+                ctx, signature, args, &class, dispatch_method, expr.span))
+        } else {
             enum_method_args::lower_arguments(ctx, signature, args, &class, dispatch_method, expr.span)
                 .or_else(|| selected_enum.then(|| enum_static_args::lower_arguments(
                     ctx, signature, args, &class, dispatch_method, expr.span,
-                )).flatten())));
+                )).flatten())
+        }));
     // PHP checks the parameters of the method the receiver's runtime class selects.
     let guard_dispatch = receiver_class.clone().map(|class| super::GuardDispatch::Receiver {
         receiver: object.value,
@@ -517,6 +525,7 @@ fn lower_method_call_with_binding(
         op.default_effects(),
         Some(expr.span),
     );
+    ctx.invalidate_callable_ref_argument_locals(sig.as_ref(), &arg_values);
     let call = finish_reference_return_call(
         ctx, call, sig.as_ref(), reference_staging.as_ref(), expr.span,
     );
