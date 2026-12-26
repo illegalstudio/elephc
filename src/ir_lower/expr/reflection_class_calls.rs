@@ -46,11 +46,16 @@ fn evaluate_discarded_reflection_arguments(ctx: &mut LoweringContext<'_, '_>, ar
 }
 
 /// Lowers `ReflectionClass::newInstance()` by constructing the reflected class name.
+///
+/// `counts_named` says whether a named argument counts as a constructor argument when php-src
+/// refuses a class without a constructor: `newInstanceArgs()` counts every element of its array,
+/// while `newInstance()` counts positional arguments only (`ZEND_NUM_ARGS()`).
 pub(super) fn lower_reflection_class_new_instance(
     ctx: &mut LoweringContext<'_, '_>,
     object_expr: Option<&Expr>,
     object: LoweredValue,
     args: &[Expr],
+    counts_named: bool,
     expr: &Expr,
 ) -> LoweredValue {
     if let Some(object_expr) = object_expr {
@@ -129,25 +134,34 @@ pub(super) fn lower_reflection_class_new_instance(
     let may_reflect_directory = object_expr
         .and_then(|object_expr| reflection_class_reflected_class(ctx, object_expr))
         .is_none_or(|reflected| reflected.trim_start_matches('\\').eq_ignore_ascii_case("Directory"));
-    // A spread only known at run time leaves the argument count, which picks the throwable, open.
-    if may_reflect_directory
-        && !args.iter().any(is_spread_arg)
-        && may_name_internal_directory(ctx, class_name)
-    {
+    if may_reflect_directory && may_name_internal_directory(ctx, class_name) {
         // php-src evaluates the arguments, then Directory's `get_constructor` throws its Error;
-        // with any argument `newInstance*()` throws its ReflectionException over that Error.
+        // with a counted argument `newInstance*()` throws its ReflectionException over that
+        // Error. A spread only known at run time leaves that count open until it ran.
         // Reading `__name` already consumed the receiver; only the name is still held here, and
         // it stays pinned while the arguments run, as on the constructing path below.
-        refuse_runtime_directory_name(ctx, class_name, !args.is_empty(), expr.span, |ctx| {
+        let runtime_spread = args.iter().any(is_spread_arg);
+        let counted = if counts_named {
+            !args.is_empty()
+        } else {
+            args.iter().any(|arg| !matches!(arg.kind, ExprKind::NamedArg { .. }))
+        };
+        refuse_runtime_directory_name(ctx, class_name, counted, expr.span, |ctx| {
             let pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
-            evaluate_discarded_reflection_arguments(ctx, &args);
+            let counted_at_run_time = if runtime_spread {
+                lower_discarded_args_bind_positional(ctx, &args, expr.span)
+            } else {
+                evaluate_discarded_reflection_arguments(ctx, &args);
+                None
+            };
             if ctx.builder.insertion_block_is_terminated() {
-                return;
+                return None;
             }
             unpin_in_flight_owners(ctx, pins, expr.span);
             if ctx.value_is_owning_temporary(class_name) {
                 crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
             }
+            counted_at_run_time
         });
     }
     if args.iter().any(is_spread_arg)
@@ -255,7 +269,7 @@ pub(super) fn lower_reflection_class_new_instance_args(
                 info.is_abstract
             }) || non_public_constructor || is_internal_directory(ctx, &class_name) {
                 return lower_reflection_class_new_instance(
-                    ctx, Some(object_expr), object, &forwarded_args, expr,
+                    ctx, Some(object_expr), object, &forwarded_args, true, expr,
                 );
             }
             let class_name = crate::names::Name::from_parts(
@@ -279,7 +293,7 @@ pub(super) fn lower_reflection_class_new_instance_args(
             return lower_expr(ctx, &constructor);
         }
     }
-    lower_reflection_class_new_instance(ctx, object_expr, object, &forwarded_args, expr)
+    lower_reflection_class_new_instance(ctx, object_expr, object, &forwarded_args, true, expr)
 }
 
 /// Lowers `ReflectionClass::newInstanceWithoutConstructor()` to constructorless allocation.

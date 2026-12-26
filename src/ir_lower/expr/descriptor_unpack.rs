@@ -78,6 +78,26 @@ pub(super) fn begin_descriptor_unpack(
     DescriptorUnpackState { owner, hash_ty, next_index, named_seen }
 }
 
+/// Answers whether any positional value was bound so far: the container's next integer key is
+/// then past 0. A walk that only counts the arguments a call received reads it once every argument
+/// and spread ran.
+pub(super) fn descriptor_unpack_bound_positional(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &DescriptorUnpackState,
+    span: Span,
+) -> LoweredValue {
+    let next = ctx.load_local(&state.next_index, Some(span));
+    let zero = emit_i64_at_span(ctx, 0, span);
+    ctx.emit_value(
+        Op::ICmp,
+        vec![next.value, zero.value],
+        Some(Immediate::CmpPredicate(CmpPredicate::Ne)),
+        PhpType::Bool,
+        Op::ICmp.default_effects(),
+        Some(span),
+    )
+}
+
 /// Binds one positional value at the container's next integer key.
 pub(super) fn bind_descriptor_unpack_positional(
     ctx: &mut LoweringContext<'_, '_>,

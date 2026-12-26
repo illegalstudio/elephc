@@ -140,7 +140,8 @@ var_dump(dir("refusing://x"));
 
 /// A refused `ReflectionClass::newInstance()` (of `Directory`, or of a class with a private
 /// constructor) keeps each argument alive while the later ones run, as php-src binds the whole
-/// list first; a later argument that throws still releases the earlier ones.
+/// list first; a later argument that throws still releases the earlier ones. A spread known only
+/// at run time keeps that order, and its values stay owned by the array that held them.
 #[test]
 fn test_dir_object_reflection_refusal_keeps_arguments_alive() {
     let out = compile_and_run(r#"<?php
@@ -180,8 +181,27 @@ try {
 } catch (RuntimeException $e) {
     echo $e->getMessage(), "\n";
 }
+$spread = $argc > 5 ? [] : [new Tracked("spread"), "key" => 1];
+$runtime = $argc > 5 ? new ReflectionClass("Hidden") : new ReflectionClass("Directory");
+try {
+    $runtime->newInstance(new Tracked("four"), ...$spread, path: alive("four"));
+} catch (ReflectionException $e) {
+    echo "refused\n";
+}
+try {
+    $runtime->newInstance(new Tracked("five"), ...$spread, path: boom());
+} catch (RuntimeException $e) {
+    echo $e->getMessage(), "\n";
+}
+// PHP releases them later than elephc (its exception traces keep arguments), so compare the set.
+unset($spread);
+sort($destroyed);
+echo implode(",", $destroyed), "\n";
 "#);
-    assert_eq!(out, "one is alive\nrefused\ntwo is alive\nrefused\nboom\n");
+    assert_eq!(
+        out,
+        "one is alive\nrefused\ntwo is alive\nrefused\nboom\nfour is alive\nrefused\nboom\nfive,four,one,spread,three,two\n"
+    );
 }
 
 /// A refused `newInstance()` releases its arguments first to last, and a destructor that throws
@@ -358,6 +378,107 @@ argument evaluated
 ReflectionException: Class Directory does not have a constructor, so you cannot pass any constructor arguments <- Error: Cannot directly construct Directory, use dir() instead
 Error: Cannot directly construct Directory, use dir() instead
 Error: Cannot directly construct Directory, use dir() instead
+"#);
+}
+
+/// `newInstance()` counts positional arguments only, as php-src's `ZEND_NUM_ARGS()` does: named
+/// arguments, and the string keys of a spread, leave the construction `Error` alone, while one
+/// positional argument turns it into the `ReflectionException` over it. `newInstanceArgs()` counts
+/// every element of its array. A spread known only at run time is counted once it ran, and keeps
+/// PHP's unpacking errors (a positional key after a name, a name bound twice). The receiver's class
+/// is known statically, only at run time, or to eval.
+#[test]
+fn test_dir_object_reflection_counts_positional_arguments() {
+    let out = compile_and_run(r#"<?php
+function arg($value) {
+    echo "argument ", json_encode($value), "\n";
+    return $value;
+}
+function reflect(): ReflectionClass {
+    return new ReflectionClass("Directory");
+}
+function report(string $case, Throwable $e): void {
+    $previous = $e->getPrevious();
+    echo $case, ": ", get_class($e), $previous ? " <- " . get_class($previous) : "", " (", $e->getMessage(), ")\n";
+}
+$none = $argc > 5 ? [1] : [];
+$one = $argc > 5 ? [] : [1];
+$named = $argc > 5 ? [] : ["path" => "."];
+$both = $argc > 5 ? [] : [1, "path" => "."];
+$late = $argc > 5 ? [] : ["path" => ".", 1];
+foreach (["static" => new ReflectionClass("Directory"), "runtime" => reflect()] as $kind => $reflection) {
+    $cases = [
+        "named" => fn() => $reflection->newInstance(path: arg(".")),
+        "positional and named" => fn() => $reflection->newInstance(arg(1), path: arg(".")),
+        "empty literal spread" => fn() => $reflection->newInstance(...[]),
+        "named literal spread" => fn() => $reflection->newInstance(...["path" => arg(".")]),
+        "empty spread" => fn() => $reflection->newInstance(...$none),
+        "positional spread" => fn() => $reflection->newInstance(...$one),
+        "named spread" => fn() => $reflection->newInstance(...$named),
+        "mixed spread" => fn() => $reflection->newInstance(...$both),
+        "spread then named" => fn() => $reflection->newInstance(...$none, path: arg(".")),
+        "positional after named" => fn() => $reflection->newInstance(...$late),
+        "duplicate name" => fn() => $reflection->newInstance(...$named, ...$named),
+        "named array" => fn() => $reflection->newInstanceArgs(["path" => "."]),
+    ];
+    foreach ($cases as $case => $call) {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            report("$kind $case", $e);
+        }
+    }
+}
+eval('$reflection = new ReflectionClass("Directory");');
+eval('try { $reflection->newInstance(path: arg(".")); } catch (Throwable $e) { report("eval named", $e); }');
+eval('try { $reflection->newInstance(arg(1), path: "."); } catch (Throwable $e) { report("eval positional and named", $e); }');
+eval('try { $reflection->newInstance(...$none); } catch (Throwable $e) { report("eval empty spread", $e); }');
+eval('try { $reflection->newInstance(...$one); } catch (Throwable $e) { report("eval positional spread", $e); }');
+eval('try { $reflection->newInstance(...$named); } catch (Throwable $e) { report("eval named spread", $e); }');
+eval('try { $reflection->newInstanceArgs(["path" => "."]); } catch (Throwable $e) { report("eval named array", $e); }');
+"#);
+    assert_eq!(out, r#"argument "."
+static named: Error (Cannot directly construct Directory, use dir() instead)
+argument 1
+argument "."
+static positional and named: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+static empty literal spread: Error (Cannot directly construct Directory, use dir() instead)
+argument "."
+static named literal spread: Error (Cannot directly construct Directory, use dir() instead)
+static empty spread: Error (Cannot directly construct Directory, use dir() instead)
+static positional spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+static named spread: Error (Cannot directly construct Directory, use dir() instead)
+static mixed spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+argument "."
+static spread then named: Error (Cannot directly construct Directory, use dir() instead)
+static positional after named: Error (Cannot use positional argument after named argument during unpacking)
+static duplicate name: Error (Named parameter $path overwrites previous argument)
+static named array: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+argument "."
+runtime named: Error (Cannot directly construct Directory, use dir() instead)
+argument 1
+argument "."
+runtime positional and named: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+runtime empty literal spread: Error (Cannot directly construct Directory, use dir() instead)
+argument "."
+runtime named literal spread: Error (Cannot directly construct Directory, use dir() instead)
+runtime empty spread: Error (Cannot directly construct Directory, use dir() instead)
+runtime positional spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+runtime named spread: Error (Cannot directly construct Directory, use dir() instead)
+runtime mixed spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+argument "."
+runtime spread then named: Error (Cannot directly construct Directory, use dir() instead)
+runtime positional after named: Error (Cannot use positional argument after named argument during unpacking)
+runtime duplicate name: Error (Named parameter $path overwrites previous argument)
+runtime named array: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+argument "."
+eval named: Error (Cannot directly construct Directory, use dir() instead)
+argument 1
+eval positional and named: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+eval empty spread: Error (Cannot directly construct Directory, use dir() instead)
+eval positional spread: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
+eval named spread: Error (Cannot directly construct Directory, use dir() instead)
+eval named array: ReflectionException <- Error (Class Directory does not have a constructor, so you cannot pass any constructor arguments)
 "#);
 }
 

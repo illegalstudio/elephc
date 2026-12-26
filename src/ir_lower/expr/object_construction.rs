@@ -41,14 +41,16 @@ pub(super) fn may_name_internal_directory(
 /// `before_throw` runs first on the refusing edge: reflection evaluates its arguments there, as
 /// PHP does before `newInstance*()` runs, and releases what it holds. With `reflection_arguments`, the
 /// construction `Error` becomes the previous of the `ReflectionException` php-src throws next for
-/// arguments to a class without a constructor. The refusing edge is a dead end, so the local
-/// facts it changed are restored for the other.
+/// arguments to a class without a constructor. When the argument count is known only once the
+/// arguments ran (a runtime spread), `before_throw` answers a `bool` value instead, which picks
+/// between the two throwables at run time. The refusing edge is a dead end, so the local facts it
+/// changed are restored for the other.
 pub(super) fn refuse_runtime_directory_name(
     ctx: &mut LoweringContext<'_, '_>,
     class_name: LoweredValue,
     reflection_arguments: bool,
     span: Span,
-    before_throw: impl FnOnce(&mut LoweringContext<'_, '_>),
+    before_throw: impl FnOnce(&mut LoweringContext<'_, '_>) -> Option<LoweredValue>,
 ) {
     let names_directory = ctx.emit_value(
         Op::RuntimeCall,
@@ -70,46 +72,28 @@ pub(super) fn refuse_runtime_directory_name(
     let saved_types = ctx.local_types_snapshot();
     let saved_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(refused);
-    before_throw(ctx);
+    let counted_at_run_time = before_throw(ctx);
     if !ctx.builder.insertion_block_is_terminated() {
-        let error = Expr::new(
-            ExprKind::NewObject {
-                class_name: Name::unqualified("Error"),
-                args: vec![Expr::new(
-                    ExprKind::StringLiteral(
-                        crate::types::checker::builtin_directory::CONSTRUCTION_ERROR.to_string(),
-                    ),
-                    span,
-                )],
-            },
-            span,
-        );
-        let thrown = if reflection_arguments {
-            Expr::new(
-                ExprKind::NewObject {
-                    class_name: Name::unqualified("ReflectionException"),
-                    args: vec![
-                        Expr::new(
-                            ExprKind::StringLiteral(DIRECTORY_REFLECTION_ARGUMENTS_ERROR.to_string()),
-                            span,
-                        ),
-                        Expr::new(ExprKind::IntLiteral(0), span),
-                        error,
-                    ],
-                },
-                span,
-            )
-        } else {
-            error
-        };
-        let thrown = lower_expr(ctx, &thrown);
-        ctx.emit_void(
-            Op::ThrowException,
-            vec![thrown.value],
-            None,
-            Op::ThrowException.default_effects(),
-            Some(span),
-        );
+        match counted_at_run_time {
+            None => throw_directory_refusal(ctx, reflection_arguments, span),
+            Some(counted) => {
+                let with_arguments =
+                    ctx.builder.create_named_block("new.directory.refused.arguments", Vec::new());
+                let without_arguments =
+                    ctx.builder.create_named_block("new.directory.refused.no_arguments", Vec::new());
+                ctx.builder.terminate(Terminator::CondBr {
+                    cond: counted.value,
+                    then_target: with_arguments,
+                    then_args: Vec::new(),
+                    else_target: without_arguments,
+                    else_args: Vec::new(),
+                });
+                ctx.builder.position_at_end(with_arguments);
+                throw_directory_refusal(ctx, true, span);
+                ctx.builder.position_at_end(without_arguments);
+                throw_directory_refusal(ctx, false, span);
+            }
+        }
     }
     if !ctx.builder.insertion_block_is_terminated() {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -117,6 +101,52 @@ pub(super) fn refuse_runtime_directory_name(
     ctx.builder.position_at_end(accepted);
     ctx.restore_local_types(saved_types);
     ctx.restore_initialized_slots(saved_initialized);
+}
+
+/// Throws the construction `Error`, or with `reflection_arguments` php-src's
+/// `ReflectionException` over it, and closes the current block.
+fn throw_directory_refusal(ctx: &mut LoweringContext<'_, '_>, reflection_arguments: bool, span: Span) {
+    let error = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::unqualified("Error"),
+            args: vec![Expr::new(
+                ExprKind::StringLiteral(
+                    crate::types::checker::builtin_directory::CONSTRUCTION_ERROR.to_string(),
+                ),
+                span,
+            )],
+        },
+        span,
+    );
+    let thrown = if reflection_arguments {
+        Expr::new(
+            ExprKind::NewObject {
+                class_name: Name::unqualified("ReflectionException"),
+                args: vec![
+                    Expr::new(
+                        ExprKind::StringLiteral(DIRECTORY_REFLECTION_ARGUMENTS_ERROR.to_string()),
+                        span,
+                    ),
+                    Expr::new(ExprKind::IntLiteral(0), span),
+                    error,
+                ],
+            },
+            span,
+        )
+    } else {
+        error
+    };
+    let thrown = lower_expr(ctx, &thrown);
+    ctx.emit_void(
+        Op::ThrowException,
+        vec![thrown.value],
+        None,
+        Op::ThrowException.default_effects(),
+        Some(span),
+    );
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
 }
 
 /// Lowers fixed-class object construction.
@@ -710,7 +740,7 @@ pub(super) fn lower_new_dynamic(
         } else {
             // A compiler-generated `new` (the indirect `ReflectionClass::newInstance()` body) has
             // no line of its own: the Error built in EIR records the caller's published line.
-            refuse_runtime_directory_name(ctx, name_value, false, expr.span, |_| {});
+            refuse_runtime_directory_name(ctx, name_value, false, expr.span, |_| None);
         }
     }
     crate::ir_lower::property_default_errors::for_dynamic_class(ctx, name_value, expr.span);
