@@ -20,7 +20,8 @@ use super::*;
 /// Every argument stays alive until the last one ran, as php-src binds the whole list before the
 /// call fails: an owned value is pinned for the unwinder while the later arguments run, so a
 /// destructor cannot fire between two of them. The values are then released in source order
-/// through their pins, which keeps the later ones published if an earlier destructor throws.
+/// while every pin stays published, so a throwing destructor still leaves the later ones to the
+/// unwinder.
 fn evaluate_discarded_reflection_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
     let mut pins = Vec::new();
     let mut unpinned = Vec::new();
@@ -38,9 +39,7 @@ fn evaluate_discarded_reflection_arguments(ctx: &mut LoweringContext<'_, '_>, ar
     if ctx.builder.insertion_block_is_terminated() {
         return;
     }
-    for (pin, span) in pins {
-        release_pinned_in_flight_owners(ctx, vec![pin], span);
-    }
+    release_pinned_in_flight_owners_in_source_order(ctx, pins);
     for (value, span) in unpinned {
         release_discarded_branch_value(ctx, value, span);
     }
