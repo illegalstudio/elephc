@@ -203,7 +203,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_stream_copy_to_stream_result(
         };
         written
     } else {
-        let Some(written) = context.stream_resources_mut().write(to, &bytes) else {
+        let Some(Ok(written)) = eval_write_stream_bytes(to, &bytes, context, values)? else {
             return values.bool_value(false).map(Some);
         };
         i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?

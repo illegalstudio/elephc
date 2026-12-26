@@ -141,7 +141,8 @@ fn eval_replay_include_segments(
                 context.set_pending_throw(value);
                 return Err(EvalStatus::UncaughtThrowable);
             }
-            EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_) => {
+            EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_)
+            | EvalControl::BreakOuter(_) | EvalControl::ContinueOuter(_) => {
                 return Err(EvalStatus::UnsupportedConstruct);
             }
         }

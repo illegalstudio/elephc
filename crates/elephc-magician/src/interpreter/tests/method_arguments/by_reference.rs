@@ -64,7 +64,7 @@ $box->change("literal");"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("literal cannot satisfy a by-reference parameter");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies typed eval-declared by-reference method params write back entry coercions.

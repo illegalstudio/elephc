@@ -48,7 +48,7 @@ pub(crate) fn resolve(
 #[cfg(test)]
 mod tests {
     use crate::codegen_support::{platform::Target, sentinels::{SERPROP_REFERENCE_PROPERTY_FLAG,
-        SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, CANONICAL_SCALAR_PROPERTY_FLAG}};
+        SERPROP_MIXED_REFERENCE_PROPERTY_FLAG}};
 
     /// Serialization rows retain each logical tag independently of native cell indirection.
     fn verify_native_reference_serialization_metadata(name: &str) {
@@ -69,11 +69,8 @@ mod tests {
             .split_once(".globl _class_serprop_declaring_").unwrap().0;
         assert_eq!(rows.matches(&format!("    .quad {}\n", SERPROP_REFERENCE_PROPERTY_FLAG | SERPROP_MIXED_REFERENCE_PROPERTY_FLAG | 7)).count(), 2,
             "{name}: Mixed value and uninitialized slots remain distinct from their cell pointers");
-        assert_eq!(rows.matches(&format!("    .quad {}\n", SERPROP_REFERENCE_PROPERTY_FLAG | 7)).count(), 1,
-            "{name}: the constrained union keeps its existing payload representation");
-        let scalar_tag = SERPROP_REFERENCE_PROPERTY_FLAG | CANONICAL_SCALAR_PROPERTY_FLAG | 1;
-        assert!(rows.contains(&format!("    .quad {scalar_tag}\n")),
-            "{name}: owned scalar metadata authenticates physical shape without changing the logical tag");
+        assert_eq!(rows.matches(&format!("    .quad {}\n", SERPROP_REFERENCE_PROPERTY_FLAG | 7)).count(), 2,
+            "{name}: under eval the union and the typed string both sit in boxed cells");
         let borrowed_class = &module.class_infos["BorrowedSerializationCell"];
         let marker = format!("_class_serprop_{}:\n", borrowed_class.class_id);
         let borrowed = assembly.split_once(&marker).unwrap().1
@@ -83,10 +80,8 @@ mod tests {
         let marker = format!("_class_vd_desc_{}:\n", class.class_id);
         let dump = assembly.split_once(&marker).unwrap().1
             .split_once(".globl _class_prop_desc_").unwrap().0;
-        assert_eq!(dump.matches(&format!("    .quad {}\n", SERPROP_REFERENCE_PROPERTY_FLAG | 7)).count(), 3,
-            "{name}: dump and serialization agree on Mixed cell indirection");
-        assert!(dump.contains(&format!("    .quad {scalar_tag}\n")),
-            "{name}: dump preserves the raw string's logical tag");
+        assert_eq!(dump.matches(&format!("    .quad {}\n", SERPROP_REFERENCE_PROPERTY_FLAG | 7)).count(), 4,
+            "{name}: dump and serialization agree on boxed cell indirection");
     }
 
     /// Schedules the fixture once per supported target.

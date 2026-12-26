@@ -11,7 +11,7 @@ use elephc_chopper::syntax::parser::ast::{Expr, ExprKind};
 
 use crate::eval_ir::{EvalClosureCapture, EvalExpr, EvalFunction, EvalSourceLocation};
 
-use super::{Scope, attributes::lower_attributes, lower_branch, signatures::lower_signature};
+use super::{Scope, attributes::lower_attributes, signatures::lower_signature};
 
 /// Lowers an anonymous function with its lexical captures and reflection range.
 pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
@@ -23,7 +23,7 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         variadic_type,
         return_type,
         body,
-        is_arrow: false,
+        is_arrow,
         is_static,
         by_ref_return,
         captures,
@@ -38,11 +38,14 @@ pub(super) fn lower_closure(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
         if signature.names.contains(&name) || lowered_captures.iter().any(|capture| capture.name() == name) {
             return None;
         }
-        let by_ref = capture_refs.contains(&name);
-        lowered_captures.push(EvalClosureCapture::new(name, by_ref));
+        lowered_captures.push(if is_arrow {
+            EvalClosureCapture::implicit(name)
+        } else {
+            let by_ref = capture_refs.contains(&name);
+            EvalClosureCapture::new(name, by_ref)
+        });
     }
-    let body = lower_branch(scope, body)?;
-    super::validate_body_jumps(scope, &body)?;
+    let body = scope.function_body(body)?;
     let span = expr.span;
     let parameter_attributes = param_attributes
         .into_iter()

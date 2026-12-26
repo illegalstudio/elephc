@@ -1080,7 +1080,7 @@ pub(super) fn emit_hash_or_magic_isset_read(
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &target)?;
     if target.by_ref_return {
-        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
+        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx, &target.return_ty);
     }
     emit_magic_isset_result_bool(ctx, &target);
     let absent_label = ctx.next_label("hash_magic_isset_absent");
@@ -1148,7 +1148,7 @@ pub(super) fn emit_hash_or_magic_empty_read(
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &isset)?;
     if isset.by_ref_return {
-        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
+        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx, &isset.return_ty);
     }
     emit_magic_isset_result_bool(ctx, &isset);
     let absent_label = ctx.next_label("hash_magic_empty_absent");

@@ -130,6 +130,8 @@ enum ListEntry {
 enum ListTarget {
     Expr(Expr),
     Append(Expr),
+    /// `&place`, which only a runtime fragment accepts.
+    Reference(Expr),
     Nested(ListPattern),
 }
 
@@ -304,6 +306,14 @@ fn parse_list_target_from_slice(
             return Ok(ListTarget::Append(base));
         }
         return Err(CompileError::new(span, "Invalid list destructuring target"));
+    }
+
+    if crate::syntax::parser::runtime_fragment() && tokens[0].0 == Token::Ampersand {
+        let expr = parse_expr_from_slice(&tokens[1..], span)?;
+        if !is_list_destructuring_target(&expr) {
+            return Err(CompileError::new(span, "Invalid list destructuring target"));
+        }
+        return Ok(ListTarget::Reference(expr));
     }
 
     let expr = parse_expr_from_slice(tokens, span)?;

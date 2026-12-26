@@ -52,6 +52,40 @@ pub unsafe extern "C" fn __elephc_eval_register_native_function(
     unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
 }
 
+/// Records the file and line that declare a compiled function or `Class::method`.
+///
+/// Bit 63 of `line_and_flags` marks a static method.
+///
+/// # Safety
+/// `ctx` must be a valid eval context handle. `name_ptr` and `file_ptr` must be readable for
+/// their lengths when those are non-zero.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_register_native_declaration(
+    ctx: *mut ElephcEvalContext,
+    name_ptr: *const u8,
+    name_len: u64,
+    file_ptr: *const u8,
+    file_len: u64,
+    line_and_flags: u64,
+) -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        let Some(context) = ctx.as_mut() else {
+            return 0;
+        };
+        let (Ok(name), Ok(file)) = (
+            abi_name_to_string(name_ptr, name_len),
+            abi_name_to_string(file_ptr, file_len),
+        ) else {
+            return 0;
+        };
+        let is_static = line_and_flags >> 63 != 0;
+        let line = (line_and_flags & !(1 << 63)) as i64;
+        context.define_native_declaration_site(&name, &file, line, is_static);
+        1
+    })
+    .unwrap_or(0)
+}
+
 /// Registers one generated native PHP function's explicit PHP signature shape.
 ///
 /// `visible_regular_param_count` and `required_param_count` describe the SOURCE declaration, and

@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 
+use super::super::super::collection_builder::EvalArrayBuilder;
 use super::errors::eval_json_encode_check_depth;
 use super::objects::{EvalJsonObjectEncoding, eval_json_object_encoding};
 use super::ownership::release_encoded_value;
@@ -178,9 +179,7 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
     /// Selects an object's PHP representation and schedules owned results safely.
     fn encode_object(&mut self, value: RuntimeCellHandle, depth: usize) -> EvalJsonEncodeResult {
         match eval_json_object_encoding(value, self.context, self.values)? {
-            EvalJsonObjectEncoding::Properties => self.start_container(
-                value, depth, EvalJsonContainerKind::ObjectProperties, false,
-            ),
+            EvalJsonObjectEncoding::Properties => self.encode_properties(value, depth),
             EvalJsonObjectEncoding::NativeOperator(method) => {
                 self.encode_object_hook(value, depth, Some(method))
             }
@@ -204,6 +203,32 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
                 self.encode_object_hook(value, depth, None)
             }
         }
+    }
+
+    /// Encodes an object's public properties.
+    ///
+    /// A user class of the compiled program is encoded from a copy of them, guarded by the
+    /// object's own identity so recursion is still detected.
+    fn encode_properties(&mut self, value: RuntimeCellHandle, depth: usize) -> EvalJsonEncodeResult {
+        let Some(mangled) = eval_compiled_user_object_vars(value, self.context, self.values)? else {
+            return self.start_container(value, depth, EvalJsonContainerKind::ObjectProperties, false);
+        };
+        let public = public_entries(mangled, self.values);
+        eval_release_value(self.context, self.values, mangled)?;
+        let public = public?;
+        self.work.push(EvalJsonAction::Release(public));
+        let identity = self.values.object_identity(value)? as usize;
+        if self.active.contains(&identity) {
+            self.output.extend_from_slice(b"null");
+            return eval_json_encode_record_error(
+                self.flags,
+                self.error,
+                EvalJsonEncodeError { code: 6, message: "Recursion detected" },
+            );
+        }
+        self.active.insert(identity);
+        self.work.push(EvalJsonAction::Leave(identity));
+        self.start_container(public, depth, EvalJsonContainerKind::AssocArray, true)
     }
 
     /// Invokes one guarded object serializer and schedules its owned result at the same depth.
@@ -418,4 +443,30 @@ impl<V: RuntimeValueOps> EvalJsonTraversal<'_, V> {
     fn pretty(&self) -> bool {
         self.flags & EVAL_JSON_PRETTY_PRINT != 0
     }
+}
+
+/// Copies the entries of a mangled property array whose keys are public names.
+fn public_entries(
+    mangled: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let count = values.array_len(mangled)?;
+    let mut result = EvalArrayBuilder::assoc(values, count)?;
+    for position in 0..count {
+        let key = result.values().array_iter_key(mangled, position)?;
+        let copied = result.values().string_bytes(key).and_then(|bytes| {
+            if bytes.first() == Some(&0) {
+                return Ok(());
+            }
+            let name = String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
+            result.string(&name, |values| {
+                let value = values.array_get(mangled, key)?;
+                if value.is_borrowed() { values.retain(value) } else { Ok(value) }
+            })
+        });
+        let released = result.values().release(key);
+        copied?;
+        released?;
+    }
+    Ok(result.finish())
 }

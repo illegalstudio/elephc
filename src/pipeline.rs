@@ -585,7 +585,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     let phase_started = Instant::now();
     let ast = var_export_prelude::inject_if_used_or_referenced_elsewhere(
         ast,
-        autoloaded("var_export"),
+        autoloaded("var_export") || autoloaded_preludes.functions.has_bridge_eval(),
         &mut prelude_inventory,
     );
     timings.record_since("var-export-prelude", phase_started);
@@ -949,6 +949,12 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         php_version,
         web || web_application,
         &autoloaded_preludes.functions,
+        &mut prelude_inventory,
+    );
+    let ast = crate::throwable_trace_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::eval_prelude::inject_if_used(
+        ast,
+        autoloaded_preludes.functions.has_bridge_eval(),
         &mut prelude_inventory,
     );
     timings.record_since("response-prelude", phase_started);

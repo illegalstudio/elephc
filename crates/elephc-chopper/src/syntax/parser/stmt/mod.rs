@@ -237,11 +237,6 @@ fn parse_stmt_dispatch(
             Ok(Stmt::new(StmtKind::Synthetic(Vec::new()), span))
         }
         Token::LBrace => {
-            // Runtime bodies consume their own delimiters. A standalone block
-            // is outside the grammar accepted by Magician's eval entry point.
-            if crate::syntax::parser::runtime_fragment() {
-                return Err(CompileError::new(span, "Unexpected standalone block"));
-            }
             let stmts = parse_block(tokens, pos)?;
             Ok(Stmt::new(StmtKind::Synthetic(stmts), span))
         }
@@ -553,7 +548,7 @@ fn parse_loop_exit_level(
     tokens: &[SpannedToken],
     pos: &mut usize,
 ) -> Result<usize, CompileError> {
-    if crate::syntax::parser::runtime_fragment() || tokens[*pos].0 == Token::Semicolon {
+    if tokens[*pos].0 == Token::Semicolon {
         return Ok(1);
     }
 

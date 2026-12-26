@@ -31,6 +31,13 @@ pub(super) fn function_has_eval_metadata(function: &Function) -> bool {
             | crate::web_prelude::SID_FUNCTION
             | crate::web_prelude::SID_DEFINED_FUNCTION
             | crate::web_prelude::SID_LISTING_FUNCTION
+            // The helpers behind `Fiber` in evaluated code.
+            | "__elephc_eval_current_fiber"
+            | "__elephc_eval_yield"
+            | "__elephc_eval_fiber"
+            | "__elephc_eval_fiber_method"
+            | "__elephc_eval_generator"
+            | "__elephc_eval_generator_method"
     ) {
         return true;
     }

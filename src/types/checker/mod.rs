@@ -2146,7 +2146,7 @@ fn box_static_properties(checker: &mut Checker) {
             let info = checker.classes.get_mut(&name).unwrap();
             for (name, ty) in info.static_properties.iter_mut() {
                 if name == &property && *ty == declared {
-                    *ty = PhpType::Union(vec![declared.clone()]);
+                    *ty = declared.boxed_property_type();
                 }
             }
         }
@@ -2186,6 +2186,23 @@ fn apply_reference_property_promotions(checker: &mut Checker) -> Vec<PhpType> {
             })
         }).collect::<Vec<_>>();
         checker.reference_property_promotions.extend(candidates);
+    }
+    // Evaluated code can also take a reference to an untyped property, which then holds anything.
+    if checker.program_contains_eval {
+        let untyped = checker.classes.iter().filter(|(_, info)| !info.is_internal).flat_map(|(name, info)| {
+            info.properties.iter().enumerate()
+                .filter(|(slot, (property, _))| !info.property_slot_is_declared(*slot, property))
+                .map(|(_, (property, _))| (name.clone(), property.clone()))
+        }).collect::<Vec<_>>();
+        checker.reference_property_storage_widenings.extend(untyped.iter().cloned());
+        checker.reference_property_promotions.extend(untyped);
+        for info in checker.classes.values_mut().filter(|info| !info.is_internal) {
+            for (property, ty) in &mut info.static_properties {
+                if !info.declared_static_properties.contains(property) {
+                    *ty = PhpType::Mixed;
+                }
+            }
+        }
     }
     let widenings = std::mem::take(&mut checker.reference_property_storage_widenings);
     for (access_class, prop) in widenings {

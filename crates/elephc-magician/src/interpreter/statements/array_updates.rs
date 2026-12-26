@@ -221,18 +221,20 @@ pub(super) fn eval_array_unset_element_stmt(
         EvalExpr::LoadVar(name) => {
             let existing = scope_entry(context, scope, name)
                 .filter(|entry| entry.flags().is_visible())
-                .map(|entry| (entry.cell(), entry.flags().ownership));
-            let Some((array, ownership)) = existing else {
+                .map(|entry| entry.cell());
+            let Some(array) = existing else {
                 return Ok(());
             };
-            if let Some(array) =
-                eval_array_unset_target_result(array, index, context, scope, values)?
-            {
-                for replaced in set_scope_cell(context, scope, name.clone(), array, ownership, values)? {
+            let (replacement, thrown) =
+                eval_array_unset_target_result(array, index, context, scope, values)?;
+            if let Some(array) = replacement {
+                // The replacement is a new array, whoever owned the one it replaces.
+                let owned = ScopeCellOwnership::Owned;
+                for replaced in set_scope_cell(context, scope, name.clone(), array, owned, values)? {
                     values.release(replaced)?;
                 }
             }
-            return Ok(());
+            return thrown.map_or(Ok(()), Err);
         }
         EvalExpr::PropertyGet { object, property } => {
             return eval_property_dimension_unset(object, DimensionProperty::Literal(property), index, context, scope, values);
@@ -281,32 +283,54 @@ fn eval_static_array_unset_element(
 ) -> Result<(), EvalStatus> {
     let array = eval_static_property_get_result(class_name, property, context, values)?;
     with_eval_value_lease(array, context, values, |array, context, values| {
-        if let Some(replacement) = eval_array_unset_target_result(array, index, context, scope, values)? {
+        let (replacement, thrown) =
+            eval_array_unset_target_result(array, index, context, scope, values)?;
+        if let Some(replacement) = replacement {
             with_eval_value_lease(replacement, context, values, |replacement, context, values| {
                 eval_static_property_set_result(class_name, property, replacement, context, values)
             })?;
         }
-        Ok(())
+        thrown.map_or(Ok(()), Err)
     })
 }
 
 /// Unsets one offset from an already-resolved array-like target and returns a replacement array.
+///
+/// As in PHP, an error handler throwing on a float key's deprecation does not stop the removal:
+/// the status comes back beside the replacement, for the caller to raise once it is stored.
 pub(super) fn eval_array_unset_target_result(
     array: RuntimeCellHandle,
     index: &EvalExpr,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+) -> Result<(Option<RuntimeCellHandle>, Option<EvalStatus>), EvalStatus> {
     if values.type_tag(array)? == EVAL_TAG_OBJECT {
         eval_array_access_unset_result(array, index, context, scope, values)?;
-        return Ok(None);
+        return Ok((None, None));
     }
     let tag = values.type_tag(array)?;
     if !matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::UnsupportedConstruct);
     }
     let index = eval_owned_array_set_index(index, context, scope, values)?;
+    // Removal compares keys, so a float key is turned into the int it names.
+    let mut thrown = None;
+    let index = if values.type_tag(index)? == EVAL_TAG_FLOAT {
+        let integer = match eval_int_value(index, values) {
+            Err(EvalStatus::UncaughtThrowable) => {
+                thrown = Some(EvalStatus::UncaughtThrowable);
+                eval_quiet_int_value(index, values)
+            }
+            converted => converted,
+        };
+        let released = eval_release_value(context, values, index);
+        let integer = integer?;
+        released?;
+        values.int(integer)?
+    } else {
+        index
+    };
     let result = (|| {
         let key = eval_array_reference_key(index, values)?;
         let replacement = eval_array_without_key_result(array, index, values)?;
@@ -320,7 +344,7 @@ pub(super) fn eval_array_unset_target_result(
             let _ = values.release(result);
             Err(status)
         }
-        (Ok(result), Ok(())) => Ok(Some(result)),
+        (Ok(result), Ok(())) => Ok((Some(result), thrown)),
     }
 }
 
@@ -420,7 +444,7 @@ fn eval_owned_array_set_index(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     with_eval_operands(&[index], context, scope, values, |args, _, _, values| {
         let index = args[0];
-        if values.type_tag(index)? == EVAL_TAG_STRING {
+        if values.type_tag(index)? == EVAL_TAG_STRING && !index.is_name() {
             let bytes = values.string_bytes(index)?;
             if let Some(key) = eval_numeric_string_array_key(&bytes) {
                 return values.int(key);

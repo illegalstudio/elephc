@@ -189,6 +189,22 @@ fn set_reference_binds_names_to_source_cell() {
     assert_eq!(alias.flags().ownership, ScopeCellOwnership::Borrowed);
 }
 
+/// Verifies binding two names that each own a lease on one cell again leaves a single owner.
+#[test]
+fn set_reference_returns_the_second_lease_of_a_shared_cell() {
+    let cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
+    for (source, replaced) in [
+        (ScopeCellOwnership::Owned, vec![cell]), (ScopeCellOwnership::Borrowed, Vec::new()),
+    ] {
+        let mut scope = ElephcEvalScope::new();
+        scope.set("source", cell, source);
+        scope.set("alias", cell, ScopeCellOwnership::Owned);
+        assert_eq!(scope.set_reference("alias", "source", cell, ScopeCellOwnership::Owned), replaced);
+        assert_eq!(scope.entry("source").unwrap().flags().ownership, ScopeCellOwnership::Owned);
+        assert_eq!(scope.entry("alias").unwrap().flags().ownership, ScopeCellOwnership::Borrowed);
+    }
+}
+
 /// Verifies writing through one reference alias updates every alias in the group.
 #[test]
 fn set_respecting_references_updates_alias_group() {

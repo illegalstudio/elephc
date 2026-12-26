@@ -123,6 +123,13 @@ pub(super) fn parse_append_write(
     if validation_only() {
         return Ok(Expr::new(ExprKind::Null, span));
     }
+    // A fragment keeps `base[] = value` as written: the interpreter performs the append.
+    if crate::syntax::parser::runtime_fragment() && !property_suffix && dimensions.is_empty()
+        && matches!(update, AppendUpdate::Assign)
+    {
+        let operation = crate::syntax::parser::ast::RuntimeWrite::Append(rhs);
+        return Ok(super::runtime_members::property_update(base, operation, span));
+    }
     let mut stabilizer = AssignmentExpressionLowerer::new(span);
     let base = stabilizer.stabilize_non_local_target(base, &rhs);
     for index in dimensions.iter_mut().flatten() {

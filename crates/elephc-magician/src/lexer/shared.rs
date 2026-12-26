@@ -8,16 +8,57 @@
 //! - Original spelling is retained for keywords and decoded string values match Magician.
 //! - Runtime lexical errors retain their EvalParseError category.
 
-use elephc_chopper::scanner::{decode_single_quoted, scan_runtime, token_name};
+use elephc_chopper::scanner::{
+    decode_single_quoted, heredoc_closing, heredoc_opening, scan_runtime, token_name,
+    HeredocProfile,
+};
+use elephc_chopper::syntax::lexer::strip_heredoc_indentation;
+use elephc_chopper::syntax::span::Span;
 use elephc_builtin_contract::string_literal::{push_escaped_byte, push_literal_char};
 
 use crate::errors::EvalParseError;
 
-use super::{Token, TokenKind, decode::{decode_double_quoted, decode_number, eval_operator, magic_const_token}};
+use super::{Token, TokenKind, decode::{decode_backtick, decode_double_quoted, decode_heredoc_body, decode_number, eval_operator, magic_const_token}};
 
 /// Tokenizes an eval fragment that starts inside PHP mode.
 pub(super) fn tokenize_fragment(source: &str) -> Result<Vec<Token>, EvalParseError> {
     tokenize(source.as_bytes(), false)
+}
+
+/// Lexes a heredoc or nowdoc starting at its `<<<`, returning its tokens and byte length.
+fn decode_heredoc(source: &str, line: i64) -> Result<(Vec<Token>, usize), EvalParseError> {
+    let bytes = source.as_bytes();
+    let start = bytes.iter().position(|byte| *byte == b'<').ok_or(EvalParseError::UnexpectedToken)? + 3;
+    let opening = heredoc_opening(&bytes[start..], HeredocProfile::Compiler)
+        .map_err(|_| EvalParseError::UnterminatedString)?;
+    let body_start = start + opening.len;
+    let mut line_start = body_start;
+    loop {
+        if line_start >= bytes.len() {
+            return Err(EvalParseError::UnterminatedString);
+        }
+        if let Some((length, indent)) =
+            heredoc_closing(&bytes[line_start..], opening.label, HeredocProfile::Compiler)
+        {
+            let raw = &source[body_start..line_start];
+            let raw = raw.strip_suffix('\n').unwrap_or(raw);
+            let raw = raw.strip_suffix('\r').unwrap_or(raw);
+            let body = strip_heredoc_indentation(raw, indent, opening.nowdoc, Span::synthetic())
+                .map_err(|_| EvalParseError::UnexpectedToken)?;
+            let tokens = if opening.nowdoc {
+                let mut literal = String::new();
+                for ch in body.chars() {
+                    push_literal_char(ch, &mut literal);
+                }
+                vec![Token::new(TokenKind::String(literal), line)]
+            } else {
+                decode_heredoc_body(&body, line)?
+            };
+            return Ok((tokens, line_start + length));
+        }
+        line_start += bytes[line_start..].iter().position(|byte| *byte == b'\n')
+            .ok_or(EvalParseError::UnterminatedString)? + 1;
+    }
 }
 
 /// Scans a PHP file beginning in HTML mode with its original source line numbering.
@@ -42,6 +83,9 @@ fn tokenize(source: &[u8], file: bool) -> Result<Vec<Token>, EvalParseError> {
         }
         let rest = text_cursor.at(token.pos).ok_or(EvalParseError::InvalidUtf8)?;
         let text = rest.get(..token.len).ok_or(EvalParseError::UnexpectedToken)?;
+        // A `b` prefix marks a binary string, which is what every PHP string already is.
+        let prefix = usize::from(matches!(rest.as_bytes(), [b'b' | b'B', b'\'' | b'"', ..]));
+        let (text, rest) = (&text[prefix..], &rest[prefix..]);
         let kind = match name {
             Some("T_WHITESPACE") => continue,
             Some("T_COMMENT" | "T_DOC_COMMENT")
@@ -101,9 +145,8 @@ fn tokenize(source: &[u8], file: bool) -> Result<Vec<Token>, EvalParseError> {
                 tokens.push(Token::new(TokenKind::RParen, line));
                 continue;
             }
-            Some("T_COALESCE_EQUAL" | "T_IS_NOT_EQUAL" | "T_PIPE") if matches!(text, "??=" | "<>" | "|>") => {
+            Some("T_IS_NOT_EQUAL" | "T_PIPE") if matches!(text, "<>" | "|>") => {
                 let (first, second) = match text {
-                    "??=" => (TokenKind::QuestionQuestion, TokenKind::Equal),
                     "<>" => (TokenKind::Less, TokenKind::Greater),
                     _ => (TokenKind::Pipe, TokenKind::Greater),
                 };
@@ -111,16 +154,8 @@ fn tokenize(source: &[u8], file: bool) -> Result<Vec<Token>, EvalParseError> {
                 tokens.push(Token::new(second, line));
                 continue;
             }
-            Some("T_CONSTANT_ENCAPSED_STRING") if text.starts_with('"') => {
-                let (literal_tokens, length) = decode_double_quoted(text, line)?;
-                if length != token.len {
-                    return Err(EvalParseError::UnexpectedToken);
-                }
-                tokens.extend(literal_tokens);
-                continue;
-            }
-            None if text == "\"" => {
-                let (literal_tokens, length) = decode_double_quoted(rest, line)?;
+            Some("T_START_HEREDOC") => {
+                let (literal_tokens, length) = decode_heredoc(rest, line)?;
                 let end = token.pos + length;
                 loop {
                     let part = raw.next().ok_or(EvalParseError::UnterminatedString)?;
@@ -133,6 +168,43 @@ fn tokenize(source: &[u8], file: bool) -> Result<Vec<Token>, EvalParseError> {
                     }
                 }
                 tokens.extend(literal_tokens);
+                continue;
+            }
+            Some("T_CONSTANT_ENCAPSED_STRING") if text.starts_with('"') => {
+                let (literal_tokens, length) = decode_double_quoted(text, line)?;
+                if prefix + length != token.len {
+                    return Err(EvalParseError::UnexpectedToken);
+                }
+                tokens.extend(literal_tokens);
+                continue;
+            }
+            None if text == "\"" || text == "`" => {
+                let shell = text == "`";
+                let (literal_tokens, length) = if shell {
+                    decode_backtick(rest, line)?
+                } else {
+                    decode_double_quoted(rest, line)?
+                };
+                let end = token.pos + prefix + length;
+                loop {
+                    let part = raw.next().ok_or(EvalParseError::UnterminatedString)?;
+                    let part_end = part.pos + part.len;
+                    if part_end >= end {
+                        if part_end != end {
+                            return Err(EvalParseError::UnexpectedToken);
+                        }
+                        break;
+                    }
+                }
+                if shell {
+                    // Backticks run their interpolated body through `shell_exec()`.
+                    tokens.push(Token::new(TokenKind::Ident("shell_exec".into()), line));
+                    tokens.push(Token::new(TokenKind::LParen, line));
+                    tokens.extend(literal_tokens);
+                    tokens.push(Token::new(TokenKind::RParen, line));
+                } else {
+                    tokens.extend(literal_tokens);
+                }
                 continue;
             }
             Some("T_ENCAPSED_AND_WHITESPACE") if text.starts_with('\'') => {

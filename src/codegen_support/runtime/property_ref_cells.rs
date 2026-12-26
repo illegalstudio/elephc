@@ -47,7 +47,7 @@ const PROPERTY_REFERENCE_TYPE_CODE: usize = 32;
 ///
 /// Expects the payload tag already in the first argument register and the source cell pointer
 /// stored at `source_offset` in the current frame.
-pub(super) fn emit_cell_allocation_like(emitter: &mut Emitter, source_offset: usize, prefix: &str) {
+pub(crate) fn emit_cell_allocation_like(emitter: &mut Emitter, source_offset: usize, prefix: &str) {
     let plain = format!("{prefix}_plain_cell");
     let done = format!("{prefix}_cell_allocated");
     match emitter.target.arch {
@@ -177,6 +177,144 @@ fn emit_property_store_guard(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => emit_property_store_guard_aarch64(emitter),
         Arch::X86_64 => emit_property_store_guard_x86_64(emitter),
+    }
+}
+
+/// Emits the lookup of the declaration text behind a reference cell, for eval's own write checks.
+///
+/// Input: a cell or any unmanaged address. Returns the static diagnostic suffix pointer and length
+/// of the typed property that constrains the cell, or a zero length when no property does.
+fn emit_property_suffix_lookup(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.label_global("__rt_property_reference_suffix");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            // -- accept only a live typed-property cell that a property still holds --
+            emitter.instruction("sub sp, sp, #32");                             // reserve the target and linkage slots
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the lookup frame
+            emitter.instruction("str x0, [sp, #0]");                            // keep the candidate cell
+            abi::emit_call_label(emitter, "__rt_gc_candidate_live");
+            emitter.instruction("cbz x0, __rt_property_reference_suffix_none"); // stack addresses carry no declaration
+            emitter.instruction("ldr x0, [sp, #0]");                            // reload the live cell
+            emitter.instruction("ldrb w10, [x0, #-8]");                         // inspect the live allocation kind
+            emitter.instruction(&format!("cmp w10, #{REFERENCE_CELL_HEAP_KIND}"));// is this an owned reference cell?
+            emitter.instruction("b.ne __rt_property_reference_suffix_none");    // ordinary allocations carry no declaration
+            emitter.instruction("ldr x10, [x0, #-8]");                          // load the full cell header
+            emitter.instruction(&format!("tst x10, #{PROPERTY_REFERENCE_CELL_FLAG}")); // does a typed property constrain it?
+            emitter.instruction("b.eq __rt_property_reference_suffix_none");    // ordinary local references carry none
+            emitter.instruction("bl __rt_reference_sources_resolve");           // agree with the properties that still hold it
+            emitter.instruction("ldr x10, [x0, #-8]");                          // reload the header
+            emitter.instruction(&format!("tst x10, #{PROPERTY_REFERENCE_CELL_FLAG}")); // does any property still constrain it?
+            emitter.instruction("b.eq __rt_property_reference_suffix_none");    // the last source is gone
+            emitter.instruction(&format!("ldr x1, [x0, #{PROPERTY_REFERENCE_SUFFIX_LEN}]")); // return the suffix length
+            emitter.instruction(&format!("ldr x0, [x0, #{PROPERTY_REFERENCE_SUFFIX_PTR}]")); // return the suffix pointer
+            emitter.instruction("b __rt_property_reference_suffix_done");       // leave with the declaration
+            emitter.label("__rt_property_reference_suffix_none");
+            emitter.instruction("mov x0, #0");                                  // no suffix pointer
+            emitter.instruction("mov x1, #0");                                  // no suffix bytes
+            emitter.label("__rt_property_reference_suffix_done");
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller frame and return address
+            emitter.instruction("add sp, sp, #32");                             // release the lookup frame
+            abi::emit_return(emitter);
+        }
+        Arch::X86_64 => {
+            // -- accept only a live typed-property cell that a property still holds --
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the lookup frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the target slot
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the candidate cell
+            emitter.instruction("mov rax, rdi");                                // validate the candidate cell address
+            abi::emit_call_label(emitter, "__rt_gc_candidate_live");
+            emitter.instruction("test rax, rax");                               // did the address name a live allocation?
+            emitter.instruction("je __rt_property_reference_suffix_none_x");    // stack addresses carry no declaration
+            emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                // reload the live cell
+            emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}"));// is this an owned reference cell?
+            emitter.instruction("jne __rt_property_reference_suffix_none_x");   // ordinary allocations carry no declaration
+            emitter.instruction(&format!("test QWORD PTR [rax - 8], {PROPERTY_REFERENCE_CELL_FLAG}")); // does a typed property constrain it?
+            emitter.instruction("jz __rt_property_reference_suffix_none_x");    // ordinary local references carry none
+            emitter.instruction("mov rdi, rax");                                // pass the cell
+            abi::emit_call_label(emitter, "__rt_reference_sources_resolve");    // agree with the properties that still hold it
+            emitter.instruction(&format!("test QWORD PTR [rax - 8], {PROPERTY_REFERENCE_CELL_FLAG}")); // does any property still constrain it?
+            emitter.instruction("jz __rt_property_reference_suffix_none_x");    // the last source is gone
+            emitter.instruction(&format!("mov rdx, QWORD PTR [rax + {PROPERTY_REFERENCE_SUFFIX_LEN}]")); // return the suffix length
+            emitter.instruction(&format!("mov rax, QWORD PTR [rax + {PROPERTY_REFERENCE_SUFFIX_PTR}]")); // return the suffix pointer
+            emitter.instruction("jmp __rt_property_reference_suffix_done_x");   // leave with the declaration
+            emitter.label("__rt_property_reference_suffix_none_x");
+            emitter.instruction("xor eax, eax");                                // no suffix pointer
+            emitter.instruction("xor edx, edx");                                // no suffix bytes
+            emitter.label("__rt_property_reference_suffix_done_x");
+            emitter.instruction("mov rsp, rbp");                                // release the lookup frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            abi::emit_return(emitter);
+        }
+    }
+}
+
+/// Emits eval's question about a reference it bound earlier: does a typed property still hold it?
+///
+/// Input: a cell address eval kept without owning it, and the PHP reference the cell is expected
+/// to carry, or zero to skip that comparison. Returns one while a live property constrains the
+/// cell, zero once it was unset, rebound, destroyed, or the address was reused.
+pub(super) fn emit_property_constraint_probe(emitter: &mut Emitter) {
+    emitter.blank();
+    let symbol = emitter.target.extern_symbol("__elephc_eval_value_reference_cell_constrains");
+    emitter.label_global(&symbol);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            // -- accept a live typed cell that still carries the expected reference --
+            emitter.instruction("sub sp, sp, #32");                             // reserve the arguments and linkage slots
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the Rust caller frame
+            emitter.instruction("add x29, sp, #16");                            // establish the probe frame
+            emitter.instruction("stp x0, x1, [sp]");                            // keep the cell and the expected reference
+            abi::emit_call_label(emitter, "__rt_property_reference_suffix");
+            emitter.instruction("cbz x1, __rt_property_constraint_no");         // no property constrains the address
+            emitter.instruction("ldp x9, x10, [sp]");                           // reload the cell and the expected reference
+            emitter.instruction(&format!("ldr x11, [x9, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // read the declaration left by the live properties
+            emitter.instruction("cbz x11, __rt_property_constraint_no");        // every property that declared it is gone
+            emitter.instruction("cbz x10, __rt_property_constraint_yes");       // the caller has no reference to compare
+            emitter.instruction("ldr x9, [x9]");                                // read the reference the cell carries
+            emitter.instruction("cmp x9, x10");                                 // is it still the bound one?
+            emitter.instruction("b.ne __rt_property_constraint_no");            // the address now holds another reference
+            emitter.label("__rt_property_constraint_yes");
+            emitter.instruction("mov x0, #1");                                  // the declared type still applies
+            emitter.instruction("b __rt_property_constraint_done");             // leave with the answer
+            emitter.label("__rt_property_constraint_no");
+            emitter.instruction("mov x0, #0");                                  // no declared type applies
+            emitter.label("__rt_property_constraint_done");
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the Rust caller frame
+            emitter.instruction("add sp, sp, #32");                             // release the probe frame
+            abi::emit_return(emitter);
+        }
+        Arch::X86_64 => {
+            // -- accept a live typed cell that still carries the expected reference --
+            emitter.instruction("push rbp");                                    // preserve the Rust caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the probe frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the argument slots
+            emitter.instruction("mov QWORD PTR [rbp - 16], rdi");               // keep the cell
+            emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                // keep the expected reference
+            abi::emit_call_label(emitter, "__rt_property_reference_suffix");
+            emitter.instruction("test rdx, rdx");                               // does any property constrain the address?
+            emitter.instruction("jz __rt_property_constraint_no_x");            // none does
+            emitter.instruction("mov r11, QWORD PTR [rbp - 16]");               // reload the cell
+            emitter.instruction(&format!("cmp QWORD PTR [r11 + {PROPERTY_REFERENCE_TYPE_CODE}], 0")); // did a live property leave its declaration?
+            emitter.instruction("je __rt_property_constraint_no_x");            // every property that declared it is gone
+            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the expected reference
+            emitter.instruction("test r10, r10");                               // is there one to compare?
+            emitter.instruction("jz __rt_property_constraint_yes_x");           // the caller has none
+            emitter.instruction("mov r11, QWORD PTR [rbp - 16]");               // reload the cell
+            emitter.instruction("cmp QWORD PTR [r11], r10");                    // is it still the bound one?
+            emitter.instruction("jne __rt_property_constraint_no_x");           // the address now holds another reference
+            emitter.label("__rt_property_constraint_yes_x");
+            emitter.instruction("mov eax, 1");                                  // the declared type still applies
+            emitter.instruction("jmp __rt_property_constraint_done_x");         // leave with the answer
+            emitter.label("__rt_property_constraint_no_x");
+            emitter.instruction("xor eax, eax");                                // no declared type applies
+            emitter.label("__rt_property_constraint_done_x");
+            emitter.instruction("mov rsp, rbp");                                // release the probe frame
+            emitter.instruction("pop rbp");                                     // restore the Rust caller frame pointer
+            abi::emit_return(emitter);
+        }
     }
 }
 
@@ -1221,6 +1359,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emit_property_new(emitter);
     emit_property_store_guard(emitter);
     emit_union_coercer_lookup(emitter);
+    emit_property_suffix_lookup(emitter);
     emit_property_numeric(emitter);
 }
 

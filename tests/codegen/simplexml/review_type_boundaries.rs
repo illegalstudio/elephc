@@ -131,7 +131,9 @@ const ARITHMETIC_EVAL: &str = include_str!("../../fixtures/simplexml/iterator_ar
 const BOUNDARIES: &str = include_str!("../../fixtures/simplexml/typed_object_boundaries.php");
 const REFERENCES: &str = include_str!("../../fixtures/simplexml/reference_object_boundaries.php");
 const GENERATORS: &str = include_str!("../../fixtures/simplexml/generator_object_boundaries.php");
-const REFERENCES_EXPECTED: &str = "referenceReturnBoundaryXml(): Return value must be of type SimpleXMLElement, null returned\nthrowingFinallyReferenceBoundaryXml(): Return value must be of type SimpleXMLElement, null returned\npresent\nchanged\nalias\nUnsupported assignment through object reference $node: value must be of type SimpleXMLElement\n";
+// Both users of this fixture also run `eval()`, which boxes by-reference returns: the `finally`
+// that nulls the returned local then prints nothing, as in PHP.
+const REFERENCES_EXPECTED: &str = "referenceReturnBoundaryXml(): Return value must be of type SimpleXMLElement, null returned\nthrowingFinallyReferenceBoundaryXml(): Return value must be of type SimpleXMLElement, null returned\npresent\nchanged\nalias\n";
 const GENERATORS_EXPECTED: &str = "generatorBoundaryXml(): Argument #1 ($node) must be of type SimpleXMLElement, null given\nvariadicGeneratorBoundaryXml(): Argument #2 must be of type SimpleXMLElement, null given\niterableGeneratorBoundaryXml(): Argument #1 ($nodes) must be of type Traversable|array, null given\nBoundaryXmlGeneratorMethods::generate(): Argument #1 ($node) must be of type SimpleXMLElement, null given\nBoundaryXmlGeneratorElement::relativeGenerator(): Argument #1 ($node) must be of type BoundaryXmlGeneratorElement, null given\nArgument #1 ($node) must be of type SimpleXMLElement, null given\n1\ngenerator_created|generator_body|1|generator_done\n";
 const ARITHMETIC_EXPECTED: &str = "int(5)\nint(6)\nint(-1)\nfloat(1.5)\nint(1)\nint(9)\nint(7)\nint(7)\nint(7)\nint(-2)\nint(-5)\nint(3)\nint(6)\n";
 const ARITHMETIC_EVAL_EXPECTED: &str = "int(5)\nint(6)\nint(-1)\nfloat(1.5)\nint(1)\nint(9)\nint(7)\nint(7)\nint(7)\nint(-2)\nint(-5)\n";

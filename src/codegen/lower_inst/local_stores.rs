@@ -754,6 +754,12 @@ pub(super) fn lower_unset_local(ctx: &mut FunctionContext<'_>, inst: &Instructio
         clear_local_slot_storage(ctx, slot, offset)?;
         return Ok(());
     }
+    // A boxed slot holds a pointer, and every reader of one takes zero for null. The sentinel
+    // would be followed as a box by a later eval() snapshot of the name.
+    if matches!(ctx.local_php_type(slot)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        return Ok(());
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),

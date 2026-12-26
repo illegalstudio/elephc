@@ -179,7 +179,7 @@ fn execute_program_call_user_func_array_releases_literal_temporaries_after_fatal
 
     let result = execute_program(&program, &mut scope, &mut values);
 
-    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
+    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
     assert!(
         values
             .releases

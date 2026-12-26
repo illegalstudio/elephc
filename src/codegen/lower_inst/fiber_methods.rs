@@ -457,3 +457,26 @@ pub(super) fn lower_nullsafe_method_call(ctx: &mut FunctionContext<'_>, inst: &I
     ctx.emitter.label(&done_label);
     Ok(())
 }
+
+/// Lowers `__elephc_fiber_hide()`, which flags a Fiber as internal to an evaluated generator.
+pub(crate) fn lower_fiber_hide(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let fiber = expect_operand(inst, 0)?;
+    let receiver = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(fiber, receiver)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x9, #1");                              // the flag is a plain boolean word
+            ctx.emitter.instruction(&format!("str x9, [x0, #{}]", runtime::FIBER_HIDDEN_OFFSET)); // hide this Fiber from getCurrent()
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov QWORD PTR [rax + {}], 1", runtime::FIBER_HIDDEN_OFFSET)); // hide this Fiber from getCurrent()
+        }
+    }
+    Ok(())
+}
+
+/// Lowers `__elephc_fiber_yield()`: suspends the running Fiber itself, which `Fiber::suspend()`
+/// never does for the Fiber driving an evaluated generator.
+pub(crate) fn lower_fiber_yield(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::static_method_calls::emit_fiber_suspension(ctx, inst, "__rt_fiber_yield")
+}

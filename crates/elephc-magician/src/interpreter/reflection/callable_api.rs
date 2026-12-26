@@ -146,7 +146,25 @@ pub(in crate::interpreter) fn eval_reflection_function_method_metadata_result(
                 values,
             )
         }
-        "isgenerator" | "hastentativereturntype" => {
+        "isgenerator" => {
+            eval_reflection_bind_no_args(evaluated_args)?;
+            let is_generator = |body: &[EvalStmt]| matches!(body, [EvalStmt::Generator(_)]);
+            let generator = match &target {
+                EvalReflectionFunctionMethodTarget::Function { name, .. } => context
+                    .closure(name)
+                    .map(|closure| is_generator(closure.function().body()))
+                    .or_else(|| {
+                        context.function(&name.to_ascii_lowercase()).map(|function| is_generator(function.body()))
+                    }),
+                EvalReflectionFunctionMethodTarget::Method { declaring_class, name, .. } => declaring_class
+                    .as_deref()
+                    .and_then(|class| context.class_method(class, name))
+                    .map(|(_, method)| is_generator(method.body())),
+            }
+            .unwrap_or(false);
+            values.bool_value(generator).map(Some)
+        }
+        "hastentativereturntype" => {
             eval_reflection_false_metadata_result(evaluated_args, values)
         }
         "returnsreference" => {

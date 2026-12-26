@@ -511,13 +511,16 @@ pub(super) fn class_method_satisfies_aot_interface_requirement(
         } else {
             signature.clone()
         };
-        class_method_satisfies_interface_signature(
+        // PHP's own interfaces have tentative return types: leaving one out is only deprecated.
+        let tentative = !builtin_interface_method_requirements(&requirement.owner).is_empty();
+        class_method_satisfies_interface_signature_with_return_mode(
             method,
             method_owner,
             &signature,
             &requirement.owner,
             pending_class,
             context,
+            tentative,
         )
     })
 }

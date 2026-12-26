@@ -67,7 +67,7 @@ pub(in crate::interpreter) fn eval_stream_get_line_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let length = eval_nonnegative_usize(length, values)?;
     let ending = match ending {
         Some(ending) if values.type_tag(ending)? != EVAL_TAG_NULL => {

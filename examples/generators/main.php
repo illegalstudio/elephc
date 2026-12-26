@@ -83,3 +83,33 @@ echo " ";
 echo $w->send("a");                          // did:a ready
 echo $w->throw(new Exception("oops"));       // recovered:oops ready
 echo "\n";
+
+// Inside a Fiber, a generator body can call Fiber::suspend(): the whole fiber
+// pauses, and resume() continues inside the generator.
+function steps() {
+    $answer = Fiber::suspend("question");
+    yield $answer;
+}
+
+$fiber = new Fiber(function () {
+    foreach (steps() as $value) {
+        echo $value . "\n";
+    }
+});
+echo $fiber->start() . " -> ";                // question
+$fiber->resume("answer");                     // answer
+
+// A finished generator cannot be traversed again.
+$done = steps_once();
+foreach ($done as $value) {
+}
+try {
+    foreach ($done as $value) {
+    }
+} catch (Exception $e) {
+    echo $e->getMessage() . "\n";
+}
+
+function steps_once() {
+    yield 1;
+}

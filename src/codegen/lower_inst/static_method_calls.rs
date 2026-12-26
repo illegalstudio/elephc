@@ -378,6 +378,11 @@ pub(super) fn emit_dynamic_static_method_call_with_abi(
 
 /// Lowers static `Fiber::suspend($value = null)` through the shared runtime helper.
 pub(super) fn lower_static_fiber_suspend(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    emit_fiber_suspension(ctx, inst, "__rt_fiber_suspend")
+}
+
+/// Boxes the optional value and switches stacks through `helper`, a Fiber suspension entry point.
+pub(super) fn emit_fiber_suspension(ctx: &mut FunctionContext<'_>, inst: &Instruction, helper: &str) -> Result<()> {
     let value = fiber_single_optional_arg(ctx, &inst.operands, "Fiber::suspend")?;
     emit_optional_mixed_arg(ctx, value)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter)); // preserve the boxed suspend value for target-specific argument loading
@@ -388,7 +393,7 @@ pub(super) fn lower_static_fiber_suspend(ctx: &mut FunctionContext<'_>, inst: &I
     let value_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
     let result_reg = abi::int_result_reg(ctx.emitter);
     crate::codegen::frame::emit_instr_suspend(ctx, &[value_arg]);
-    abi::emit_call_label(ctx.emitter, "__rt_fiber_suspend");
+    abi::emit_call_label(ctx.emitter, helper);
     crate::codegen::frame::emit_instr_resume(ctx, &[result_reg]);
     store_if_result(ctx, inst)
 }

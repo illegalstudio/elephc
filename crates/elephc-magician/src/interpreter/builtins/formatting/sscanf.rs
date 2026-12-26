@@ -63,7 +63,11 @@ pub(in crate::interpreter) fn eval_sscanf_result(
     for (index, matched) in matches.iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         let value = values.string_bytes_value(matched)?;
-        result = values.array_set(result, key, value)?;
+        // Both cells are released whether or not the insertion takes them.
+        let inserted = values.array_set(result, key, value);
+        let released = values.release(key).and(values.release(value));
+        result = inserted?;
+        released?;
     }
     Ok(result)
 }

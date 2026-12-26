@@ -246,15 +246,15 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("mov x0, xzr");                                         // report that no dynamic destructor should run
     emitter.instruction("ret");                                                 // return zero to Rust
 
-    label_c_global(emitter, "__elephc_eval_warning");
+    emitter.label_global("__rt_eval_warning");
     emitter.instruction("mov x2, x1");                                          // move warning length into the runtime diagnostic length register
     emitter.instruction("mov x1, x0");                                          // move warning pointer into the runtime diagnostic buffer register
     emitter.instruction("b __rt_diag_warning");                                 // emit or suppress one eval runtime warning
 
-    // `__elephc_eval_warning_at(ptr, len, line)`: the tokenizer prelude reports the line inside
+    // `__rt_eval_warning_at(ptr, len, line)`: the tokenizer prelude reports the line inside
     // the SCANNED source, so this publishes it for the diagnostic and restores the interpreter's
     // line afterwards.
-    label_c_global(emitter, "__elephc_eval_warning_at");
+    emitter.label_global("__rt_eval_warning_at");
     emitter.instruction("sub sp, sp, #64");                                     // reserve the saved line/file/return-address slots
     emitter.instruction("str x30, [sp, #32]");                                  // preserve the Rust caller's return address across the diagnostic
     emitter.instruction("str x2, [sp, #8]");                                    // keep the requested warning line

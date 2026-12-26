@@ -515,6 +515,10 @@ pub enum RuntimeFnId {
     /// `__elephc_ini_highlight_set()`: stores a `highlight.*` text, answering the one it replaced.
     ElephcIniHighlightSet,
     ElephcPtrGet,
+    /// `__elephc_fiber_hide()`: hides an evaluated generator's driving Fiber from PHP.
+    ElephcFiberHide,
+    /// `__elephc_fiber_yield()`: suspends an evaluated generator's driving Fiber with a message.
+    ElephcFiberYield,
     ElephcPtrIsNull,
     ElephcPtrReadString,
     ElephcPtrWriteString,
@@ -4864,6 +4868,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcIniHighlightGet => "__elephc_ini_highlight_get",
             RuntimeFnId::ElephcIniHighlightSet => "__elephc_ini_highlight_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
+            RuntimeFnId::ElephcFiberHide => "__elephc_fiber_hide",
+            RuntimeFnId::ElephcFiberYield => "__elephc_fiber_yield",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
             RuntimeFnId::ElephcPtrWriteString => "__elephc_ptr_write_string",

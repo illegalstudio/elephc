@@ -379,3 +379,9 @@ echo "call-user-func=" . call_user_func('native_double', 6) . "\n";
 echo "function-exists=" . (function_exists('native_double') ? "yes" : "no") . "\n";
 echo "arg-globals=" . eval_arg_summary() . "\n";
 echo "result=" . $result . "\n";
+
+// Generators declared in evaluated code are real generators: compiled code iterates them.
+$squares = eval('return (function () { foreach ([2, 3] as $n) { yield $n => $n * $n; } })();');
+foreach ($squares as $number => $square) {
+    echo "square-" . $number . "=" . $square . "\n";
+}

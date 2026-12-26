@@ -461,6 +461,9 @@ impl PostTypecheckOptimizer {
         set_typed_shared_cells(self.typed_shared_cells);
         // Request superglobals are writable from any scope under `--web`, so they
         // can never carry propagated facts.
+        for name in crate::global_decls::eval_exposed_variables(&program) {
+            mark_reference_volatile(&name);
+        }
         for name in crate::superglobals::SUPERGLOBALS {
             mark_reference_volatile(name);
         }

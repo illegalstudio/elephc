@@ -299,6 +299,9 @@ pub(super) fn eval_reflection_function_method_static_variables_result(
             values,
         )?;
         result = values.array_set(result, key, value)?;
+        // The array holds its own references to both.
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }
@@ -339,7 +342,7 @@ pub(super) fn eval_reflection_static_local_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if let Some(value) = context.static_local(static_key, &variable.name) {
-        return values.retain(value);
+        return values.copy_value(value);
     }
     let value = eval_reflection_static_local_initializer_value(
         static_key,

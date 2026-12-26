@@ -99,7 +99,7 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, abi::secondary_scratch_reg(emitter), "_vd_indent", 0);
     abi::emit_call_label(emitter, "__rt_vd_indent_push");
     load_argument(emitter, 0, HASH);
-    abi::emit_call_label(emitter, "__rt_var_dump_hash");
+    abi::emit_call_label(emitter, "__rt_var_dump_hash_props");
     abi::emit_call_label(emitter, "__rt_vd_indent_pop");
     abi::emit_call_label(emitter, "__rt_var_dump_close_container");
     abi::emit_jump(emitter, "__rt_native_debug_rendered");

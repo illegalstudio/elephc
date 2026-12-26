@@ -38,6 +38,7 @@ struct NativeCatalog {
     native_methods: Rc<HashMap<(String, String), NativeCallableSignature>>,
     native_static_methods: Rc<HashMap<(String, String), NativeCallableSignature>>,
     native_constructors: Rc<HashMap<String, NativeCallableSignature>>,
+    native_declaration_sites: Rc<HashMap<String, NativeDeclarationSite>>,
     native_class_parents: Rc<HashMap<String, String>>,
     native_class_attributes: Rc<HashMap<String, Vec<EvalAttribute>>>,
     native_method_attributes: Rc<HashMap<(String, String), Vec<EvalAttribute>>>,
@@ -73,6 +74,7 @@ impl ElephcEvalContext {
             self.native_methods = SharedNative::from_shared(catalog.native_methods);
             self.native_static_methods = SharedNative::from_shared(catalog.native_static_methods);
             self.native_constructors = SharedNative::from_shared(catalog.native_constructors);
+            self.native_declaration_sites = SharedNative::from_shared(catalog.native_declaration_sites);
             self.native_class_parents = SharedNative::from_shared(catalog.native_class_parents);
             self.native_class_attributes = SharedNative::from_shared(catalog.native_class_attributes);
             self.native_method_attributes = SharedNative::from_shared(catalog.native_method_attributes);
@@ -128,6 +130,7 @@ impl ElephcEvalContext {
             native_methods: self.native_methods.share(),
             native_static_methods: self.native_static_methods.share(),
             native_constructors: self.native_constructors.share(),
+            native_declaration_sites: self.native_declaration_sites.share(),
             native_class_parents: self.native_class_parents.share(),
             native_class_attributes: self.native_class_attributes.share(),
             native_method_attributes: self.native_method_attributes.share(),

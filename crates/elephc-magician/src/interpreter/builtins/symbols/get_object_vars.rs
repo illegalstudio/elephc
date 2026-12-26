@@ -56,6 +56,27 @@ pub(in crate::interpreter) fn eval_builtin_get_object_vars(
     eval_get_object_vars_result(&[object], context, values)
 }
 
+/// Selects which property values a listing reads; the other entries hold null.
+///
+/// `foreach` lists an object at every step, and reading a property can run its get hook.
+#[derive(Clone, Copy)]
+pub(in crate::interpreter) enum ObjectVarsRead<'a> {
+    All,
+    Names,
+    Only(&'a [u8]),
+}
+
+impl ObjectVarsRead<'_> {
+    /// Reports whether the named property's value is read.
+    fn wants(self, name: &[u8]) -> bool {
+        match self {
+            Self::All => true,
+            Self::Names => false,
+            Self::Only(only) => only == name,
+        }
+    }
+}
+
 /// Evaluates materialized `get_object_vars()` arguments.
 pub(in crate::interpreter) fn eval_get_object_vars_result(
     evaluated_args: &[RuntimeCellHandle],
@@ -65,6 +86,17 @@ pub(in crate::interpreter) fn eval_get_object_vars_result(
     let [object] = evaluated_args else {
         return Err(EvalStatus::RuntimeFatal);
     };
+    eval_object_vars_listing(*object, ObjectVarsRead::All, context, values)
+}
+
+/// Lists the properties of an object visible from here, reading the values `read` selects.
+pub(in crate::interpreter) fn eval_object_vars_listing(
+    object: RuntimeCellHandle,
+    read: ObjectVarsRead<'_>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let object = &object;
     if values.type_tag(*object)? != EVAL_TAG_OBJECT {
         return Err(EvalStatus::RuntimeFatal);
     }
@@ -74,20 +106,21 @@ pub(in crate::interpreter) fn eval_get_object_vars_result(
         )? { return Ok(result); }
     }
     let Ok(identity) = values.object_identity(*object) else {
-        return eval_public_object_vars_result(*object, values);
+        return eval_public_object_vars_result(*object, read, values);
     };
     let Some(class) = context.dynamic_object_class(identity) else {
         let class_name = eval_object_class_metadata_name(*object, context, values)?;
-        return eval_runtime_object_vars_result(*object, &class_name, context, values);
+        return eval_runtime_object_vars_result(*object, &class_name, read, context, values);
     };
     let class_name = class.name().to_string();
-    eval_dynamic_object_vars_result(*object, &class_name, context, values)
+    eval_dynamic_object_vars_result(*object, &class_name, read, context, values)
 }
 
 /// Builds `get_object_vars()` for an eval-declared object.
 fn eval_dynamic_object_vars_result(
     object: RuntimeCellHandle,
     class_name: &str,
+    read: ObjectVarsRead<'_>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
@@ -100,6 +133,7 @@ fn eval_dynamic_object_vars_result(
         object,
         class_name,
         &mut emitted_keys,
+        read,
         context,
     )?;
     eval_add_declared_object_vars(
@@ -107,9 +141,10 @@ fn eval_dynamic_object_vars_result(
         object,
         class_name,
         &mut emitted_keys,
+        read,
         context,
     )?;
-    eval_add_dynamic_object_vars(&mut result, object, &mut emitted_keys, &storage_keys)?;
+    eval_add_dynamic_object_vars(&mut result, object, &mut emitted_keys, &storage_keys, read)?;
     Ok(result.finish())
 }
 
@@ -117,6 +152,7 @@ fn eval_dynamic_object_vars_result(
 fn eval_runtime_object_vars_result(
     object: RuntimeCellHandle,
     class_name: &str,
+    read: ObjectVarsRead<'_>,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
@@ -129,6 +165,7 @@ fn eval_runtime_object_vars_result(
         &mut result,
         object,
         &mut emitted_keys,
+        read,
         context,
     )?;
     eval_add_runtime_declared_object_vars(
@@ -137,9 +174,10 @@ fn eval_runtime_object_vars_result(
         class_name,
         &declared_names,
         &mut emitted_keys,
+        read,
         context,
     )?;
-    eval_add_dynamic_object_vars(&mut result, object, &mut emitted_keys, &HashSet::new())?;
+    eval_add_dynamic_object_vars(&mut result, object, &mut emitted_keys, &HashSet::new(), read)?;
     Ok(result.finish())
 }
 
@@ -148,6 +186,7 @@ fn eval_add_runtime_scope_private_object_vars<V: RuntimeValueOps>(
     result: &mut EvalArrayBuilder<'_, V>,
     object: RuntimeCellHandle,
     emitted_keys: &mut HashSet<String>,
+    read: ObjectVarsRead<'_>,
     context: &ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     let Some(current_class) = context.current_class_scope() else {
@@ -180,6 +219,9 @@ fn eval_add_runtime_scope_private_object_vars<V: RuntimeValueOps>(
         }
         emitted_keys.insert(property_name.clone());
         result.string(&property_name, |values| {
+            if !read.wants(property_name.as_bytes()) {
+                return values.null();
+            }
             values.property_get(object, &property_name)
         })?;
     }
@@ -193,6 +235,7 @@ fn eval_add_runtime_declared_object_vars<V: RuntimeValueOps>(
     class_name: &str,
     property_names: &[String],
     emitted_keys: &mut HashSet<String>,
+    read: ObjectVarsRead<'_>,
     context: &ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     for property_name in property_names {
@@ -210,6 +253,9 @@ fn eval_add_runtime_declared_object_vars<V: RuntimeValueOps>(
         }
         emitted_keys.insert(property_name.clone());
         result.string(property_name, |values| {
+            if !read.wants(property_name.as_bytes()) {
+                return values.null();
+            }
             values.property_get(object, property_name)
         })?;
     }
@@ -222,15 +268,16 @@ fn eval_add_enum_object_vars<V: RuntimeValueOps>(
     object: RuntimeCellHandle,
     class_name: &str,
     emitted_keys: &mut HashSet<String>,
+    read: ObjectVarsRead<'_>,
     context: &mut ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     let Some(enum_decl) = context.enum_decl(class_name) else {
         return Ok(());
     };
     let is_backed = enum_decl.backing_type().is_some();
-    eval_add_object_var(result, object, "name", emitted_keys, context)?;
+    eval_add_object_var(result, object, "name", emitted_keys, read, context)?;
     if is_backed {
-        eval_add_object_var(result, object, "value", emitted_keys, context)?;
+        eval_add_object_var(result, object, "value", emitted_keys, read, context)?;
     }
     Ok(())
 }
@@ -241,6 +288,7 @@ fn eval_add_declared_object_vars<V: RuntimeValueOps>(
     object: RuntimeCellHandle,
     class_name: &str,
     emitted_keys: &mut HashSet<String>,
+    read: ObjectVarsRead<'_>,
     context: &mut ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     let identity = result.values().object_identity(object)?;
@@ -264,6 +312,7 @@ fn eval_add_declared_object_vars<V: RuntimeValueOps>(
                 object,
                 property.name(),
                 emitted_keys,
+                read,
                 context,
             )?;
         }
@@ -277,12 +326,23 @@ fn eval_add_object_var<V: RuntimeValueOps>(
     object: RuntimeCellHandle,
     property_name: &str,
     emitted_keys: &mut HashSet<String>,
+    read: ObjectVarsRead<'_>,
     context: &mut ElephcEvalContext,
 ) -> Result<(), EvalStatus> {
     emitted_keys.insert(property_name.to_string());
-    result.string(property_name, |values| {
-        eval_property_get_result(object, property_name, context, values)
-    })
+    // The entry consumes its value, and a plain read of a referenced property only borrows.
+    let mut owners = Vec::new();
+    let inserted = result.string(property_name, |values| {
+        if !read.wants(property_name.as_bytes()) {
+            return values.null();
+        }
+        eval_property_get_result_with_ownership(object, property_name, context, values, Some(&mut owners))
+    });
+    let mut released = Ok(());
+    for owner in owners {
+        released = released.and(eval_release_value(context, result.values(), owner));
+    }
+    inserted.and(released)
 }
 
 /// Adds public dynamic properties that are not declared storage slots.
@@ -291,6 +351,7 @@ fn eval_add_dynamic_object_vars<V: RuntimeValueOps>(
     object: RuntimeCellHandle,
     emitted_keys: &mut HashSet<String>,
     storage_keys: &HashSet<String>,
+    read: ObjectVarsRead<'_>,
 ) -> Result<(), EvalStatus> {
     let property_count = result.values().object_property_len(object)?;
     for position in 0..property_count {
@@ -299,15 +360,23 @@ fn eval_add_dynamic_object_vars<V: RuntimeValueOps>(
             .object_property_iter_key(object, position)?;
         let key_bytes = result.values().string_bytes(key);
         result.values().release(key)?;
-        let key_name = String::from_utf8(key_bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
-        if key_name.contains('\0')
-            || storage_keys.contains(&key_name)
-            || !emitted_keys.insert(key_name.clone())
-        {
+        let key_bytes = key_bytes?;
+        // Declared and storage names are text, so only a textual name can collide with one.
+        if let Ok(key_name) = std::str::from_utf8(&key_bytes) {
+            if key_name.contains('\0')
+                || storage_keys.contains(key_name)
+                || !emitted_keys.insert(key_name.to_string())
+            {
+                continue;
+            }
+        } else if key_bytes.contains(&0) {
             continue;
         }
-        result.string(&key_name, |values| {
-            values.property_get(object, &key_name)
+        result.bytes_key(&key_bytes, |values| {
+            if !read.wants(&key_bytes) {
+                return values.null();
+            }
+            values.property_get_bytes(object, &key_bytes)
         })?;
     }
     Ok(())
@@ -330,6 +399,7 @@ fn eval_declared_object_storage_names(
 /// Builds `get_object_vars()` for runtime objects with public bridge-visible properties.
 fn eval_public_object_vars_result(
     object: RuntimeCellHandle,
+    read: ObjectVarsRead<'_>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let property_count = values.object_property_len(object)?;
@@ -340,9 +410,12 @@ fn eval_public_object_vars_result(
             .object_property_iter_key(object, position)?;
         let key_bytes = result.values().string_bytes(key);
         result.values().release(key)?;
-        let key_name = String::from_utf8(key_bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
-        result.string(&key_name, |values| {
-            values.property_get(object, &key_name)
+        let key_bytes = key_bytes?;
+        result.bytes_key(&key_bytes, |values| {
+            if !read.wants(&key_bytes) {
+                return values.null();
+            }
+            values.property_get_bytes(object, &key_bytes)
         })?;
     }
     Ok(result.finish())

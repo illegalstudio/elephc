@@ -29,6 +29,7 @@ pub unsafe extern "C" fn __elephc_eval_request_reset() {
             unsafe { retire_context(context) };
         }
         crate::context::reset_request_registries();
+        crate::context::reset_reference_properties();
         crate::ffi::dynamic_destructors::reset_dynamic_object_contexts();
         crate::ffi::array_references::reset_array_reference_cells();
         crate::interpreter::reset_unset_superglobals();

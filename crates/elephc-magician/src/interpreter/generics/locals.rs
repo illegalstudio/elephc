@@ -41,10 +41,130 @@ pub(in crate::interpreter) fn generic_reference_contracts(target: &EvalReference
     }
 }
 
+/// Returns PHP's name and the declared type of a typed property. Relative names stay as written
+/// for PHP's messages, so checks have to run through [`in_property_scope`].
+pub(in crate::interpreter) fn typed_property_contract(
+    declaring_class: &str, property: &EvalClassProperty,
+) -> Option<(String, EvalParameterType)> {
+    let ty = property.enforced_type()?;
+    let declaring = declaring_class.trim_start_matches('\\');
+    Some((format!("{declaring}::${}", property.name()), ty.clone()))
+}
+
+/// Runs `check` in the scope of the class declaring the property `name` (`Class::$property`), so
+/// `self`, `static` and `parent` in its type resolve as PHP does from any caller.
+pub(in crate::interpreter) fn in_property_scope<T>(
+    name: &str, context: &mut ElephcEvalContext,
+    check: impl FnOnce(&mut ElephcEvalContext) -> T,
+) -> T {
+    context.push_class_scope(name.split_once("::$").map_or(name, |(class, _)| class));
+    let result = check(context);
+    context.pop_class_scope();
+    result
+}
+
 /// Enforces every contract on the destination before a whole-value replacement.
 pub(in crate::interpreter) fn validate_generic_local_contracts(scope: &ElephcEvalScope, name: &str, value: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps) -> Result<(), EvalStatus> {
     for declared in generic_local_contracts(scope, name, context) { validate_generic_local(&declared, name, value, context, values)?; }
+    for (property, ty) in scope_property_sources(context, scope, name, values)? {
+        if !in_property_scope(&property, context, |context| {
+            eval_method_parameter_type_accepts_exact(&ty, value, context, values)
+        })? {
+            return throw_property_type_error(&property, true, &ty, value, context, values);
+        }
+    }
     Ok(())
+}
+
+/// Converts `value` for a typed property with PHP's rule, or throws its `TypeError`.
+///
+/// Returns `None` when the value is already of that type, otherwise a new owned cell.
+/// `through_reference` picks the wording PHP uses for a write through a reference.
+pub(in crate::interpreter) fn coerce_typed_property_value(
+    property: &str, through_reference: bool, ty: &EvalParameterType, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    match eval_method_parameter_value(ty, value, context, values) {
+        Ok(converted) => Ok((converted != value).then_some(converted)),
+        Err(EvalStatus::RuntimeFatal) => {
+            throw_property_type_error(property, through_reference, ty, value, context, values)
+        }
+        Err(status) => Err(status),
+    }
+}
+
+/// Converts `value` for a write to a property an eval class declares with a type, resolving
+/// `self`, `static` and `parent` against the declaring class as PHP does.
+///
+/// Returns `None` when there is no type or no conversion, otherwise a new owned cell.
+pub(in crate::interpreter) fn coerce_declared_property_write(
+    declaring_class: &str, property: &EvalClassProperty, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Some(ty) = property.enforced_type() else { return Ok(None); };
+    let name = format!("{}::${}", declaring_class.trim_start_matches('\\'), property.name());
+    context.push_class_scope(declaring_class);
+    let converted = coerce_typed_property_value(&name, false, ty, value, context, values);
+    context.pop_class_scope();
+    converted
+}
+
+/// Widens an integer default of a property declared `float` without `int`, as PHP does when it
+/// compiles the declaration. Takes the evaluated default and returns the cell to keep,
+/// releasing an owned one it replaces.
+pub(in crate::interpreter) fn widen_float_property_default(
+    property: &EvalClassProperty, value: RuntimeCellHandle, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let Some(ty) = property.enforced_type() else { return Ok(value); };
+    let declares = |wanted| ty.variants().iter().any(|variant| *variant == wanted);
+    if !declares(EvalParameterTypeVariant::Float) || declares(EvalParameterTypeVariant::Int)
+        || values.type_tag(value)? != EVAL_TAG_INT
+    {
+        return Ok(value);
+    }
+    let widened = values.cast_float(value)?;
+    if !value.is_borrowed() {
+        values.release(value)?;
+    }
+    Ok(widened)
+}
+
+/// Formats a property's type the way PHP prints it, with union members in PHP's order.
+pub(super) fn property_type_label(
+    ty: &EvalParameterType, context: &ElephcEvalContext,
+) -> Result<String, EvalStatus> {
+    if ty.variants().iter().any(|variant| matches!(variant, EvalParameterTypeVariant::Generic(_))) {
+        return Ok(generic_type(ty).to_string());
+    }
+    let relative = ty.variants().iter().any(|variant| matches!(variant,
+        EvalParameterTypeVariant::Class(name)
+            if name.eq_ignore_ascii_case("self") || name.eq_ignore_ascii_case("parent")));
+    if !relative {
+        return eval_boundary_type_label(ty, None, None, context);
+    }
+    // PHP names `self` and `parent` as written instead of the class they stand for.
+    let names = ty.variants().iter().map(|variant| match variant {
+        EvalParameterTypeVariant::Class(name) => name.trim_start_matches('\\').to_string(),
+        _ => eval_parameter_type_error_label(&EvalParameterType::new(vec![variant.clone()], false))
+            .unwrap_or_else(|| generic_type(ty).to_string()),
+    }).collect::<Vec<_>>();
+    Ok(if names.len() == 1 {
+        elephc_builtin_contract::reflection_format::named_type(&names[0], ty.allows_null())
+    } else {
+        elephc_builtin_contract::reflection_format::union(names, ty.allows_null())
+    })
+}
+
+/// Throws PHP's `TypeError` for a value a typed property refuses.
+pub(super) fn throw_property_type_error<T>(
+    property: &str, through_reference: bool, ty: &EvalParameterType, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let given = eval_given_type_name(value, context, values)?;
+    let held = if through_reference { "reference held by " } else { "" };
+    let ty = property_type_label(ty, context)?;
+    let message = format!("Cannot assign {given} to {held}property {property} of type {ty}");
+    eval_throw_type_error(&message, context, values)
 }
 
 /// Converts `value`, stored into a local declared `declared`, with the scalar parameter rule.
@@ -132,7 +252,11 @@ pub(in crate::interpreter) fn coerce_declared_scalar_local_contracts(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let mut current: Option<RuntimeCellHandle> = None;
+    let sources = scope_property_sources(context, scope, name, values)?;
+    let mut current = coerce_reference_sources(&sources, value, context, values)?;
+    if current.is_some() && owned {
+        eval_release_value(context, values, value)?;
+    }
     for declared in generic_local_contracts(scope, name, context) {
         let source = current.unwrap_or(value);
         let Some(converted) = coerce_declared_scalar_local(&declared, source, context, values)? else {
@@ -160,7 +284,7 @@ pub(in crate::interpreter) fn validate_generic_local_element(declared: Option<&E
     let normalized = match values.type_tag(index)? {
         EVAL_TAG_FLOAT | EVAL_TAG_BOOL => Some(values.cast_int(index)?),
         EVAL_TAG_NULL => Some(values.string("")?),
-        EVAL_TAG_STRING => eval_numeric_string_array_key(&values.string_bytes(index)?)
+        EVAL_TAG_STRING if !index.is_name() => eval_numeric_string_array_key(&values.string_bytes(index)?)
             .map(|index| values.int(index)).transpose()?,
         _ => None,
     };

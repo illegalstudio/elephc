@@ -15,7 +15,8 @@
 //!   string-building format reuses ordinary PHP control flow; this keeps it correct
 //!   on every supported target with no per-target assembly.
 //! - Pay-for-use: injected only when `detect::program_references_var_export` finds a
-//!   call or a `"var_export"` string (covering `function_exists`/callable forms), and
+//!   call or a `"var_export"` string (covering `function_exists`/callable forms), or an
+//!   `eval()` is left to the interpreter, and
 //!   never when the program already declares its own `var_export` (so user
 //!   definitions win and there is no redeclaration conflict).
 //! - Floats render with the interpreter's `serialize_precision = -1` semantics: the
@@ -606,7 +607,9 @@ fn inject_if_used_on_compiler_stack(
     referenced_elsewhere: bool,
     inventory: &mut crate::optimize::reachability::PreludeInventory,
 ) -> Program {
-    if !(referenced_elsewhere || detect::program_references_var_export(&program))
+    // An `eval()` left to the interpreter can name it in a fragment nothing here can read.
+    let evaluated = crate::opcache_prelude::detect::program_has_bridge_eval(&program);
+    if !(referenced_elsewhere || evaluated || detect::program_references_var_export(&program))
         || detect::program_declares_var_export(&program)
     {
         return program;

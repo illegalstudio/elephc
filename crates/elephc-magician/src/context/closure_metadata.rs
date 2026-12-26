@@ -66,6 +66,27 @@ impl EvalClosureObjectTarget {
     }
 }
 
+/// What a generator body keeps of the call that created it.
+#[derive(Clone, Default)]
+pub(crate) struct EvalGeneratorCall {
+    /// Fixed parameter names and argument count, for `func_get_args()`.
+    pub(crate) regular_params: Vec<String>,
+    pub(crate) actual_count: usize,
+    /// Arguments past the parameters, owned by the body's closure object.
+    pub(crate) surplus: Vec<RuntimeCellHandle>,
+    /// The late-static-binding class of a method body.
+    pub(crate) called_class: Option<String>,
+    /// A method body's magic constants.
+    pub(crate) magic: Option<super::reference_metadata::EvalMagicScope>,
+}
+
+impl EvalGeneratorCall {
+    /// Returns whether the body brought its own magic constants.
+    pub(crate) fn has_magic(&self) -> bool {
+        self.magic.is_some()
+    }
+}
+
 /// Runtime value captured by an eval closure literal.
 #[derive(Clone)]
 pub struct EvalClosureCaptureBinding {
@@ -113,6 +134,8 @@ pub struct EvalClosure {
     /// The class whose code created the closure (lowercased), keying its parameter-default
     /// cache: each copy of a trait method creates its own closure op_array in php-src.
     pub(super) creating_class: Option<String>,
+    /// Set for the body of a generator: the call it belongs to.
+    pub(super) generator_call: Option<EvalGeneratorCall>,
 }
 
 impl EvalClosure {
@@ -127,7 +150,19 @@ impl EvalClosure {
             captures,
             is_static,
             creating_class: None,
+            generator_call: None,
         }
+    }
+
+    /// Marks the closure as the body of a generator created by `call`.
+    pub(crate) fn with_generator_call(mut self, call: EvalGeneratorCall) -> Self {
+        self.generator_call = Some(call);
+        self
+    }
+
+    /// Returns the call behind a generator body.
+    pub(crate) fn generator_call(&self) -> Option<&EvalGeneratorCall> {
+        self.generator_call.as_ref()
     }
 
     /// Records the class whose code created the closure.

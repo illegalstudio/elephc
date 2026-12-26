@@ -16,6 +16,8 @@ pub struct EvalClassProperty {
     trait_origin: Option<String>,
     attributes: Vec<EvalAttribute>,
     property_type: Option<EvalParameterType>,
+    /// Whether `property_type` comes from a PHPDoc annotation, which never rejects a write.
+    annotation_type: bool,
     set_hook_type: Option<EvalParameterType>,
     visibility: EvalVisibility,
     set_visibility: Option<EvalVisibility>,
@@ -98,6 +100,7 @@ impl EvalClassProperty {
             trait_origin: None,
             attributes: Vec::new(),
             property_type: None,
+            annotation_type: false,
             set_hook_type: None,
             visibility,
             set_visibility: None,
@@ -176,6 +179,12 @@ impl EvalClassProperty {
         self
     }
 
+    /// Returns a copy of this property recording whether its type is a PHPDoc annotation.
+    pub const fn with_annotation_type(mut self, annotation_type: bool) -> Self {
+        self.annotation_type = annotation_type;
+        self
+    }
+
     /// Returns a copy of this property with retained explicit set-hook parameter type metadata.
     pub fn with_set_hook_type(mut self, set_hook_type: Option<EvalParameterType>) -> Self {
         self.set_hook_type = set_hook_type;
@@ -212,6 +221,11 @@ impl EvalClassProperty {
     /// Returns retained PHP type metadata for this property.
     pub fn property_type(&self) -> Option<&EvalParameterType> {
         self.property_type.as_ref()
+    }
+
+    /// Returns the type a write must satisfy: the declared one, never a PHPDoc annotation.
+    pub(crate) fn enforced_type(&self) -> Option<&EvalParameterType> {
+        self.property_type.as_ref().filter(|_| !self.annotation_type)
     }
 
     /// Returns retained PHP type metadata for an explicit set-hook parameter.

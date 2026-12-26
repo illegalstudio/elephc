@@ -108,6 +108,9 @@ pub struct Module {
     /// thread-local while codegen may run on another thread. Kept per module so parallel
     /// compilations never share identities.
     pub source_paths: std::collections::HashMap<u32, String>,
+    /// File and line of each function and method declaration, keyed in lowercase
+    /// (`name` or `class::method`).
+    pub declaration_sites: std::collections::HashMap<String, (String, u32)>,
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
@@ -260,6 +263,7 @@ impl Module {
             target,
             source_path: None,
             source_paths: HashMap::new(),
+            declaration_sites: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
             program_global_write_names: HashSet::new(),

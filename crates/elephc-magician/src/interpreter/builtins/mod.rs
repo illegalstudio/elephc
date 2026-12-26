@@ -24,6 +24,7 @@ mod fileinfo;
 mod pgsql;
 mod host_prelude;
 mod runtime_bridge;
+pub(super) mod host_streams;
 mod filter;
 mod filesystem;
 mod formatting;

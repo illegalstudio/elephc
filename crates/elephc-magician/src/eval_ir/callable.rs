@@ -18,6 +18,9 @@ use std::sync::Arc;
 pub struct EvalClosureCapture {
     name: String,
     by_ref: bool,
+    /// Whether an arrow function inferred the capture, which skips a variable that does
+    /// not exist instead of binding null.
+    implicit: bool,
 }
 
 impl EvalClosureCapture {
@@ -26,7 +29,22 @@ impl EvalClosureCapture {
         Self {
             name: name.into(),
             by_ref,
+            implicit: false,
         }
+    }
+
+    /// Creates the by-value capture an arrow function takes for a variable its body reads.
+    pub fn implicit(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            by_ref: false,
+            implicit: true,
+        }
+    }
+
+    /// Returns whether an arrow function inferred this capture.
+    pub const fn is_implicit(&self) -> bool {
+        self.implicit
     }
 
     /// Returns the captured variable name without the leading `$`.

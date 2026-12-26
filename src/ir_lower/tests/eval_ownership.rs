@@ -285,7 +285,25 @@ fn eval_local_reload_releases_previous_owners_linux_x86_64() {
     check_eval_local_reload_releases_previous_owners("linux-x86_64");
 }
 
-/// Checks first-store retirement and assembly emission for one independently scheduled target.
+/// Asserts that an opaque eval, which may bind references, gives a local the body only assigns
+/// later its cell beforehand, and that the first write then goes through that cell.
+/// Returns the index of that write.
+fn assert_eval_shares_cell_then_stores(
+    function: &crate::ir::Function, local: crate::ir::LocalSlotId, eval: usize, target: &str,
+) -> usize {
+    assert!(function.instructions[..eval].iter().any(|inst| {
+        inst.op == Op::PromoteLocalRefCell
+            && matches!(inst.immediate, Some(Immediate::LocalSlotPair { first, .. }) if first == local)
+    }), "{target}: eval may alias a variable the body has not reached yet");
+    let slot = Some(Immediate::LocalSlot(local));
+    let store = function.instructions.iter()
+        .position(|inst| inst.op == Op::StoreRefCell && inst.immediate == slot)
+        .expect("first future-local store");
+    assert!(eval < store, "{target}: the local is first assigned after eval");
+    store
+}
+
+/// Checks the first store after eval and assembly emission for one independently scheduled target.
 fn check_first_post_eval_string_store_retires_the_runtime_reloaded_slot(target: &str) {
     let source = r#"<?php
 function opaqueEvalFutureString(string $value): string { return $value; }
@@ -309,14 +327,7 @@ echo assignAfterOpaqueEval('return null; // ' . $argc);
     }).expect("opaque eval call");
     let local = function.locals.iter()
         .find(|local| local.name.as_deref() == Some("future")).unwrap();
-    let slot = Some(Immediate::LocalSlot(local.id));
-    let store = function.instructions.iter().position(|inst| {
-        inst.op == Op::StoreLocal && inst.immediate == slot
-    }).expect("first future-local store");
-    assert!(eval < store, "{target}: the local is first assigned after eval");
-    assert_eq!(function.instructions[eval + 1..store].iter().filter(|inst| {
-        inst.op == Op::ReleaseLocalSlot && inst.immediate == slot
-    }).count(), 1, "{target}: retire the owner runtime eval may have restored before the first store");
+    assert_eval_shares_cell_then_stores(function, local.id, eval, target);
     crate::codegen::generate_user_asm_from_ir(&module, false, false)
         .unwrap_or_else(|error| panic!("{target}: {error:?}"));
 }
@@ -351,7 +362,7 @@ fn first_post_eval_string_store_retires_the_runtime_reloaded_slot_linux_x86_64()
     check_first_post_eval_string_store_retires_the_runtime_reloaded_slot("linux-x86_64");
 }
 
-/// Checks deferred scalar retirement and assembly emission on one independently scheduled target.
+/// Checks the first scalar store after eval and assembly emission on one independently scheduled target.
 fn check_first_post_eval_scalar_store_retires_a_later_widened_slot(target: &str) {
     let source = r#"<?php
 function opaqueEvalFutureMixed(string $value): mixed { return $value; }
@@ -378,16 +389,9 @@ echo widenAfterOpaqueEval('return null; // ' . $argc, $argc > 1);
     let local = function.locals.iter()
         .find(|local| local.name.as_deref() == Some("future")).unwrap();
     assert_eq!(local.php_type.codegen_repr(), crate::types::PhpType::Mixed, "{target}");
-    let slot = Some(Immediate::LocalSlot(local.id));
-    let store = function.instructions.iter().position(|inst| {
-        inst.op == Op::StoreLocal && inst.immediate == slot
-    }).expect("first future-local store");
+    let store = assert_eval_shares_cell_then_stores(function, local.id, eval, target);
     let stored = function.value(function.instructions[store].operands[0]).unwrap();
     assert_eq!(stored.php_type.codegen_repr(), crate::types::PhpType::Int, "{target}");
-    assert!(eval < store, "{target}: the local is first assigned after eval");
-    assert_eq!(function.instructions[eval + 1..store].iter().filter(|inst| {
-        inst.op == Op::ReleaseLocalSlot && inst.immediate == slot
-    }).count(), 1, "{target}: deferred retirement must survive until final slot typing");
     crate::codegen::generate_user_asm_from_ir(&module, false, false)
         .unwrap_or_else(|error| panic!("{target}: {error:?}"));
 }

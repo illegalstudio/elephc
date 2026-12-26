@@ -19,7 +19,7 @@ use super::{
     attributes::lower_attributes,
     classes::{lower_constant, lower_members, lower_method, lower_trait_uses, lower_visibility, source_location},
     lower_expression, ordinary_class_name,
-    signatures::{RelativeTypes, lower_signature, lower_type_in_scope},
+    signatures::{RelativeTypes, lower_signature, lower_type_in_scope, method_return_type},
 };
 
 /// Converts class-like declarations whose type parameters have not been specialized.
@@ -112,7 +112,7 @@ fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<Eval
         return None;
     }
     let signature = lower_signature(scope, method.params, method.variadic, method.variadic_by_ref,
-        method.variadic_type, method.return_type, true)?;
+        method.variadic_type, method_return_type(&method.name, method.return_type), true)?;
     Some(EvalInterfaceMethod::new(method.name, signature.names)
         .with_static(method.is_static)
         .with_source_location(source_location(method.span))

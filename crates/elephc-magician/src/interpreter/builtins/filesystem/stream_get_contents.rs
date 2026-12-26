@@ -71,7 +71,7 @@ pub(in crate::interpreter) fn eval_stream_get_contents_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let length = eval_optional_stream_length(length, values)?;
     let offset = eval_optional_stream_offset(offset, values)?;
     if let Some(result) =

@@ -62,7 +62,7 @@ macro_rules! impl_collection_call_ops {
         array: RuntimeCellHandle,
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let value = Self::handle(unsafe { __elephc_eval_value_array_get(array.as_ptr(), index.as_ptr()) })?;
+        let value = self.array_get_preserving_references(array, index)?;
         if self.is_reference(value)? {
             let result = self.copy_value(value);
             self.release(value)?;
@@ -78,7 +78,12 @@ macro_rules! impl_collection_call_ops {
         array: RuntimeCellHandle,
         index: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_array_get(array.as_ptr(), index.as_ptr()) })
+        let get = if index.is_name() {
+            __elephc_eval_value_array_get_name
+        } else {
+            __elephc_eval_value_array_get
+        };
+        Self::handle(unsafe { get(array.as_ptr(), index.as_ptr()) })
     }
 
     /// Checks whether a boxed Mixed array contains a normalized PHP key.
@@ -87,7 +92,12 @@ macro_rules! impl_collection_call_ops {
         key: RuntimeCellHandle,
         array: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_array_key_exists(key.as_ptr(), array.as_ptr()) })
+        let exists = if key.is_name() {
+            __elephc_eval_value_array_key_exists_name
+        } else {
+            __elephc_eval_value_array_key_exists
+        };
+        Self::handle(unsafe { exists(key.as_ptr(), array.as_ptr()) })
     }
 
     /// Returns one foreach-visible key from a boxed Mixed array by iteration position.
@@ -96,7 +106,14 @@ macro_rules! impl_collection_call_ops {
         array: RuntimeCellHandle,
         position: usize,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_array_iter_key(array.as_ptr(), position as u64) })
+        let key = Self::handle(unsafe { __elephc_eval_value_array_iter_key(array.as_ptr(), position as u64) })?;
+        // Only a collected argument name is stored as a string that reads as an integer.
+        if self.type_tag(key)? == EVAL_TAG_STRING
+            && eval_numeric_string_array_key(&self.string_bytes(key)?).is_some()
+        {
+            return Ok(key.named());
+        }
+        Ok(key)
     }
 
     /// Copies an insertion-order element without conflating numeric string and integer keys.
@@ -131,9 +148,12 @@ macro_rules! impl_collection_call_ops {
         index: RuntimeCellHandle,
         value: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe {
-            __elephc_eval_value_array_set(array.as_ptr(), index.as_ptr(), value.as_ptr())
-        })
+        let set = if index.is_name() {
+            __elephc_eval_value_array_set_name
+        } else {
+            __elephc_eval_value_array_set
+        };
+        Self::handle(unsafe { set(array.as_ptr(), index.as_ptr(), value.as_ptr()) })
     }
 
     /// Fetches attached internal SPL storage without allowing a public offsetGet fallback.
@@ -182,6 +202,15 @@ macro_rules! impl_collection_call_ops {
         object: RuntimeCellHandle,
         property: &str,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
+        self.property_get_bytes(object, property.as_bytes())
+    }
+
+    /// Reads a property through the ABI, which takes the name as raw bytes.
+    fn property_get_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
         Self::handle(unsafe {
             __elephc_eval_value_property_get(
@@ -194,6 +223,25 @@ macro_rules! impl_collection_call_ops {
         })
     }
 
+    /// Looks up the address of the reference cell behind a native property that is already bound.
+    fn property_reference_cell(
+        &mut self, object: RuntimeCellHandle, property: &str, scope: &str,
+    ) -> Result<usize, EvalStatus> {
+        let cell = unsafe {
+            __elephc_eval_value_property_reference_cell(object.as_ptr(), property.as_ptr(),
+                property.len() as u64, scope.as_ptr(), scope.len() as u64)
+        };
+        Ok(cell as usize)
+    }
+
+    /// Asks the runtime whether a typed property still constrains the bound cell.
+    fn reference_cell_constrains(
+        &mut self, cell: usize, wrapper: Option<RuntimeCellHandle>,
+    ) -> Result<bool, EvalStatus> {
+        let wrapper = wrapper.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
+        Ok(unsafe { __elephc_eval_value_reference_cell_constrains(cell, wrapper) } != 0)
+    }
+
     /// Retains an eligible native property's persistent reference without copying its value.
     fn property_reference(
         &mut self, object: RuntimeCellHandle, property: &str, scope: &str,
@@ -203,6 +251,21 @@ macro_rules! impl_collection_call_ops {
                 property.len() as u64, scope.as_ptr(), scope.len() as u64)
         };
         if reference.is_null() { Ok(None) } else { Self::handle(reference).map(Some) }
+    }
+
+    /// Binds a declared native property to eval's reference wrapper.
+    fn property_rebind_declared(
+        &mut self, object: RuntimeCellHandle, property: &str, scope: &str, cell: RuntimeCellHandle,
+    ) -> Result<Option<Option<RuntimeCellHandle>>, EvalStatus> {
+        let previous = unsafe {
+            __elephc_eval_value_property_rebind_declared(object.as_ptr(), property.as_ptr(),
+                property.len() as u64, scope.as_ptr(), scope.len() as u64, cell.as_ptr())
+        };
+        match previous as usize {
+            0 => Ok(None),
+            1 => Ok(Some(None)),
+            _ => Self::handle(previous).map(|previous| Some(Some(previous))),
+        }
     }
 
     /// Checks an AOT instance property initialization marker through the generated helper.
@@ -229,6 +292,16 @@ macro_rules! impl_collection_call_ops {
         &mut self,
         object: RuntimeCellHandle,
         property: &str,
+        value: RuntimeCellHandle,
+    ) -> Result<(), EvalStatus> {
+        self.property_set_bytes(object, property.as_bytes(), value)
+    }
+
+    /// Writes a property through the ABI, which takes the name as raw bytes.
+    fn property_set_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
         value: RuntimeCellHandle,
     ) -> Result<(), EvalStatus> {
         let (scope_ptr, scope_len) = self.current_class_scope_abi();
@@ -452,6 +525,29 @@ macro_rules! impl_collection_call_ops {
                 property.len() as u64,
             )
         } != 0)
+    }
+
+    /// Exchanges the reference cell a dynamic property holds in the native property hash.
+    fn property_rebind(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &str,
+        cell: RuntimeCellHandle,
+    ) -> Result<bool, EvalStatus> {
+        let displaced = unsafe {
+            __elephc_eval_value_dynamic_property_rebind(
+                object.as_ptr(),
+                property.as_ptr(),
+                property.len() as u64,
+                cell.as_ptr(),
+            )
+        };
+        if displaced.is_null() {
+            return Ok(false);
+        }
+        // Released here so that a throwing destructor reaches the evaluated catch blocks.
+        self.release(RuntimeCellHandle::from_raw(displaced))?;
+        Ok(true)
     }
 
     /// Calls a boxed Mixed object method through the generated user helper.

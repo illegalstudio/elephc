@@ -47,4 +47,17 @@ mod codegen {
     mod eval_static_targets;
     mod eval_nul_byte_paths;
     mod eval_diagnostic_sites;
+    mod eval_fragment_programs;
+    mod eval_exception_sites;
+    mod eval_argument_errors;
+    mod eval_ordinary_reads;
+    mod eval_process_streams;
+    mod eval_host_streams;
+    mod eval_fibers;
+    mod eval_loop_references;
+    mod eval_reference_writes;
+    mod eval_generators;
+    mod eval_generator_limits;
+    mod eval_syntax;
+    mod eval_writes;
 }

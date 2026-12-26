@@ -17,7 +17,10 @@ macro_rules! impl_construction_raw_ops {
             __elephc_eval_value_new_object(class_name.as_ptr(), class_name.len() as u64)
         })?;
         match self.is_null(object) {
-            Ok(false) => Ok(object),
+            Ok(false) => {
+                self.adopt_throwable_site(object);
+                Ok(object)
+            }
             Ok(true) => {
                 self.release(object)?;
                 Err(EvalStatus::RuntimeFatal)
@@ -88,14 +91,22 @@ macro_rules! impl_construction_raw_ops {
         target_class: &str,
         exclude_self: bool,
     ) -> Result<bool, EvalStatus> {
-        Ok(unsafe {
+        let is_a = |name: &str| unsafe {
             __elephc_eval_value_is_a(
                 object_or_class.as_ptr(),
-                target_class.as_ptr(),
-                target_class.len() as u64,
+                name.as_ptr(),
+                name.len() as u64,
                 u64::from(exclude_self),
             ) != 0
-        })
+        };
+        if is_a(target_class) {
+            return Ok(true);
+        }
+        // The runtime's class tables record no interfaces for its own `Generator`.
+        let generator_interface = ["Iterator", "Traversable"]
+            .iter()
+            .any(|interface| interface.eq_ignore_ascii_case(target_class.trim_start_matches('\\')));
+        Ok(generator_interface && is_a("Generator"))
     }
 
     /// Returns a boxed Mixed string naming a boxed Mixed object's runtime class.

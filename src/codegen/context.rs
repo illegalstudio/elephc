@@ -681,16 +681,22 @@ impl<'a> FunctionContext<'a> {
         self.current_inst_promoted_ref_cells.clear();
     }
 
-    /// Returns the script file and source line of the instruction being lowered, when both are
+    /// Returns the source span of the instruction being lowered.
+    pub(super) fn current_source_span(&self) -> Option<crate::span::Span> {
+        self.current_inst.and_then(|inst| self.function.instruction(inst)).and_then(|inst| inst.span)
+    }
+
+    /// Returns the source file and line of the instruction being lowered, when both are
     /// known: where php locates an error an internal call raises.
     pub(super) fn current_source_location(&self) -> Option<(String, u32)> {
-        let line = self
-            .current_inst
-            .and_then(|inst| self.function.instruction(inst))
-            .and_then(|inst| inst.span)
-            .map(|span| span.reported_line())
-            .filter(|line| *line > 0)?;
-        Some((self.module.source_path.clone()?, line))
+        let span = self.current_source_span().filter(|span| span.reported_line() > 0)?;
+        let file = self.module.source_paths.get(&span.source_id()).or(self.module.source_path.as_ref())?;
+        Some((file.clone(), span.reported_line()))
+    }
+
+    /// Returns whether the current instruction reads this slot through a reference cell on every path.
+    pub(super) fn slot_is_always_ref_cell(&self, slot: LocalSlotId) -> bool {
+        matches!(self.local_slot_representation(slot), LocalSlotRepresentation::RefCell)
     }
 
     /// Returns the frame flag that records whether this slot currently stores a cell pointer.
@@ -732,6 +738,23 @@ impl<'a> FunctionContext<'a> {
             abi::emit_load_int_immediate(self.emitter, abi::int_result_reg(self.emitter), 1);
             abi::store_at_offset(self.emitter, abi::int_result_reg(self.emitter), offset);
         }
+    }
+
+    /// Runs `emit` for a promotion that only one runtime branch of the current instruction takes.
+    ///
+    /// The other branches keep the slot's previous storage, so code emitted afterwards must keep
+    /// selecting the representation from the runtime state instead of assuming a cell.
+    pub(super) fn emit_conditional_promotion(
+        &mut self,
+        slot: LocalSlotId,
+        emit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let already_promoted = self.current_inst_promoted_ref_cells.contains(&slot);
+        emit(self)?;
+        if !already_promoted {
+            self.current_inst_promoted_ref_cells.remove(&slot);
+        }
+        Ok(())
     }
 
     /// Records at runtime that `unset()` restored this local slot to raw representation.
@@ -1279,10 +1302,11 @@ impl<'a> FunctionContext<'a> {
     ) -> Result<()> {
         let source_ty = self.value_php_type(value)?;
         let target_ty = self.local_php_type(slot)?;
-        if self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+        if self.local_slot_representation(slot) != LocalSlotRepresentation::RefCell
             && matches!(target_ty, PhpType::Mixed | PhpType::Union(_))
             && !matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
         {
+            // The cleanup skips itself at run time while a dynamic slot holds a ref-cell.
             let offset = self.local_offset(slot)?;
             super::frame::emit_owned_local_cleanup(self, slot, offset, &target_ty);
         }
@@ -1432,12 +1456,27 @@ impl<'a> FunctionContext<'a> {
     ) -> Result<()> {
         let source_ty = self.value_php_type(value)?;
         let target_ty = self.local_php_type(slot)?;
-        if self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+        let representation = self.local_slot_representation(slot);
+        if representation != LocalSlotRepresentation::RefCell
             && matches!(target_ty, PhpType::Mixed | PhpType::Union(_))
             && !matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
         {
+            // Only a raw occupant loses its box below, so a held ref-cell takes no extra owner.
+            let done = if representation == LocalSlotRepresentation::Dynamic {
+                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let done = self.next_label("retake_mutated_source_done");
+                let state_reg = abi::int_result_reg(self.emitter);
+                abi::load_at_offset(self.emitter, state_reg, state_offset);
+                abi::emit_branch_if_int_result_nonzero(self.emitter, &done);
+                Some(done)
+            } else {
+                None
+            };
             let ty = self.load_value_to_result(value)?;
             abi::emit_incref_if_refcounted(self.emitter, &ty);
+            if let Some(done) = done {
+                self.emitter.label(&done);
+            }
         }
         self.release_mutated_source_local_owner(slot, value)
     }

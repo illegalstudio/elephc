@@ -15,6 +15,8 @@ use elephc_generics::{Bindings, Type};
 
 mod locals;
 pub(in crate::interpreter) use locals::*;
+pub(in crate::interpreter) mod reference_sources;
+pub(in crate::interpreter) use reference_sources::*;
 mod types;
 mod variance;
 pub(in crate::interpreter) use variance::*;

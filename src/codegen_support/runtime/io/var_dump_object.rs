@@ -885,7 +885,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object for the dynamic hash lookup
     emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
     emitter.instruction("cbz x0, __rt_vd_obj_mark_dyn_first");                  // no dynamic properties: just mark the order
-    emitter.instruction("bl __rt_var_dump_hash");                               // emit the dynamic tail before the projection rows
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // emit the dynamic tail before the projection rows
     emitter.label("__rt_vd_obj_mark_dyn_first");
     emitter.instruction("mov x9, #1");                                          // record that the dynamic tail is already emitted
     emitter.instruction("str x9, [sp, #48]");                                   // save the ordering state for the done path
@@ -976,7 +976,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
     emitter.instruction("cbz x0, __rt_vd_obj_exit");                            // no dynamic properties to append
-    emitter.instruction("bl __rt_var_dump_hash");                               // emit one `["name"]=>` block per dynamic property
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // emit one `["name"]=>` block per dynamic property
     emitter.instruction("b __rt_vd_obj_exit");                                  // skip the incomplete-object projection
 
     emitter.label("__rt_vd_obj_incomplete");
@@ -985,7 +985,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // global lexical scope
     emitter.instruction("bl __rt_object_to_hash");                              // project the synthetic name and opaque properties
     emitter.instruction("str x0, [sp, #48]");                                   // preserve the projected hash for release
-    emitter.instruction("bl __rt_var_dump_hash");                               // dump the projected rows
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // dump the projected rows
     emitter.instruction("ldr x0, [sp, #48]");                                   // reload the projected hash
     emitter.instruction("bl __rt_hash_free_deep");                              // release the throwaway projection
     emitter.instruction("b __rt_vd_obj_exit");                                  // finish the object body
@@ -1023,7 +1023,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // are there dynamic properties to emit?
     emitter.instruction("jz __rt_vd_obj_mark_dyn_first_x86");                   // no: just mark the order
     emitter.instruction("mov rdi, rax");                                        // dynamic-property hash -> hash walker
-    emitter.instruction("call __rt_var_dump_hash");                             // emit the dynamic tail before the projection rows
+    emitter.instruction("call __rt_var_dump_hash_props");                       // emit the dynamic tail before the projection rows
     emitter.label("__rt_vd_obj_mark_dyn_first_x86");
     emitter.instruction("mov QWORD PTR [rbp - 56], 1");                         // record that the dynamic tail is already emitted
     emitter.label("__rt_vd_obj_after_dyn_first_x86");
@@ -1107,7 +1107,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // does the object carry dynamic properties?
     emitter.instruction("jz __rt_vd_obj_exit_x86");                             // no dynamic properties to append
     emitter.instruction("mov rdi, rax");                                        // dynamic-property hash → hash walker
-    emitter.instruction("call __rt_var_dump_hash");                             // emit one `["name"]=>` block per dynamic property
+    emitter.instruction("call __rt_var_dump_hash_props");                       // emit one `["name"]=>` block per dynamic property
     emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // skip the incomplete-object projection
 
     emitter.label("__rt_vd_obj_incomplete_x86");
@@ -1117,7 +1117,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_object_to_hash");                            // project the synthetic name and opaque properties
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // preserve the projected hash for release
     emitter.instruction("mov rdi, rax");                                        // pass the projected hash to the walker
-    emitter.instruction("call __rt_var_dump_hash");                             // dump the projected rows
+    emitter.instruction("call __rt_var_dump_hash_props");                       // dump the projected rows
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the projected hash into the free ABI
     emitter.instruction("call __rt_hash_free_deep");                            // release the throwaway projection
     emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // finish the object body

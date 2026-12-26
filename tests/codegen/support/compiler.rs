@@ -608,6 +608,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         &elephc::version_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
+    let resolved = elephc::throwable_trace_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::eval_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     // Mirrors `pipeline::compile`'s OPcache ini block for non-web binaries: the ini
     // wrappers are pay-for-use prelude functions, and a curl test's in-process compile
     // that references ini_get (the OpenBaseDir guard) needs them injected here — the

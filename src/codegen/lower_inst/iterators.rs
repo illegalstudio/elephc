@@ -1970,6 +1970,7 @@ fn emit_interface_iterator_method_call(
     let done = if interface_name.trim_start_matches('\\') == "Iterator" {
         IntrinsicCall::instance_method("Generator", &method_key)
             .and_then(|intrinsic| intrinsic.runtime_helper())
+            .map(|helper| generator_iterator_runtime_helper("Generator", &method_key).unwrap_or(helper))
             .map(|helper| emit_generator_interface_fast_path(ctx, helper))
     } else {
         None
@@ -1979,6 +1980,15 @@ fn emit_interface_iterator_method_call(
         ctx.emitter.label(&done);
     }
     Ok(return_ty)
+}
+
+/// Rewinds the `Iterator` object in the first argument register to open a traversal, which a
+/// `Generator` that already finished refuses.
+pub(super) fn emit_traversal_rewind(ctx: &mut FunctionContext<'_>) -> Result<()> {
+    let done = emit_generator_interface_fast_path(ctx, "__rt_gen_traverse");
+    emit_interface_dispatch_call(ctx, "Iterator", "rewind", Some(&done))?;
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Emits a fast path for Generator objects before generic `Iterator` interface dispatch.
@@ -2122,7 +2132,8 @@ fn generator_iterator_runtime_helper(class_name: &str, method_key: &str) -> Opti
         return None;
     }
     match method_key {
-        "rewind" => Some("__rt_gen_rewind"),
+        // `foreach` also refuses a generator that already finished.
+        "rewind" => Some("__rt_gen_traverse"),
         "current" => Some("__rt_gen_current"),
         "key" => Some("__rt_gen_key"),
         "next" => Some("__rt_gen_next"),

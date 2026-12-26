@@ -5,7 +5,7 @@
 //! - AST-to-EIR regression tests in CI for every supported target.
 //!
 //! Key details:
-//! - A shared string/int/float property cell cannot be widened to Mixed behind its aliases.
+//! - Typed properties are boxed under eval, and every alias of such a cell reads that shape.
 
 /// Native parameter hints remain physical entry contracts while eval reads use owned value copies.
 #[test]
@@ -105,7 +105,9 @@ evalObjectAliasLayout($argc > 0);
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
     let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    for symbol in ["__elephc_eval_scope_native_type_v1", "eval_reload_invalid_heap_value",
+    // `$box` itself moves into a boxed cell, which eval may rebind, so only `$node` keeps an
+    // object layout.
+    for symbol in ["__elephc_eval_scope_native_type_v1", "__elephc_eval_scope_native_publish_v1",
         "__rt_mixed_instanceof", "__rt_reference_cell_release", "eval_unset_hidden_owner"] {
         assert!(assembly.contains(symbol), "{target}: missing native reload boundary {symbol}");
     }
@@ -138,7 +140,7 @@ evalArrayAliasLayout($argc > 0);
 
 supported_target_cases!(dynamic_eval_array_aliases_use_boxed_reference_payloads_on_every_target, verify_dynamic_eval_array_aliases_use_boxed_reference_payloads);
 
-/// An opaque eval barrier preserves string and scalar cells shared with native properties.
+/// Cells shared with typed properties are boxed under eval, so an opaque barrier keeps one shape.
 fn verify_dynamic_eval_keeps_native_reference_payload_layouts(target: &str) {
     let source = r#"<?php
 class EvalReferenceLayout {
@@ -163,18 +165,15 @@ echo $text, $number, $weight, $maybe;
     let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
         std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
     let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
-    for (name, ty) in [("text", crate::types::PhpType::Str),
-        ("number", crate::types::PhpType::Int), ("weight", crate::types::PhpType::Float),
-        ("maybe", crate::types::PhpType::Union(vec![crate::types::PhpType::Int, crate::types::PhpType::Void]).codegen_repr())] {
+    for name in ["text", "number", "weight", "maybe"] {
         let local = main.locals.iter().find(|local| local.name.as_deref() == Some(name)).unwrap();
-        assert_eq!(local.php_type.codegen_repr(), ty, "{target}: {name} lost its shared cell layout");
+        assert_eq!(local.php_type.codegen_repr(), crate::types::PhpType::Mixed, "{target}: {name} lost its shared cell layout");
         let owner = local.ref_cell_owner.expect("native alias needs an explicit lease for eval unset");
         assert_eq!(main.locals[owner.as_raw() as usize].kind, crate::ir::LocalKind::RefCell,
             "{target}: {name} must retire its own lease when eval detaches it");
     }
     let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     assert!(assembly.contains("__rt_reference_cell_release"), "{target}: missing detached lease retirement");
-    assert!(assembly.contains("eval_reload_nullable_int_null"), "{target}: missing nullable scalar tag guard");
 }
 
 supported_target_cases!(dynamic_eval_keeps_native_reference_payload_layouts_on_every_target, verify_dynamic_eval_keeps_native_reference_payload_layouts);
@@ -211,7 +210,7 @@ unset($number, $box, $source);
         .unwrap();
     assert_eq!(
         number.php_type.codegen_repr(),
-        crate::types::PhpType::Int,
+        crate::types::PhpType::Mixed,
         "{target}: final unset must preserve the native reference payload ABI"
     );
     assert!(

@@ -362,6 +362,8 @@ fn try_lower_source_at_for_target_with_reachability(
         &crate::opcache_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
+    let ast = crate::throwable_trace_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = crate::eval_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::version_prelude::inject_if_used(
         ast,
         crate::php_version::PhpVersion::default(),

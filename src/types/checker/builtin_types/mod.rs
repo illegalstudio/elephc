@@ -43,7 +43,7 @@ pub(crate) use declarations::{
 /// ArgumentCountError, ValueError, ArithmeticError, DivisionByZeroError, AssertionError,
 /// UnhandledMatchError, Exception, RuntimeException, ReflectionException, JsonException,
 /// and FiberError.
-pub(crate) use exception::patch_builtin_exception_signatures;
+pub(crate) use exception::{patch_builtin_exception_signatures, read_throwable_traces};
 
 /// Patches Fiber method signatures in the checker after initial class registration.
 ///

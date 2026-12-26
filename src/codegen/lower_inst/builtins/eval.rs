@@ -286,6 +286,7 @@ mod scope_native_snapshot_tests;
 mod sync_inventory;
 mod scope_io;
 mod scope_reload;
+pub(crate) use scope_reload::emit_store_through_global_reference;
 mod scope_reload_checks;
 mod status;
 

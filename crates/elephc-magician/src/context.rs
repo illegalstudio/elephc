@@ -10,6 +10,7 @@
 //! - The handle is intentionally opaque to generated code.
 //! - No Rust-owned layout is promised across the C ABI.
 
+mod activation;
 mod alias_metadata;
 mod class_metadata;
 mod classes_aliases;
@@ -51,6 +52,7 @@ use crate::stream_resources::EvalStreamResources;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
 pub use alias_metadata::*;
+pub(crate) use activation::EvalActivationDepths;
 pub use closure_metadata::*;
 pub use core::*;
 pub use functions::{EvalNativeDefine, EvalNativeGlobalConstant, EvalNativeUserConstant};
@@ -62,6 +64,7 @@ use native_catalog::SharedNative;
 pub use native_defaults::*;
 pub use native_function::*;
 use normalization::*;
+pub(crate) use local_types::{reference_properties, reset_reference_properties, EvalPropertyBinding};
 use local_types::EvalLocalReferenceTypes;
 pub use reference_metadata::*;
 

@@ -60,7 +60,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
 }
 
 /// Returns the three caller-saved scratch registers the helpers work in.
-fn scratch(emitter: &Emitter) -> (&'static str, &'static str, &'static str) {
+pub(super) fn scratch(emitter: &Emitter) -> (&'static str, &'static str, &'static str) {
     match emitter.target.arch {
         Arch::AArch64 => ("x9", "x10", "x11"),
         Arch::X86_64 => ("r8", "r9", "r10"),
@@ -68,7 +68,7 @@ fn scratch(emitter: &Emitter) -> (&'static str, &'static str, &'static str) {
 }
 
 /// Branches to `label` when `left` and `right` compare as `condition` (`eq` or `ne`).
-fn branch_compare(emitter: &mut Emitter, left: &str, right: &str, equal: bool, label: &str) {
+pub(super) fn branch_compare(emitter: &mut Emitter, left: &str, right: &str, equal: bool, label: &str) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("cmp {left}, {right}"));               // compare the two words
@@ -82,7 +82,7 @@ fn branch_compare(emitter: &mut Emitter, left: &str, right: &str, equal: bool, l
 }
 
 /// Branches to `label` when `reg` is zero.
-fn branch_zero(emitter: &mut Emitter, reg: &str, label: &str) {
+pub(super) fn branch_zero(emitter: &mut Emitter, reg: &str, label: &str) {
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("cbz {reg}, {label}")),   // nothing to follow
         Arch::X86_64 => {
@@ -119,7 +119,7 @@ fn branch_not_boxed(emitter: &mut Emitter, header: &str, label: &str) {
 }
 
 /// Formats an immediate operand for the current assembler dialect.
-fn immediate(emitter: &Emitter, value: i64) -> String {
+pub(super) fn immediate(emitter: &Emitter, value: i64) -> String {
     match emitter.target.arch {
         Arch::AArch64 => format!("#{value}"),
         Arch::X86_64 => value.to_string(),
@@ -287,7 +287,7 @@ fn emit_inherit(emitter: &mut Emitter) {
 }
 
 /// Loads the uniform heap header word that precedes the payload `base` points at.
-fn load_header(emitter: &mut Emitter, dest: &str, base: &str) {
+pub(super) fn load_header(emitter: &mut Emitter, dest: &str, base: &str) {
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("ldr {dest}, [{base}, #-8]")), // header sits before the payload
         Arch::X86_64 => emitter.instruction(&format!("mov {dest}, QWORD PTR [{base} - 8]")), // header sits before the payload
@@ -295,7 +295,7 @@ fn load_header(emitter: &mut Emitter, dest: &str, base: &str) {
 }
 
 /// Adds a register or immediate operand to `dest`.
-fn add(emitter: &mut Emitter, dest: &str, operand: &str) {
+pub(super) fn add(emitter: &mut Emitter, dest: &str, operand: &str) {
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("add {dest}, {dest}, {operand}")), // advance the address or count
         Arch::X86_64 => emitter.instruction(&format!("add {dest}, {operand}")), // advance the address or count

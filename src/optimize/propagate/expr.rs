@@ -254,6 +254,7 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
             }
             let mut reference_parameters = super::stmt::reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
             reference_parameters.extend(capture_refs.iter().cloned());
+            reference_parameters.extend(crate::global_decls::eval_exposed_variables(&body));
             let values = super::stmt::closure_value_binding_names(&params, &captures, &capture_refs,
                 variadic.as_deref(), variadic_by_ref);
             ExprKind::Closure {

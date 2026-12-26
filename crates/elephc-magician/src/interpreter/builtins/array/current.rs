@@ -28,7 +28,9 @@ pub(in crate::interpreter) fn eval_current_declared_call(
         return Err(EvalStatus::RuntimeFatal);
     };
     let array = eval_expr(array, context, scope, values)?;
-    eval_current_result(array, context, values)
+    let result = eval_current_result(array, context, values);
+    release_expr_result(array, context, values)?;
+    result
 }
 
 /// Dispatches evaluated-argument eval calls for the `current` array builtin.
@@ -56,6 +58,5 @@ pub(in crate::interpreter) fn eval_current_result(
     else {
         return values.bool_value(false);
     };
-    let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    super::entries::eval_array_value_at(array, position, values)
 }

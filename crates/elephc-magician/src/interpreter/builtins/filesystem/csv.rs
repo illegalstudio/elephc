@@ -236,7 +236,11 @@ pub(in crate::interpreter) fn eval_csv_fields_array(
             None => {
                 let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
                 let null = values.null()?;
-                values.array_set(result, key, null)?
+                let inserted = values.array_set(result, key, null);
+                let released = values.release(key).and(values.release(null));
+                let inserted = inserted?;
+                released?;
+                inserted
             }
         };
     }
@@ -287,9 +291,14 @@ pub(in crate::interpreter) fn eval_format_csv_record(
             output.push(controls.separator);
         }
         let key = values.array_iter_key(fields, position)?;
-        let value = values.array_get(fields, key)?;
-        let bytes = values.string_bytes(value)?;
-        eval_append_csv_field(&mut output, &bytes, controls);
+        let bytes = values.array_get(fields, key).and_then(|value| {
+            let bytes = values.string_bytes(value);
+            let released = if value.is_borrowed() { Ok(()) } else { values.release(value) };
+            bytes.and_then(|bytes| released.map(|()| bytes))
+        });
+        let released = values.release(key);
+        eval_append_csv_field(&mut output, &bytes?, controls);
+        released?;
     }
     output.extend_from_slice(eol);
     Ok(output)

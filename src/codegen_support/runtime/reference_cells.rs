@@ -26,6 +26,8 @@ mod parameter_bindings;
 mod argument_pins;
 mod constraint_store;
 mod type_sources;
+mod eval_constraints;
+pub(super) use eval_constraints::emit as emit_eval_constraints;
 pub(crate) use type_sources::{
     REFERENCE_SOURCE_AND, REFERENCE_SOURCE_CONFLICT, REFERENCE_WIDEN_AGAINST, REFERENCE_WIDEN_HELD,
     REFERENCE_WIDEN_PREFIX,

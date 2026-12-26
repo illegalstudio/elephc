@@ -79,7 +79,7 @@ fn evaluate_receiver(
         return result;
     }
     let Some((object, nullsafe)) = receiver(expr) else {
-        return eval_owned_expr(expr, context, scope, values).map(Some);
+        return eval_quiet_owned_expr(expr, context, scope, values).map(Some);
     };
     let Some(object) = evaluate_receiver(object, context, scope, values)? else { return Ok(None); };
     let result = (|| {

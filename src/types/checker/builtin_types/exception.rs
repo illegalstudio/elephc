@@ -15,6 +15,8 @@ use crate::parser::ast::{
 };
 use crate::types::PhpType;
 
+use crate::types::traits::FlattenedClass;
+
 use super::super::Checker;
 
 /// Returns a synthetic `ClassProperty` AST node for the `message` property of builtin Exception classes.
@@ -238,6 +240,33 @@ pub(super) fn builtin_exception_get_trace_method() -> ClassMethod {
             crate::span::Span::dummy(),
         ),
     )
+}
+
+/// Makes the built-in `getTrace()` bodies read the frames back from the recorded trace text.
+pub(crate) fn read_throwable_traces(class_map: &mut std::collections::HashMap<String, FlattenedClass>) {
+    let span = crate::span::Span::dummy();
+    let this = Expr::new(ExprKind::This, span);
+    let text = Expr::new(
+        ExprKind::MethodCall {
+            object: Box::new(this),
+            method: "getTraceAsString".to_string(),
+            args: Vec::new(),
+        },
+        span,
+    );
+    let frames = Expr::new(
+        ExprKind::FunctionCall {
+            name: crate::names::Name::unqualified(crate::throwable_trace_prelude::TRACE_HELPER),
+            args: vec![text],
+        },
+        span,
+    );
+    for class_name in ["Error", "Exception"] {
+        let Some(class) = class_map.get_mut(class_name) else { continue };
+        if let Some(method) = class.methods.iter_mut().find(|method| method.name == "getTrace") {
+            method.body = vec![Stmt::new(StmtKind::Return(Some(frames.clone())), span)];
+        }
+    }
 }
 
 /// Returns a synthetic `ClassMethod` for `Exception::getTraceAsString()`.

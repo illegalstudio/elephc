@@ -43,6 +43,10 @@ try {
 } catch (ConfigException $e) {
     logEntry($e);
     echo "where it was thrown:\n", str_replace(__DIR__ . "/", "", $e->getTraceAsString()), "\n\n";
+    foreach ($e->getTrace() as $frame) {
+        echo "called ", $frame["function"], "() on line ", $frame["line"], "\n";
+    }
+    echo "\n";
 }
 
 logEntry(new UserFacingException("please try again"));

@@ -64,7 +64,8 @@ fn specialization_parser(template: &EvalGenericTemplate, bindings: &Bindings, na
             if let Some((_, ty)) = bindings.iter().find(|(slot, _)| slot == identifier) {
                 let replacement = crate::lexer::tokenize(&absolute_type(ty).to_string())?;
                 tokens.extend(replacement.into_iter().filter(|token| !matches!(token.kind(), TokenKind::Eof))
-                    .map(|replacement| Token::new(replacement.into_kind(), token.line())));
+                    .map(|replacement| Token::new(replacement.into_kind(), token.line())
+                        .with_phpdoc(token.phpdoc())));
                 continue;
             }
         }

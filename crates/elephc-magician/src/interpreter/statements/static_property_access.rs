@@ -440,7 +440,7 @@ fn eval_initialize_class(
         if precopied {
             context.end_deprecation_silence();
         }
-        let value = value?;
+        let value = widen_float_property_default(property, value?, values)?;
         let value = if value.is_borrowed() { values.retain(value)? } else { value };
         let storage_name = eval_instance_property_storage_name(declaring.name(), property);
         if let Some(replaced) = context.set_instance_default_cell(class.name(), storage_name, value) {
@@ -460,6 +460,7 @@ fn eval_initialize_class(
             &mut default_scope,
             values,
         )?;
+        let value = widen_float_property_default(property, value, values)?;
         // A static already stored (a reference bound to it, a write through a path that
         // initialized the class) keeps its value.
         if context.static_property(class.name(), property.name()).is_some()
@@ -932,14 +933,20 @@ pub(super) fn eval_static_property_reference_bind_result(
             );
         }
         eval_preflight_property_reference_source(&declaring_class, &property, source_name, context, scope, values)?;
-        let target = eval_static_property_reference_target(
-            &declaring_class,
-            property.name(),
-            source_name,
-            context,
-            scope,
-            values,
+        let typed = super::instance_property_access::typed_reference_source(
+            &declaring_class, &property, source_name, context, scope, values,
         )?;
+        let target = match typed {
+            Some(target) => target,
+            None => eval_static_property_reference_target(
+                &declaring_class,
+                property.name(),
+                source_name,
+                context,
+                scope,
+                values,
+            )?,
+        };
         let value = eval_reference_target_value(&target, context, values)?;
         eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
         context.bind_static_property_alias(&declaring_class, property.name(), target);
@@ -974,16 +981,11 @@ pub(super) fn eval_static_property_reference_bind_result(
                         values,
                     );
                 }
-                let target = eval_static_property_reference_target(
-                    &declaring_class,
-                    property_name,
-                    source_name,
-                    context,
-                    scope,
-                    values,
+                let target = compiled_static_reference_source(
+                    &declaring_class, property_name, source_name, context, scope, values,
                 )?;
                 let value = eval_reference_target_value(&target, context, values)?;
-                context.bind_static_property_alias(&declaring_class, property_name, target);
+                bind_compiled_static_alias(&declaring_class, property_name, target, context, values)?;
                 if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
                     values.static_property_set(&declaring_class, property_name, value)
                 })? {
@@ -1023,16 +1025,11 @@ pub(super) fn eval_static_property_reference_bind_result(
                 values,
             );
         }
-        let target = eval_static_property_reference_target(
-            &declaring_class,
-            property_name,
-            source_name,
-            context,
-            scope,
-            values,
+        let target = compiled_static_reference_source(
+            &declaring_class, property_name, source_name, context, scope, values,
         )?;
         let value = eval_reference_target_value(&target, context, values)?;
-        context.bind_static_property_alias(&declaring_class, property_name, target);
+        bind_compiled_static_alias(&declaring_class, property_name, target, context, values)?;
         if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
             values.static_property_set(&class_name, property_name, value)
         })? {
@@ -1050,6 +1047,60 @@ pub(super) fn eval_static_property_reference_bind_result(
     } else {
         eval_throw_class_not_found_error(&class_name, context, values)
     }
+}
+
+/// Records `Compiled::$name = &$source`. The alias keeps its own owner of the shared cell,
+/// which would otherwise be freed with the local it came from.
+fn bind_compiled_static_alias(
+    declaring_class: &str,
+    property_name: &str,
+    target: EvalReferenceTarget,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let owned = match &target {
+        EvalReferenceTarget::Cell { cell } => Some(values.retain(*cell)?),
+        _ => None,
+    };
+    context.bind_static_property_alias(declaring_class, property_name, target);
+    if let Some(owned) = owned {
+        if let Some(previous) = context.set_static_property(declaring_class, property_name, owned) {
+            eval_release_value(context, values, previous)?;
+        }
+    }
+    Ok(())
+}
+
+/// Resolves the source of `Compiled::$name = &$source`: a typed property converts the variable
+/// and shares one cell with it.
+fn compiled_static_reference_source(
+    declaring_class: &str,
+    property_name: &str,
+    source_name: &str,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalReferenceTarget, EvalStatus> {
+    if let Some(ty) = context.native_property_type(declaring_class, property_name) {
+        if values.supports_persistent_references() {
+            let name = format!("{}::${property_name}", declaring_class.trim_start_matches('\\'));
+            let shared = super::instance_property_access::share_typed_reference_source(
+                &name, &ty, source_name, context, scope, values,
+            )?;
+            if let Some(target) = shared {
+                return Ok(target);
+            }
+        }
+    }
+    // One persistent cell lets every later write through the variable reach the compiled slot.
+    if values.supports_persistent_references() {
+        if let Some(cell) = eval_persistent_variable_reference(source_name, context, scope, values)? {
+            return Ok(EvalReferenceTarget::Cell { cell });
+        }
+    }
+    eval_static_property_reference_target(
+        declaring_class, property_name, source_name, context, scope, values,
+    )
 }
 
 /// Resolves a local by-reference source into a persistent static-property alias target.
@@ -1119,6 +1170,60 @@ pub(super) fn eval_static_reference_target_write(
     write_back_method_ref_target(&target, value, context, values)
 }
 
+/// Returns an owned reference cell shared with a static property of an eval class, making the
+/// property a reference first when it is not one yet.
+///
+/// A static property of a compiled class keeps its own storage and stays unsupported here.
+pub(in crate::interpreter) fn reference_of_static_property(
+    class_name: &str,
+    property_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let class_name = resolve_eval_static_member_class_name(class_name, context)?;
+    eval_raise_class_initialization_deprecations(&class_name, context, values)?;
+    let Some((declaring_class, property)) = context.class_property(&class_name, property_name) else {
+        // A compiled class's boxed static is itself a persistent reference both sides share.
+        return eval_native_static_property_reference_after_read(&class_name, property_name, context, values)?
+            .ok_or(EvalStatus::UnsupportedConstruct);
+    };
+    if !property.is_static() {
+        return eval_throw_undeclared_static_property_error(&class_name, property_name, context, values);
+    }
+    if validate_eval_property_write_access(&declaring_class, &property, context).is_err() {
+        return eval_throw_property_write_access_error(&declaring_class, &property, context, values);
+    }
+    if validate_eval_readonly_property_write(&declaring_class, &property, None, context).is_err() {
+        return eval_throw_readonly_property_modification_error(
+            &declaring_class, property.name(), context, values,
+        );
+    }
+    validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
+    if !values.supports_persistent_references() {
+        return Err(EvalStatus::UnsupportedConstruct);
+    }
+    match context.static_property_alias(&declaring_class, property.name()).cloned() {
+        Some(EvalReferenceTarget::Cell { cell }) if values.is_reference(cell)? => {
+            return values.retain(cell);
+        }
+        // Another kind of alias has its own storage, which a second reference cannot join.
+        Some(_) => return Err(EvalStatus::UnsupportedConstruct),
+        None => {}
+    }
+    let Some(value) = context.static_property(&declaring_class, property.name()) else {
+        return eval_throw_uninitialized_static_property_error(
+            &declaring_class, property.name(), context, values,
+        );
+    };
+    let cell = values.reference_new(value)?;
+    context.copy_array_metadata(value, cell);
+    context.bind_static_property_alias(
+        &declaring_class, property.name(), EvalReferenceTarget::Cell { cell: cell.borrowed() },
+    );
+    store_borrowed_static_property(&declaring_class, property.name(), cell, context, values)?;
+    Ok(cell)
+}
+
 /// Writes one eval-declared static property after resolving the class-like receiver.
 pub(in crate::interpreter) fn eval_static_property_set_result(
     class_name: &str,
@@ -1155,20 +1260,30 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
         }
         validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
         eval_reject_null_object_property(&declaring_class, &property, value, context, values)?;
+        let converted =
+            coerce_declared_property_write(&declaring_class, &property, value, context, values)?;
+        let stored = converted.unwrap_or(value);
+        let mut written = Ok(());
         if let Some(target) = context
             .static_property_alias(&declaring_class, property.name())
             .cloned()
         {
-            eval_static_reference_target_write(
+            written = eval_static_reference_target_write(
                 &declaring_class,
                 property.name(),
                 target,
-                value,
+                stored,
                 context,
                 values,
-            )?;
+            );
         }
-        return store_borrowed_static_property(&declaring_class, property.name(), value, context, values);
+        let written = written.and_then(|()| {
+            store_borrowed_static_property(&declaring_class, property.name(), stored, context, values)
+        });
+        if let Some(converted) = converted {
+            eval_release_value(context, values, converted)?;
+        }
+        return written;
     }
     if eval_static_member_context_owns_class(&class_name, context) {
         if let Some(parent) = context.class_native_parent_name(&class_name) {
@@ -1200,6 +1315,9 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
                     );
                 }
                 validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
+                let converted =
+                    coerce_native_static_write(&declaring_class, property_name, value, context, values)?;
+                let value = converted.unwrap_or(value);
                 super::instance_property_access::validate_eval_native_array_property_assignment(
                     &declaring_class,
                     property_name,
@@ -1220,9 +1338,13 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
                         values,
                     )?;
                 }
-                if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+                let written = eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
                     values.static_property_set(&declaring_class, property_name, value)
-                })? {
+                });
+                if let Some(converted) = converted {
+                    eval_release_value(context, values, converted)?;
+                }
+                if written? {
                     return Ok(());
                 }
             }
@@ -1255,6 +1377,9 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
         }
         if is_static {
             validate_native_static_class_defaults(&class_name, &declaring_class, context, values)?;
+            let converted =
+                coerce_native_static_write(&declaring_class, property_name, value, context, values)?;
+            let value = converted.unwrap_or(value);
             super::instance_property_access::validate_eval_native_array_property_assignment(
                 &declaring_class,
                 property_name,
@@ -1275,9 +1400,13 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
                     values,
                 )?;
             }
-            if eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
+            let written = eval_with_native_bridge_scope(&declaring_class, context, values, |values| {
                 values.static_property_set(&class_name, property_name, value)
-            })? {
+            });
+            if let Some(converted) = converted {
+                eval_release_value(context, values, converted)?;
+            }
+            if written? {
                 return Ok(());
             }
             return eval_throw_undeclared_static_property_error(&class_name, property_name, context, values);
@@ -1291,4 +1420,27 @@ pub(in crate::interpreter) fn eval_static_property_set_result(
     } else {
         eval_throw_class_not_found_error(&class_name, context, values)
     }
+}
+
+/// Converts a value written to a compiled typed static to its declared type, as PHP does, or
+/// throws its `TypeError`. The compiled slot is stored boxed, so nothing else checks it.
+///
+/// Returns `None` when the property is untyped or `mixed`, which takes the value unchanged.
+fn coerce_native_static_write(
+    declaring_class: &str,
+    property_name: &str,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Some(ty) = context.native_property_type(declaring_class, property_name) else {
+        return Ok(None);
+    };
+    let name = format!("{}::${property_name}", declaring_class.trim_start_matches('\\'));
+    context.push_class_scope(declaring_class);
+    let converted = coerce_typed_property_value(
+        &name, false, &ty, value, context, values,
+    );
+    context.pop_class_scope();
+    converted
 }

@@ -282,8 +282,11 @@ impl<'a> Compiler<'a> {
     fn compile_stmt(&mut self, stmt: &EvalStmt) -> Result<(), CompileGap> {
         match stmt {
             EvalStmt::Line(line) => self.set_line(*line),
+            EvalStmt::Generator(_) => Err(CompileGap::new("Generator")),
             EvalStmt::Break => self.emit_break(),
             EvalStmt::Continue => self.emit_continue(),
+            EvalStmt::BreakLevels(_) => Err(CompileGap::new("BreakLevels")),
+            EvalStmt::ContinueLevels(_) => Err(CompileGap::new("ContinueLevels")),
             EvalStmt::DoWhile { body, condition } => {
                 let start = self.here();
                 self.loops.push(OpenLoop::default());
@@ -371,12 +374,18 @@ impl<'a> Compiler<'a> {
             EvalStmt::TypedVar { .. } => Err(CompileGap::new("TypedVar")),
             EvalStmt::ArrayAppendVar { .. } => Err(CompileGap::new("ArrayAppendVar")),
             EvalStmt::ArraySetVar { .. } => Err(CompileGap::new("ArraySetVar")),
+            EvalStmt::StoreElementResult { .. } => Err(CompileGap::new("StoreElementResult")),
+            EvalStmt::ElementUpdateRead { .. } => Err(CompileGap::new("ElementUpdateRead")),
             EvalStmt::DimensionWrite { .. } => Err(CompileGap::new("DimensionWrite")),
             EvalStmt::ClassDecl(_) => Err(CompileGap::new("ClassDecl")),
             EvalStmt::EnumDecl(_) => Err(CompileGap::new("EnumDecl")),
             EvalStmt::InterfaceDecl(_) => Err(CompileGap::new("InterfaceDecl")),
             EvalStmt::TraitDecl(_) => Err(CompileGap::new("TraitDecl")),
             EvalStmt::Foreach { .. } => Err(CompileGap::new("Foreach")),
+            EvalStmt::ForeachReference { .. } => Err(CompileGap::new("ForeachReference")),
+            EvalStmt::BindGlobal { .. } => Err(CompileGap::new("BindGlobal")),
+            EvalStmt::UnsetGlobal { .. } => Err(CompileGap::new("UnsetGlobal")),
+            EvalStmt::BindLocalReference { .. } => Err(CompileGap::new("BindLocalReference")),
             EvalStmt::Goto(_) => Err(CompileGap::new("Goto")),
             EvalStmt::Label(_) => Err(CompileGap::new("Label")),
             EvalStmt::Global { .. } => Err(CompileGap::new("Global")),
@@ -458,6 +467,7 @@ impl<'a> Compiler<'a> {
                     EvalCastType::Float => self.emit(Op::CastFloat),
                     EvalCastType::String => self.emit(Op::CastString),
                     EvalCastType::Bool => self.emit(Op::CastBool),
+                    EvalCastType::Object => Err(CompileGap::new("CastObject")),
                 }
             }
             EvalExpr::Const(constant) => match constant {
@@ -511,6 +521,8 @@ impl<'a> Compiler<'a> {
             }
             EvalExpr::Binary { op, left, right } => self.compile_binary(*op, left, right),
             EvalExpr::DeferredDefaultError(_) => Err(CompileGap::new("DeferredDefaultError")),
+            EvalExpr::Yield { .. } => Err(CompileGap::new("Yield")),
+            EvalExpr::YieldFrom(_) => Err(CompileGap::new("YieldFrom")),
             EvalExpr::Array(_) => Err(CompileGap::new("Array")),
             EvalExpr::ArrayGet { .. } => Err(CompileGap::new("ArrayGet")),
             EvalExpr::ConstFetch(_) => Err(CompileGap::new("ConstFetch")),
@@ -552,6 +564,14 @@ impl<'a> Compiler<'a> {
             EvalExpr::ClassConstantFetch { .. } => Err(CompileGap::new("ClassConstantFetch")),
             EvalExpr::ClassNameFetch { .. } => Err(CompileGap::new("ClassNameFetch")),
             EvalExpr::NullCoalesce { .. } => Err(CompileGap::new("NullCoalesce")),
+            EvalExpr::Sequence { .. } => Err(CompileGap::new("Sequence")),
+            EvalExpr::Global(_) => Err(CompileGap::new("Global")),
+            EvalExpr::GlobalsArray => Err(CompileGap::new("GlobalsArray")),
+            EvalExpr::ReferenceOf(_) => Err(CompileGap::new("ReferenceOf")),
+            EvalExpr::ReferenceCell(_) => Err(CompileGap::new("ReferenceCell")),
+            EvalExpr::ListElement { .. } => Err(CompileGap::new("ListElement")),
+            EvalExpr::OverloadedContainer { .. } => Err(CompileGap::new("OverloadedContainer")),
+            EvalExpr::AssignedValue { .. } => Err(CompileGap::new("AssignedValue")),
             EvalExpr::NullsafePropertyGet { .. } => Err(CompileGap::new("NullsafePropertyGet")),
             EvalExpr::NullsafeDynamicPropertyGet { .. } => Err(CompileGap::new("NullsafeDynamicPropertyGet")),
             EvalExpr::PropertyGet { .. } => Err(CompileGap::new("PropertyGet")),

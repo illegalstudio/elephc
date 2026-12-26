@@ -9,6 +9,7 @@
 //! - Unkeyed elements continue from the next PHP integer key after explicit keys.
 //! - Construction owns operand leases until insertion finishes, including failure paths.
 
+use super::builtins::collection_builder::EvalArrayBuilder;
 use super::*;
 
 /// Recognizes only normalized native-default metadata, not PHP-visible function calls.
@@ -17,6 +18,106 @@ pub(super) fn native_default_array_spread(element: &EvalArrayElement) -> Option<
     if name != "\0elephc_native_default_array_spread" { return None; }
     let [arg] = args.as_slice() else { return None; };
     (arg.name().is_none() && !arg.is_spread()).then(|| arg.value())
+}
+
+/// Recognizes an `...$value` element of an eval array literal.
+pub(super) fn array_spread(element: &EvalArrayElement) -> Option<&EvalExpr> {
+    let EvalArrayElement::Value(EvalExpr::Call { name, args }) = element else { return None; };
+    if name != "\0elephc_array_spread" { return None; }
+    args.first().map(EvalCallArg::value)
+}
+
+/// Turns an unpacked Traversable into the array of its entries, renumbering integer keys.
+fn spread_entries_of(
+    source: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if values.type_tag(source)? != EVAL_TAG_OBJECT {
+        return Ok(None);
+    }
+    let iterator = if statements::eval_foreach_object_is_a(source, "Iterator", context, values)? {
+        values.retain(source)?
+    } else if statements::eval_foreach_object_is_a(source, "IteratorAggregate", context, values)? {
+        statements::eval_aggregate_iterator(source, context, values)?
+    } else {
+        return Ok(None);
+    };
+    // The iterator and the partial array are owned here, so a throwing method releases both.
+    let mut entries = None;
+    let walked = collect_spread_entries(iterator, &mut entries, context, values);
+    let released = eval_release_value(context, values, iterator);
+    match walked.and(released) {
+        Ok(()) => Ok(entries),
+        Err(status) => {
+            if let Some(entries) = entries {
+                let _ = eval_release_value(context, values, entries);
+            }
+            Err(status)
+        }
+    }
+}
+
+/// Walks one iterator into `entries`, leaving the partial array there when a method throws.
+fn collect_spread_entries(
+    iterator: RuntimeCellHandle, entries: &mut Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let mut array = values.assoc_new(0)?;
+    *entries = Some(array);
+    let mut position = 0;
+    let rewound = eval_traversal_rewind(iterator, context, values)?;
+    eval_release_value(context, values, rewound)?;
+    loop {
+        let valid = eval_method_call_result(iterator, "valid", Vec::new(), context, values)?;
+        let more = values.truthy(valid);
+        eval_release_value(context, values, valid)?;
+        if !more? {
+            return Ok(());
+        }
+        let value = eval_method_call_result(iterator, "current", Vec::new(), context, values)?;
+        let key = match eval_method_call_result(iterator, "key", Vec::new(), context, values) {
+            Ok(key) => key,
+            Err(status) => {
+                let _ = eval_release_value(context, values, value);
+                return Err(status);
+            }
+        };
+        // Both cells are released whether or not the entry is stored.
+        let stored = store_spread_entry(&mut array, key, value, &mut position, context, values);
+        *entries = Some(array);
+        let key_released = eval_release_value(context, values, key);
+        let value_released = eval_release_value(context, values, value);
+        stored?;
+        key_released?;
+        value_released?;
+        let advanced = eval_method_call_result(iterator, "next", Vec::new(), context, values)?;
+        eval_release_value(context, values, advanced)?;
+    }
+}
+
+/// Stores one unpacked iterator entry under its borrowed key and value.
+///
+/// String keys survive unpacking unless they spell an integer, integer keys take the next
+/// index, and every other key is refused.
+fn store_spread_entry(
+    array: &mut RuntimeCellHandle, key: RuntimeCellHandle, value: RuntimeCellHandle,
+    position: &mut i64, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let tag = values.type_tag(key)?;
+    if tag != EVAL_TAG_STRING && tag != EVAL_TAG_INT {
+        return eval_throw_error("Keys must be of type int|string during array unpacking", context, values);
+    }
+    if tag == EVAL_TAG_STRING
+        && (key.is_name() || eval_numeric_string_array_key(&values.string_bytes(key)?).is_none())
+    {
+        *array = values.array_set(*array, key, value)?;
+        return Ok(());
+    }
+    let index = values.int(*position)?;
+    *position += 1;
+    let inserted = values.array_set(*array, index, value);
+    let released = values.release(index);
+    *array = inserted?;
+    released
 }
 
 /// Evaluates an indexed array literal into a boxed runtime Mixed array.
@@ -66,18 +167,31 @@ pub(super) fn eval_assoc_array(
     let mut operands = Vec::new();
     let result = (|| {
         for element in elements {
-            if let Some(source) = native_default_array_spread(element) {
-                let source = eval_owned_expr(source, context, scope, values)?;
+            let spread = array_spread(element);
+            if let Some(source) = spread.or_else(|| native_default_array_spread(element)) {
+                let mut source = eval_owned_expr(source, context, scope, values)?;
                 operands.push(source);
                 if !matches!(values.type_tag(source)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
-                    return throwables::eval_throw_error("Only arrays can be unpacked in constant expression", context, values);
+                    let message = if spread.is_none() {
+                        "Only arrays can be unpacked in constant expression"
+                    } else if let Some(entries) = spread_entries_of(source, context, values)? {
+                        operands.push(entries);
+                        source = entries;
+                        ""
+                    } else {
+                        "Only arrays and Traversables can be unpacked"
+                    };
+                    if !message.is_empty() {
+                        return throwables::eval_throw_error(message, context, values);
+                    }
                 }
                 let len = values.array_len(source)?;
                 for position in 0..len {
                     let source_key = values.array_iter_key(source, position)?;
                     let source_key = if source_key.is_borrowed() { values.retain(source_key)? } else { source_key };
                     operands.push(source_key);
-                    let value = values.array_get(source, source_key)?;
+                    // A referenced element stays shared with the unpacked copy, as in PHP.
+                    let value = values.array_get_for_structural_copy(source, source_key)?;
                     if !value.is_borrowed() { operands.push(value); }
                     let key = if values.type_tag(source_key)? == EVAL_TAG_STRING {
                         source_key
@@ -86,6 +200,12 @@ pub(super) fn eval_assoc_array(
                         validate_array_append_key(key, context, values)?;
                         key
                     };
+                    if values.type_tag(key)? == EVAL_TAG_STRING {
+                        if let Some(rebuilt) = detach_replaced_entry(array, key, context, values)? {
+                            let previous = std::mem::replace(&mut array, rebuilt);
+                            eval_release_value(context, values, previous)?;
+                        }
+                    }
                     array = values.array_set(array, key, value)?;
                 }
                 continue;
@@ -99,6 +219,7 @@ pub(super) fn eval_assoc_array(
             let key = if let Some(key) = explicit_key {
                 let key = eval_owned_expr(key, context, scope, values)?;
                 operands.push(key);
+                eval_report_float_key(key, values)?;
                 next_key = eval_array_next_key_after_explicit_key(key, next_key, &mut operands, values)?;
                 key
             } else {
@@ -110,7 +231,14 @@ pub(super) fn eval_assoc_array(
                 (eval_owned_expr(value, context, scope, values)?, None)
             };
             operands.push(value);
-            if explicit_key.is_none() { validate_array_append_key(key, context, values)?; }
+            if explicit_key.is_none() {
+                validate_array_append_key(key, context, values)?;
+            } else {
+                if let Some(rebuilt) = detach_replaced_entry(array, key, context, values)? {
+                    let previous = std::mem::replace(&mut array, rebuilt);
+                    eval_release_value(context, values, previous)?;
+                }
+            }
             array = values.array_set(array, key, value)?;
             if let Some(target) = target {
                 bind_array_element_reference(context, array, key, target, values)?;
@@ -119,6 +247,72 @@ pub(super) fn eval_assoc_array(
         Ok(())
     })();
     finish_array_literal(array, result, operands, context, values)
+}
+
+/// Takes an element's reference out before something else replaces that entry.
+///
+/// PHP replaces the entry, both for a repeated literal key and for `$a[k] = &$y`, so the
+/// referenced slot must not be written through. The runtime setter writes into a reference,
+/// hence the array is rebuilt with that slot emptied of it. Returns the rebuilt array, which
+/// the caller owns; the input stays the caller's, on success and on failure.
+pub(in crate::interpreter) fn detach_replaced_entry(
+    array: RuntimeCellHandle, key: RuntimeCellHandle, context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let exists = values.array_key_exists(key, array)?;
+    let truthy = values.truthy(exists);
+    values.release(exists)?;
+    if !truthy? {
+        return Ok(None);
+    }
+    let Some(replaced) = eval_array_reference_key(key, values)? else {
+        return Ok(None);
+    };
+    context.remove_array_element_alias(array, &replaced);
+    let stored = values.array_get_preserving_references(array, key)?;
+    let reference = values.is_reference(stored);
+    if !stored.is_borrowed() {
+        eval_release_value(context, values, stored)?;
+    }
+    if !reference? {
+        return Ok(None);
+    }
+    let len = values.array_len(array)?;
+    let mut builder = EvalArrayBuilder::assoc(values, len)?;
+    for position in 0..len {
+        builder.entry_with(|values| {
+            let entry_key = values.array_iter_key(array, position)?;
+            let entry_key = if entry_key.is_borrowed() { values.retain(entry_key)? } else { entry_key };
+            // The replaced slot keeps its place and takes its new value from the caller.
+            let value = (|| {
+                if eval_array_reference_key(entry_key, values)?.as_ref() == Some(&replaced) {
+                    return values.null();
+                }
+                let value = values.array_get_preserving_references(array, entry_key)?;
+                if value.is_borrowed() { values.retain(value) } else { Ok(value) }
+            })();
+            match value {
+                Ok(value) => Ok((entry_key, value)),
+                Err(status) => {
+                    let _ = values.release(entry_key);
+                    Err(status)
+                }
+            }
+        })?;
+    }
+    let rebuilt = builder.finish();
+    context.clear_array_metadata(rebuilt);
+    context.clone_array_element_aliases(array, rebuilt, Some(&replaced));
+    let cursor = context.array_cursor(array);
+    context.set_array_cursor(rebuilt, cursor);
+    let history = values.type_tag(array).and_then(|tag| {
+        if tag == EVAL_TAG_ASSOC { values.array_copy_index_history(array, rebuilt) } else { Ok(()) }
+    });
+    if let Err(status) = history {
+        let _ = values.release(rebuilt);
+        return Err(status);
+    }
+    Ok(Some(rebuilt))
 }
 
 /// Advances the shared next-index state for ordinary entries and unpacked integer keys.
@@ -211,6 +405,29 @@ fn bind_array_element_reference(
     Ok(())
 }
 
+/// Reports PHP's deprecation when a fractional float is about to be used as an array key.
+///
+/// Call it once per PHP access, where the key is evaluated: the runtime truncates the float
+/// itself, silently.
+pub(in crate::interpreter) fn eval_report_float_key(
+    key: RuntimeCellHandle, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if values.type_tag(key)? == EVAL_TAG_FLOAT {
+        eval_int_value(key, values)?;
+    }
+    Ok(())
+}
+
+/// Reports whether a write's key is a hidden local, which an earlier read of the same element
+/// already reported.
+pub(in crate::interpreter) fn eval_key_already_read(index: &EvalExpr) -> bool {
+    match index {
+        EvalExpr::AtLine { value, .. } => eval_key_already_read(value),
+        EvalExpr::LoadVar(name) => name.starts_with("\0w"),
+        _ => false,
+    }
+}
+
 /// Normalizes a PHP array key for eval reference metadata lookups.
 pub(in crate::interpreter) fn eval_array_reference_key(
     key: RuntimeCellHandle,
@@ -220,7 +437,7 @@ pub(in crate::interpreter) fn eval_array_reference_key(
         EVAL_TAG_INT => EvalArrayReferenceKey::Int(eval_int_value(key, values)?),
         EVAL_TAG_STRING => {
             let bytes = values.string_bytes(key)?;
-            if let Some(key) = eval_numeric_string_array_key(&bytes) {
+            if let Some(key) = eval_numeric_string_array_key(&bytes).filter(|_| !key.is_name()) {
                 EvalArrayReferenceKey::Int(key)
             } else {
                 EvalArrayReferenceKey::String(bytes)
@@ -228,7 +445,8 @@ pub(in crate::interpreter) fn eval_array_reference_key(
         }
         EVAL_TAG_NULL => EvalArrayReferenceKey::String(Vec::new()),
         EVAL_TAG_BOOL | EVAL_TAG_FLOAT | EVAL_TAG_RESOURCE => {
-            EvalArrayReferenceKey::Int(eval_int_value(key, values)?)
+            // The array access itself reports a fractional float key.
+            EvalArrayReferenceKey::Int(eval_quiet_int_value(key, values)?)
         }
         _ => return Ok(None),
     }))
@@ -245,7 +463,7 @@ fn eval_array_next_key_after_explicit_key(
         EVAL_TAG_INT => key,
         EVAL_TAG_STRING => {
             let bytes = values.string_bytes(key)?;
-            let Some(key) = eval_numeric_string_array_key(&bytes) else {
+            let Some(key) = eval_numeric_string_array_key(&bytes).filter(|_| !key.is_name()) else {
                 return Ok(current_next_key);
             };
             let key = values.int(key)?;
@@ -278,7 +496,7 @@ fn eval_array_next_key_after_explicit_key(
 }
 
 /// Parses PHP integer-string array keys that normalize to integer keys.
-pub(in crate::interpreter) fn eval_numeric_string_array_key(bytes: &[u8]) -> Option<i64> {
+pub(crate) fn eval_numeric_string_array_key(bytes: &[u8]) -> Option<i64> {
     if bytes.is_empty() {
         return None;
     }

@@ -112,7 +112,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
 /// Format 38 adds the exit status an evaluated `exit` reports to a `--web` handler.
 /// Format 39 adds the source lines of statements, expressions, and call arguments.
-pub(crate) const FORMAT_VERSION: u32 = 39;
+/// Format 41 adds the overloaded-property test guarding element updates.
+pub(crate) const FORMAT_VERSION: u32 = 43;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

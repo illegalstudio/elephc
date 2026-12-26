@@ -353,6 +353,35 @@ impl ElephcEvalContext {
             .is_some()
     }
 
+    /// Records where the program declares a compiled function or `Class::method`.
+    pub(crate) fn define_native_declaration_site(&mut self, name: &str, file: &str, line: i64, is_static: bool) {
+        thread_local! {
+            /// Declaring files and names seen so far; each is leaked once so frames can borrow it.
+            static TEXTS: std::cell::RefCell<std::collections::HashSet<&'static str>> =
+                std::cell::RefCell::new(std::collections::HashSet::new());
+        }
+        let intern = |text: &str| {
+            TEXTS.with(|texts| {
+                let mut texts = texts.borrow_mut();
+                match texts.get(text) {
+                    Some(known) => *known,
+                    None => {
+                        let interned: &'static str = Box::leak(text.to_string().into_boxed_str());
+                        texts.insert(interned);
+                        interned
+                    }
+                }
+            })
+        };
+        let site = NativeDeclarationSite { name: intern(name), file: intern(file), line, is_static };
+        self.native_declaration_sites.insert(name.to_ascii_lowercase(), site);
+    }
+
+    /// Returns where the program declares a compiled function or `Class::method`.
+    pub(crate) fn native_declaration_site(&self, name: &str) -> Option<NativeDeclarationSite> {
+        self.native_declaration_sites.get(&name.to_ascii_lowercase()).copied()
+    }
+
     /// Records one parameter name for an already registered native AOT callback.
     pub fn define_native_function_param(
         &mut self,

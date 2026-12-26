@@ -77,6 +77,7 @@ pub(in crate::interpreter) fn seed_named_cli_superglobals(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     for name in program.cli_superglobals() {
+        context.record_named_superglobal(name);
         if visible_scope_cell(context, scope, name).is_some() || superglobal_was_unset(name) {
             continue;
         }

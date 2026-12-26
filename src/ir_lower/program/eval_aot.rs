@@ -101,10 +101,12 @@ pub(super) fn collect_literal_eval_aot_function_candidates(
             let Some(fragment) = eval_literal_fragment_from_inst(module, inst) else {
                 continue;
             };
+            let site = evaluated_file(module, inst);
+            // `__FILE__` inside the fragment is the evaluated code's own name, as its diagnostics.
             let mut plan =
                 crate::eval_aot::plan_literal_fragment_with_source_path_and_static_and_method_calls(
                     &fragment,
-                    module.source_path.as_deref(),
+                    site.as_deref().or(module.source_path.as_deref()),
                     eval_literal_strict_profile(inst),
                     |name, args| {
                         eval_literal_static_function_supported_by_module(module, name, args)
@@ -115,7 +117,6 @@ pub(super) fn collect_literal_eval_aot_function_candidates(
                         )
                     },
                 );
-            let site = evaluated_file(module, inst);
             if let Some(name) = plan.take_function_name() {
                 let name = crate::eval_aot::name_at_call_site(&name, inst.span);
                 if !seen.insert(name.clone()) {

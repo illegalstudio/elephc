@@ -1808,15 +1808,21 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
 
     emitter.blank();
     emitter.comment("--- runtime: var_dump_hash ---");
+    emitter.label_global("__rt_var_dump_hash_props");
+    emitter.instruction("mov x9, #1");                                          // property rows print numeric names as integer keys
+    emitter.instruction("b __rt_vd_hash_enter");                                // share the walker
     emitter.label_global("__rt_var_dump_hash");
+    emitter.instruction("mov x9, #0");                                          // an array prints each key as it is stored
+    emitter.label_shared("__rt_vd_hash_enter");
 
-    // Frame (96 bytes): [0]=hash ptr, [8]=cursor, [16]=count, [24]=items,
+    // Frame (112 bytes): [0]=hash ptr, [8]=cursor, [16]=count, [24]=items,
     //   [32]=key_ptr, [40]=key_len, [48]=val_lo, [56]=val_hi, [64]=val_tag,
-    //   [80]=x29, [88]=x30.
-    emitter.instruction("sub sp, sp, #96");                                     // allocate the hash-walk frame
+    //   [80]=x29, [88]=x30, [96]=property-rows flag.
+    emitter.instruction("sub sp, sp, #112");                                    // allocate the hash-walk frame
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish runtime frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the hash table pointer
+    emitter.instruction("str x9, [sp, #96]");                                   // remember which kind of walk this is
     emitter.instruction("bl __rt_hash_count");                                  // x0 = number of entries
     emitter.instruction("str x0, [sp, #16]");                                   // save the entry count
     emitter.instruction("str xzr, [sp, #8]");                                   // iterator cursor = 0
@@ -1853,6 +1859,8 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_vd_hash_int_key");                           // format integer keys as [N]
     // Normalize numeric-string property names only for real string keys: an integer key's
     // payload is the integer itself, not a readable string pointer.
+    emitter.instruction("ldr x9, [sp, #96]");                                   // is this a property-rows walk?
+    emitter.instruction("cbz x9, __rt_vd_hash_string_key");                     // array string keys print as stored
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload key pointer
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload key length
     emitter.instruction("bl __rt_hash_normalize_key");                          // numeric property names render as [N], matching PHP's debug array
@@ -1861,6 +1869,7 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload the normalized key len
     emitter.instruction("cmn x2, #1");                                          // did normalization make it an integer key?
     emitter.instruction("b.eq __rt_vd_hash_int_key");                           // format the normalized key as [N]
+    emitter.label("__rt_vd_hash_string_key");
     emitter.instruction("ldr x1, [sp, #32]");                                   // reload key ptr
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload key len
     emitter.instruction("bl __rt_var_dump_emit_string_key");                    // emit `<indent>["KEY"]=>\n`
@@ -1889,7 +1898,7 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
 
     emitter.label("__rt_vd_hash_done");
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // release the hash-walk frame
+    emitter.instruction("add sp, sp, #112");                                    // release the hash-walk frame
     emitter.instruction("ret");                                                 // return to the var_dump caller
 }
 
@@ -1897,14 +1906,21 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
 fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: var_dump_hash ---");
+    emitter.label_global("__rt_var_dump_hash_props");
+    emitter.instruction("mov rsi, 1");                                          // property rows print numeric names as integer keys
+    emitter.instruction("jmp __rt_vd_hash_enter_x86");                          // share the walker
     emitter.label_global("__rt_var_dump_hash");
+    emitter.instruction("xor esi, esi");                                        // an array prints each key as it is stored
+    emitter.label_shared("__rt_vd_hash_enter_x86");
 
     // rbp-relative frame: [-8]=hash ptr, [-16]=cursor, [-24]=count, [-32]=items,
-    //   [-40]=key_ptr, [-48]=key_len, [-56]=val_lo, [-64]=val_hi, [-72]=val_tag.
+    //   [-40]=key_ptr, [-48]=key_len, [-56]=val_lo, [-64]=val_hi, [-72]=val_tag,
+    //   [-80]=reference owners, [-88]=property-rows flag.
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish runtime frame pointer
     emitter.instruction("sub rsp, 96");                                         // allocate the hash-walk frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the hash table pointer
+    emitter.instruction("mov QWORD PTR [rbp - 88], rsi");                       // remember which kind of walk this is
     emitter.instruction("call __rt_hash_count");                                // rax = number of entries (hash ptr already in rdi)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the entry count
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // iterator cursor = 0
@@ -1940,6 +1956,8 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_vd_hash_int_key_x86");                         // format integer keys as [N]
     // Normalize PHP numeric-string property names to integer array keys. This must run only for
     // real string keys: an integer key's "pointer" is its payload, not a readable string.
+    emitter.instruction("cmp QWORD PTR [rbp - 88], 0");                         // is this a property-rows walk?
+    emitter.instruction("je __rt_vd_hash_string_key_x86");                      // array string keys print as stored
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload key pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload key length
     emitter.instruction("call __rt_hash_normalize_key");                        // numeric property names render as [N], matching PHP's debug array
@@ -1948,6 +1966,7 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload the normalized key len
     emitter.instruction("cmp rdx, -1");                                         // did normalization make it an integer key?
     emitter.instruction("je __rt_vd_hash_int_key_x86");                         // format the normalized key as [N]
+    emitter.label("__rt_vd_hash_string_key_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload key ptr → string-key helper's rdi
     emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // reload key len → string-key helper's rsi
     emitter.instruction("call __rt_var_dump_emit_string_key");                  // emit the string key prefix

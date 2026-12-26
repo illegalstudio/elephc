@@ -320,6 +320,9 @@ pub(crate) fn eval_literal_call_requires_bridge(
             eval_literal_static_method_supported_by_module(module, receiver, method, args)
         },
     );
+    if crate::codegen::literal_eval_writes_through_reference(function, plan.writes()) {
+        return true;
+    }
     if plan.uses_scope_read_params() {
         return !eval_literal_call_can_use_scope_read_params(module, function, inst_index, &plan);
     }

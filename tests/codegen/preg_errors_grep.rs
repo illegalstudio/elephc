@@ -473,3 +473,17 @@ fn test_preg_grep_php_8_6_bundle() {
         },
     );
 }
+
+/// A pattern and subject of run-time type are both converted without clobbering each other.
+#[test]
+fn test_preg_match_with_boxed_pattern_and_subject() {
+    let out = compile_and_run(
+        r#"<?php
+$pattern = $argc > 5 ? 1 : '/a(b)/';
+$subject = $argc > 5 ? 1 : 'xab';
+echo preg_match($pattern, $subject, $m), $m[1], ':', preg_replace($pattern, '-', $subject),
+    ':', count(preg_split($pattern, $subject));
+"#,
+    );
+    assert_eq!(out, "1b:x-:2");
+}

@@ -32,6 +32,8 @@ fn eval_local_offset_write(
     scope: &mut ElephcEvalScope, values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let mut operands = Vec::new();
+    let index_expr = index;
+    let value_expr = value;
     let mut result = (|| {
         let index = index.map(|index| eval_owned_expr(index, context, scope, values)).transpose()?;
         if let Some(index) = index { operands.push(index); }
@@ -72,6 +74,7 @@ fn eval_local_offset_write(
                     None => eval_method_call_result(current, "offsetSet", vec![index, value], context, values)?,
                 };
                 operands.push(returned);
+                context.string_offset_written = None;
                 return Ok(());
             }
             if let Some(index) = index {
@@ -81,6 +84,11 @@ fn eval_local_offset_write(
                     validate_generic_local_contracts(scope, name, replacement, context, values)?;
                     return write_back_owned_variable_ref_target(scope, name, replacement, context, values);
                 }
+            }
+        }
+        if let Some(index) = index {
+            if !index_expr.is_some_and(eval_key_already_read) {
+                eval_report_float_key(index, values)?;
             }
         }
         let array = match current {
@@ -103,7 +111,16 @@ fn eval_local_offset_write(
                 operands.push(replacement);
                 context.clone_array_element_aliases(array, replacement, None);
             }
-            eval_array_element_reference_write(replacement, index, value, context, values)?;
+            let rebound = if index_expr.is_some() && matches!(value_expr, EvalExpr::ReferenceOf(_)) {
+                detach_replaced_entry(replacement, index, context, values)?
+            } else {
+                eval_array_element_reference_write(replacement, index, value, context, values)?;
+                None
+            };
+            let replacement = match rebound {
+                Some(rebuilt) => { operands.push(rebuilt); rebuilt }
+                None => replacement,
+            };
             values.array_set(replacement, index, value)?;
             replacement
         } else {
@@ -141,7 +158,7 @@ pub(super) fn reject_weak_map_append(
 fn normalized_array_string_index(
     index: RuntimeCellHandle, values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if values.type_tag(index)? == EVAL_TAG_STRING {
+    if values.type_tag(index)? == EVAL_TAG_STRING && !index.is_name() {
         if let Some(key) = eval_numeric_string_array_key(&values.string_bytes(index)?) {
             return values.int(key).map(Some);
         }

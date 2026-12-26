@@ -40,6 +40,38 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
     }
     Ok(Some(reference))
 }
+/// Gives every reference the fragment bound between native variables an independently owned
+/// reference cell, which generated code adopts on reload so the binding outlives `eval()`.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn publish_native_references(
+    scope: *mut ElephcEvalScope,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let (names, aliases) = {
+        let source = unsafe { scope.as_ref() }.ok_or(EvalStatus::RuntimeFatal)?;
+        (source.native_reference_names(), source.native_global_aliases())
+    };
+    for (name, target) in aliases {
+        // The name takes the global's own reference cell, which the reload hands native code.
+        let Some(global_scope) = context.global_scope_ptr().filter(|global| *global != scope) else {
+            continue;
+        };
+        let reference = promote_array_reference_variable(global_scope, &target, context, values)?;
+        let owned = values.retain(reference)?;
+        let source = unsafe { scope.as_mut() }.ok_or(EvalStatus::RuntimeFatal)?;
+        source.clear_global_alias(&name);
+        source.detach_native_name(&name);
+        for old in source.set_respecting_references(name, owned, ScopeCellOwnership::Owned) {
+            values.release(old)?;
+        }
+    }
+    for name in names {
+        promote_array_reference_variable(scope, &name, context, values)?;
+    }
+    Ok(())
+}
+
 /// Promotes a live variable and its local alias group into one independently owned reference cell.
 fn promote_array_reference_variable(
     scope: *mut ElephcEvalScope,
@@ -63,8 +95,15 @@ fn promote_array_reference_variable(
         .map(|entry| (entry.cell(), entry.flags().ownership))
         .map_or_else(|| values.null().map(|value| (value, ScopeCellOwnership::Owned)), Ok)?;
     let types = generic_local_contracts(source, name, context);
-    if values.is_reference(value)? { context.bind_local_reference_types(value, &types); return Ok(value); }
+    // A compiled reference to a typed property keeps that type under the shared reference too.
+    let property = source.native_property_contract(name).filter(|binding| binding.cell != 0);
+    if values.is_reference(value)? {
+        context.bind_local_reference_types(value, &types);
+        if let Some(property) = property { context.bind_reference_property(value, property); }
+        return Ok(value);
+    }
     let reference = values.reference_new(value)?;
+    if let Some(property) = property { context.bind_reference_property(reference, property); }
     context.copy_array_metadata(value, reference);
     context.bind_local_reference_types(reference, &types);
     for old in source.set_reference(name.to_string(), name.to_string(), value, ownership) {

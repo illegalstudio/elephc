@@ -309,14 +309,15 @@ fn bind_property_reference_cell(
         }
         (Op::LoadPropRefCell, PhpType::Pointer(None), read)
     };
-    let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
-        PhpType::Object(class) => {
-            let index = scoped_property_index(ctx, &class, property);
-            ctx.classes.get(class.as_str()).is_some_and(|info|
-                index.is_some_and(|index| info.property_slot_owns_reference(index)))
-        }
-        _ => false,
-    };
+    // A receiver read from a boxed typed slot still names its class, and the alias must own
+    // the cell there too: the temporary holding the receiver is released after the binding.
+    let receiver_class = singular_object_class(&ctx.builder.value_php_type(object.value))
+        .map(|(class, _)| class.trim_start_matches('\\').to_string());
+    let owns_cell = receiver_class.is_some_and(|class| {
+        let index = scoped_property_index(ctx, &class, property);
+        ctx.classes.get(class.as_str()).is_some_and(|info|
+            index.is_some_and(|index| info.property_slot_owns_reference(index)))
+    });
     let data = ctx.intern_string(property);
     let cell_ptr = ctx.emit_value(
         op,
@@ -925,7 +926,8 @@ fn property_result_type(
     let nullable =
         nullable || (receiver_miss_is_null && value_may_carry_container_miss(ctx, object));
     let normalized = class_name.trim_start_matches('\\');
-    if is_builtin_stdclass_name(normalized) {
+    // A bare `object` names no class, so the slot is only known at run time, as for `stdClass`.
+    if normalized.is_empty() || is_builtin_stdclass_name(normalized) {
         return if nullable {
             nullable_result_type(PhpType::Mixed)
         } else {

@@ -433,6 +433,11 @@ pub(super) fn eval_native_static_method_with_evaluated_args_unchecked_bridge_sco
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if evaluated_args.is_empty() {
+        if let Some(current) = super::eval_current_fiber(class_name, method_name, context, values)? {
+            return Ok(current);
+        }
+    }
     let signature_owner = bridge_scope.unwrap_or(class_name);
     // PHP names the declaring class in a return-type diagnostic, not the called subclass.
     let callee = format!("{}::{}", signature_owner.trim_start_matches('\\'), method_name);

@@ -74,7 +74,7 @@ pub(in crate::interpreter) fn eval_fgetcsv_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let controls = super::csv::eval_csv_controls("fgetcsv", 3, separator, enclosure, escape, context, values)?;
     let length = match length {
         Some(length) if values.type_tag(length)? != EVAL_TAG_NULL => eval_int_value(length, values)?,

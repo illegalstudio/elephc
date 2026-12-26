@@ -29,6 +29,8 @@ pub(super) struct Scope<'ast> {
     /// Line diagnostics would report at the point being lowered, or 0 when the code carries no
     /// line markers: a single-line fragment, or a constant expression.
     line: Cell<i64>,
+    /// Whether the function body being lowered has yielded.
+    yields: Cell<bool>,
 }
 
 impl<'ast> Scope<'ast> {
@@ -39,6 +41,24 @@ impl<'ast> Scope<'ast> {
             imports: NamespaceImports::default(),
             ..self.clone()
         }
+    }
+
+    /// Records that the function body being lowered is a generator.
+    pub fn note_yield(&self) {
+        self.yields.set(true);
+    }
+
+    /// Reports whether a `yield` was lowered outside every function body.
+    pub fn yields_outside_functions(&self) -> bool {
+        self.yields.get()
+    }
+
+    /// Lowers one function body, wrapping it when it yields.
+    pub fn function_body(&self, body: Vec<Stmt>) -> Option<Vec<EvalStmt>> {
+        let outer = self.yields.replace(false);
+        let lowered = super::lower_branch(self, body).filter(|body| super::validate_body_jumps(self, body).is_some());
+        let generator = self.yields.replace(outer);
+        lowered.map(|body| if generator { vec![EvalStmt::Generator(body)] } else { body })
     }
 
     /// Adds declaration-local type parameters to the lexical scope.
@@ -182,6 +202,7 @@ pub(super) fn lower_program(
         source,
         type_parameters: Vec::new(),
         line: Cell::new(i64::from(carries_lines(source.lines))),
+        yields: Cell::new(false),
     };
     lower_namespace_items(statements, scope)
 }
@@ -200,6 +221,7 @@ pub(super) fn lower_type(ty: elephc_chopper::syntax::parser::ast::TypeExpr) -> O
         source: &source,
         type_parameters: Vec::new(),
         line: Cell::new(0),
+        yields: Cell::new(false),
     };
     super::templates::lower_structural_type(&scope, ty)
 }
@@ -230,6 +252,10 @@ fn lower_namespace_items(ast: Vec<Stmt>, mut scope: Scope<'_>) -> Option<Vec<Eva
             }
             _ => super::lower_statements(&scope, std::iter::once(stmt), &mut statements)?,
         }
+    }
+    // PHP refuses `yield` outside a function.
+    if scope.yields_outside_functions() {
+        return None;
     }
     Some(statements)
 }

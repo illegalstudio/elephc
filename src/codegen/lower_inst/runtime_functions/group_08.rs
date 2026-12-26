@@ -107,6 +107,12 @@ pub(super) fn lower(
         RuntimeFnId::ElephcEvalReflectionClassBuild => Some({
             crate::codegen::lower_inst::builtins::reflection_class_build::lower_eval_reflection_class_build(ctx, inst)
         }),
+        RuntimeFnId::ElephcFiberHide => Some({
+            crate::codegen::lower_inst::fiber_methods::lower_fiber_hide(ctx, inst)
+        }),
+        RuntimeFnId::ElephcFiberYield => Some({
+            crate::codegen::lower_inst::fiber_methods::lower_fiber_yield(ctx, inst)
+        }),
         RuntimeFnId::ElephcPtrIsNull => Some({
             crate::codegen::lower_inst::builtins::pointers::lower_ptr_is_null(ctx, inst)
         }),

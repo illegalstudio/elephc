@@ -108,6 +108,27 @@ pub(super) fn guard_heap_replacement(
     abi::emit_pop_reg(ctx.emitter, result);
 }
 
+/// Gives a name that eval() bound to another reference a cell of its own holding that wrapper.
+/// Ordinary values stay in the detached slot, and other aliases of the former cell keep it.
+fn attach_rebound_reference(
+    ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal, done: &str,
+) -> Result<()> {
+    // A slot that stays in a cell already received a new one, which the reload rebinds.
+    if local.ty.codegen_repr() != PhpType::Mixed || stays_in_cell(ctx, local) { return Ok(()); }
+    let owner = ctx.function.locals[local.slot.as_raw() as usize].ref_cell_owner;
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    scope_reload::branch_unless_reference_wrapper(ctx, result, done);
+    // Promotion takes its own reference to the slot's value.
+    let offset = ctx.local_offset(local.slot)?;
+    abi::store_at_offset(ctx.emitter, result, offset);
+    ctx.emit_conditional_promotion(local.slot, |ctx| {
+        super::super::super::core_closures::promote_local_slot_for_ref_capture_unchecked(
+            ctx, local.slot, owner, &PhpType::Mixed, false,
+        )
+    })
+}
+
 /// Detaches a removed PHP name before writing its raw missing-value fallback.
 /// Other aliases keep their cell and payload, while this activation retires its own leases.
 pub(super) fn detach_missing_local(
@@ -148,7 +169,27 @@ pub(super) fn detach_missing_local(
         abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
         scope_reload::retire_eval_owner_with_entry(ctx.emitter, "__rt_reference_cell_release", pending_throw);
     }
-    Ok(())
+    renew_promoted_cell(ctx, local)
+}
+
+/// Gives a detached local whose storage is always read through a cell a new, empty one.
+///
+/// Such a slot has no raw representation: leaving it zeroed would make every later read and the
+/// following reload dereference a null cell pointer.
+fn renew_promoted_cell(ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal) -> Result<()> {
+    if !stays_in_cell(ctx, local) { return Ok(()); }
+    let owner = ctx.function.locals[local.slot.as_raw() as usize].ref_cell_owner;
+    let offset = ctx.local_offset(local.slot)?;
+    abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+    super::super::super::core_closures::promote_local_slot_for_ref_capture_unchecked(
+        ctx, local.slot, owner, &PhpType::Mixed, false,
+    )
+}
+
+/// Returns whether generated code reads this boxed local through a reference cell on every path.
+fn stays_in_cell(ctx: &FunctionContext<'_>, local: &EvalSyncLocal) -> bool {
+    matches!(local.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && ctx.slot_is_always_ref_cell(local.slot)
 }
 
 /// A present value after unset belongs to the newly bound PHP name, not its former property cell.
@@ -170,6 +211,7 @@ pub(super) fn detach_rebound_local(
         }
     }
     detach_missing_local(ctx, local, pending_throw)?;
+    attach_rebound_reference(ctx, local, &attached)?;
     ctx.emitter.label(&attached);
     Ok(())
 }

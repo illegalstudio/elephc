@@ -292,6 +292,11 @@ fn check_types_pass(
         errors.extend(error.flatten());
         return Err(CompileError::from_many(errors));
     }
+    // The trace reader is injected only for a program that names `getTrace`; the built-in
+    // accessors then call it, and otherwise keep their empty-array bodies.
+    if checker.has_function_decl_folded(crate::throwable_trace_prelude::TRACE_HELPER) {
+        crate::types::checker::builtin_types::read_throwable_traces(&mut class_map);
+    }
     // The tz_prelude (injected upstream only when the program uses timezone
     // introspection) declares `timezone_location_get`. Its presence gates the
     // three `DateTimeZone` introspection methods, which reference the elephc_tz

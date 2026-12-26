@@ -116,7 +116,12 @@ mod tests {
     /// the by-reference return flag of eval functions and closures.
     /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
     /// BUMPED TO 39: the source lines of statements, expressions, and call arguments.
-    const RECORDED_FINGERPRINT: u64 = 1782310460836631898;
+    /// BUMPED TO 40: hidden-temporary writes, references to array elements, `$GLOBALS`,
+    /// multi-level `break`/`continue`, the `(object)` cast and implicit arrow captures.
+    /// BUMPED TO 41: the overloaded-property test guarding element updates.
+    /// BUMPED TO 42: the value of a property assignment expression.
+    /// BUMPED TO 43: class properties record whether their type is a PHPDoc annotation.
+    const RECORDED_FINGERPRINT: u64 = 18436948224578248552;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

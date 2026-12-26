@@ -41,14 +41,20 @@ pub(super) fn eval_dimension_write(
         let mut parents = Vec::new();
         let mode = if op.is_some() { DimensionFetchMode::ReadWrite } else { DimensionFetchMode::Write };
         let current = resolve(plan, &mut parents, &mut owners, mode, true, context, scope, values)?;
+        if let Some(key) = key {
+            if values.type_tag(current.value)? != EVAL_TAG_OBJECT && !index.is_some_and(eval_key_already_read) {
+                eval_report_float_key(key, values)?;
+            }
+        }
         if values.type_tag(current.value)? != EVAL_TAG_OBJECT
             && !parents.iter().any(|parent| !matches!(parent, Parent::Index { .. })) {
             return eval_throw_error("Unsupported dimension write: temporary arrays have no attached storage", context, values);
         }
+        let binding = matches!(value, EvalExpr::ReferenceOf(_));
         let mut replacement = if current.published {
-            write_attached_value(current.value, key, op, assigned, &mut owners, context, values)?
+            write_attached_value(current.value, key, op, assigned, binding, &mut owners, context, values)?
         } else {
-            write_value(current.value, key, op, assigned, &mut owners, context, values)?
+            write_value(current.value, key, op, assigned, binding, &mut owners, context, values)?
         };
         while let Some(value) = replacement {
             let Some(parent) = parents.pop() else { break; };
@@ -68,10 +74,10 @@ pub(super) fn eval_dimension_write(
                     None
                 }
                 Parent::Index { array, index, published } => if published {
-                    write_attached_value(array, Some(index), None, value,
+                    write_attached_value(array, Some(index), None, value, false,
                         &mut owners, context, values)?
                 } else {
-                    write_value(array, Some(index), None, value,
+                    write_value(array, Some(index), None, value, false,
                         &mut owners, context, values)?
                 },
             };
@@ -114,11 +120,7 @@ fn resolve(
         PreparedWriteReceiver::Value(value) => values.retain(value)?,
         PreparedWriteReceiver::Property(parent, property) => {
             let object = resolve(*parent, parents, owners, mode, false, context, scope, values)?.value;
-            let current = if dimension_container {
-                selected_property(object, &property, mode, context, values)?
-            } else { eval_write_property_get_result(object, &property, context, values)? };
-            parents.push(Parent::Property { object, property });
-            current
+            property_child(object, property, mode, dimension_container, parents, context, values)?
         }
         PreparedWriteReceiver::DynamicProperty(parent, property, name_first) => {
             let early = if name_first { Some(finish_name(property, owners, context, scope, values)?) } else { None };
@@ -126,16 +128,15 @@ fn resolve(
             let property = if let Some(name) = early { name } else {
                 finish_name(property, owners, context, scope, values)?
             };
-            let current = if dimension_container {
-                selected_property(object, &property, mode, context, values)?
-            } else { eval_write_property_get_result(object, &property, context, values)? };
-            parents.push(Parent::Property { object, property });
-            current
+            property_child(object, property, mode, dimension_container, parents, context, values)?
         }
         PreparedWriteReceiver::Index(parent, index) => {
             let resolved_array = resolve(*parent, parents, owners, mode, true, context, scope, values)?;
             let array = resolved_array.value;
             let index = finish_index(index, owners, context, scope, values)?;
+            if values.type_tag(array)? != EVAL_TAG_OBJECT {
+                eval_report_float_key(index, values)?;
+            }
             let native = super::super::runtime_ops::simplexml_properties::dimension(
                 values, array.borrowed(), elephc_builtin_contract::ObjectDimension::WriteSelect,
                 vec![index.borrowed()],
@@ -150,7 +151,7 @@ fn resolve(
                     mark_attached_spl_root_changed(parents, context, scope)?;
                     (current, true)
                 }
-                (None, _) => (quiet_child(array, index, owners, context, values)?, false),
+                (None, _) => (container_child(array, index, mode, owners, context, values)?, false),
             };
             let current = if current.is_borrowed() { values.retain(current)? } else { current };
             owners.push(current);
@@ -187,6 +188,25 @@ fn resolve(
     Ok(ResolvedValue { value: current, published: false })
 }
 
+/// Reads the property a write descends into and records how its new value is stored back.
+fn property_child(
+    object: RuntimeCellHandle, property: String, mode: DimensionFetchMode, dimension_container: bool,
+    parents: &mut Vec<Parent>, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !dimension_container {
+        let current = eval_write_property_get_result(object, &property, context, values)?;
+        parents.push(Parent::Property { object, property });
+        return Ok(current);
+    }
+    if let Some(current) = super::property_append_fetch::overloaded_value(object, &property, context, values)? {
+        parents.push(Parent::Discard);
+        return Ok(current);
+    }
+    let current = selected_property(object, &property, mode, context, values)?;
+    parents.push(Parent::Property { object, property });
+    Ok(current)
+}
+
 /// Marks an imported root dirty once the attached fetch may have autovivified SPL storage.
 fn mark_attached_spl_root_changed(
     parents: &[Parent],
@@ -202,9 +222,10 @@ fn mark_attached_spl_root_changed(
     Ok(())
 }
 
-/// Autovivification reads absent array children without an undefined-key warning.
-fn quiet_child(
-    array: RuntimeCellHandle, index: RuntimeCellHandle, owners: &mut Vec<RuntimeCellHandle>,
+/// Reads the child a write descends into. A plain write creates an absent child silently; a
+/// compound one reads it first, so PHP reports the missing key.
+fn container_child(
+    array: RuntimeCellHandle, index: RuntimeCellHandle, mode: DimensionFetchMode, owners: &mut Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match values.type_tag(array)? {
@@ -213,7 +234,9 @@ fn quiet_child(
             let exists = values.array_key_exists(index, array)?;
             owners.push(exists);
             if values.truthy(exists)? { eval_array_get_result(array, index, context, values) }
-            else { values.null() }
+            else if matches!(mode, DimensionFetchMode::ReadWrite) {
+                eval_array_read_result(array, index, context, values)
+            } else { values.null() }
         }
         EVAL_TAG_NULL => values.null(),
         EVAL_TAG_BOOL if !values.truthy(array)? => values.null(),

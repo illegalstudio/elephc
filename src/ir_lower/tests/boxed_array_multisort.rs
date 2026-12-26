@@ -61,7 +61,7 @@ fn check_multisort_same_widened_local_retires_the_second_detached_payload(name: 
 function sortWidenedTwice(string $source): void {
     $values = [];
     $other = [];
-    eval($source);
+    eval('static $keep = 1; $values = $keep; $other = $keep;');
     $values = [3, 1, 2];
     $other = [2, 3, 1];
     array_multisort($values, $values);

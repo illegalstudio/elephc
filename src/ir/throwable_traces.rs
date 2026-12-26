@@ -102,7 +102,7 @@ fn calls_trace_method(module: &Module, inst: &Instruction) -> bool {
             | Op::CallableValueNew | Op::CallableArrayNew | Op::ConstStr
     ) && module.data.strings.get(id.as_raw() as usize).is_some_and(|name| {
         let method = name.rsplit_once("::").map_or(name.as_str(), |(_, method)| method);
-        matches!(php_symbol_key(method).as_str(), "gettraceasstring" | "__tostring")
+        matches!(php_symbol_key(method).as_str(), "gettrace" | "gettraceasstring" | "__tostring")
     })
 }
 

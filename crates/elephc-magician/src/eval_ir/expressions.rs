@@ -22,6 +22,13 @@ pub enum EvalExpr {
     },
     /// Native default metadata raises an Error lazily, without crossing a compiled callback.
     DeferredDefaultError(String),
+    /// `yield`, inside a generator body: hands a pair to the generator and takes what it is sent.
+    Yield {
+        key: Option<Box<EvalExpr>>,
+        value: Option<Box<EvalExpr>>,
+    },
+    /// `yield from`: delegates to an array or a Traversable.
+    YieldFrom(Box<EvalExpr>),
     Array(Vec<EvalArrayElement>),
     ArrayGet {
         array: Box<EvalExpr>,
@@ -125,6 +132,40 @@ pub enum EvalExpr {
         value: Box<EvalExpr>,
     },
     /// A property read-modify-write yields its computed value without replaying the receiver.
+    /// `$GLOBALS[name]`.
+    Global(Box<EvalExpr>),
+    /// A bare `$GLOBALS`: a copy of the global symbol table.
+    GlobalsArray,
+    /// The reference cell shared by a variable or array element, for `&` bindings.
+    ReferenceOf(Box<EvalExpr>),
+    /// The cell a hidden local holds, taken as it is so that a reference stays one.
+    ReferenceCell(String),
+    /// A write spelled as an expression: statements over hidden locals, then the value
+    /// yielded, after which the hidden locals named by `temps` are released.
+    Sequence {
+        body: Vec<EvalStmt>,
+        result: Box<EvalExpr>,
+        temps: Vec<String>,
+    },
+    /// The test guarding an element update through a property. When only `__get()` provides
+    /// the property, its value is read into the hidden local `local` and this yields true.
+    /// What an assignment to a property yields: the stored value when the property's declared
+    /// type converted it, and `value` otherwise.
+    AssignedValue {
+        target: Box<EvalExpr>,
+        value: Box<EvalExpr>,
+    },
+    OverloadedContainer {
+        object: Box<EvalExpr>,
+        property: Box<EvalExpr>,
+        local: String,
+    },
+    /// One element fetched by destructuring: a missing array key warns, an `ArrayAccess`
+    /// object is asked, and any other source yields null.
+    ListElement {
+        source: Box<EvalExpr>,
+        key: Box<EvalExpr>,
+    },
     PropertyCompoundAssign {
         object: Box<EvalExpr>,
         property: Box<EvalExpr>,
@@ -399,6 +440,7 @@ pub enum EvalCastType {
     Float,
     String,
     Bool,
+    Object,
 }
 
 /// Unary operations supported by the initial EvalIR parser.

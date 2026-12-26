@@ -82,6 +82,7 @@ fn test_aarch64_runtime_emits_fiber_routines() {
         "__rt_fiber_start",
         "__rt_fiber_resume",
         "__rt_fiber_suspend",
+        "__rt_fiber_yield",
         "__rt_fiber_throw",
         "__rt_fiber_get_current",
         "__rt_fiber_get_return",

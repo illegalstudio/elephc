@@ -66,12 +66,36 @@ impl ElephcRuntimeOps {
     }
 
     /// Takes the owned Throwable box transferred by a generated native call boundary.
+    ///
+    /// An error the runtime itself raised has no line: PHP reports the interpreted call.
     pub(super) fn take_pending_native_throwable(&self) -> Option<RuntimeCellHandle> {
         let thrown = unsafe { __elephc_eval_value_take_pending_throwable() };
         if thrown.is_null() {
             None
         } else {
-            Some(RuntimeCellHandle::from_raw(thrown))
+            let thrown = RuntimeCellHandle::from_raw(thrown);
+            self.adopt_throwable_site(thrown);
+            Some(thrown)
+        }
+    }
+
+    /// Records the current interpreted position and call stack in a Throwable without a line.
+    /// Every other value, and a Throwable compiled code located itself, stays as it is.
+    pub(in crate::runtime_hooks) fn adopt_throwable_site(&self, object: RuntimeCellHandle) {
+        if unsafe { __elephc_eval_throwable_lacks_site(object.as_ptr()) } == 0 {
+            return;
+        }
+        let site = crate::diagnostic_site::DiagnosticSite::current();
+        let (Some(context), Some(file)) = (unsafe { self.context.as_ref() }, site.file()) else {
+            return;
+        };
+        let mut reader = Self::with_context(self.context);
+        let trace = crate::interpreter::throwable_trace_text(context, &mut reader);
+        let text = format!("\0{file}\0{trace}");
+        unsafe {
+            __elephc_eval_throwable_adopt_site(
+                object.as_ptr(), site.line(), text.as_ptr(), text.len() as u64,
+            );
         }
     }
 

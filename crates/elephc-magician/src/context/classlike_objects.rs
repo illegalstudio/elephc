@@ -390,8 +390,22 @@ impl ElephcEvalContext {
         storage_property_name: &str,
         target: EvalReferenceTarget,
     ) -> Option<EvalReferenceTarget> {
+        let slot = (identity, storage_property_name.to_string());
+        let order = self.next_alias_order();
+        let previous = self.dynamic_property_aliases.insert(slot.clone(), target);
+        if !super::local_types::same_reference_cell(previous.as_ref(), self.dynamic_property_aliases.get(&slot)) {
+            self.dynamic_property_alias_order.insert(slot, order);
+        }
+        previous
+    }
+
+    /// Returns every eval object property slot that holds the reference cell `wrapper`.
+    pub(crate) fn dynamic_properties_referencing(&self, wrapper: RuntimeCellHandle) -> Vec<(u64, (u64, String))> {
         self.dynamic_property_aliases
-            .insert((identity, storage_property_name.to_string()), target)
+            .iter()
+            .filter(|(_, target)| matches!(target, EvalReferenceTarget::Cell { cell } if *cell == wrapper))
+            .map(|(slot, _)| (self.dynamic_property_alias_order.get(slot).copied().unwrap_or(0), slot.clone()))
+            .collect()
     }
 
     /// Returns the persistent reference target bound to one eval object property slot.

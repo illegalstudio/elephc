@@ -460,7 +460,7 @@ pub(super) fn eval_reflection_builtin_class_is_iterable(class_name: &str) -> boo
 /// Every class-like the shared catalog knows (SPL, Core interfaces and throwables, date/time,
 /// Reflection, prelude classes, ...) is a builtin. The only name outside the catalog is the
 /// compiler's own `AppendIterator` storage helper, which user code never declares.
-pub(super) fn eval_reflection_class_like_is_internal(class_name: &str) -> bool {
+pub(in crate::interpreter) fn eval_reflection_class_like_is_internal(class_name: &str) -> bool {
     let trimmed = class_name.trim_start_matches('\\');
     elephc_builtin_contract::lookup_class(trimmed).is_some()
         || trimmed.eq_ignore_ascii_case(UNCATALOGUED_INTERNAL_CLASS)

@@ -21,6 +21,7 @@ pub mod token;
 pub use token::{SpannedToken, Token, TokenMetadata};
 pub(crate) use cursor::Cursor;
 pub(crate) use qualified_names::has_glued_name_suffix;
+pub use literals::strip_heredoc_indentation;
 pub(crate) use literals::word_token;
 pub(crate) use literals::{
     decode_backtick_body, decode_double_quoted_body, scan_heredoc, single_quoted_token,

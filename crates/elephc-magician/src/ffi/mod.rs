@@ -36,6 +36,8 @@ pub mod object_introspection;
 pub mod opcache_status;
 #[cfg(not(test))]
 pub mod reflection_classes;
+#[cfg(not(test))]
+mod reference_constraints;
 pub mod request_reset;
 pub mod scope;
 mod scope_owners;

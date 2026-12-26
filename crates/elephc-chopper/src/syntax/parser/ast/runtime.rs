@@ -41,6 +41,34 @@ pub enum RuntimeExpr {
         target: Expr,
         operation: RuntimeWrite,
     },
+    /// `[...] = value` or `list(...) = value`, kept whole so the consumer can fetch each
+    /// element with PHP's destructuring rules.
+    Destructure {
+        entries: Vec<RuntimeListEntry>,
+        value: Expr,
+    },
+}
+
+/// One position of a destructuring pattern.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeListEntry {
+    /// The written key, or `None` for a positional entry.
+    pub key: Option<Expr>,
+    /// Where the element goes, or `None` for a skipped position.
+    pub target: Option<RuntimeListTarget>,
+}
+
+/// The destination of one destructured element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RuntimeListTarget {
+    /// An ordinary writable expression.
+    Value(Expr),
+    /// `&place`: the place becomes a reference to the source element.
+    Reference(Expr),
+    /// `place[]`.
+    Append(Expr),
+    /// A nested pattern.
+    Nested(Vec<RuntimeListEntry>),
 }
 
 /// A statement-position write before target capture or update desugaring.
@@ -48,7 +76,8 @@ pub enum RuntimeExpr {
 pub enum RuntimeWrite {
     Assign { op: Option<BinOp>, value: Expr },
     Append(Expr),
-    BindReference(String),
+    /// `target = &source`.
+    BindReference(Box<Expr>),
     IncDec { increment: bool, prefix: bool },
 }
 
@@ -115,9 +144,16 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) = operation {
-                    operands.push(value);
+                match operation {
+                    RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) => operands.push(value),
+                    RuntimeWrite::BindReference(source) => operands.push(source),
+                    RuntimeWrite::IncDec { .. } => {}
                 }
+                None
+            }
+            Self::Destructure { entries, value } => {
+                operands.push(value);
+                push_list_operands(entries, &mut operands);
                 None
             }
         };
@@ -163,9 +199,16 @@ impl RuntimeExpr {
             }
             Self::Write { target, operation } => {
                 operands.push(target);
-                if let RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) = operation {
-                    operands.push(value);
+                match operation {
+                    RuntimeWrite::Assign { value, .. } | RuntimeWrite::Append(value) => operands.push(value),
+                    RuntimeWrite::BindReference(source) => operands.push(source),
+                    RuntimeWrite::IncDec { .. } => {}
                 }
+                None
+            }
+            Self::Destructure { entries, value } => {
+                operands.push(value);
+                push_list_operands_mut(entries, &mut operands);
                 None
             }
         };
@@ -173,5 +216,41 @@ impl RuntimeExpr {
             operands.extend(args);
         }
         operands.into_iter()
+    }
+}
+
+/// Collects the keys and targets of a destructuring pattern in written order.
+fn push_list_operands<'a>(entries: &'a [RuntimeListEntry], operands: &mut Vec<&'a Expr>) {
+    for entry in entries.iter() {
+        if let Some(key) = &entry.key {
+            operands.push(key);
+        }
+        match &entry.target {
+            Some(RuntimeListTarget::Nested(nested)) => push_list_operands(nested, operands),
+            Some(
+                RuntimeListTarget::Value(target)
+                | RuntimeListTarget::Reference(target)
+                | RuntimeListTarget::Append(target),
+            ) => operands.push(target),
+            None => {}
+        }
+    }
+}
+
+/// Collects the keys and targets of a destructuring pattern in written order.
+fn push_list_operands_mut<'a>(entries: &'a mut [RuntimeListEntry], operands: &mut Vec<&'a mut Expr>) {
+    for entry in entries.iter_mut() {
+        if let Some(key) = &mut entry.key {
+            operands.push(key);
+        }
+        match &mut entry.target {
+            Some(RuntimeListTarget::Nested(nested)) => push_list_operands_mut(nested, operands),
+            Some(
+                RuntimeListTarget::Value(target)
+                | RuntimeListTarget::Reference(target)
+                | RuntimeListTarget::Append(target),
+            ) => operands.push(target),
+            None => {}
+        }
     }
 }

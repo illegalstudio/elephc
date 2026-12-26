@@ -52,6 +52,9 @@ pub(super) fn register_eval_native_method(
             .extern_symbol("__elephc_eval_register_native_method")
     };
     abi::emit_call_label(ctx.emitter, &symbol);
+    register_eval_native_declaration(
+        ctx, context_source, &method_key_label, method_key_len, &method_key, registration.is_static,
+    );
     register_eval_native_method_bridge_support(
         ctx,
         context_source,

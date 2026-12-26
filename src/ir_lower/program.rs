@@ -72,6 +72,8 @@ pub(super) use function_declarations::{
 pub(super) use spl_discovery::{
     class_data_name, dynamic_object_new_metadata_names, php_method_key, string_data_name,
 };
+mod declaration_sites;
+
 pub(super) use spl_lowering::class_method_already_lowered;
 
 /// Lowers an optimized typed AST program into a validated EIR module.
@@ -167,6 +169,8 @@ fn lower_on_compiler_stack(
         .collect();
     module.web = web;
     // A `define()`d constant exists once its call ran, so the inventories read its flag instead.
+    module.declaration_sites =
+        declaration_sites::collect(program, check_result, module.source_path.as_deref());
     module.user_defined_constants = constants
         .keys()
         .filter(|name| !builtin_constants.contains_key(*name) && !runtime_defines.contains(*name))
@@ -219,6 +223,13 @@ fn lower_on_compiler_stack(
         &fiber_return_sigs,
     );
     lower_literal_eval_aot_functions(&mut module, check_result, &constants, &fiber_return_sigs);
+    lower_eval_helper_declarations(
+        program,
+        &mut module,
+        check_result,
+        &constants,
+        &fiber_return_sigs,
+    );
     lower_dynamic_constructor_thunks(&mut module, check_result, &constants, &fiber_return_sigs);
     function::lower_optional_interface_adapters(&mut module);
     function::lower_narrowed_vtable_adapters(&mut module);

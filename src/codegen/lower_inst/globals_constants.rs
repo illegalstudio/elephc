@@ -165,7 +165,15 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     } else {
         let release_previous = store_ty == PhpType::Mixed
             || !global_store_publishes_consumed_container(ctx, value);
+        let shared = (ctx.module.required_runtime_features.eval_bridge && store_ty == PhpType::Mixed)
+            .then(|| ctx.next_label("global_store_shared"));
+        if let Some(done) = &shared {
+            super::builtins::eval::emit_store_through_global_reference(ctx, &symbol, done);
+        }
         abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, release_previous);
+        if let Some(done) = &shared {
+            ctx.emitter.label(done);
+        }
     }
     // A store defines the global even when the value is null; `$GLOBALS` and the
     // undefined-global diagnostic key off this marker, not the payload.

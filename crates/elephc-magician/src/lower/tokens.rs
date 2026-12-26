@@ -104,6 +104,7 @@ fn shared_token(kind: &TokenKind, previous: Option<&TokenKind>, next: Option<&To
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("require") => Token::Require,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("require_once") => Token::RequireOnce,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("function") => Token::Function,
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("fn") => Token::Fn,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("new") => Token::New,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("goto") => Token::Goto,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("match") => Token::Match,
@@ -115,8 +116,9 @@ fn shared_token(kind: &TokenKind, previous: Option<&TokenKind>, next: Option<&To
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("endwhile") => Token::EndWhile,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("endforeach") => Token::EndForeach,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("default") => Token::Default,
-        TokenKind::Ident(name) if ["eval", "isset", "empty", "unset", "exit", "die"]
+        TokenKind::Ident(name) if ["eval", "isset", "empty", "unset", "exit", "die", "list"]
             .iter().any(|keyword| name.eq_ignore_ascii_case(keyword)) => Token::Identifier(name.clone()),
+        TokenKind::Ident(name) if name.eq_ignore_ascii_case("yield") => Token::Yield,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("throw") => Token::Throw,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("try") => Token::Try,
         TokenKind::Ident(name) if name.eq_ignore_ascii_case("catch") => Token::Catch,
@@ -177,6 +179,7 @@ fn shared_token(kind: &TokenKind, previous: Option<&TokenKind>, next: Option<&To
         TokenKind::QuestionArrow => Token::QuestionArrow,
         TokenKind::DoubleColon => Token::DoubleColon,
         TokenKind::QuestionQuestion => Token::QuestionQuestion,
+        TokenKind::QuestionQuestionEqual => Token::QuestionQuestionAssign,
         TokenKind::Question => Token::Question,
         TokenKind::Colon => Token::Colon,
         TokenKind::Equal => Token::Assign,

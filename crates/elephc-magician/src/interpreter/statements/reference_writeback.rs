@@ -334,7 +334,14 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
                 mark_scope_binding_changed(context, scope, name)?;
                 return Ok(());
             }
-            let value = values.retain(value)?;
+            // A compiled callee wrote through a reference a typed property may share.
+            let converted = coerce_declared_scalar_local_contracts(
+                scope, name, value, false, context, values,
+            )?;
+            let value = match converted {
+                Some(converted) => converted,
+                None => values.retain(value)?,
+            };
             for replaced in set_scope_cell(
                 context,
                 scope,
@@ -401,10 +408,18 @@ pub(in crate::interpreter) fn write_back_method_ref_target(
         ),
         EvalReferenceTarget::Cell { cell } => {
             for declared in context.local_reference_types(*cell) { validate_generic_local(&declared, "reference", value, context, values)?; }
+            let sources = live_reference_sources(context, *cell, values)?;
+            if let Some(converted) = coerce_reference_sources(&sources, value, context, values)? {
+                let previous = values.reference_replace(*cell, converted)?;
+                eval_release_value(context, values, previous)?;
+                publish_reference_to_compiled_statics(*cell, context, values)?;
+                return eval_release_value(context, values, converted);
+            }
             if *cell != value && values.is_reference(*cell)? {
                 let previous = values.reference_replace(*cell, value)?;
                 context.copy_array_metadata(value, *cell);
                 eval_release_value(context, values, previous)?;
+                publish_reference_to_compiled_statics(*cell, context, values)?;
             }
             Ok(())
         },
@@ -619,10 +634,42 @@ pub(super) fn write_back_method_object_property_ref_target(
         {
             return Ok(());
         }
-        eval_property_set_result(object, property, value, context, values)
+        let converted = coerce_referenced_property_value(object, property, value, context, values)?;
+        let written =
+            eval_property_set_result(object, property, converted.unwrap_or(value), context, values);
+        if let Some(converted) = converted {
+            eval_release_value(context, values, converted)?;
+        }
+        written
     })();
     context.replace_execution_scope(previous_scope);
     result
+}
+
+/// Converts a by-reference result for a typed property of an eval class, so a refused value
+/// raises the `TypeError` PHP words for a write through a reference.
+fn coerce_referenced_property_value(
+    object: RuntimeCellHandle,
+    property: &str,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Ok(identity) = values.object_identity(object) else { return Ok(None); };
+    let Some(class) = context.dynamic_object_class(identity).map(|class| class.name().to_string())
+    else { return Ok(None); };
+    let Some((declaring_class, property)) =
+        eval_dynamic_property_for_access(&class, property, context)
+    else { return Ok(None); };
+    if property.has_get_hook() || property.has_set_hook() {
+        return Ok(None);
+    }
+    let Some((name, ty)) = typed_property_contract(&declaring_class, &property) else {
+        return Ok(None);
+    };
+    in_property_scope(&name, context, |context| {
+        coerce_typed_property_value(&name, true, &ty, value, context, values)
+    })
 }
 
 /// Stores one by-reference method result in a caller-side static property.

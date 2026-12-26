@@ -17,6 +17,8 @@
 //!   `restore_contract_nullability`.
 
 use super::*;
+use crate::parser::ast::{Expr, ExprKind};
+use crate::span::Span;
 
 /// Collects the runtime-bridge builtins this module can expose to eval.
 ///
@@ -48,7 +50,50 @@ pub(super) fn eval_runtime_bridge_registrations(
                 runtime_builtin: true,
             })
         })
+        .chain(eval_host_stream_registrations())
         .collect()
+}
+
+/// Collects the runtime routines eval calls for the program's directory and transformed
+/// streams, under names PHP code cannot collide with.
+fn eval_host_stream_registrations() -> impl Iterator<Item = EvalNativeFunctionRegistration> {
+    elephc_builtin_contract::eval_host_stream_names()
+        .iter()
+        .filter_map(|name| {
+            let mut signature = eval_runtime_bridge_signature(name)?;
+            narrow_host_stream_signature(name, &mut signature);
+            let bridge_supported = signature.ref_params.iter().all(|by_ref| !by_ref);
+            Some(EvalNativeFunctionRegistration {
+                name: elephc_builtin_contract::eval_host_stream_entry_name(name),
+                signature,
+                bridge_supported,
+                is_internal: true,
+                runtime_builtin: true,
+            })
+        })
+}
+
+/// Gives a routine that lowers from a single storage shape that shape.
+fn narrow_host_stream_signature(name: &str, signature: &mut FunctionSig) {
+    match name {
+        // The metadata routine answers a hash, which the invoker has to box as an array.
+        "stream_get_meta_data" => {
+            signature.return_type = PhpType::AssocArray {
+                key: Box::new(PhpType::Str),
+                value: Box::new(PhpType::Mixed),
+            };
+        }
+        // The reader takes an integer length, and PHP reads everything for -1 as for null.
+        "stream_get_contents" => {
+            if let Some((_, ty)) = signature.params.get_mut(1) {
+                *ty = PhpType::Int;
+            }
+            if let Some(default) = signature.defaults.get_mut(1) {
+                *default = Some(Expr::new(ExprKind::IntLiteral(-1), Span::dummy()));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Returns the callable wrapper signature eval binds for one runtime-bridge builtin.
@@ -92,9 +137,13 @@ pub(super) fn emit_eval_runtime_bridge_entry(
     ctx: &mut FunctionContext<'_>,
     registration: &EvalNativeFunctionRegistration,
 ) -> Result<(String, String)> {
+    // A host-stream routine is registered under its reserved catalog name; the wrapper
+    // itself is the builtin's.
+    let builtin = elephc_builtin_contract::eval_host_stream_builtin_name(&registration.name)
+        .unwrap_or(&registration.name);
     let entry_label = crate::codegen::lower_inst::emit_eval_bridge_builtin_wrapper_inline(
         ctx,
-        &registration.name,
+        builtin,
         &registration.signature,
         false,
     )?;
@@ -113,7 +162,7 @@ pub(super) fn emit_eval_runtime_bridge_entry(
         captures: &captures,
         // A transform that persists its result must not be copied again by the invoker.
         owns_string_return: sig.return_type.codegen_repr() == PhpType::Str
-            && crate::codegen::lower_inst::builtin_returns_owned_string(&registration.name),
+            && crate::codegen::lower_inst::builtin_returns_owned_string(builtin),
         php_return_status: true,
         defaults: &defaults,
         scalar_guards: None,

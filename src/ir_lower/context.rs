@@ -524,6 +524,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) this_storage_stays_concrete: bool,
     /// Whole-body eval prescan, so aliases created before the first barrier use reloadable cells.
     pub(crate) eval_reference_snapshots: bool,
+    /// Whether the body calls `eval()` itself, which can retype the variables it aliases.
+    pub(crate) own_scope_calls_eval: bool,
+    /// Every variable the body names, filled when it calls `eval()`.
+    pub(crate) eval_named_locals: std::collections::HashSet<String>,
     /// Raw offset receiver reads checked against final frame storage before replay.
     pub(crate) string_offset_receivers: Vec<(Span, ValueId)>,
     /// Offset sites whose final local storage requires an independent, guarded receiver.
@@ -977,6 +981,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             provisional_borrowed_string_casts: HashSet::new(),
             this_storage_stays_concrete: false,
             eval_reference_snapshots: false,
+            own_scope_calls_eval: false,
+            eval_named_locals: Default::default(),
             append_update_cell_aliases: HashSet::new(),
             property_ref_alias_sources: HashMap::new(),
             argument_guards: HashMap::new(),
@@ -4415,6 +4421,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
 
     /// Emits an idempotent promotion of an initialized local into an owned fallback ref-cell.
     pub(crate) fn promote_local_ref_cell(&mut self, name: &str, span: Option<Span>) {
+        // Any compiled binding may share the cell; the eval() promotion sets the flag afterwards.
+        self.set_eval_only_ref_cell(name, false);
         let slot = self.declare_local(name, self.local_type(name));
         let fallback_ty = self.builder.local_php_type(slot);
         let owner_slot = self.declare_ref_cell_owner(name, fallback_ty.clone());
@@ -4486,6 +4494,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Widens a concrete local to boxed `Mixed` storage, then promotes that storage to a
     /// durable heap reference cell suitable for an escaping by-reference parameter.
     pub(crate) fn promote_local_mixed_ref_cell(&mut self, name: &str, span: Option<Span>) {
+        // Any compiled binding may share the cell; the eval() promotion sets the flag afterwards.
+        self.set_eval_only_ref_cell(name, false);
         // The alias map is a MAY fact across branches; owner initialization is a MUST fact.
         // Promote before loading a narrowed view when an earlier alternative only declared
         // the owner, so this path publishes its cell and retires the raw value it replaces.
@@ -4524,6 +4534,53 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         if !self.is_ref_bound_local(name) {
             self.promote_local_ref_cell(name, span);
+        }
+    }
+
+    /// Gives every visible PHP variable a reference cell before an `eval()` that may bind
+    /// references, so a reference the fragment creates outlives it.
+    pub(crate) fn promote_eval_reference_locals(&mut self, span: Span) {
+        // The body also names variables it only reaches later.
+        let mut names = self
+            .local_slots
+            .keys()
+            .chain(self.eval_named_locals.iter().filter(|name| !self.local_slots.contains_key(*name)))
+            .filter(|name| {
+                let ty = if self.local_slots.contains_key(*name) {
+                    self.local_type(name).codegen_repr()
+                } else {
+                    PhpType::Mixed
+                };
+                self.local_kinds.get(*name).copied().unwrap_or(LocalKind::PhpLocal) == LocalKind::PhpLocal
+                    && !crate::names::is_generated_local_name(name)
+                    && !crate::superglobals::is_superglobal(name)
+                    && name.as_str() != "this"
+                    && !self.local_uses_global_storage(name)
+                    // A reference that already exists keeps the layout its owner gave it.
+                    && (ty == PhpType::Mixed
+                        || (!self.is_ref_bound_local(name) && eval_barrier_can_widen(&ty)))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        names.sort();
+        for name in names {
+            let was_bound = self.is_ref_bound_local(&name);
+            let eval_only = !was_bound || self.local_slots.get(&name)
+                .is_some_and(|slot| self.builder.local_is_eval_only_ref_cell(*slot));
+            self.promote_local_mixed_ref_cell(&name, Some(span));
+            // The previous iteration of a loop may have unset the name after this point, which
+            // leaves the slot raw again; promoting a slot that still holds its cell does nothing.
+            if was_bound && !self.loop_stack.is_empty() && self.ref_cell_owner_slot(&name).is_some() {
+                self.promote_local_ref_cell(&name, Some(span));
+            }
+            self.set_eval_only_ref_cell(&name, eval_only);
+        }
+    }
+
+    /// Records whether the cell of `name` is read by nothing but the variable itself.
+    pub(crate) fn set_eval_only_ref_cell(&mut self, name: &str, eval_only: bool) {
+        if let Some(slot) = self.local_slots.get(name).copied() {
+            self.builder.set_local_eval_only_ref_cell(slot, eval_only);
         }
     }
 
@@ -4576,10 +4633,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // An existing reference can point into an object property whose payload remains raw.
         // Reboxing that shared cell here would make property reads treat a box as an object.
         let source_repr = self.local_type(source).codegen_repr();
+        // eval() can give either name a value of any type, so the shared cell holds `mixed`.
         if !self.is_ref_bound_local(source)
             && (matches!(source_repr, PhpType::Object(_))
-                || (self.eval_reference_snapshots && matches!(source_repr,
-                    PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar)))
+                || (self.eval_reference_snapshots
+                    && matches!(source_repr,
+                        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::TaggedScalar))
+                || (self.own_scope_calls_eval && source_repr != PhpType::Mixed
+                    && eval_barrier_can_widen(&source_repr)))
         {
             self.promote_local_mixed_ref_cell(source, span);
         }

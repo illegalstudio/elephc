@@ -36,8 +36,8 @@ pub(in crate::interpreter) fn eval_unary_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    with_eval_operands(&[expr], context, scope, values, |args, _, _, values| {
-        eval_unary_value(op, args[0], values)
+    with_eval_operands(&[expr], context, scope, values, |args, context, _, values| {
+        eval_unary_value(op, args[0], context, values)
     })
 }
 
@@ -45,6 +45,7 @@ pub(in crate::interpreter) fn eval_unary_expr(
 pub(in crate::interpreter) fn eval_unary_value(
     op: EvalUnaryOp,
     value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match op {
@@ -78,7 +79,7 @@ pub(in crate::interpreter) fn eval_unary_value(
             }
         }
         EvalUnaryOp::LogicalNot => {
-            let truthy = values.truthy(value)?;
+            let truthy = eval_truthy(value, context, values)?;
             values.bool_value(!truthy)
         }
         EvalUnaryOp::BitNot => values.bit_not_dispatch(value),
@@ -252,7 +253,7 @@ pub(in crate::interpreter) fn eval_condition(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     let value = eval_owned_expr(expr, context, scope, values)?;
-    let result = values.truthy(value);
+    let result = eval_truthy(value, context, values);
     let released = eval_release_value(context, values, value);
     result.and_then(|result| released.map(|()| result))
 }
@@ -267,7 +268,7 @@ pub(in crate::interpreter) fn with_eval_probe_operand<V: RuntimeValueOps>(
         RuntimeCellHandle, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V,
     ) -> Result<bool, EvalStatus>,
 ) -> Result<bool, EvalStatus> {
-    let owner = eval_owned_expr(expr, context, scope, values)?;
+    let owner = eval_quiet_owned_expr(expr, context, scope, values)?;
     let result = probe(owner.borrowed(), context, scope, values);
     let cleanup = eval_release_value(context, values, owner);
     result.and_then(|answer| cleanup.map(|()| answer))

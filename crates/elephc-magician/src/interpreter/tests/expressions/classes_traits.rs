@@ -216,7 +216,7 @@ new EvalAbstractOnly();"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("abstract class instantiation should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 /// Verifies concrete eval classes must implement inherited abstract methods.
 #[test]

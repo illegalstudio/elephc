@@ -20,13 +20,25 @@ use crate::eval_ir::{
     EvalInstanceOfTarget, EvalMagicConst, EvalMatchArm, EvalUnaryOp,
 };
 
-use super::{Scope, classes, closures, is_unset_construct, local_name, members, ordinary_class_name};
+use super::{Scope, classes, closures, is_unset_construct, local_name, members, ordinary_class_name, updates};
 
 /// Lowers scalar expressions while leaving their values and arithmetic to the interpreter.
 pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr> {
     Some(match expr.kind {
         ExprKind::Runtime(expression) => members::lower_runtime_expression(scope, *expression)?,
         ExprKind::Closure { .. } => closures::lower_closure(scope, expr)?,
+        ExprKind::Yield { key, value } => {
+            scope.note_yield();
+            let part = |part: Option<Box<Expr>>| match part {
+                Some(part) => lower_expression(scope, *part).map(|part| Some(Box::new(part))),
+                None => Some(None),
+            };
+            EvalExpr::Yield { key: part(key)?, value: part(value)? }
+        }
+        ExprKind::YieldFrom(source) => {
+            scope.note_yield();
+            EvalExpr::YieldFrom(Box::new(lower_expression(scope, *source)?))
+        }
         ExprKind::IntLiteral(value) => EvalExpr::Const(EvalConst::Int(value)),
         ExprKind::FloatLiteral(value) => EvalExpr::Const(EvalConst::Float(value)),
         ExprKind::StringLiteral(value) => EvalExpr::Const(
@@ -47,8 +59,13 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
             MagicConstant::Trait => EvalMagicConst::Trait,
             MagicConstant::Namespace => return Some(EvalExpr::Const(EvalConst::String(scope.namespace.clone()))),
         }),
+        ExprKind::Variable(name) if name == "GLOBALS" => EvalExpr::GlobalsArray,
         ExprKind::Variable(name) => EvalExpr::LoadVar(local_name(name)?),
         ExprKind::This => EvalExpr::LoadVar("this".to_owned()),
+        ExprKind::PreIncrement(name) => updates::increment(EvalExpr::LoadVar(local_name(name)?), true, true)?,
+        ExprKind::PostIncrement(name) => updates::increment(EvalExpr::LoadVar(local_name(name)?), true, false)?,
+        ExprKind::PreDecrement(name) => updates::increment(EvalExpr::LoadVar(local_name(name)?), false, true)?,
+        ExprKind::PostDecrement(name) => updates::increment(EvalExpr::LoadVar(local_name(name)?), false, false)?,
         ExprKind::Print(value) => EvalExpr::Print(Box::new(lower_value(scope, *value)?)),
         ExprKind::Clone(value) => EvalExpr::Clone(Box::new(lower_expression(scope, *value)?)),
         ExprKind::InstanceOf { value, target } => {
@@ -72,7 +89,7 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                 CastType::Float => EvalCastType::Float,
                 CastType::String => EvalCastType::String,
                 CastType::Bool => EvalCastType::Bool,
-                CastType::Object => return None,
+                CastType::Object => EvalCastType::Object,
             },
             expr: Box::new(lower_value(scope, *expr)?),
         },
@@ -187,7 +204,10 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
         ExprKind::ArrayLiteral(elements) => EvalExpr::Array(
             elements
                 .into_iter()
-                .map(|value| lower_element(scope, value).map(EvalArrayElement::Value))
+                .map(|value| match value.kind {
+                    ExprKind::Spread(inner) => lower_spread(scope, *inner),
+                    _ => lower_element(scope, value).map(EvalArrayElement::Value),
+                })
                 .collect::<Option<_>>()?,
         ),
         ExprKind::ArrayLiteralMixed(elements) => EvalExpr::Array(
@@ -204,10 +224,15 @@ pub(super) fn lower_expression(scope: &Scope<'_>, expr: Expr) -> Option<EvalExpr
                         key: lower_expression(scope, key)?,
                         value: lower_expression(scope, value)?,
                     }),
-                    ArrayEntry::Spread(_) => None,
+                    ArrayEntry::Spread(value) => lower_spread(scope, value),
                 })
                 .collect::<Option<_>>()?,
         ),
+        ExprKind::ArrayAccess { array, index }
+            if matches!(&array.kind, ExprKind::Variable(name) if name == "GLOBALS") =>
+        {
+            EvalExpr::Global(Box::new(lower_shape(scope, *index)?))
+        }
         ExprKind::ArrayAccess { array, index } => EvalExpr::ArrayGet {
             array: Box::new(lower_shape(scope, *array)?),
             index: Box::new(lower_shape(scope, *index)?),
@@ -393,4 +418,17 @@ fn reports_a_line(value: &EvalExpr) -> bool {
 /// Preserves the interpreter's own coercion rules for a unary operation.
 pub(super) fn lower_unary(scope: &Scope<'_>, expr: Expr, op: EvalUnaryOp) -> Option<EvalExpr> {
     Some(EvalExpr::Unary { op, expr: Box::new(lower_value(scope, expr)?) })
+}
+
+/// Lowers `...$value` inside an array literal to the interpreter's unpacking element.
+fn lower_spread(scope: &Scope<'_>, value: Expr) -> Option<EvalArrayElement> {
+    let value = match value.kind {
+        ExprKind::Spread(inner) => *inner,
+        _ => value,
+    };
+    let source = lower_expression(scope, value)?;
+    Some(EvalArrayElement::Value(EvalExpr::Call {
+        name: "\0elephc_array_spread".into(),
+        args: vec![EvalCallArg::positional(source)],
+    }))
 }

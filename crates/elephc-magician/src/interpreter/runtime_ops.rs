@@ -497,10 +497,35 @@ pub trait RuntimeValueOps {
         property: &str,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
 
+    /// Returns the unowned address of the reference cell a bound native property holds, or zero.
+    fn property_reference_cell(
+        &mut self, _object: RuntimeCellHandle, _property: &str, _scope: &str,
+    ) -> Result<usize, EvalStatus> {
+        Ok(0)
+    }
+
+    /// Reports whether a typed property still constrains `cell`, which must also still carry
+    /// `wrapper` when one is given.
+    fn reference_cell_constrains(
+        &mut self, _cell: usize, _wrapper: Option<RuntimeCellHandle>,
+    ) -> Result<bool, EvalStatus> {
+        Ok(true)
+    }
+
     /// Returns an owned native reference in the declaring scope authorized by the interpreter.
     fn property_reference(
         &mut self, _object: RuntimeCellHandle, _property: &str, _scope: &str,
     ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+        Ok(None)
+    }
+
+    /// Points a declared native property at another reference cell in the authorized scope.
+    ///
+    /// `None` means no such slot can be bound. Otherwise the value the slot held comes back, if
+    /// any, for the caller to release.
+    fn property_rebind_declared(
+        &mut self, _object: RuntimeCellHandle, _property: &str, _scope: &str, _cell: RuntimeCellHandle,
+    ) -> Result<Option<Option<RuntimeCellHandle>>, EvalStatus> {
         Ok(None)
     }
 
@@ -519,6 +544,31 @@ pub trait RuntimeValueOps {
         property: &str,
         value: RuntimeCellHandle,
     ) -> Result<(), EvalStatus>;
+
+    /// Reads a property whose name is a PHP byte string.
+    ///
+    /// Adapters that keep names as text accept only UTF-8 names.
+    fn property_get_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
+        let property = std::str::from_utf8(property).map_err(|_| EvalStatus::RuntimeFatal)?;
+        self.property_get(object, property)
+    }
+
+    /// Writes a property whose name is a PHP byte string.
+    ///
+    /// Adapters that keep names as text accept only UTF-8 names.
+    fn property_set_bytes(
+        &mut self,
+        object: RuntimeCellHandle,
+        property: &[u8],
+        value: RuntimeCellHandle,
+    ) -> Result<(), EvalStatus> {
+        let property = std::str::from_utf8(property).map_err(|_| EvalStatus::RuntimeFatal)?;
+        self.property_set(object, property, value)
+    }
 
     /// Mirrors an eval `__set` pair into the generated runtime's Fiber-local guard chain.
     fn native_magic_set_guard_push(
@@ -610,6 +660,17 @@ pub trait RuntimeValueOps {
         object: RuntimeCellHandle,
         position: usize,
     ) -> Result<RuntimeCellHandle, EvalStatus>;
+
+    /// Points an existing dynamic property at another reference cell, keeping its place among the
+    /// properties. Answers `false` when the adapter holds no entry that can be exchanged.
+    fn property_rebind(
+        &mut self,
+        _object: RuntimeCellHandle,
+        _property: &str,
+        _cell: RuntimeCellHandle,
+    ) -> Result<bool, EvalStatus> {
+        Ok(false)
+    }
 
     /// Reports whether the object has a public dynamic-property entry with this exact name.
     ///
@@ -933,6 +994,18 @@ pub trait RuntimeValueOps {
     /// `object_identity`: that one is the storage address, which destructor
     /// bookkeeping keys on, while this one must match the AOT engine's pool.
     fn php_object_handle(&mut self, object: RuntimeCellHandle) -> Result<u64, EvalStatus>;
+
+    /// Reads, after setting it when `mark` is true, the flag of a Fiber that `eval()` built. The
+    /// flag belongs to the object, so a Fiber allocated in reused storage does not inherit it.
+    fn evaluated_fiber_flag(&mut self, _fiber: RuntimeCellHandle, _mark: bool) -> Result<bool, EvalStatus> {
+        Ok(false)
+    }
+
+    /// Makes a Fiber that compiled code built take its next `start()` argument as the whole
+    /// argument container, so its callable binds names itself.
+    fn fiber_named_start(&mut self, _fiber: RuntimeCellHandle) -> Result<(), EvalStatus> {
+        Ok(())
+    }
 
     /// Returns the object identity that would be freed by releasing this owned cell, if any.
     fn final_object_identity_for_release(

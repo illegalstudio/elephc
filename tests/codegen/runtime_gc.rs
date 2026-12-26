@@ -48,6 +48,7 @@ mod stream_filter_owners;
 mod leaf_array_cycles;
 mod eval_method_adapter_owners;
 mod eval_builtin_argument_operands;
+mod eval_nested_append_owners;
 #[path = "runtime_gc/eval_call_adapter_owners.rs"]
 mod eval_call_adapter_owners;
 mod eval_reflection_factory_owners;

@@ -275,6 +275,8 @@ pub(in crate::interpreter) fn execute_stmt(
         // Reached in source order, a label does nothing.
         EvalStmt::Label(_) => Ok(EvalControl::None),
         EvalStmt::Continue => Ok(EvalControl::Continue),
+        EvalStmt::BreakLevels(levels) => Ok(EvalControl::BreakOuter(*levels)),
+        EvalStmt::ContinueLevels(levels) => Ok(EvalControl::ContinueOuter(*levels)),
         EvalStmt::DoWhile { body, condition } => {
             execute_do_while_stmt(body, condition, context, scope, values)
         }
@@ -326,6 +328,21 @@ pub(in crate::interpreter) fn execute_stmt(
             scope,
             values,
         ),
+        EvalStmt::ForeachReference { place, key_name, value_name, body } => execute_foreach_reference_stmt(
+            place, key_name.as_deref(), value_name, body, context, scope, values,
+        ),
+        EvalStmt::BindGlobal { local, name } => {
+            eval_bind_global(local, name, context, scope, values)?;
+            Ok(EvalControl::None)
+        }
+        EvalStmt::UnsetGlobal { name } => {
+            eval_unset_global(name, context, scope, values)?;
+            Ok(EvalControl::None)
+        }
+        EvalStmt::BindLocalReference { name, source } => {
+            eval_bind_local_reference(name, source, context, scope, values)?;
+            Ok(EvalControl::None)
+        }
         EvalStmt::FunctionDecl { .. } => {
             declare_function(stmt, context)?;
             Ok(EvalControl::None)
@@ -349,6 +366,9 @@ pub(in crate::interpreter) fn execute_stmt(
             expr, context, scope, values,
         )?)),
         EvalStmt::Return(None) => Ok(EvalControl::ReturnVoid),
+        EvalStmt::Generator(body) => {
+            Ok(EvalControl::Return(eval_generator_call(body, context, scope, values)?))
+        }
         EvalStmt::ReferenceAssign { target, source } => {
             for replaced in set_reference_alias(context, scope, target, source, values)? {
                 values.release(replaced)?;
@@ -486,6 +506,27 @@ pub(in crate::interpreter) fn execute_stmt(
             eval_array_unset_element_stmt(array, index, context, scope, values)?;
             Ok(EvalControl::None)
         }
+        EvalStmt::StoreElementResult { result, store } => {
+            context.string_offset_written = None;
+            let control = execute_statements(std::slice::from_ref(&**store), context, scope, values)?;
+            let Some(written) = context.string_offset_written.take() else {
+                return Ok(control);
+            };
+            let value = match written {
+                Some(byte) => values.string_bytes_value(&[byte])?,
+                None => values.null()?,
+            };
+            for replaced in assign_owned_scope_cell(context, scope, result.clone(), value, values)? {
+                eval_release_value(context, values, replaced)?;
+            }
+            Ok(control)
+        }
+        EvalStmt::ElementUpdateRead { increment, read } => {
+            context.element_update_read = Some(*increment);
+            let control = execute_statements(std::slice::from_ref(&**read), context, scope, values);
+            context.element_update_read = None;
+            control
+        }
         EvalStmt::UnsetVar { name } => {
             if let Some(replaced) = unset_scope_cell(context, scope, name.clone()) {
                 eval_release_value(context, values, replaced)?;
@@ -505,6 +546,9 @@ pub(in crate::interpreter) fn execute_stmt(
                     EvalControl::ReturnVoid => return Ok(EvalControl::ReturnVoid),
                     EvalControl::Return(result) => return Ok(EvalControl::Return(result)),
                     EvalControl::Goto(label) => return Ok(EvalControl::Goto(label)),
+                    outer @ (EvalControl::BreakOuter(_) | EvalControl::ContinueOuter(_)) => {
+                        return Ok(outer.leave_loop());
+                    }
                 }
             }
             Ok(EvalControl::None)

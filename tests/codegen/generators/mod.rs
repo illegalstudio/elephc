@@ -18,6 +18,7 @@ mod get_return;
 mod generator_identity;
 mod interop;
 mod keys;
+mod limits;
 mod methods;
 mod send_throw;
 mod yield_from;

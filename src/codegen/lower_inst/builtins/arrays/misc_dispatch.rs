@@ -382,15 +382,15 @@ pub(super) fn require_array_like_operand(ty: PhpType, name: &str) -> Result<()> 
 
 /// Validates a two-input hash builtin operand and reports whether it must be converted to a hash.
 ///
-/// Associative arrays are used directly; scalar indexed arrays (`int`/`float`/`bool` elements) are
-/// converted to integer-keyed hashes at runtime. Any other shape is unsupported.
+/// Associative arrays are used directly. Indexed arrays, and `mixed` values (a local an `eval()`
+/// barrier widened), are converted to an owned hash at runtime. Any other shape is unsupported.
 pub(super) fn two_hash_operand_needs_conversion(ty: PhpType, name: &str) -> Result<bool> {
     match ty.codegen_repr() {
         PhpType::AssocArray { .. } => Ok(false),
         // `__rt_array_to_hash` retains strings, heap values and inline tagged scalars alike,
         // so every indexed element shape can feed a hash-based operand. Keeping this open
         // also makes an empty `[]` operand (array<never>) convertible.
-        PhpType::Array(_) => Ok(true),
+        PhpType::Array(_) | PhpType::Mixed => Ok(true),
         other => Err(CodegenIrError::unsupported(format!(
             "{} hash operand PHP type {:?}",
             name, other
@@ -407,6 +407,72 @@ pub(super) fn emit_convert_indexed_to_hash(ctx: &mut FunctionContext<'_>) {
         ctx.emitter.instruction("mov rdi, rax");                                // move the array pointer into the first SysV argument register
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
+}
+
+/// Raises PHP's TypeError when a boxed operand of a two-array builtin holds no array.
+///
+/// Runs for both operands before either is converted, so the throw leaves no temporary behind.
+fn emit_require_boxed_array_operand(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    name: &str,
+    position: usize,
+) -> Result<()> {
+    if ctx.value_php_type(value)?.codegen_repr() != PhpType::Mixed {
+        return Ok(());
+    }
+    let valid = ctx.next_label("boxed_array_operand_valid");
+    ctx.load_value_to_result(value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("sub x0, x0, #4");                          // map the indexed and associative tags to 0 and 1
+            ctx.emitter.instruction("cmp x0, #1");                              // any other runtime tag holds no array
+            ctx.emitter.instruction(&format!("b.ls {valid}"));                  // continue with an array operand
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("sub rax, 4");                              // map the indexed and associative tags to 0 and 1
+            ctx.emitter.instruction("cmp rax, 1");                              // any other runtime tag holds no array
+            ctx.emitter.instruction(&format!("jbe {valid}"));                   // continue with an array operand
+        }
+    }
+    crate::codegen::lower_inst::exceptions::emit_type_error(
+        ctx, &format!("{name}(): Argument #{position} must be of type array"),
+    );
+    ctx.emitter.label(&valid);
+    Ok(())
+}
+
+/// Loads one operand that needs conversion and leaves an owned hash in the result register.
+fn emit_load_operand_as_owned_hash(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    if ctx.value_php_type(value)?.codegen_repr() != PhpType::Mixed {
+        ctx.load_value_to_reg(value, result_reg)?;
+        emit_convert_indexed_to_hash(ctx);
+        return Ok(());
+    }
+    let indexed = ctx.next_label("boxed_array_operand_indexed");
+    let done = ctx.next_label("boxed_array_operand_done");
+    ctx.load_value_to_result(value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // packed storage needs a hash copy
+            ctx.emitter.instruction("mov x0, x1");                              // move the container payload into the result register
+            ctx.emitter.instruction(&format!("b.eq {indexed}"));                // convert the packed array
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // packed storage needs a hash copy
+            ctx.emitter.instruction("mov rax, rdi");                            // move the container payload into the result register
+            ctx.emitter.instruction(&format!("je {indexed}"));                  // convert the packed array
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&indexed);
+    emit_convert_indexed_to_hash(ctx);
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Lowers a two-input hash builtin: materializes both operands (converting scalar indexed inputs to
@@ -429,17 +495,22 @@ pub(super) fn lower_two_hash_arg_builtin(
     let conv1 = two_hash_operand_needs_conversion(ctx.value_php_type(second)?, name)?;
     let result_reg = abi::int_result_reg(ctx.emitter);
 
+    emit_require_boxed_array_operand(ctx, first, name, 1)?;
+    emit_require_boxed_array_operand(ctx, second, name, 2)?;
+
     // -- materialize first operand into the result register, convert if indexed, then spill --
-    ctx.load_value_to_reg(first, result_reg)?;
     if conv0 {
-        emit_convert_indexed_to_hash(ctx);
+        emit_load_operand_as_owned_hash(ctx, first)?;
+    } else {
+        ctx.load_value_to_reg(first, result_reg)?;
     }
     abi::emit_push_reg(ctx.emitter, result_reg);
 
     // -- materialize second operand into the result register, convert if indexed --
-    ctx.load_value_to_reg(second, result_reg)?;
     if conv1 {
-        emit_convert_indexed_to_hash(ctx);
+        emit_load_operand_as_owned_hash(ctx, second)?;
+    } else {
+        ctx.load_value_to_reg(second, result_reg)?;
     }
 
     if !conv0 && !conv1 {

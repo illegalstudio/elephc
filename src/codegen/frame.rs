@@ -277,7 +277,9 @@ pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
         }
         // A helper that implements a builtin publishes the public name PHP lists in the trace.
         None => {
-            function.source_name.is_none()
+            // The body `eval()` hands its fibers is a closure of a helper, which PHP never lists.
+            function.name.starts_with("__eir_closure___elephc_eval_fiber_")
+                || function.source_name.is_none()
                 && (has_prefix(&function.name, "__elephc_")
                     || (has_prefix(&function.name, "__eir_") && function.name.contains('@')))
         }

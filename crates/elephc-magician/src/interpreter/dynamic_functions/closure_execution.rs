@@ -77,8 +77,9 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // hide the caller's class and late-static scopes until this activation returns.
     context.push_class_scope(String::new());
     context.push_called_class_scope(String::new());
+    let declaration = function_declaration(function);
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        function.name(),
+        EvalCallee::declared(function.name(), declaration),
         function.name(),
         function.params(),
         function.parameter_types(),
@@ -146,15 +147,18 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            function.name(),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                function.name(),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
     context.set_strict_types(caller_strict_types);
     drop(site);
@@ -388,6 +392,17 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
+/// Returns where a function or closure is declared, for the errors of its refused arguments.
+fn function_declaration(function: &EvalFunction) -> EvalCalleeDeclaration<'static> {
+    EvalCalleeDeclaration {
+        file: function.source_file(),
+        line: function.source_location().map_or(1, |location| location.start_line()),
+        class: None,
+        object: None,
+        is_static: false,
+    }
+}
+
 /// Enters the body of a function or closure: the file that declared it and its first line.
 fn function_site(function: &EvalFunction) -> SiteGuard {
     let line = function.source_location().map_or(1, |location| location.start_line());
@@ -430,16 +445,32 @@ fn eval_closure_with_optional_binding(
     let function = closure.function();
     let static_names = static_var_names(function.body());
     let bound_class_pushed = binding.is_some();
+    let generator_call = closure.generator_call();
+    let lengths = context.activation_lengths();
     context.push_function(function.name());
+    if let Some(call) = generator_call {
+        context.push_generator_magic_scope(call);
+    }
     if let Some(binding) = &binding {
         context.push_class_scope(binding.class_scope.clone());
-        context.push_called_class_scope(binding.called_class.clone());
+        context.push_called_class_scope(
+            generator_call
+                .and_then(|call| call.called_class.clone())
+                .unwrap_or_else(|| binding.called_class.clone()),
+        );
     }
     // Each copy of a trait method creates its own closure op_array in php-src, so the
     // closure's default cache is keyed by the class whose code created it as well.
     let default_site = closure.default_site();
+    let display_name = eval_closure_display_name(function, context);
+    let declaration = EvalCalleeDeclaration {
+        class: binding.as_ref().map(|binding| binding.class_scope.as_str()),
+        object: binding.as_ref().and_then(|binding| binding.this_object),
+        is_static: binding.as_ref().is_some_and(|binding| binding.this_object.is_none()),
+        ..function_declaration(function)
+    };
     let bound_call = match bind_evaluated_function_args_with_ref_mode(
-        &eval_closure_display_name(function, context),
+        EvalCallee::declared(&display_name, declaration),
         &default_site,
         function.params(),
         function.parameter_types(),
@@ -457,6 +488,9 @@ fn eval_closure_with_optional_binding(
                 context.pop_called_class_scope();
                 context.pop_class_scope();
             }
+            if generator_call.is_some_and(|call| call.has_magic()) {
+                context.pop_magic_scope();
+            }
             context.pop_function();
             return Err(status);
         }
@@ -467,6 +501,12 @@ fn eval_closure_with_optional_binding(
         args: evaluated_args,
         mut frame,
     } = bound_call;
+    // A generator body reports the arguments of the call that created it. The closure keeps its
+    // own references to the surplus ones, so the frame, which releases them, takes its own.
+    if let Some(call) = generator_call {
+        let surplus = call.surplus.iter().map(|&cell| values.retain(cell)).collect::<Result<_, _>>()?;
+        frame = crate::context::EvalFunctionArgsFrame::new(call.regular_params.clone(), call.actual_count, surplus);
+    }
     let mut function_scope = ElephcEvalScope::new();
     bind_closure_captures(&mut function_scope, closure.captures());
     let backtrace_class = binding
@@ -494,9 +534,15 @@ fn eval_closure_with_optional_binding(
         backtrace_object,
         backtrace_object.is_none(),
     );
+    if generator_call.is_some() {
+        function_scope.set_generator_depths(context.activation_depths_since(lengths));
+    }
     // Argument binding above used the caller's mode; the body and its return coercion run under
     // the mode of the fragment that declared this closure.
     let caller_strict_types = context.strict_types();
+    if generator_call.is_some() {
+        function_scope.set_generator_resumer_strict_types(caller_strict_types);
+    }
     context.set_strict_types(function.strict_types());
     let site = function_site(function);
     let result = binding_result.and_then(|()| {
@@ -532,17 +578,21 @@ fn eval_closure_with_optional_binding(
         | (_, Err(status), _, _)
         | (_, _, Err(status), _)
         | (_, _, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &eval_closure_display_name(function, context),
-            function.return_type(),
-            None,
-            None,
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(()), Ok(control)) => {
+            locate_implicit_return(&control, function.source_location());
+            eval_declared_return_control_value(
+                &eval_closure_display_name(function, context),
+                function.return_type(),
+                None,
+                None,
+                control,
+                context,
+                values,
+            )
+        }
     };
-    context.set_strict_types(caller_strict_types);
+    // A generator body may end under a later resumer than the one that started it.
+    context.set_strict_types(function_scope.generator_resumer_strict_types().unwrap_or(caller_strict_types));
     drop(site);
     let return_result = retain_static_local_return(
         return_result,
@@ -557,6 +607,9 @@ fn eval_closure_with_optional_binding(
     let return_result = release_function_args(return_result, context, values);
     let return_result = finish_activation_scope(&mut function_scope, return_result, context, values);
     let return_result = finish_native_bound_call(return_result, &evaluated_args, context, values);
+    if generator_call.is_some_and(|call| call.has_magic()) {
+        context.pop_magic_scope();
+    }
     context.pop_function();
     return_result
 }
@@ -704,6 +757,7 @@ fn visit_static_var_declarations(
             }
             EvalStmt::DoWhile { body, .. }
             | EvalStmt::Foreach { body, .. }
+            | EvalStmt::ForeachReference { body, .. }
             | EvalStmt::For { body, .. }
             | EvalStmt::While { body, .. } => visit_static_var_declarations(body, seen, visitor),
             EvalStmt::FunctionDecl { .. } | EvalStmt::GenericDecl(_) => {}
@@ -732,14 +786,19 @@ fn visit_static_var_declarations(
                 visit_static_var_declarations(finally_body, seen, visitor);
             }
             EvalStmt::Line(_)
+            | EvalStmt::Generator(_)
             | EvalStmt::ArrayAppendVar { .. }
             | EvalStmt::ArraySetVar { .. }
+            | EvalStmt::StoreElementResult { .. }
+            | EvalStmt::ElementUpdateRead { .. }
             | EvalStmt::DimensionWrite { .. }
             | EvalStmt::Break
             | EvalStmt::Goto(_)
             | EvalStmt::Label(_)
             | EvalStmt::ClassDecl(_)
             | EvalStmt::Continue
+            | EvalStmt::BreakLevels(_)
+            | EvalStmt::ContinueLevels(_)
             | EvalStmt::Echo(_)
             | EvalStmt::EnumDecl(_)
             | EvalStmt::Expr(_)
@@ -769,6 +828,9 @@ fn visit_static_var_declarations(
             | EvalStmt::PropertyIncDec { .. }
             | EvalStmt::PropertySet { .. }
             | EvalStmt::ReferenceAssign { .. }
+            | EvalStmt::BindLocalReference { .. }
+            | EvalStmt::BindGlobal { .. }
+            | EvalStmt::UnsetGlobal { .. }
             | EvalStmt::Return(_)
             | EvalStmt::StaticPropertyArrayAppend { .. }
             | EvalStmt::StaticPropertyArraySet { .. }

@@ -83,9 +83,17 @@ pub(in crate::interpreter) fn eval_date_procedural_alias_with_evaluated_args(
     if eval_date_alias_should_fall_back_to_builtin(&name, &evaluated_args) {
         return Ok(None);
     }
-    let args = positional_evaluated_arg_values(evaluated_args)?;
-    let result = eval_date_alias_result(&name, args, context, values)?;
-    Ok(Some(result))
+    let mut evaluated_args = evaluated_args;
+    // `mktime()` and `gmmktime()` fill omitted parts here, before the general call path would
+    // check the ones the caller passed.
+    let converted = if matches!(name.as_str(), "mktime" | "gmmktime") {
+        eval_check_builtin_call_arguments(&name, &mut evaluated_args, None, context, values)?
+    } else {
+        Vec::new()
+    };
+    let result = positional_evaluated_arg_values(evaluated_args)
+        .and_then(|args| eval_date_alias_result(&name, args, context, values));
+    finish_eval_argument_values(result, converted, context, values).map(Some)
 }
 
 /// Dispatches a normalized alias name to the equivalent runtime operation.

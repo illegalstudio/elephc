@@ -82,8 +82,8 @@ pub(super) fn positional_evaluated_bound_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<BoundMethodArg>, EvalStatus> {
-    if args.iter().any(|arg| arg.name.is_some()) {
-        return Err(EvalStatus::RuntimeFatal);
+    if let Some(name) = args.iter().find_map(|arg| arg.name.as_deref()) {
+        return eval_throw_unknown_named_argument(name, context, values);
     }
     let bound_args = args
         .into_iter()
@@ -91,10 +91,11 @@ pub(super) fn positional_evaluated_bound_args(
         .map(|(index, arg)| {
             let ref_target = match signature {
                 Some(signature) => native_parameter_ref_target(
-                    signature,
+                    callee, signature,
                     Some(index),
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?,
                 None => None,
@@ -257,9 +258,22 @@ pub(super) fn bind_native_signature_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<BoundMethodArg>, EvalStatus> {
-    let mut bound_args = vec![None; signature.param_count()];
+    let mut args = args;
     let variadic_index = native_callable_variadic_index(signature);
     let regular_count = signature.visible_regular_param_count();
+    let passed = args.len();
+    let named_call = args.iter().any(|arg| arg.name.is_some());
+    if variadic_index.is_none() && !named_call && passed > regular_count {
+        let refusal = callee.filter(|callee| native_method_is_internal(callee)).and_then(|callee| {
+            eval_internal_arity_refusal(callee, signature.required_param_count(), Some(regular_count), passed)
+        });
+        if let Some(message) = refusal {
+            return eval_throw_argument_count_error(&message, context, values);
+        }
+        // PHP evaluates surplus arguments of a user method and then ignores them.
+        args.truncate(regular_count);
+    }
+    let mut bound_args = vec![None; signature.param_count()];
     let collector_needs_count = signature.collector_needs_count();
     let hidden_argc_index = signature.hidden_argc_index();
     let actual_count = native_actual_argument_count(signature, variadic_index, &args);
@@ -292,6 +306,7 @@ pub(super) fn bind_native_signature_args(
         for arg in args {
             if let Some(name) = arg.name {
                 bind_native_named_signature_arg(
+                    callee,
                     signature,
                     variadic_index,
                     &mut bound_args,
@@ -304,6 +319,7 @@ pub(super) fn bind_native_signature_args(
                 )?;
             } else {
                 bind_native_positional_signature_arg(
+                    callee,
                     signature,
                     &mut bound_args,
                     variadic_index,
@@ -313,6 +329,7 @@ pub(super) fn bind_native_signature_args(
                     arg.value,
                     arg.ref_target,
                     by_ref_mode,
+                    context,
                     values,
                 )?;
             }
@@ -332,7 +349,14 @@ pub(super) fn bind_native_signature_args(
                 return Err(EvalStatus::RuntimeFatal);
             }
             if position < signature.required_param_count() {
-                return Err(EvalStatus::RuntimeFatal);
+                let Some(callee) = callee else { return Err(EvalStatus::RuntimeFatal) };
+                let required = signature.required_param_count();
+                let parameter = signature.param_names().get(position).map_or("", String::as_str);
+                let max = signature.source_variadic_index().is_none().then_some(regular_count);
+                return eval_throw_missing_native_argument(
+                    EvalCallee::native_method(callee), named_call.then_some((position, parameter)),
+                    passed, required, regular_count, max, context, values,
+                );
             }
             let default_value = match signature.param_default(position) {
                 Some(default) => materialize_native_callable_default(default, context, values)?,
@@ -468,7 +492,7 @@ pub(super) fn apply_native_callable_bound_arg_types(
             let original = bound_arg.value;
             let coerced = match callee {
                 Some(callee) => eval_method_parameter_value_or_throw(
-                    callee,
+                    EvalCallee::native_method(callee),
                     position + 1,
                     signature
                         .param_names()
@@ -506,7 +530,7 @@ pub(super) fn apply_native_callable_variadic_arg_type(
             // PHP omits the parameter name from a variadic argument TypeError.
             let coerced = match callee {
                 Some(callee) => eval_method_parameter_value_or_throw(
-                    callee,
+                    EvalCallee::native_method(callee),
                     variadic_index + 1 + element,
                     None,
                     param_type,
@@ -596,6 +620,7 @@ pub(super) fn native_callable_variadic_index(signature: &NativeCallableSignature
 /// physical index here is what let a caller's second argument land in the hidden count slot.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn bind_native_positional_signature_arg(
+    callee: Option<&str>,
     signature: &NativeCallableSignature,
     bound_args: &mut [Option<BoundMethodArg>],
     variadic_index: Option<usize>,
@@ -605,6 +630,7 @@ pub(super) fn bind_native_positional_signature_arg(
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if variadic_index.is_some() && *next_positional >= regular_count {
@@ -613,7 +639,7 @@ pub(super) fn bind_native_positional_signature_arg(
             .checked_add(1)
             .ok_or(EvalStatus::RuntimeFatal)?;
         let ref_target =
-            native_parameter_ref_target(signature, variadic_index, ref_target, by_ref_mode, values)?;
+            native_parameter_ref_target(callee, signature, variadic_index, ref_target, by_ref_mode, context, values)?;
         return bind_native_variadic_arg(bound_args, variadic_index, key, value, ref_target, values);
     }
     let param_index = *next_positional;
@@ -624,7 +650,7 @@ pub(super) fn bind_native_positional_signature_arg(
         return Err(EvalStatus::RuntimeFatal);
     }
     let ref_target =
-        native_parameter_ref_target(signature, Some(param_index), ref_target, by_ref_mode, values)?;
+        native_parameter_ref_target(callee, signature, Some(param_index), ref_target, by_ref_mode, context, values)?;
     bound_args[param_index] = Some(BoundMethodArg {
         value,
         ref_target,
@@ -640,6 +666,7 @@ pub(super) fn bind_native_positional_signature_arg(
 /// registered PHP-visible regular prefix, and a hidden slot also registers an EMPTY name that no
 /// PHP parameter name can equal.
 pub(super) fn bind_native_named_signature_arg(
+    callee: Option<&str>,
     signature: &NativeCallableSignature,
     variadic_index: Option<usize>,
     bound_args: &mut [Option<BoundMethodArg>],
@@ -652,13 +679,14 @@ pub(super) fn bind_native_named_signature_arg(
 ) -> Result<(), EvalStatus> {
     if let Some(param_index) = native_regular_param_index(signature, variadic_index, name) {
         if bound_args[param_index].is_some() {
-            return eval_throw_error(&format!("Named parameter ${name} overwrites previous argument"), context, values);
+            return eval_throw_overwritten_argument(name, context, values);
         }
         let ref_target = native_parameter_ref_target(
-            signature,
+            callee, signature,
             Some(param_index),
             ref_target,
             by_ref_mode,
+            context,
             values,
         )?;
         bound_args[param_index] = Some(BoundMethodArg {
@@ -674,18 +702,20 @@ pub(super) fn bind_native_named_signature_arg(
     if signature.source_variadic_index().is_some() {
         let key = values.string(name)?;
         let ref_target =
-            native_parameter_ref_target(signature, variadic_index, ref_target, by_ref_mode, values)?;
+            native_parameter_ref_target(callee, signature, variadic_index, ref_target, by_ref_mode, context, values)?;
         return bind_native_variadic_arg(bound_args, variadic_index, key, value, ref_target, values);
     }
-    eval_throw_error(&format!("Unknown named parameter ${name}"), context, values)
+    eval_throw_unknown_named_argument(name, context, values)
 }
 
 /// Returns the caller writeback target required by a native by-reference parameter.
 pub(super) fn native_parameter_ref_target(
+    callee: Option<&str>,
     signature: &NativeCallableSignature,
     param_index: Option<usize>,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
     let Some(param_index) = param_index else {
@@ -698,7 +728,13 @@ pub(super) fn native_parameter_ref_target(
         return Ok(Some(ref_target));
     }
     match by_ref_mode {
-        EvalByRefBindingMode::RequireTarget => Err(EvalStatus::RuntimeFatal),
+        EvalByRefBindingMode::RequireTarget => match callee {
+            Some(callee) => eval_throw_unreferenceable_argument(
+                callee, param_index + 1, signature.param_names().get(param_index).map(String::as_str),
+                context, values,
+            ),
+            None => Err(EvalStatus::RuntimeFatal),
+        },
         EvalByRefBindingMode::WarnByValue { callable_name } => {
             let param_name = native_callable_param_warning_name(signature, param_index);
             values.warning(&format!(

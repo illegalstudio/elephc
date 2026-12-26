@@ -475,6 +475,15 @@ pub(super) fn release_replaced_promoted_local_value(
 /// Retains or persists a value before it is moved into a promoted ref-cell.
 pub(super) fn retain_promoted_ref_cell_value(ctx: &mut FunctionContext<'_>, local_ty: &PhpType) {
     match local_ty.codegen_repr() {
+        // `unset()` leaves the null sentinel in a boxed slot; a cell holds PHP null as zero.
+        PhpType::Mixed | PhpType::Union(_) => {
+            crate::codegen::sentinels::emit_normalize_null_container_to_zero(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                abi::secondary_scratch_reg(ctx.emitter),
+            );
+            abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+        }
         PhpType::Str => {
             abi::emit_call_label(ctx.emitter, "__rt_str_persist");
         }

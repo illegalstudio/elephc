@@ -14,7 +14,7 @@ use super::*;
 /// A normalized callback plus the receiver owner acquired by an array read.
 #[must_use = "finish the callable scope or transfer its receiver owner"]
 pub(in crate::interpreter) struct ResolvedEvalCallable {
-    pub(super) callable: EvaluatedCallable,
+    pub(in crate::interpreter::builtins::registry) callable: EvaluatedCallable,
     receiver_owner: Option<RuntimeCellHandle>,
 }
 

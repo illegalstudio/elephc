@@ -34,6 +34,10 @@ pub enum EvalStmt {
     },
     Break,
     Continue,
+    /// `break N` with N above one.
+    BreakLevels(u32),
+    /// `continue N` with N above one.
+    ContinueLevels(u32),
     /// `goto name;`: a jump to the label `name` of the same function or fragment.
     Goto(String),
     /// `name:` at statement position: the target of a `goto`.
@@ -91,6 +95,27 @@ pub enum EvalStmt {
     ReferenceAssign {
         target: String,
         source: String,
+    },
+    /// Aliases a hidden local to the global variable named at runtime, before a write.
+    BindGlobal {
+        local: String,
+        name: EvalExpr,
+    },
+    /// `unset($GLOBALS[name])`.
+    UnsetGlobal {
+        name: EvalExpr,
+    },
+    /// `$name = &place;` where the place is an array element.
+    BindLocalReference {
+        name: String,
+        source: EvalExpr,
+    },
+    /// `foreach (place as [key =>] &value)`.
+    ForeachReference {
+        place: EvalExpr,
+        key_name: Option<String>,
+        value_name: String,
+        body: Vec<EvalStmt>,
     },
     PropertyReferenceBind {
         object: EvalExpr,
@@ -247,6 +272,19 @@ pub enum EvalStmt {
         name: String,
         value: EvalExpr,
     },
+    /// Runs the store of an element assignment used as an expression, then replaces the held
+    /// result when the receiver turned out to be a string: PHP yields the byte it wrote, or
+    /// null for an offset it refused.
+    StoreElementResult {
+        result: String,
+        store: Box<EvalStmt>,
+    },
+    /// Runs the statement that reads an element about to be updated. PHP refuses a string
+    /// offset there, before anything is written.
+    ElementUpdateRead {
+        increment: bool,
+        read: Box<EvalStmt>,
+    },
     /// `$name++`, `$name--`, `++$name`, or `--$name` as a statement.
     ///
     /// Kept distinct from `StoreVar` because PHP leaves a null local unchanged on
@@ -260,6 +298,8 @@ pub enum EvalStmt {
         cases: Vec<EvalSwitchCase>,
     },
     Throw(EvalExpr),
+    /// The whole body of a function that yields: the call returns a generator that runs it.
+    Generator(Vec<EvalStmt>),
     Try {
         body: Vec<EvalStmt>,
         catches: Vec<EvalCatch>,

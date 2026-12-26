@@ -178,7 +178,11 @@ pub(in crate::interpreter) fn build_native_function_arg_array(
                 return Err(status);
             }
         };
-        let inserted = values.array_set(arg_array, key, value);
+        let inserted = if bound_args.named_keys.get(index).is_some_and(Option::is_some) {
+            values.array_set(arg_array, key.named(), value)
+        } else {
+            values.array_set(arg_array, key, value)
+        };
         let released = values.release(key);
         if let Err(status) = inserted.and(released) {
             values.release(arg_array)?;

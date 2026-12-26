@@ -30,8 +30,10 @@ mod private_shadow;
 mod replacement;
 mod unset;
 mod unset_boundary;
+mod rebind;
 mod reference_slots;
 mod reference_getter;
+mod reference_setter;
 use replacement::emit_owned_slot_replacement;
 use dynamic_properties::{
     emit_dynamic_property_get_fallback, emit_dynamic_property_set_fallback,
@@ -91,11 +93,13 @@ pub(super) fn emit_eval_property_helpers(
     let slots = collect_eval_property_slots(module);
     emit_property_get_helper(module, emitter, data, &slots);
     reference_getter::emit(module, emitter, data, &slots);
+    reference_setter::emit(module, emitter, data, &slots);
     emit_property_is_initialized_helper(module, emitter, data, &slots);
     emit_property_set_helper(module, emitter, data, &slots);
     unset::emit_property_unset_helper(module, emitter, data, &slots);
     emit_property_hash_slot_helper(module, emitter);
     emit_dynamic_property_exists_helper(module, emitter);
+    rebind::emit_dynamic_property_rebind_helper(module, emitter);
 }
 
 /// Returns whether this binary links the eval bridge, and therefore needs these helpers.
@@ -829,7 +833,7 @@ fn emit_x86_64_property_scope_check(
 /// Returns ARM64 stack offsets for the class-scope pointer and length.
 fn aarch64_scope_offsets(mode: &str) -> (usize, usize) {
     match mode {
-        "get" | "reference" | "is_initialized" | "unset" => (32, 40),
+        "get" | "reference" | "reference_cell" | "bindref" | "is_initialized" | "unset" => (32, 40),
         "set" => (40, 48),
         _ => unreachable!("unknown eval property bridge operation"),
     }
@@ -838,7 +842,7 @@ fn aarch64_scope_offsets(mode: &str) -> (usize, usize) {
 /// Returns x86_64 frame offsets for the class-scope pointer and length.
 fn x86_64_scope_offsets(mode: &str) -> (usize, usize) {
     match mode {
-        "get" | "reference" | "is_initialized" | "unset" => (40, 48),
+        "get" | "reference" | "reference_cell" | "bindref" | "is_initialized" | "unset" => (40, 48),
         "set" => (48, 56),
         _ => unreachable!("unknown eval property bridge operation"),
     }

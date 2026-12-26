@@ -176,76 +176,13 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the assoc-new wrapper frame
     emitter.instruction("ret");                                                 // return the boxed associative-array Mixed cell to Rust
 
-    label_c_global(emitter, "__elephc_eval_value_array_get");
-    emitter.instruction("sub sp, sp, #32");                                     // allocate a wrapper frame for key coercion
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across helper calls
-    emitter.instruction("add x29, sp, #16");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // save the boxed array receiver while coercing the key
-    emitter.instruction("mov x0, x1");                                          // pass the boxed key to the eval key normalizer
-    emitter.instruction("bl __elephc_eval_key_normalize");                      // normalize eval array key to key_lo/key_hi
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed array receiver
-    emitter.instruction("mov x3, xzr");                                         // eval bridge lookup reports misses through its own result contract
-    emitter.instruction("bl __rt_mixed_array_get");                             // read the boxed Mixed element or Mixed(null)
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the array-get wrapper frame
-    emitter.instruction("ret");                                                 // return the boxed element to Rust
+    emit_key_verbatim(emitter);
+    // The `_name` variants keep an argument name a string key even when it reads as an integer.
+    emit_array_get_wrapper(emitter, "__elephc_eval_value_array_get", "__elephc_eval_key_normalize");
+    emit_array_get_wrapper(emitter, "__elephc_eval_value_array_get_name", "__elephc_eval_key_verbatim");
 
-    label_c_global(emitter, "__elephc_eval_value_array_key_exists");
-    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for key existence probing
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across helper calls
-    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x1, [sp, #0]");                                    // save the boxed array receiver while normalizing the key
-    emitter.instruction("bl __elephc_eval_key_normalize");                      // normalize eval array key to key_lo/key_hi
-    emitter.instruction("str x1, [sp, #8]");                                    // save the normalized key low word
-    emitter.instruction("str x2, [sp, #16]");                                   // save the normalized key high word
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed array receiver for tag dispatch
-    emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current array held by a persistent reference
-    emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for the remaining lookup
-    emitter.instruction("cbz x0, __elephc_eval_value_array_key_exists_false");  // null handles do not contain array keys
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
-    emitter.instruction("b.eq __elephc_eval_value_array_key_exists_indexed");   // indexed arrays use bounds-based key existence
-    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
-    emitter.instruction("b.eq __elephc_eval_value_array_key_exists_assoc");     // associative arrays use hash existence
-    emitter.instruction("b __elephc_eval_value_array_key_exists_false");        // scalar values do not contain array keys
-    emitter.label("__elephc_eval_value_array_key_exists_indexed");
-    emitter.instruction("ldr x2, [sp, #16]");                                   // reload normalized key_hi for integer-key checking
-    emitter.instruction("cmn x2, #1");                                          // integer keys carry key_hi = -1
-    emitter.instruction("b.ne __elephc_eval_value_array_key_exists_false");     // non-integer keys never exist in indexed arrays
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed indexed-array receiver
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the indexed-array payload pointer
-    emit_branch_if_null_container(
-        emitter,
-        "x0",
-        "x9",
-        "__elephc_eval_value_array_key_exists_false",
-    );
-    emitter.instruction("ldr x1, [sp, #8]");                                    // pass normalized integer key to the bounds helper
-    emitter.instruction("bl __rt_array_key_exists");                            // return whether the integer key is in bounds
-    emitter.instruction("b __elephc_eval_value_array_key_exists_box");          // box the existence flag for Rust
-    emitter.label("__elephc_eval_value_array_key_exists_assoc");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed associative-array receiver
-    emitter.instruction("ldr x0, [x0, #8]");                                    // load the hash payload pointer
-    emit_branch_if_null_container(
-        emitter,
-        "x0",
-        "x9",
-        "__elephc_eval_value_array_key_exists_false",
-    );
-    emitter.instruction("ldr x1, [sp, #8]");                                    // pass normalized key_lo to the hash lookup
-    emitter.instruction("ldr x2, [sp, #16]");                                   // pass normalized key_hi to the hash lookup
-    emitter.instruction("bl __rt_hash_get");                                    // return hash found flag in x0
-    emitter.instruction("b __elephc_eval_value_array_key_exists_box");          // box the hash existence flag for Rust
-    emitter.label("__elephc_eval_value_array_key_exists_false");
-    emitter.instruction("mov x0, #0");                                          // report false for misses and unsupported receivers
-    emitter.label("__elephc_eval_value_array_key_exists_box");
-    emitter.instruction("mov x1, x0");                                          // move the C bool result into mixed value_lo
-    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = boolean
-    emitter.instruction("mov x2, xzr");                                         // boolean payloads do not use a high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the bool result for Rust
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the key-exists wrapper frame
-    emitter.instruction("ret");                                                 // return the boxed bool result to Rust
+    emit_array_key_exists_wrapper(emitter, "__elephc_eval_value_array_key_exists", "__elephc_eval_key_normalize");
+    emit_array_key_exists_wrapper(emitter, "__elephc_eval_value_array_key_exists_name", "__elephc_eval_key_verbatim");
 
     label_c_global(emitter, "__elephc_eval_value_array_iter_key");
     emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for insertion-order key iteration
@@ -313,27 +250,8 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the iterator-key wrapper frame
     emitter.instruction("ret");                                                 // return the boxed foreach key to Rust
 
-    label_c_global(emitter, "__elephc_eval_value_array_set");
-    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for key coercion and value retention
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across helper calls
-    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
-    emitter.instruction("str x0, [sp, #0]");                                    // save the boxed array receiver
-    emitter.instruction("str x2, [sp, #8]");                                    // save the boxed value being written
-    emitter.instruction("mov x0, x1");                                          // pass the boxed key to the eval key normalizer
-    emitter.instruction("bl __elephc_eval_key_normalize");                      // normalize eval array key to key_lo/key_hi
-    emitter.instruction("str x1, [sp, #16]");                                   // save the normalized key low word
-    emitter.instruction("str x2, [sp, #24]");                                   // save the normalized key high word
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the value so the array consumes a retained owner
-    emitter.instruction("bl __rt_incref");                                      // retain the boxed value for Mixed array storage
-    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the boxed array receiver to the Mixed array setter
-    emitter.instruction("ldr x1, [sp, #16]");                                   // pass the normalized key low word to the setter
-    emitter.instruction("ldr x2, [sp, #24]");                                   // pass the normalized key high word to the setter
-    emitter.instruction("ldr x3, [sp, #8]");                                    // pass the retained boxed value to be consumed by the setter
-    emitter.instruction("bl __rt_mixed_array_set");                             // mutate the boxed Mixed array through the shared runtime helper
-    emitter.instruction("ldr x0, [sp, #0]");                                    // return the target boxed array receiver to Rust
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the array-set wrapper frame
-    emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
+    emit_array_set_wrapper(emitter, "__elephc_eval_value_array_set", "__elephc_eval_key_normalize");
+    emit_array_set_wrapper(emitter, "__elephc_eval_value_array_set_name", "__elephc_eval_key_verbatim");
 
     label_c_global(emitter, "__elephc_eval_value_array_len");
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve caller linkage for borrowed dereferencing
@@ -488,4 +406,116 @@ pub(super) fn emit_aarch64_arrays(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #32");                                     // release the key-normalizer helper frame
     emitter.instruction("ret");                                                 // return key_lo/key_hi in x1/x2
 
+}
+
+/// Emits one array-read wrapper whose boxed key is turned into key words by `key_helper`.
+fn emit_array_get_wrapper(emitter: &mut Emitter, symbol: &str, key_helper: &str) {
+    label_c_global(emitter, symbol);
+    emitter.instruction("sub sp, sp, #32");                                     // allocate a wrapper frame for key coercion
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across helper calls
+    emitter.instruction("add x29, sp, #16");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x0, [sp, #0]");                                    // save the boxed array receiver while coercing the key
+    emitter.instruction("mov x0, x1");                                          // pass the boxed key to the eval key normalizer
+    emitter.instruction(&format!("bl {key_helper}"));                           // turn the boxed key into key_lo/key_hi
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed array receiver
+    emitter.instruction("mov x3, xzr");                                         // eval bridge lookup reports misses through its own result contract
+    emitter.instruction("bl __rt_mixed_array_get");                             // read the boxed Mixed element or Mixed(null)
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the array-get wrapper frame
+    emitter.instruction("ret");                                                 // return the boxed element to Rust
+}
+
+/// Emits one key-existence wrapper whose boxed key is turned into key words by `key_helper`.
+fn emit_array_key_exists_wrapper(emitter: &mut Emitter, symbol: &str, key_helper: &str) {
+    label_c_global(emitter, symbol);
+    let indexed = format!("{symbol}_indexed");
+    let assoc = format!("{symbol}_assoc");
+    let missing = format!("{symbol}_false");
+    let boxed = format!("{symbol}_box");
+    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for key existence probing
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across helper calls
+    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x1, [sp, #0]");                                    // save the boxed array receiver while normalizing the key
+    emitter.instruction(&format!("bl {key_helper}"));                           // turn the boxed key into key_lo/key_hi
+    emitter.instruction("str x1, [sp, #8]");                                    // save the normalized key low word
+    emitter.instruction("str x2, [sp, #16]");                                   // save the normalized key high word
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed array receiver for tag dispatch
+    emitter.instruction("bl __rt_mixed_deref");                                 // inspect the current array held by a persistent reference
+    emitter.instruction("str x0, [sp, #0]");                                    // retain the concrete receiver for the remaining lookup
+    emitter.instruction(&format!("cbz x0, {missing}"));                         // null handles do not contain array keys
+    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
+    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
+    emitter.instruction(&format!("b.eq {indexed}"));                            // indexed arrays use bounds-based key existence
+    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
+    emitter.instruction(&format!("b.eq {assoc}"));                              // associative arrays use hash existence
+    emitter.instruction(&format!("b {missing}"));                               // scalar values do not contain array keys
+    emitter.label(&indexed);
+    emitter.instruction("ldr x2, [sp, #16]");                                   // reload normalized key_hi for integer-key checking
+    emitter.instruction("cmn x2, #1");                                          // integer keys carry key_hi = -1
+    emitter.instruction(&format!("b.ne {missing}"));                            // non-integer keys never exist in indexed arrays
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed indexed-array receiver
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the indexed-array payload pointer
+    emit_branch_if_null_container(
+        emitter,
+        "x0",
+        "x9",
+        &missing,
+    );
+    emitter.instruction("ldr x1, [sp, #8]");                                    // pass normalized integer key to the bounds helper
+    emitter.instruction("bl __rt_array_key_exists");                            // return whether the integer key is in bounds
+    emitter.instruction(&format!("b {boxed}"));                                 // box the existence flag for Rust
+    emitter.label(&assoc);
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed associative-array receiver
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the hash payload pointer
+    emit_branch_if_null_container(
+        emitter,
+        "x0",
+        "x9",
+        &missing,
+    );
+    emitter.instruction("ldr x1, [sp, #8]");                                    // pass normalized key_lo to the hash lookup
+    emitter.instruction("ldr x2, [sp, #16]");                                   // pass normalized key_hi to the hash lookup
+    emitter.instruction("bl __rt_hash_get");                                    // return hash found flag in x0
+    emitter.instruction(&format!("b {boxed}"));                                 // box the hash existence flag for Rust
+    emitter.label(&missing);
+    emitter.instruction("mov x0, #0");                                          // report false for misses and unsupported receivers
+    emitter.label(&boxed);
+    emitter.instruction("mov x1, x0");                                          // move the C bool result into mixed value_lo
+    emitter.instruction("mov x0, #3");                                          // runtime tag 3 = boolean
+    emitter.instruction("mov x2, xzr");                                         // boolean payloads do not use a high word
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the bool result for Rust
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the key-exists wrapper frame
+    emitter.instruction("ret");                                                 // return the boxed bool result to Rust
+}
+
+/// Emits one array-write wrapper whose boxed key is turned into key words by `key_helper`.
+fn emit_array_set_wrapper(emitter: &mut Emitter, symbol: &str, key_helper: &str) {
+    label_c_global(emitter, symbol);
+    emitter.instruction("sub sp, sp, #48");                                     // allocate a wrapper frame for key coercion and value retention
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address across helper calls
+    emitter.instruction("add x29, sp, #32");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x0, [sp, #0]");                                    // save the boxed array receiver
+    emitter.instruction("str x2, [sp, #8]");                                    // save the boxed value being written
+    emitter.instruction("mov x0, x1");                                          // pass the boxed key to the eval key normalizer
+    emitter.instruction(&format!("bl {key_helper}"));                           // turn the boxed key into key_lo/key_hi
+    emitter.instruction("str x1, [sp, #16]");                                   // save the normalized key low word
+    emitter.instruction("str x2, [sp, #24]");                                   // save the normalized key high word
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the value so the array consumes a retained owner
+    emitter.instruction("bl __rt_incref");                                      // retain the boxed value for Mixed array storage
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass the boxed array receiver to the Mixed array setter
+    emitter.instruction("ldr x1, [sp, #16]");                                   // pass the normalized key low word to the setter
+    emitter.instruction("ldr x2, [sp, #24]");                                   // pass the normalized key high word to the setter
+    emitter.instruction("ldr x3, [sp, #8]");                                    // pass the retained boxed value to be consumed by the setter
+    emitter.instruction("bl __rt_mixed_array_set");                             // mutate the boxed Mixed array through the shared runtime helper
+    emitter.instruction("ldr x0, [sp, #0]");                                    // return the target boxed array receiver to Rust
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // release the array-set wrapper frame
+    emitter.instruction("ret");                                                 // return the boxed array Mixed cell to Rust
+}
+
+/// Emits the helper that keeps a boxed string's own bytes as its key, in `x1`/`x2`.
+fn emit_key_verbatim(emitter: &mut Emitter) {
+    emitter.label_global("__elephc_eval_key_verbatim");
+    emitter.instruction("b __rt_mixed_unbox");                                  // a string unboxes to its pointer and length
 }

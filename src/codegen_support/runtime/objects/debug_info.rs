@@ -609,7 +609,7 @@ pub(crate) fn emit_vd_debuginfo_object(emitter: &mut Emitter) {
     abi::emit_jump(emitter, "__rt_vd_debuginfo_close");
     emitter.label("__rt_vd_debuginfo_hash");
     abi::load_at_offset(emitter, arg0, CONT);
-    abi::emit_call_label(emitter, "__rt_var_dump_hash");
+    abi::emit_call_label(emitter, "__rt_var_dump_hash_props");
     emitter.label("__rt_vd_debuginfo_close");
     abi::emit_call_label(emitter, "__rt_vd_indent_pop");
     abi::emit_call_label(emitter, "__rt_var_dump_close_container");

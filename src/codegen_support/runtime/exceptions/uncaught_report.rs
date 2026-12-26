@@ -83,7 +83,10 @@ use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNI
 use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
 use crate::codegen_support::{abi, emit::Emitter};
 
+mod called_in;
 mod eval_class_name;
+
+pub(in crate::codegen_support::runtime) use called_in::data as called_in_data;
 
 /// Byte length of `"\nFatal error: Uncaught "`.
 const UNCAUGHT_PREFIX_LEN: usize = 23;
@@ -151,6 +154,7 @@ pub(crate) const UNCAUGHT_WARNING_MODE: i64 = 2;
 pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) {
     if eval_bridge {
         eval_class_name::emit(emitter);
+        called_in::emit(emitter);
     }
     if emitter.target.arch == Arch::X86_64 {
         emit_report_uncaught_exception_x86_64(emitter, eval_bridge);
@@ -187,7 +191,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("bl __rt_stdout_write");                                // PHP writes this report to stdout, not stderr (measured)
 
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_throwable_capture_trace");                     // a no-op unless this exception bypassed the ordinary throw helper
+    emitter.instruction("bl __rt_throwable_capture_thrown");                    // a no-op unless this exception bypassed the ordinary throw helper
     emitter.instruction("bl __rt_uncaught_chain_length");                       // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov x1, x0");                                          // render exactly that many links
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
@@ -356,6 +360,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("ldr x0, [x19, #8]");                                   // Throwable message pointer lives at payload offset 8
     emitter.instruction("ldr x1, [x19, #16]");                                  // and its length at offset 16
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable message
+    if eval_bridge {
+        emitter.instruction("mov x0, x19");                                     // the throwable whose message was just written
+        emitter.instruction("bl __rt_uncaught_write_and_defined");              // a refused argument also names the declaration
+    }
 
     emitter.label("__rt_uncaught_location");
     emitter.instruction("mov x0, x19");                                         // resolve this exception's effective location
@@ -647,7 +655,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("call __rt_stdout_write");                              // PHP writes this report to stdout, not stderr (measured)
 
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_throwable_capture_trace");                   // a no-op unless this exception bypassed the ordinary throw helper
+    emitter.instruction("call __rt_throwable_capture_thrown");                  // a no-op unless this exception bypassed the ordinary throw helper
     emitter.instruction("call __rt_uncaught_chain_length");                     // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov rdi, rax");                                        // render exactly that many links
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
@@ -830,6 +838,10 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // Throwable message pointer lives at payload offset 8
     emitter.instruction("mov rsi, QWORD PTR [r12 + 16]");                       // and its length at offset 16
     emitter.instruction("call __rt_stdout_write");                              // write the throwable message
+    if eval_bridge {
+        emitter.instruction("mov rax, r12");                                    // the throwable whose message was just written
+        emitter.instruction("call __rt_uncaught_write_and_defined");            // a refused argument also names the declaration
+    }
 
     emitter.label("__rt_uncaught_location");
     emitter.instruction("mov rax, r12");                                        // resolve this exception's effective location
@@ -1200,7 +1212,7 @@ mod tests {
         assert!(asm.contains("_uncaught_exc_next"));
         assert!(asm.contains("_uncaught_exc_stack_trace"));
         assert!(asm.contains("bl __rt_throwable_trace_borrowed"));
-        assert!(asm.contains("bl __rt_throwable_capture_trace"));
+        assert!(asm.contains("bl __rt_throwable_capture_thrown"));
         assert!(asm.contains("_fiber_main_saved_call_frame"), "a coroutine continues in its resumer");
         assert!(asm.contains("_uncaught_exc_thrown_in"));
         assert!(asm.contains("_uncaught_exc_on_line"));
@@ -1288,7 +1300,7 @@ mod tests {
         assert!(asm.contains("_uncaught_exc_next"));
         assert!(asm.contains("_uncaught_exc_stack_trace"));
         assert!(asm.contains("call __rt_throwable_trace_borrowed"));
-        assert!(asm.contains("call __rt_throwable_capture_trace"));
+        assert!(asm.contains("call __rt_throwable_capture_thrown"));
         assert!(asm.contains("_fiber_main_saved_call_frame"), "a coroutine continues in its resumer");
         assert!(asm.contains("_uncaught_exc_thrown_in"));
         assert!(asm.contains("_uncaught_exc_on_line"));

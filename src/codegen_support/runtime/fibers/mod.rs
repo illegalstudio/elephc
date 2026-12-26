@@ -38,6 +38,7 @@
 mod alloc;
 mod api;
 mod entry;
+mod named_start;
 pub(crate) mod force_close;
 mod switch;
 
@@ -48,6 +49,7 @@ pub(crate) use api::{
     emit_fiber_throw_state_error,
 };
 pub(crate) use entry::emit_fiber_entry;
+pub(crate) use named_start::emit_fiber_named_start_wrapper;
 pub(crate) use switch::emit_fiber_switch;
 
 // ── Fiber object field offsets ───────────────────────────────────────
@@ -93,6 +95,19 @@ pub(crate) const FIBER_FLOAT_ARGS_OFFSET: i32 = 184;
 pub(crate) const FIBER_FLOAT_ARGS_MAX: i32 = 6;
 /// Total size of the Fiber object payload in bytes (heap-allocated; class_id at offset 0, followed by all runtime-managed fields).
 pub(crate) const FIBER_OBJECT_SIZE: i32 = 248;
+
+/// Byte offset, on a Fiber object, of the generator stack that suspended it: a `Fiber::suspend()`
+/// inside a generator suspends the enclosing Fiber, which must later continue on that stack
+/// instead of its own. NULL whenever the Fiber was suspended by its own body.
+pub(crate) const FIBER_RESUME_POINT_OFFSET: i32 = 184;
+
+/// Byte offset, on a Fiber object, of the flag set on a Fiber that `eval()` constructed, whose
+/// callable is wrapped. It lives in the object, so reused storage starts again without it.
+pub(crate) const FIBER_EVALUATED_OFFSET: i32 = 192;
+
+/// Byte offset, on a Fiber object, of the flag set on the Fiber that drives an evaluated
+/// generator, which `Fiber::getCurrent()` looks past. Generators keep their flags word here.
+pub(crate) const FIBER_HIDDEN_OFFSET: i32 = 216;
 
 // ── Lifecycle states (stored in FIBER_STATE_OFFSET) ──────────────────
 // Phase 3 (suspend) will introduce the first user of FIBER_STATE_SUSPENDED.

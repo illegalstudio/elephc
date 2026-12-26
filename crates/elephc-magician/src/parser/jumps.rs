@@ -48,7 +48,8 @@ fn child_sequences(stmt: &EvalStmt) -> Vec<(&[EvalStmt], bool)> {
         EvalStmt::While { body, .. }
         | EvalStmt::DoWhile { body, .. }
         | EvalStmt::For { body, .. }
-        | EvalStmt::Foreach { body, .. } => vec![(body.as_slice(), false)],
+        | EvalStmt::Foreach { body, .. }
+        | EvalStmt::ForeachReference { body, .. } => vec![(body.as_slice(), false)],
         EvalStmt::Switch { cases, .. } => {
             cases.iter().map(|case| (case.body.as_slice(), false)).collect()
         }

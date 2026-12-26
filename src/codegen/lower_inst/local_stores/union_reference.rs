@@ -6,7 +6,8 @@
 //!   into scalar cells whose source has another type.
 //!
 //! Key details:
-//! - Only modules holding a declaration coercion callback pay for the runtime lookup.
+//! - Only modules holding a declaration coercion callback, or linking the eval bridge, pay for
+//!   the runtime lookup.
 //! - The callback borrows its boxed source and returns one owned candidate, or throws PHP's
 //!   `TypeError` before the property changes. It runs behind
 //!   `__rt_reference_validation_coerce`, so the store's boxed source is released either way.
@@ -33,8 +34,12 @@ pub(super) fn emit_if_union_cell(
         }
         _ => false,
     };
+    // `eval()` can bind any boxed variable to a typed property without the compiled code showing it.
+    let evaluated = *target_ty == PhpType::Mixed
+        && ctx.module.required_runtime_features.eval_bridge;
     if !converts
-        || !ctx.module.functions.iter().any(|function| function.flags.is_native_reference_validator)
+        || !(evaluated || ctx.module.functions.iter()
+            .any(|function| function.flags.is_native_reference_validator))
     {
         return Ok(None);
     }
@@ -43,7 +48,11 @@ pub(super) fn emit_if_union_cell(
     let result = abi::int_result_reg(ctx.emitter);
     let offset = ctx.local_offset(slot)?;
     abi::load_at_offset(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), offset);
-    abi::emit_call_label(ctx.emitter, "__rt_property_reference_union_coercer");
+    abi::emit_call_label(ctx.emitter, if evaluated {
+        "__rt_reference_mixed_coercer"
+    } else {
+        "__rt_property_reference_union_coercer"
+    });
     let found = ctx.next_label("union_reference_found");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &found);
     ctx.load_value_to_result(value)?;

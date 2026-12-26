@@ -655,6 +655,8 @@ fn compile_and_run_files_with_defines_per_argv(
         &elephc::version_prelude::AutoloadedFunctions::default(),
         &mut prelude_inventory,
     );
+    let resolved = elephc::throwable_trace_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::eval_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::version_prelude::inject_if_used(
         resolved,
         elephc::web_prelude::PhpVersion::Php85,

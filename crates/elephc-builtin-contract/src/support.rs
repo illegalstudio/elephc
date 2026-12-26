@@ -421,6 +421,53 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "version_compare",
 ];
 
+/// Stream builtins eval also runs on their compiled runtime routine for one kind of handle:
+/// a stream of the compiled program whose bytes only the runtime can produce or consume (a
+/// directory, or a stream behind a filter, a TLS session or a read-ahead buffer).
+///
+/// Magician implements every one of these itself for all other handles. Keep the list sorted.
+const EVAL_HOST_STREAM_BRIDGE: &[&str] = &[
+    "closedir",
+    "fclose",
+    "feof",
+    "fflush",
+    "fgetc",
+    "fgetcsv",
+    "fgets",
+    "fpassthru",
+    "fputs",
+    "fread",
+    "fseek",
+    "fstat",
+    "ftell",
+    "ftruncate",
+    "fwrite",
+    "readdir",
+    "rewind",
+    "rewinddir",
+    "stream_get_contents",
+    "stream_get_line",
+    "stream_get_meta_data",
+];
+
+/// Returns the stream builtins an eval host registers for the program's own handles, sorted.
+pub fn eval_host_stream_names() -> &'static [&'static str] {
+    EVAL_HOST_STREAM_BRIDGE
+}
+
+/// Prefix of the catalog names eval registers host-stream routines under.
+const EVAL_HOST_STREAM_PREFIX: &str = "__elephc_host_";
+
+/// Returns the catalog name eval registers one host-stream routine under.
+pub fn eval_host_stream_entry_name(name: &str) -> String {
+    format!("{EVAL_HOST_STREAM_PREFIX}{name}")
+}
+
+/// Returns the builtin a host-stream catalog name stands for.
+pub fn eval_host_stream_builtin_name(entry: &str) -> Option<&str> {
+    entry.strip_prefix(EVAL_HOST_STREAM_PREFIX)
+}
+
 /// Returns the builtins an eval host must register through the runtime bridge, sorted.
 pub fn eval_runtime_bridge_names() -> &'static [&'static str] {
     EVAL_RUNTIME_BRIDGE

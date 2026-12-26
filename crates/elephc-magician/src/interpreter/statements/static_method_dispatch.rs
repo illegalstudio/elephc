@@ -84,12 +84,42 @@ pub(super) fn eval_static_method_call_result_resolved(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if !(class_name.eq_ignore_ascii_case("Fiber") && method_name.eq_ignore_ascii_case("suspend")) {
+        return dispatch_static_method_call(
+            class_name, called_class_name, method_name, evaluated_args, lexical_scope, context, values,
+        );
+    }
+    let site = crate::diagnostic_site::DiagnosticSite::current();
+    let result = context.suspending_fiber(|context| {
+        dispatch_static_method_call(
+            class_name, called_class_name, method_name, evaluated_args, lexical_scope, context, values,
+        )
+    });
+    site.publish();
+    result
+}
+
+/// Selects and runs the method of an already resolved static call.
+pub(super) fn dispatch_static_method_call(
+    class_name: String,
+    called_class_name: String,
+    method_name: &str,
+    evaluated_args: Vec<EvaluatedCallArg>,
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     eval_reject_fiber_switch_during_pcntl_dispatch(
         &class_name,
         method_name,
         context,
         values,
     )?;
+    if evaluated_args.is_empty() {
+        if let Some(current) = eval_current_fiber(&class_name, method_name, context, values)? {
+            return Ok(current);
+        }
+    }
     if let Some(result) = eval_closure_static_method_result(
         &class_name,
         method_name,

@@ -802,10 +802,25 @@ fn emit_builtin_call_value_with_target(
             for (_, slot) in roots.iter().rev() {
                 retire_owned_call_operand(ctx, *slot, span);
             }
-            let unrooted = operands.iter().enumerate()
+            // A string result cannot be the box of an `int`, `float` or `bool` argument, which
+            // the builtin only reads. A `mixed` value passed there is released even when the
+            // result may alias another argument, as `substr()`'s does.
+            let string_result = ctx.builder.value_php_type(call.value).codegen_repr() == PhpType::Str;
+            let signature = string_result
+                .then(|| crate::builtins::registry::function_sig(def.name))
+                .flatten();
+            let (scalar_copies, unrooted): (Vec<_>, Vec<_>) = operands.iter().enumerate()
                 .filter(|(index, _)| !roots.iter().any(|(root, _)| root == index))
                 .filter(|(index, _)| !builtin_consumes_mutating_ref_operand(def, *index))
-                .map(|(_, value)| *value).collect::<Vec<_>>();
+                .partition(|(index, _)| signature.as_ref().is_some_and(|signature| {
+                    signature.params.get(*index).is_some_and(|(_, ty)|
+                        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool))
+                }));
+            let scalar_copies = scalar_copies.into_iter().map(|(_, value)| *value).collect::<Vec<_>>();
+            let unrooted = unrooted.into_iter().map(|(_, value)| *value).collect::<Vec<_>>();
+            release_owned_call_arg_temporaries(
+                ctx, &scalar_copies, Some(call.value), &ReturnArgAlias::None, span,
+            );
             release_owned_call_arg_temporaries(
                 ctx,
                 &unrooted,
@@ -891,6 +906,9 @@ fn emit_builtin_call_value_with_target(
             }
         }
         ctx.end_argument_guard_scope();
+    }
+    if is_eval && eval_needs_barrier && crate::global_decls::eval_source_may_bind_references(eval_literal) {
+        ctx.promote_eval_reference_locals(span);
     }
     let call = ctx.emit_value(
         op,

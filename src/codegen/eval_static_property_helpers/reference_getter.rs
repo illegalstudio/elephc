@@ -7,15 +7,18 @@
 //! Key details:
 //! - Scoped dispatch matches ordinary static reads; initialization is checked before promotion.
 //! - The stable symbol owns one wrapper until static teardown, independently of escaped aliases.
+//! - Boxed typed statics are exported too; eval checks their declared type on every write.
 
 use super::*;
 
-/// Emits the optional reference callback for initialized user-declared Mixed static slots.
+/// Emits the optional reference callback for initialized boxed static slots of user classes.
 pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSection, slots: &[EvalStaticPropertySlot]) {
     let slots = slots.iter().filter(|slot| {
-        slot.is_declared && module.class_infos.get(&slot.declaring_class).is_some_and(|class|
+        module.class_infos.get(&slot.declaring_class).is_some_and(|class|
             !class.is_internal && class.static_properties.iter()
-                .any(|(name, ty)| name == &slot.property && ty == &PhpType::Mixed))
+                .any(|(name, ty)| name == &slot.property && (ty == &PhpType::Mixed
+                    || (ty.codegen_repr() == PhpType::Mixed
+                        && class.declared_static_properties.contains(name)))))
     }).cloned().collect::<Vec<_>>();
     emitter.blank();
     label_c_global(module, emitter, "__elephc_eval_value_static_property_reference");
@@ -116,7 +119,8 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Static exports preserve scoped lookup and retain wrappers without copying their values.
+    /// Static exports preserve scoped lookup and retain wrappers of boxed storage without copying
+    /// their values; raw typed storage is never exported.
     #[test]
     fn mixed_static_reference_exports_on_every_target() {
         let source = "<?php class StaticReferenceBase { public static mixed $value = 1; \
@@ -135,11 +139,11 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit(&module, &mut emitter, &mut DataSection::new(), &slots);
             let assembly = emitter.output();
-            assert_eq!(assembly.matches("__rt_reference_cell_promote_mixed").count(), 4, "{name}");
+            assert_eq!(assembly.matches("__rt_reference_cell_promote_mixed").count(), 6, "{name}");
             assert!(assembly.contains("__rt_incref"), "{name}: an alias outlives the static symbol's owner");
             assert!(!assembly.contains("__rt_mixed_clone"), "{name}: exporting aliases must preserve identity");
             assert!(!assembly.contains(&static_property_symbol("StaticReferenceBase", "raw")), "{name}: raw typed storage stays distinct");
-            assert!(!assembly.contains(&static_property_symbol("StaticReferenceBase", "union")), "{name}: union activation requires its constraint ledger");
+            assert!(assembly.contains(&static_property_symbol("StaticReferenceBase", "union")), "{name}: boxed typed storage is exported");
         }
     }
 

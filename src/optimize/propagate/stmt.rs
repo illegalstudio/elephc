@@ -493,7 +493,8 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             return_type,
             body,
         } => {
-            let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+            let mut reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+            reference_parameters.extend(crate::global_decls::eval_exposed_variables(&body));
             (
                 Stmt::new(
                     StmtKind::FunctionDecl {

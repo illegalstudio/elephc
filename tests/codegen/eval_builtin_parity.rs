@@ -222,11 +222,12 @@ eval('$items = [3, 1, 2];
 sort(array: $items);
 echo implode(",", $items);
 echo ":";
-echo max(value: 3, values: 8);');
+echo max(3, 8), ":";
+try { max(value: 3, values: 8); } catch (ArgumentCountError $e) { echo $e->getMessage(); }');
 "#,
     );
 
-    assert_eq!(out, "1,2,3:8");
+    assert_eq!(out, "1,2,3:8:max() does not accept unknown named parameters");
 }
 
 /// Verifies eval `call_user_func_array()` preserves positional ref-like builtin targets.

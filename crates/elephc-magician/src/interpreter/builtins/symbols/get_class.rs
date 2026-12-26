@@ -78,6 +78,10 @@ pub(in crate::interpreter) fn eval_get_class_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // A compiled closure's cell carries the callable tag and no class metadata.
+    if values.type_tag(object)? == EVAL_TAG_CALLABLE {
+        return values.string("Closure");
+    }
     if let Ok(identity) = values.object_identity(object) {
         if let Some(class_name) = context.dynamic_object_class_name(identity) {
             return values.string(&class_name);

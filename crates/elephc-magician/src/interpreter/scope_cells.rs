@@ -149,6 +149,7 @@ fn set_scope_cell_unchecked(
             let previous = values.reference_replace(reference, cell)?;
             context.copy_array_metadata(cell, reference);
             mark_scope_binding_changed(context, scope, &name)?;
+            publish_reference_to_compiled_statics(reference, context, values)?;
             let mut released = vec![previous];
             if ownership == ScopeCellOwnership::Owned { released.push(cell); }
             return Ok(released);
@@ -266,6 +267,14 @@ pub(in crate::interpreter) fn set_reference_alias(
         scope.mark_global_alias_to(target.to_string(), source.to_string());
         return Ok(Vec::new());
     }
+    // An undefined compiled variable arrives without a cell. Aliases are told apart by their
+    // cell, so the source needs one of its own before another name can join it.
+    if scope.visible_cell(source).is_some_and(RuntimeCellHandle::is_null) {
+        let null = values.null()?;
+        for old in scope.set_respecting_references(source.to_string(), null, ScopeCellOwnership::Owned) {
+            if !old.is_null() { values.release(old)?; }
+        }
+    }
     let (cell, ownership) = scope_entry(context, scope, source)
         .filter(|entry| entry.flags().is_visible())
         .map_or_else(
@@ -273,6 +282,10 @@ pub(in crate::interpreter) fn set_reference_alias(
             |entry| Ok((entry.cell(), entry.flags().ownership)),
         )?;
     if values.is_reference(cell)? { context.bind_local_reference_types(cell, &types); }
+    if target != source && scope.visible_cell(target) != Some(cell) {
+        scope.detach_native_name(target);
+        scope.hand_over_alias_ownership(target);
+    }
     Ok(scope.set_reference(target.to_string(), source.to_string(), cell, ownership))
 }
 

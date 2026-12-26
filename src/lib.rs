@@ -259,6 +259,8 @@ pub mod pcre_prelude;
 /// `ini_restore`).
 #[doc(hidden)]
 pub mod response_prelude;
+pub mod eval_prelude;
+pub mod throwable_trace_prelude;
 pub mod version_prelude;
 /// Conditionally-injected `--web` request prelude (extern declarations for bridge getters).
 #[doc(hidden)]

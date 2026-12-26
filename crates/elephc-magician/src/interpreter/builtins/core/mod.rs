@@ -13,6 +13,8 @@
 use super::super::*;
 
 mod backtrace_runtime;
+mod trace_frames;
+pub(in crate::interpreter) use trace_frames::eval_throwable_trace_array;
 mod call_user_func;
 mod call_user_func_array;
 mod forward_static_call;
@@ -87,7 +89,10 @@ pub(in crate::interpreter) use forward_static_call_array::*;
 pub(in crate::interpreter) use constant::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
+pub(in crate::interpreter) use object_inventory::eval_compiled_user_object_vars;
 pub(in crate::interpreter) use runtime_introspection::*;
+#[cfg(not(test))]
+pub(in crate::interpreter) use backtrace_runtime::eval_throwable_trace_text;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use exit::*;
 pub(in crate::interpreter) use flush::*;

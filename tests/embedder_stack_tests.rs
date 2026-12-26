@@ -400,6 +400,7 @@ fn prelude_injection_survives_the_nesting_limit_on_a_small_embedder_stack() {
             &elephc::opcache_prelude::AutoloadedFunctions::default(),
             &mut inventory,
         );
+        let ast = elephc::eval_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::version_prelude::inject_if_used(
             ast,
             php_version,
