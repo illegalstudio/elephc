@@ -183,6 +183,7 @@ mod method_metadata;
 mod static_method_calls;
 mod private_late_static_calls;
 mod abstract_late_static_calls;
+mod abstract_static_callbacks;
 mod scoped_values;
 mod buffer_length;
 mod generators;

@@ -1,19 +1,34 @@
 //! Purpose:
-//! Rejects `static::m()` and `static::m(...)` when the called class has no body for `m`.
+//! Rejects static calls and `X::m(...)` when the class the receiver selects has no body for `m`:
+//! per called class for `static::`, always for a named class, `self::` and `parent::`.
 //!
 //! Called from:
 //! - `crate::ir_lower::expr::static_method_calls::lower_static_method_call_bound()`.
+//! - `crate::ir_lower::expr::static_method_calls::lower_static_method_descriptor_call()` and
+//!   `crate::ir_lower::expr::descriptor_calls` for literal callable arrays.
 //! - `crate::ir_lower::expr::scoped_values` for first-class callable creation.
+//! - `crate::ir_lower::expr::abstract_static_callbacks` for callbacks of builtins.
 //! - `crate::ir_lower::expr::private_late_static_calls` for the shared message and dispatch.
 //!
 //! Key details:
 //! - An abstract static method leaves an empty static-vtable slot in every class that inherits
 //!   it unimplemented. php-src raises `Error` for such a call instead of running it.
+//! - A statically bound receiver would name the missing body's symbol, which cannot link, so
+//!   its call is replaced by the throw instead of being guarded.
 //! - The check precedes the arguments, as php-src's method lookup does.
 //! - An eval-declared called class runs with its native parent's class id, so the check reads
 //!   the id through `LoadCalledClassId`'s native-only form and leaves that call to eval.
 
 use super::*;
+
+/// What names the abstract method, which decides php-src's message for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AbstractMethodUse {
+    /// A call, or the creation of a callable: names the declaring class.
+    Call,
+    /// A builtin's callback: the reason in its `TypeError`, naming the class the callback selects.
+    Callback,
+}
 
 /// Throws php-src's "Cannot call abstract method" `Error` when the called class of a
 /// `static::method` lookup inherits an abstract static `method`.
@@ -27,13 +42,28 @@ pub(super) fn emit_abstract_late_static_guard(
     method: &str,
     span: Span,
 ) {
+    emit_abstract_late_static_throws(ctx, receiver, method, AbstractMethodUse::Call, span, |ctx, message| {
+        crate::ir_lower::stmt::lower_throw_access_error(ctx, message, span);
+    });
+}
+
+/// Emits the called-class check of [`emit_abstract_late_static_guard`], with `throw` lowering
+/// the rejection of each group of called classes from php-src's message for it.
+pub(super) fn emit_abstract_late_static_throws(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    method_use: AbstractMethodUse,
+    span: Span,
+    mut throw: impl FnMut(&mut LoweringContext<'_, '_>, &str),
+) {
     if !matches!(receiver, StaticReceiver::Static) || ctx.local_slots.contains_key("this") {
         return;
     }
     let Some(scope) = ctx.current_class.clone() else {
         return;
     };
-    let groups = abstract_called_classes(ctx, &scope, method);
+    let groups = abstract_called_classes(ctx, &scope, method, method_use);
     if groups.is_empty() {
         return;
     }
@@ -57,10 +87,66 @@ pub(super) fn emit_abstract_late_static_guard(
     for (block, message) in arms {
         ctx.builder.position_at_end(block);
         ctx.restore_initialized_slots(initialized.clone());
-        crate::ir_lower::stmt::lower_throw_access_error(ctx, &message, span);
+        throw(ctx, &message);
     }
     ctx.builder.position_at_end(resume);
     ctx.restore_initialized_slots(initialized);
+}
+
+/// Throws php-src's "Cannot call abstract method" `Error` in place of a call or callable whose
+/// statically bound receiver leaves `method` abstract, and returns a placeholder of `php_type`.
+///
+/// Returns `None`, having emitted nothing, when the method has a body or `static` decides.
+pub(super) fn lower_abstract_bound_throw(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    php_type: PhpType,
+    span: Span,
+) -> Option<LoweredValue> {
+    let message = abstract_bound_method_message(ctx, receiver, method, AbstractMethodUse::Call)?;
+    Some(crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, span, php_type))
+}
+
+/// Returns php-src's message when a named class, `self::` or `parent::` selects a class that
+/// leaves the static `method` abstract. The object a caller may have does not matter: these
+/// receivers never dispatch on it.
+pub(super) fn abstract_bound_method_message(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    method: &str,
+    method_use: AbstractMethodUse,
+) -> Option<String> {
+    if matches!(receiver, StaticReceiver::Static) {
+        return None;
+    }
+    let class_name = static_receiver_class_name(ctx, receiver)?;
+    let info = ctx.classes.get(&class_name)?;
+    let key = php_symbol_key(method);
+    info.abstract_static_methods
+        .contains(&key)
+        .then(|| inherited_abstract_method_message(ctx, &class_name, info, method, method_use))
+}
+
+/// Returns php-src's message for a use of the abstract `method` that `class_name` inherits.
+fn inherited_abstract_method_message(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    info: &crate::types::ClassInfo,
+    method: &str,
+    method_use: AbstractMethodUse,
+) -> String {
+    let declaring = info
+        .static_method_declaring_classes
+        .get(&php_symbol_key(method))
+        .map_or(class_name, String::as_str);
+    match method_use {
+        AbstractMethodUse::Call => abstract_method_message(ctx, declaring, method),
+        AbstractMethodUse::Callback => {
+            let (_, name) = abstract_method_declaration(ctx, declaring, method);
+            format!("cannot call abstract method {class_name}::{name}()")
+        }
+    }
 }
 
 /// Branches to `target` when the called class is one of `class_ids`, and leaves the builder in
@@ -109,10 +195,19 @@ pub(super) fn abstract_method_message(
     class_name: &str,
     method: &str,
 ) -> String {
-    let key = php_symbol_key(method);
-    let (owner, name) = declared_abstract_method(ctx, class_name, &key)
-        .unwrap_or_else(|| (class_name.to_string(), method.to_string()));
+    let (owner, name) = abstract_method_declaration(ctx, class_name, method);
     format!("Cannot call abstract method {owner}::{name}()")
+}
+
+/// Returns the class or interface that declares the abstract `method` of `class_name`, and its
+/// declared spelling, falling back to the names given.
+fn abstract_method_declaration(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method: &str,
+) -> (String, String) {
+    declared_abstract_method(ctx, class_name, &php_symbol_key(method))
+        .unwrap_or_else(|| (class_name.to_string(), method.to_string()))
 }
 
 /// Finds the class or interface that declares the method `class_name` records under `key`, and
@@ -147,6 +242,7 @@ fn abstract_called_classes(
     ctx: &LoweringContext<'_, '_>,
     scope: &str,
     method: &str,
+    method_use: AbstractMethodUse,
 ) -> Vec<(String, Vec<u64>)> {
     let key = php_symbol_key(method);
     let mut classes = ctx
@@ -160,8 +256,7 @@ fn abstract_called_classes(
     classes.sort_by_key(|(_, info)| info.class_id);
     let mut groups: Vec<(String, Vec<u64>)> = Vec::new();
     for (name, info) in classes {
-        let declaring = info.static_method_declaring_classes.get(&key).unwrap_or(name);
-        let message = abstract_method_message(ctx, declaring, method);
+        let message = inherited_abstract_method_message(ctx, name, info, method, method_use);
         match groups.iter_mut().find(|(existing, _)| *existing == message) {
             Some((_, class_ids)) => class_ids.push(info.class_id),
             None => groups.push((message, vec![info.class_id])),

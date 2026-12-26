@@ -85,6 +85,21 @@ pub(super) fn lower_static_method_call_bound(
             return call;
         }
         if object_receiver.is_none() {
+            let result_type = lexical_static_method_call_expr_type_for_ir(ctx, receiver, method)
+                .unwrap_or(PhpType::Mixed);
+            if let Some(thrown) = super::abstract_late_static_calls::lower_abstract_bound_throw(
+                ctx, receiver, method, result_type.clone(), expr.span,
+            ) {
+                // `$r =& A::m()` binds a cell from its source even though the throw precedes it.
+                let binds_reference = static_method_implementation_signature(ctx, receiver, method)
+                    .is_some_and(|signature| signature.by_ref_return)
+                    && ctx.reference_call_context.as_ref()
+                        .is_some_and(|context| context.depth == ctx.expression_depth);
+                super::enum_interface_calls::complete_reference_branch(
+                    ctx, thrown, binds_reference, &result_type, expr.span,
+                );
+                return thrown;
+            }
             super::abstract_late_static_calls::emit_abstract_late_static_guard(
                 ctx, receiver, method, expr.span,
             );
@@ -556,6 +571,11 @@ pub(super) fn lower_static_method_descriptor_call(
         .as_ref()
         .map(|signature| normalize_value_php_type(crate::types::eir_value_php_type(&signature.return_type)))
         .unwrap_or_else(|| fallback_expr_type(expr));
+    if let Some(thrown) = super::abstract_late_static_calls::lower_abstract_bound_throw(
+        ctx, receiver, method, result_type.clone(), expr.span,
+    ) {
+        return thrown;
+    }
     let target = CallableTarget::StaticMethod {
         receiver: receiver.clone(),
         method: method.to_string(),

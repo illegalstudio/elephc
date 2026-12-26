@@ -642,6 +642,10 @@ Direct parent implementation call.
 ## self::method()
 Binds to lexical class, not runtime child.
 
+When the class that `self::`, `parent::` or a class name selects leaves the static method
+abstract, the call throws `Error: Cannot call abstract method A::method()` before its arguments
+are evaluated, as in PHP. Creating the callable (`self::method(...)`) throws the same error.
+
 ## static::method()
 Late static binding — resolves against called class at runtime.
 
@@ -660,6 +664,15 @@ class Circle extends Shape { static function name(): string { return "circle"; }
 echo Circle::describe(), "\n"; // circle
 try { Shape::describe(); } catch (Error $e) { echo $e->getMessage(); } // Cannot call abstract method Shape::name()
 ```
+
+A callback that names an abstract static method, such as `[static::class, 'name']` or
+`'Shape::name'`, throws PHP's `TypeError` instead: `call_user_func(): Argument #1 ($callback)
+must be a valid callback, cannot call abstract method Shape::name()`. This covers
+`call_user_func()`, `call_user_func_array()`, `forward_static_call()`,
+`forward_static_call_array()`, `array_map()`, `array_filter()`, `array_reduce()`,
+`array_walk()`, `array_walk_recursive()`, `usort()`, `uasort()` and `uksort()`, for a callback
+written in the call. A `[static::class, 'name']` array that reaches the call through a variable
+is resolved at run time, where an abstract method still ends the program with a fatal error.
 
 When the method is a private static method of the class that contains the call, the
 called class's own `method` still decides, as in PHP: a subclass that does not redeclare

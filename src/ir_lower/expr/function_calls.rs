@@ -73,6 +73,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     } else {
         canonical
     };
+    if let Some(thrown) = super::abstract_static_callbacks::lower_abstract_static_callback(ctx, canonical, args, expr) {
+        return thrown;
+    }
     // `forward_static_call*()` is `call_user_func*()` unless its static method callback keeps
     // the caller's called class.
     let forwarded_args;

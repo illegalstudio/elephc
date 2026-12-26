@@ -24,6 +24,10 @@ pub(super) fn lower_literal_callable_array_expr_call(
     {
         return Some(lower_static_method_descriptor_call(ctx, &receiver, &method, args, expr));
     }
+    // `[static::class, 'm'](...)` selects its method at run time, unless no body exists.
+    if let Some((receiver, method)) = super::abstract_static_callbacks::static_class_callback(items) {
+        super::abstract_late_static_calls::emit_abstract_late_static_guard(ctx, receiver, method, expr.span);
+    }
     let target = instance_array_callable_target(ctx, items)?;
     let signature = signature_for_static_callable_binding(ctx, target);
     let lowered_callee = lower_expr(ctx, callee);
