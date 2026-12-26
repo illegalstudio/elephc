@@ -449,6 +449,50 @@ echo uo(0)->v, "\n";
     );
 }
 
+/// Mutually recursive unhinted functions whose legs return different types.
+///
+/// `od` is resolved inside the walk of `ev` and reads `ev`'s `Int` placeholder, so it inferred
+/// `int` for itself and kept it: `ev(4)`, which returns through `od`, printed `int(0)` or
+/// `string(1) "0"` and the array cycle printed the first element. `od` is now walked again when
+/// `ev` completes with another type. `fwd` only returns the result of `txt`, so the
+/// placeholder was its whole return type. Reference PHP prints the values below.
+#[test]
+fn unhinted_mutual_recursion_refreshes_the_placeholder_reader() {
+    assert_program_output(
+        "recret_unhinted_mutual",
+        r#"<?php
+function ev($n) { if ($n == 0) return "even"; return od($n-1); }
+function od($n) { if ($n == 0) return 7; return ev($n-1); }
+var_dump(ev(4), od(3));
+function la($n) { if ($n == 0) return [1, 2]; return lb($n-1); }
+function lb($n) { if ($n == 0) return 7; return la($n-1); }
+var_dump(la(3), count(la(4)), count(lb(3)), lb(4));
+function txt($n) { if ($n == 0) return "txt"; return fwd($n-1); }
+function fwd($n) { $r = txt($n); return $r; }
+var_dump(txt(3), fwd(2), strlen(fwd(1)));
+"#,
+        "string(4) \"even\"\nstring(4) \"even\"\nint(7)\nint(2)\nint(2)\nint(7)\n\
+         string(3) \"txt\"\nstring(3) \"txt\"\nint(3)\n",
+    );
+}
+
+/// A cycle leg that stores the other leg's result in an array literal.
+///
+/// The placeholder reached an element type, `array<int>`, so the string and array elements were
+/// stored as integers. Reference PHP prints `[["s"]]` and `[[1]]`.
+#[test]
+fn unhinted_mutual_recursion_refreshes_array_elements() {
+    assert_program_output(
+        "recret_unhinted_nested",
+        r#"<?php
+function p($n) { if ($n == 0) return [1]; return [q($n-1)]; }
+function q($n) { if ($n == 0) return "s"; return p($n-1); }
+echo json_encode(p(3)), "\n", json_encode(q(3)), "\n";
+"#,
+        "[[\"s\"]]\n[[1]]\n",
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Recursive generators — `yield` overrides the declared hint
 // ---------------------------------------------------------------------------

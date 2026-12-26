@@ -460,7 +460,8 @@ impl Checker {
     /// `functions`, after checking declared contracts before any recursive body uses it.
     /// Then resolves each individual variant's signature and verifies all variants
     /// share an identical signature. On mismatch, returns an error; on success, inserts the unified
-    /// signature and returns `Ok`.
+    /// signature, walks again the functions that read a differing provisional return, and returns
+    /// `Ok`.
     pub(crate) fn ensure_function_variant_group_signature(
         &mut self,
         name: &str,
@@ -487,6 +488,7 @@ impl Checker {
             .ok_or_else(|| CompileError::new(span, &format!("Function '{}' has no variants", name)))?
             .clone();
 
+        let mut placeholder_return = None;
         if let Some(provisional) = self.provisional_variant_group_sig(&first_variant)? {
             let declared = self.declared_variant_signature(&first_variant)?;
             for variant in variants.iter().skip(1) {
@@ -503,6 +505,7 @@ impl Checker {
                     }
                 }
             }
+            placeholder_return = Some(provisional.return_type.clone());
             self.publish_function_signature(name.to_string(), provisional);
         }
 
@@ -563,6 +566,12 @@ impl Checker {
         }
         self.publish_function_signature(name.to_string(), first);
         self.completed_function_signatures.insert(name.to_string());
+        if let Some(placeholder) = placeholder_return {
+            if let Err(error) = self.refresh_readers_of_placeholder_return(name, &placeholder) {
+                self.completed_function_signatures.remove(name);
+                return Err(error);
+            }
+        }
         Ok(())
     }
 
