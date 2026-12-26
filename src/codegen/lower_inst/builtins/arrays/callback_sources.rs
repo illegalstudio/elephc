@@ -86,8 +86,29 @@ pub(super) fn static_callback_source_instruction<'a>(
 }
 
 /// Returns whether a callback operand can use the static callback binding path.
+///
+/// A receiver-bound callable whose receiver may select an override has no static target: only
+/// its descriptor knows the method, so it is not recoverable.
 pub(super) fn static_callback_operand_is_recoverable(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
-    static_callback_source_instruction(ctx, value, "static callback probe").is_ok()
+    static_callback_name_operand(ctx, value, "static callback probe")
+        .is_ok_and(|callback| !static_callback_selects_at_runtime(ctx, &callback))
+}
+
+/// Returns whether the runtime class of a callback's captured receiver selects its method.
+pub(super) fn static_callback_selects_at_runtime(
+    ctx: &FunctionContext<'_>,
+    callback: &StaticCallbackName,
+) -> bool {
+    let (Some(receiver), Some(("object", method))) =
+        (callback.receiver, callback.name.rsplit_once("::"))
+    else {
+        return false;
+    };
+    let Ok(PhpType::Object(class_name)) = ctx.value_php_type(receiver).map(|ty| ty.codegen_repr())
+    else {
+        return false;
+    };
+    super::super::super::instance_callable_selects_at_runtime(ctx, &class_name, method)
 }
 
 /// Returns true when a callback operand is a dynamic callable local, such as a parameter.

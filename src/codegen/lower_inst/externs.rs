@@ -707,11 +707,16 @@ fn first_class_method_callable_signature(
         let PhpType::Object(class_name) = ctx.value_php_type(receiver).ok()?.codegen_repr() else {
             return None;
         };
+        // The C prototype follows the declared receiver type, class or interface; the
+        // descriptor behind the trampoline carries the method its runtime class selected.
+        let class_name = class_name.trim_start_matches('\\');
         return ctx
             .module
             .class_infos
-            .get(class_name.trim_start_matches('\\'))
-            .and_then(|class| class.methods.get(&method_key).cloned());
+            .get(class_name)
+            .map(|class| &class.methods)
+            .or_else(|| ctx.module.interface_infos.get(class_name).map(|info| &info.methods))
+            .and_then(|methods| methods.get(&method_key).cloned());
     }
     let receiver = receiver_label.trim_start_matches('\\');
     ctx.module

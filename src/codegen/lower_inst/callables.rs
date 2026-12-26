@@ -1782,7 +1782,7 @@ pub(super) fn declared_method_name(
 /// Returns one module-wide static descriptor template for a public instance method.
 /// Receiver objects are captured into runtime copies, so the wrapper, invoker, and
 /// immutable descriptor header can be shared by every dynamic call site.
-fn runtime_instance_method_descriptor_template(
+pub(super) fn runtime_instance_method_descriptor_template(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     method_name: &str,

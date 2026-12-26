@@ -316,76 +316,218 @@ pub(super) fn emit_instance_method_first_class_callable(
     };
     let normalized_class = class_name.trim_start_matches('\\').to_string();
     let method_key = php_symbol_key(method_name);
-    let class_info = ctx
-        .module
-        .class_infos
-        .get(normalized_class.as_str())
-        .ok_or_else(|| {
-            CodegenIrError::unsupported(format!(
-                "instance first-class callable '{}' with unknown receiver class '{}'",
-                target, normalized_class
-            ))
-        })?;
-    let sig = class_info
-        .methods
-        .get(&method_key)
-        .ok_or_else(|| {
-            CodegenIrError::unsupported(format!(
-                "instance first-class callable '{}' with unknown method",
-                target
-            ))
-        })?
-        .clone();
-    let impl_class = class_info
-        .method_impl_classes
-        .get(&method_key)
-        .cloned()
-        .unwrap_or_else(|| normalized_class.clone());
-    // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
-    // Start needs its dedicated argument array; state predicates need a hidden state operand.
-    let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
-        .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
+    let receiver_ty = PhpType::Object(normalized_class.clone());
+    let default = instance_callable_default_descriptor(ctx, target, &normalized_class, &method_key, method_name)?;
+    let overrides = instance_callable_override_descriptors(ctx, &normalized_class, &method_key, method_name)?;
+    if default.is_none()
+        && !overrides.is_empty()
+        && overrides.iter().all(|selected| selected.descriptor_label.is_none())
+    {
         return Err(CodegenIrError::unsupported(format!(
             "instance first-class callable '{}' without emitted method body",
             target
         )));
     }
-    let receiver_ty = PhpType::Object(normalized_class.clone());
-    let captures = vec![("receiver".to_string(), receiver_ty.clone(), false)];
-    let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig)?;
-    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
-        ctx.module, &impl_class, &method_key, false,
-    );
-    let invoker_label = emit_runtime_callable_invoker_in_class(
-        ctx, &sig, &captures, owns_string_return, true, Some(&impl_class),
-    );
-    let declared_name = format!(
-        "{}::{}",
-        impl_class,
-        super::callables::declared_method_name(ctx, &impl_class, &normalized_class, &method_key, method_name),
-    );
-    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
-        ctx.data,
-        &entry_label,
-        Some(&declared_name),
-        callable_descriptor::CALLABLE_DESC_KIND_FIRST_CLASS,
-        Some(&sig),
-        &captures,
-        &[],
-        callable_descriptor::CallableDescriptorInvocation::method(
-            callable_descriptor::CallableDescriptorShape::InstanceMethod,
-            Some(normalized_class),
-            method_name,
-        ),
-        Some(&invoker_label),
-    );
-    emit_runtime_descriptor_with_receiver_capture(ctx, &descriptor_label, receiver, &receiver_ty)?;
+    match (&default, overrides.is_empty()) {
+        (Some(label), true) => {
+            emit_runtime_descriptor_with_receiver_capture(ctx, label, receiver, &receiver_ty)?;
+        }
+        _ => {
+            emit_select_instance_callable_descriptor(
+                ctx, receiver, &normalized_class, method_name, default.as_deref(), &overrides,
+            )?;
+            emit_selected_runtime_descriptor_with_receiver_capture(ctx, receiver, &receiver_ty)?;
+        }
+    }
     // `$o->m(...)` is a Closure in PHP and consumes an object handle. The acquire
     // sits here rather than inside the shared descriptor helper because that helper
     // also builds the internal adapter for calling an `__invoke`-able object, and
     // `$obj()` creates no Closure in PHP.
     crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter);
     Ok(true)
+}
+
+/// One implementation a receiver-bound callable selects for the listed runtime classes.
+struct InstanceCallableOverride {
+    impl_class: String,
+    class_ids: Vec<u64>,
+    /// `None` when the method has no body to enter, such as a compiler-implemented one.
+    descriptor_label: Option<String>,
+}
+
+/// Returns whether an object typed `static_class` may select a method for `method_name` other
+/// than the one that class declares.
+pub(super) fn instance_callable_selects_at_runtime(
+    ctx: &FunctionContext<'_>,
+    static_class: &str,
+    method_name: &str,
+) -> bool {
+    let classes = &ctx.module.class_infos;
+    let static_class = static_class.trim_start_matches('\\');
+    let method_key = php_symbol_key(method_name);
+    crate::types::select_instance_method(classes, static_class, &method_key, ctx.lexical_class())
+        .is_none_or(|selected| selected.owner != static_class)
+        || !crate::types::instance_method_overrides(
+            classes, static_class, &method_key, ctx.lexical_class(),
+        )
+        .is_empty()
+}
+
+/// Returns whether `impl_class::method_key` can be entered through a descriptor wrapper.
+///
+/// Only `resume` has the ordinary descriptor ABI among the bodyless Fiber instance methods.
+/// `start` needs its dedicated argument array; state predicates need a hidden state operand.
+fn instance_method_has_descriptor_entry(
+    ctx: &FunctionContext<'_>,
+    impl_class: &str,
+    method_key: &str,
+) -> bool {
+    class_method_body_exists(ctx, impl_class, method_key)
+        || IntrinsicCall::instance_method(impl_class, method_key)
+            .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume)
+}
+
+/// Returns the static descriptor of the method the receiver's static class selects.
+///
+/// `None` means that class only declares the method (an interface or abstract method), so an
+/// implementor must supply it. An unknown method or a concrete one without a body is an error.
+fn instance_callable_default_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    target: &str,
+    static_class: &str,
+    method_key: &str,
+    method_name: &str,
+) -> Result<Option<String>> {
+    let module = ctx.module;
+    if module.interface_infos.contains_key(static_class) {
+        return Ok(None);
+    }
+    if !module.class_infos.contains_key(static_class) {
+        return Err(CodegenIrError::unsupported(format!(
+            "instance first-class callable '{}' with unknown receiver class '{}'",
+            target, static_class
+        )));
+    }
+    let selected = crate::types::select_instance_method(
+        &module.class_infos, static_class, method_key, ctx.lexical_class(),
+    )
+    .ok_or_else(|| {
+        CodegenIrError::unsupported(format!(
+            "instance first-class callable '{}' with unknown method",
+            target
+        ))
+    })?;
+    if instance_method_has_descriptor_entry(ctx, selected.impl_class, method_key) {
+        return super::callables::runtime_instance_method_descriptor_template(
+            ctx, selected.owner, method_name, method_key, selected.impl_class, selected.signature,
+        )
+        .map(|template| Some(template.descriptor_label));
+    }
+    if module.class_infos[selected.owner].abstract_methods.contains(method_key) {
+        return Ok(None);
+    }
+    Err(CodegenIrError::unsupported(format!(
+        "instance first-class callable '{}' without emitted method body",
+        target
+    )))
+}
+
+/// Builds one static descriptor per implementation that replaces the static class's method in
+/// a class the receiver can have at run time.
+///
+/// Each descriptor carries its own method's signature, so widened parameters, appended
+/// optional parameters and their defaults bind as PHP binds them.
+fn instance_callable_override_descriptors(
+    ctx: &mut FunctionContext<'_>,
+    static_class: &str,
+    method_key: &str,
+    method_name: &str,
+) -> Result<Vec<InstanceCallableOverride>> {
+    let module = ctx.module;
+    let mut overrides: Vec<InstanceCallableOverride> = Vec::new();
+    for (class_name, selected) in crate::types::instance_method_overrides(
+        &module.class_infos, static_class, method_key, ctx.lexical_class(),
+    ) {
+        let class_id = module.class_infos[class_name].class_id;
+        if let Some(existing) =
+            overrides.iter_mut().find(|existing| existing.impl_class == selected.impl_class)
+        {
+            existing.class_ids.push(class_id);
+            continue;
+        }
+        let descriptor_label =
+            if instance_method_has_descriptor_entry(ctx, selected.impl_class, method_key) {
+                let template = super::callables::runtime_instance_method_descriptor_template(
+                    ctx, selected.owner, method_name, method_key, selected.impl_class, selected.signature,
+                )?;
+                Some(template.descriptor_label)
+            } else {
+                None
+            };
+        overrides.push(InstanceCallableOverride {
+            impl_class: selected.impl_class.to_string(),
+            class_ids: vec![class_id],
+            descriptor_label,
+        });
+    }
+    Ok(overrides)
+}
+
+/// Loads into the integer result register the static descriptor `receiver`'s class selects.
+///
+/// A class not listed in `overrides` keeps the static class's method. Where the selected
+/// method has no body, an `Error` is thrown instead of binding another class's method.
+fn emit_select_instance_callable_descriptor(
+    ctx: &mut FunctionContext<'_>,
+    receiver: ValueId,
+    static_class: &str,
+    method_name: &str,
+    default: Option<&str>,
+    overrides: &[InstanceCallableOverride],
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let missing = ctx.next_label("instance_callable_missing");
+    let done = ctx.next_label("instance_callable_selected");
+    let selected_labels = overrides
+        .iter()
+        .map(|selected| match selected.descriptor_label {
+            Some(_) => ctx.next_label("instance_callable_override"),
+            None => missing.clone(),
+        })
+        .collect::<Vec<_>>();
+    ctx.load_value_to_result(receiver)?;
+    // -- select the override of the receiver's runtime class --
+    let class_id_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let candidate_reg = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, class_id_reg, result_reg, 0);
+    for (selected, label) in overrides.iter().zip(&selected_labels) {
+        for class_id in &selected.class_ids {
+            abi::emit_load_int_immediate(ctx.emitter, candidate_reg, *class_id as i64);
+            ctx.emitter
+                .instruction(&format!("cmp {}, {}", class_id_reg, candidate_reg)); // does the receiver have this overriding class?
+            abi::emit_branch_if_equal_wide(ctx.emitter, label);
+        }
+    }
+    match default {
+        Some(descriptor) => abi::emit_symbol_address(ctx.emitter, result_reg, descriptor),
+        None => abi::emit_jump(ctx.emitter, &missing),
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    for (selected, label) in overrides.iter().zip(&selected_labels) {
+        let Some(descriptor) = selected.descriptor_label.as_deref() else { continue; };
+        ctx.emitter.label(label);
+        abi::emit_symbol_address(ctx.emitter, result_reg, descriptor);
+        abi::emit_jump(ctx.emitter, &done);
+    }
+    if default.is_none() || overrides.iter().any(|selected| selected.descriptor_label.is_none()) {
+        ctx.emitter.label(&missing);
+        super::exceptions::emit_error(
+            ctx,
+            &format!(
+                "Cannot create a callable for {static_class}::{method_name}(): the method of the receiver's class has no callable entry"
+            ),
+        );
+    }
+    ctx.emitter.label(&done);
+    Ok(())
 }

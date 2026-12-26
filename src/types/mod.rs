@@ -126,6 +126,7 @@ pub use schema::{
 };
 pub use schema::{ClassBindingFacts, TraitCollisionDefault};
 pub(crate) use schema::{collect_attribute_args, collect_attribute_names};
+pub(crate) use schema::{instance_method_overrides, instance_method_receiver_classes, select_instance_method};
 pub(crate) use defined::{
     class_like_constant_is_defined, class_like_constant_scope_error,
     defined_late_static_member,

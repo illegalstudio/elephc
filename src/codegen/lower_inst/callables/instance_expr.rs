@@ -9,6 +9,8 @@
 //! - The descriptor already retains the captured receiver; this lowering
 //!   statically recovers that receiver and reuses the normal method-call ABI
 //!   for both `expr_call` and variable-call `closure_call` opcodes.
+//! - EIR lowering sends a callable whose receiver may select an override here only when the
+//!   method takes references; it is then dispatched through the receiver's vtable.
 
 use crate::codegen::abi;
 use crate::ir::{BlockId, Immediate, Instruction, Op, ValueDef, ValueId};
@@ -18,8 +20,9 @@ use crate::types::PhpType;
 use super::super::super::context::FunctionContext;
 use super::super::{
     class_method_already_emitted, direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups,
-    emit_ref_arg_writebacks_guarding_result,
-    materialize_method_call_args_with_receiver_reg_and_refs, store_compiled_call_result,
+    emit_ref_arg_writebacks_guarding_result, emit_resolved_method_call,
+    instance_callable_selects_at_runtime, materialize_method_call_args_with_receiver_reg_and_refs,
+    resolve_method_call_target, store_compiled_call_result, MethodCallTarget,
 };
 use crate::codegen::{CodegenIrError, Result};
 
@@ -32,6 +35,8 @@ struct InstanceMethodExprCallTarget {
     ref_params: Vec<bool>,
     return_ty: PhpType,
     by_ref_return: bool,
+    /// Vtable target when the receiver's runtime class may override the method.
+    dynamic: Option<MethodCallTarget>,
 }
 
 /// Lowers `($fn)(...)` when `$fn` is a stored instance-method first-class callable.
@@ -87,7 +92,10 @@ fn lower_instance_method_callable_call(
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
-    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    match &target.dynamic {
+        Some(dynamic) => emit_resolved_method_call(ctx, dynamic)?,
+        None => abi::emit_call_label(ctx.emitter, &target.entry_label),
+    }
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     store_compiled_call_result(ctx, inst, &target.return_ty, target.by_ref_return)?;
@@ -172,7 +180,12 @@ fn instance_method_expr_call_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized_class);
-    if !class_method_already_emitted(ctx, impl_class, &method_key, false) {
+    let dynamic = if instance_callable_selects_at_runtime(ctx, normalized_class, method_name) {
+        Some(resolve_method_call_target(ctx, normalized_class, method_name, sig.params.len() + 1)?)
+    } else {
+        None
+    };
+    if dynamic.is_none() && !class_method_already_emitted(ctx, impl_class, &method_key, false) {
         return Err(CodegenIrError::unsupported(format!(
             "{} receiver-bound callable '{}' without emitted EIR method body",
             owner,
@@ -193,6 +206,7 @@ fn instance_method_expr_call_target(
         ref_params,
         return_ty: sig.return_type.clone(),
         by_ref_return: sig.by_ref_return,
+        dynamic,
     })
 }
 

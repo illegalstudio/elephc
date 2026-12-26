@@ -479,3 +479,23 @@ function describe_length(string $label, int $count): string {
 }
 
 echo "coerced arguments: " . describe_length(7, "3") . "\n";
+
+// `$object->method(...)` binds the method of the object's own class, not of the declared type.
+class PriceFormatter {
+    public function format(int $cents): string {
+        return $cents . " cents";
+    }
+}
+
+class EuroFormatter extends PriceFormatter {
+    public function format(int $cents, string $symbol = "EUR"): string {
+        return ($cents / 100) . " " . $symbol;
+    }
+}
+
+function price_callback(PriceFormatter $formatter): callable {
+    return $formatter->format(...);
+}
+
+echo "base formatter: " . price_callback(new PriceFormatter())(250) . "\n";
+echo "overriding formatter: " . implode(", ", array_map(price_callback(new EuroFormatter()), [250, 1999])) . "\n";

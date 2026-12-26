@@ -64,6 +64,49 @@ pub(in crate::codegen) fn emit_runtime_descriptor_with_receiver_capture(
     Ok(())
 }
 
+/// Allocates a runtime descriptor copied from the static descriptor whose address is in the
+/// integer result register, and stores the receiver in capture slot zero.
+///
+/// The selected address is parked on the temporary stack because retaining the receiver and
+/// allocating the copy are calls.
+pub(super) fn emit_selected_runtime_descriptor_with_receiver_capture(
+    ctx: &mut FunctionContext<'_>,
+    receiver: ValueId,
+    receiver_ty: &PhpType,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
+    let source_reg = abi::symbol_scratch_reg(ctx.emitter);
+    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    ctx.load_value_to_result(receiver)?;
+    if !ctx.value_can_transfer_ownership_to_consumer(receiver)? {
+        abi::emit_incref_if_refcounted(ctx.emitter, receiver_ty);
+    }
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+    ctx.emitter
+        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the runtime callable descriptor while copying the selected header
+    abi::emit_load_temporary_stack_slot(ctx.emitter, source_reg, 16);
+    callable_descriptor::emit_copy_descriptor_header_to_runtime(
+        ctx.emitter,
+        descriptor_reg,
+        source_reg,
+    );
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    callable_descriptor::emit_store_current_result_to_runtime_capture(
+        ctx.emitter,
+        descriptor_reg,
+        0,
+        receiver_ty,
+    );
+    ctx.emitter
+        .instruction(&format!("mov {}, {}", result_reg, descriptor_reg)); // return the receiver-bound callable descriptor
+    Ok(())
+}
+
 /// Allocates a runtime descriptor and stores the called-class id in capture slot zero.
 pub(super) fn emit_runtime_descriptor_with_called_class_capture(
     ctx: &mut FunctionContext<'_>,

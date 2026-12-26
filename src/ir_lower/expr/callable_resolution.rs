@@ -751,7 +751,50 @@ pub(super) fn resolve_static_method_callable(
     Some(StaticCallableBinding::StaticMethod { receiver, method })
 }
 
+/// Returns whether a callable bound to a receiver typed `class_name` may run a method other
+/// than the one that class declares.
+///
+/// PHP looks the method up in the receiver's runtime class when it creates the callable: an
+/// override runs with its own parameters and defaults, and a private method of the calling
+/// scope wins over the receiver class's method. Such a callable has no signature to call
+/// through directly; its descriptor carries the selected one.
+pub(in crate::ir_lower) fn instance_callable_selects_at_runtime(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let scope = ctx.current_class.as_deref();
+    crate::types::select_instance_method(ctx.classes, class_name, method_key, scope)
+        .is_none_or(|selected| selected.owner != class_name)
+        || !crate::types::instance_method_overrides(ctx.classes, class_name, method_key, scope).is_empty()
+}
+
+/// Returns whether a call through the callable must pass caller storage by reference to the
+/// method the receiver's static class declares.
+///
+/// A private method of the calling scope that shadows it has no vtable slot, so it is excluded.
+fn instance_callable_binds_references(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+    signature: &FunctionSig,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    signature.ref_params.contains(&true)
+        && crate::types::select_instance_method(
+            ctx.classes, class_name, method_key, ctx.current_class.as_deref(),
+        )
+        .is_some_and(|selected| selected.owner == class_name)
+}
+
 /// Resolves a first-class instance-method callable to signature metadata only.
+///
+/// `direct_call` bindings re-dispatch through an ordinary method call. The others call the
+/// captured receiver's method with this signature, so a callable that may select an override
+/// is left to its descriptor, which binds the selected method's own parameters. A method that
+/// takes references keeps the binding and calls through the vtable: the descriptor cannot
+/// forward every caller storage by reference.
 pub(super) fn resolve_instance_method_callable(
     ctx: &LoweringContext<'_, '_>,
     object: &Expr,
@@ -761,6 +804,12 @@ pub(super) fn resolve_instance_method_callable(
     let class_name = instance_callable_object_class(ctx, object)?;
     let method_key = php_symbol_key(&method);
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
+    if !direct_call
+        && instance_callable_selects_at_runtime(ctx, &class_name, &method_key)
+        && !instance_callable_binds_references(ctx, &class_name, &method_key, &signature)
+    {
+        return None;
+    }
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),
         method,

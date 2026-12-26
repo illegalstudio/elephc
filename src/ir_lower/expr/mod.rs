@@ -282,7 +282,9 @@ use merge_temps::*;
 pub(crate) use callable_resolution::{
     is_bound_closure_assignment_shape, lower_bound_closure_for_assignment,
 };
-pub(in crate::ir_lower) use callable_resolution::call_returns_by_reference;
+pub(in crate::ir_lower) use callable_resolution::{
+    call_returns_by_reference, instance_callable_selects_at_runtime,
+};
 pub(crate) use pending_owners::lower_with_pending_owners;
 pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{

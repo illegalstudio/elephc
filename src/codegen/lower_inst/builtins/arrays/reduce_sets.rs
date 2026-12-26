@@ -125,6 +125,8 @@ pub(crate) fn lower_array_walk(ctx: &mut FunctionContext<'_>, inst: &Instruction
 /// an extra argument, while a one-parameter method wrapper cannot: its capture environment
 /// occupies the register the key would use.
 fn array_walk_passes_key(ctx: &FunctionContext<'_>, callback: ValueId) -> Result<bool> {
+    let callback_ty_is_descriptor =
+        ctx.value_php_type(callback)?.codegen_repr() == PhpType::Callable;
     let recovered = match super::static_callable_array_callback_name(
         ctx,
         callback,
@@ -139,6 +141,10 @@ fn array_walk_passes_key(ctx: &FunctionContext<'_>, callback: ValueId) -> Result
     let Some(callback) = recovered else {
         return Ok(true);
     };
+    // The invoker of the method selected at run time drops a key that method does not declare.
+    if callback_ty_is_descriptor && super::static_callback_selects_at_runtime(ctx, &callback) {
+        return Ok(true);
+    }
     if let Some(callee) = ctx.callable_function_by_name(&callback.name) {
         return Ok(
             callee.params.iter().any(|param| param.variadic)

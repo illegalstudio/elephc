@@ -247,6 +247,12 @@ fn callback_sig_for_first_class_callable(
             let PhpType::Object(class_name) = object_ty else {
                 return None;
             };
+            // An override selected at run time binds its own parameters.
+            if crate::ir_lower::expr::instance_callable_selects_at_runtime(
+                ctx, &class_name, &php_symbol_key(method),
+            ) {
+                return None;
+            }
             class_method_sig(ctx, &class_name, method)
         }
     }

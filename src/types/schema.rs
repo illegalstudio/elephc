@@ -20,7 +20,10 @@ use super::{ExternAbiType, FunctionSig, PhpType, ScalarWidth};
 
 mod abstract_setters;
 mod destructor_entries;
+mod method_selection;
 mod narrowed_slots;
+
+pub(crate) use method_selection::{instance_method_overrides, instance_method_receiver_classes, select_instance_method};
 
 /// Compile-time attribute argument value. Captures the subset of PHP
 /// attribute argument expressions that reflection helpers can materialize:

@@ -255,11 +255,20 @@ impl Checker {
                     PhpType::Object(class_name) => {
                         // See the static-method arm: promote before publishing the wrapper, so
                         // the descriptor and the method frame agree on one collector container.
-                        self.promote_descriptor_variadic_container_for_method(
+                        self.promote_descriptor_variadic_container_for_receiver(
                             &class_name,
                             &method_key,
-                            false,
                         );
+                        // An interface only declares the method; the receiver's class supplies it.
+                        if let Some(sig) = self
+                            .interfaces
+                            .get(&class_name)
+                            .and_then(|interface| interface.methods.get(&method_key))
+                        {
+                            let effective_sig =
+                                Self::callable_sig_for_declared_params(sig, &sig.declared_params);
+                            return Ok(Self::callable_wrapper_sig(&effective_sig));
+                        }
                         let class_info = self.classes.get(&class_name).ok_or_else(|| {
                             CompileError::new(span, &format!("Undefined class: {}", class_name))
                         })?;
@@ -549,6 +558,22 @@ impl Checker {
         crate::types::signatures::promote_variadic_to_descriptor_container(sig);
     }
 
+    /// Promotes the variadic collector of every method a receiver-bound callable can select.
+    ///
+    /// The receiver's runtime class picks the method when the callable is created, so an
+    /// override is entered through the same descriptor container as the static class's method.
+    fn promote_descriptor_variadic_container_for_receiver(&mut self, class_name: &str, method: &str) {
+        let receivers = crate::types::instance_method_receiver_classes(
+            &self.classes,
+            class_name,
+            &crate::names::php_symbol_key(method),
+            self.current_class.as_deref(),
+        );
+        for receiver in receivers {
+            self.promote_descriptor_variadic_container_for_method(&receiver, method, false);
+        }
+    }
+
     /// Gives every eval-reachable native variadic the container Magician actually constructs.
     ///
     /// Unlike a statically resolved first-class callable, `eval()` can name any method or
@@ -637,11 +662,7 @@ impl Checker {
                     crate::types::checker::infer_expr_type_syntactic(object)
                 });
                 if let Some(class_name) = self.invokable_class_for_type(&receiver_ty) {
-                    self.promote_descriptor_variadic_container_for_method(
-                        &class_name,
-                        method,
-                        false,
-                    );
+                    self.promote_descriptor_variadic_container_for_receiver(&class_name, method);
                 }
                 Ok(())
             }
