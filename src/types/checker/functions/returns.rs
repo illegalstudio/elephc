@@ -385,7 +385,23 @@ impl Checker {
         if matches!(expected, PhpType::False) && matches!(actual, PhpType::Bool) {
             return Ok(());
         }
+        // A `mixed` actual against a nullable-object declaration is likewise a run-time
+        // check in php (`return $this->current();` inside `getChildren(): ?RecursiveArrayIterator`
+        // compiles and only a wrong value raises the TypeError), so accept it here.
+        if matches!(actual, PhpType::Mixed) && Self::declared_type_has_object_or_null(expected) {
+            return Ok(());
+        }
         self.require_compatible_arg_type(expected, actual, span, context)
+    }
+
+    /// Returns true if `ty` is, or is a union containing, an object or null/void member.
+    /// Used to let a `mixed` actual satisfy a nullable-object declared return at compile time.
+    pub(crate) fn declared_type_has_object_or_null(ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Object(_) | PhpType::Void => true,
+            PhpType::Union(members) => members.iter().any(Self::declared_type_has_object_or_null),
+            _ => false,
+        }
     }
 
     /// Returns true if `ty` can accept a null/void value — covers PhpType::Mixed,
