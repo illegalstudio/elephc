@@ -316,11 +316,21 @@ pub(crate) fn emit_runtime_data_user(
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
         if let Some(max_class_id) = max_class_id {
             for class_id in 0..=max_class_id {
-                let adapter = match class_name_by_id.get(&class_id).map(|name| name.as_str()) {
-                    Some("SplFixedArray") => Some(fixed_adapter),
-                    Some("SplDoublyLinkedList" | "SplStack" | "SplQueue") => Some(dll_adapter),
-                    _ => None,
-                };
+                // Follow the parent chain like the clone-adapter table: subclasses of the
+                // intrinsic containers render their runtime payload through the same helper.
+                let mut adapter = None;
+                let mut current = class_id;
+                loop {
+                    match class_name_by_id.get(&current).map(|name| name.as_str()) {
+                        Some("SplFixedArray") => { adapter = Some(fixed_adapter); break; }
+                        Some("SplDoublyLinkedList" | "SplStack" | "SplQueue") => { adapter = Some(dll_adapter); break; }
+                        _ => {}
+                    }
+                    match class_info_by_id.get(&current).and_then(|info| info.parent.as_ref()).and_then(|p| class_id_by_name.get(p).copied()) {
+                        Some(parent_id) if parent_id != current => current = parent_id,
+                        _ => break,
+                    }
+                }
                 match adapter {
                     Some(adapter) => out.push_str(&format!("    .quad {adapter}\n")),
                     None => out.push_str("    .quad 0\n"),
