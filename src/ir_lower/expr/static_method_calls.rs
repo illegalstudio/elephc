@@ -63,6 +63,7 @@ pub(super) fn lower_static_method_call_bound(
     object_receiver: Option<crate::ir::ValueId>,
     binding: StaticCallBinding<'_>,
 ) -> LoweredValue {
+    let resolved = std::mem::take(&mut ctx.dispatch_defaults_resolved);
     // `Closure::bind($closure, $newThis [, $scope])` is the static form of bindTo.
     if let StaticReceiver::Named(name) = receiver {
         if name.trim_start_matches('\\') == "Closure"
@@ -216,6 +217,13 @@ pub(super) fn lower_static_method_call_bound(
         }
         _ => result_type,
     };
+    if !resolved && binding == StaticCallBinding::Lexical && dispatch_method == method {
+        if let Some(call) = super::dispatch_default_calls::try_lower_static_call(
+            ctx, receiver, method, args, expr, object_receiver, sig.as_ref(), &result_type,
+        ) {
+            return call;
+        }
+    }
     let return_alias = if binding == StaticCallBinding::ForwardedThis {
         ReturnArgAlias::Unknown
     } else {
@@ -267,7 +275,12 @@ pub(super) fn lower_static_method_call_bound(
     };
     let previous_dispatch = ctx.call_guard_dispatch.replace(guard_dispatch);
     let previous_call_site = ctx.call_site_span.replace(expr.span);
-    let operands = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, "");
+    let selected_sig = super::dispatch_defaults::select_omitted_defaults(
+        ctx, sig.as_ref(), dispatch_method, call_args, expr.span, resolved,
+    );
+    let operands = dynamic_spreads::lower_user_call_args(
+        ctx, selected_sig.as_ref().or(sig.as_ref()), call_args, "",
+    );
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;

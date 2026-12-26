@@ -409,6 +409,7 @@ fn lower_method_call_with_binding(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, method: &str,
     args: &[Expr], op: Op, expr: &Expr, selected_enum: bool,
 ) -> LoweredValue {
+    let resolved = std::mem::take(&mut ctx.dispatch_defaults_resolved);
     if let Some(call) = magic_method_calls::lower(ctx, object, method, args, op, expr) {
         return call;
     }
@@ -423,6 +424,13 @@ fn lower_method_call_with_binding(
         && is_reflection_class_new_instance_without_constructor_call(ctx, object.value, method)
     {
         return lower_reflection_class_new_instance_without_constructor(ctx, None, object, args, expr);
+    }
+    if !resolved && !selected_enum {
+        if let Some(call) = super::dispatch_default_calls::try_lower_instance_call(
+            ctx, object, method, args, op, expr,
+        ) {
+            return call;
+        }
     }
     let dispatch_method = method;
     let result_type = method_call_result_type(ctx, object.value, dispatch_method, op, expr);
@@ -483,8 +491,14 @@ fn lower_method_call_with_binding(
     let call_args = ref_place_rewrite
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
-    let arg_values =
-        enum_args.unwrap_or_else(|| dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, ""));
+    let arg_values = enum_args.unwrap_or_else(|| {
+        let selected_sig = super::dispatch_defaults::select_omitted_defaults(
+            ctx, sig.as_ref(), dispatch_method, call_args, expr.span, resolved,
+        );
+        dynamic_spreads::lower_user_call_args(
+            ctx, selected_sig.as_ref().or(sig.as_ref()), call_args, "",
+        )
+    });
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;
