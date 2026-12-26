@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_rawurlencode` runtime helper for rawurlencode (RFC 3986).
 ///
@@ -46,7 +47,7 @@ pub fn emit_rawurlencode(emitter: &mut Emitter) {
     emitter.instruction("umulh x10, x2, x9");                                   // capture the high half of the 3 * length product
     emitter.instruction("cbnz x10, __rt_rawurlencode_size_overflow");           // reject a wrapped size instead of reserving a too-small destination
     emitter.instruction("mul x0, x2, x9");                                      // compute the worst-case percent-encoded result size
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the percent-encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the percent-encoded result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -117,7 +118,7 @@ pub fn emit_rawurlencode(emitter: &mut Emitter) {
     emitter.label("__rt_rawurlencode_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the rawurlencode helper frame
     emitter.instruction("ret");                                                 // return
@@ -148,7 +149,7 @@ fn emit_rawurlencode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
     emitter.instruction("imul rax, rdx, 3");                                    // compute the worst-case percent-encoded result size as 3 * source length
     emitter.instruction("jo __rt_rawurlencode_size_overflow_linux_x86_64");     // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the percent-encoded result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the percent-encoded result
     emitter.instruction("mov r11, rax");                                        // compute the destination pointer where the rawurlencoded string begins
     emitter.instruction("mov r8, r11");                                         // preserve the result start pointer for the returned string value after the loop mutates the destination cursor
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // seed the remaining source length counter from the borrowed input string length
@@ -223,7 +224,7 @@ fn emit_rawurlencode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r8");                                         // return the reserved result start pointer after percent-encoding the full input string
     emitter.instruction("mov rdx, r11");                                        // copy the final destination cursor before computing the encoded string length
     emitter.instruction("sub rdx, r8");                                         // compute the encoded string length as dest_end - dest_start for the returned x86_64 string value
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the rawurlencode spill slots before returning the encoded string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the encoded string
     emitter.instruction("ret");                                                 // return the rawurlencoded string in the standard x86_64 string result registers

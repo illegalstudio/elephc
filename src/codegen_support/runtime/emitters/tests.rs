@@ -656,7 +656,7 @@ fn x86_heap_transient_stamps_use_the_full_heap_magic() {
         crate::codegen_support::RuntimeFeatures::all(),
     );
     let magic = crate::codegen_support::sentinels::x86_64_heap_kind_word(
-        crate::codegen_support::sentinels::CONCAT_TEMP_HEAP_KIND,
+        elephc_memoir::layout::CONCAT_TEMP_HEAP_KIND,
     );
     for label in ["__rt_json_decode:", "__rt_grapheme_strrev:"] {
         let start = asm.find(label).unwrap_or_else(|| panic!("missing {label}"));
@@ -794,7 +794,7 @@ fn runtime_raise_sites_initialize_the_whole_throwable_payload() {
             } else if is_call(line, "rt_throw_current") {
                 let Some(start) = allocation.take() else { continue };
                 let site = &lines[start.saturating_sub(4)..=index];
-                if !site.iter().any(|line| line.contains("_exc_value")) { continue; }
+                if !site.iter().any(|line| line.contains(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol())) { continue; }
                 // Class -3 marks the forced unwind of a coroutine, which PHP code never receives.
                 let unwinds_coroutine = site.iter().any(|line| {
                     let code = ["//", ";", " # "].iter().fold(*line, |code, mark| code.split(mark).next().unwrap_or(code));

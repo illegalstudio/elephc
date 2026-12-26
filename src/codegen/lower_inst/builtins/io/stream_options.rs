@@ -105,12 +105,12 @@ pub(crate) fn lower_stream_set_chunk_size(
             ctx.emitter.instruction(&format!("mov x9, #{}", fd_tables::MAX_FD)); // first synthetic (wrapper) descriptor number
             ctx.emitter.instruction("cmp x2, x9");                              // negative or synthetic descriptor (unsigned compare)?
             ctx.emitter.instruction(&format!("b.hs {}", default_label));        // such descriptors have no table entry and report the default
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "x2", "x9");
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the previous per-fd chunk size
+            fd_tables::emit_replace_fd_word(
+                ctx.emitter, FdTable::ChunkSize, "x2", "x1", "x10", "x9",
+            );
             ctx.emitter.instruction(&format!("cbnz x10, {}", have_old_label));  // keep a previously stored size when present
             ctx.emitter.instruction("mov x10, #8192");                          // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("str x1, [x9]");                            // store the new chunk size for this fd
             ctx.emitter.instruction("mov x0, x10");                             // return the previous chunk size
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the default-only path
             ctx.emitter.label(&default_label);
@@ -122,13 +122,13 @@ pub(crate) fn lower_stream_set_chunk_size(
             abi::emit_pop_reg(ctx.emitter, "rdi");
             ctx.emitter.instruction(&format!("cmp rdi, {}", fd_tables::MAX_FD)); // negative or synthetic descriptor (unsigned compare)?
             ctx.emitter.instruction(&format!("jae {}", default_label));         // such descriptors have no table entry and report the default
-            fd_tables::emit_fd_slot_grow_address(ctx.emitter, FdTable::ChunkSize, "rdi", "r9");
-            ctx.emitter.instruction("mov rax, QWORD PTR [r9]");                 // load the previous per-fd chunk size
+            fd_tables::emit_replace_fd_word(
+                ctx.emitter, FdTable::ChunkSize, "rdi", "rsi", "rax", "r9",
+            );
             ctx.emitter.instruction("test rax, rax");                           // check whether a previous size exists
             ctx.emitter.instruction(&format!("jnz {}", have_old_label));        // keep a previously stored size when present
             ctx.emitter.instruction("mov eax, 8192");                           // use PHP's default stream chunk size
             ctx.emitter.label(&have_old_label);
-            ctx.emitter.instruction("mov QWORD PTR [r9], rsi");                 // store the new chunk size for this fd
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the default-only path
             ctx.emitter.label(&default_label);
             ctx.emitter.instruction("mov eax, 8192");                           // report PHP's default chunk size
@@ -260,12 +260,12 @@ fn load_stream_select_set_to_result(ctx: &mut FunctionContext<'_>, value: ValueI
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #4");                      // runtime tag 4 = indexed-array payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                      // runtime tag 4 = indexed-array payload
                     ctx.emitter.instruction("csel x0, x1, xzr, eq");            // keep the array pointer, or pass no set
                 }
                 Arch::X86_64 => {
                     let kept = ctx.next_label("stream_select_set_kept");
-                    ctx.emitter.instruction("cmp rax, 4");                      // runtime tag 4 = indexed-array payload
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                      // runtime tag 4 = indexed-array payload
                     ctx.emitter.instruction("mov rax, rdi");                    // take the unboxed array pointer
                     ctx.emitter.instruction(&format!("je {kept}"));             // an indexed array is a descriptor set
                     ctx.emitter.instruction("xor eax, eax");                    // anything else (null) passes no set

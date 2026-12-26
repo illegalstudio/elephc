@@ -49,7 +49,7 @@ pub fn emit_build_argv(emitter: &mut Emitter) {
 
     // -- create a new string array with capacity = argc --
     emitter.instruction("mov x0, x19");                                         // arg0: capacity = argc
-    emitter.instruction("mov x1, #16");                                         // arg1: elem_size = 16 (ptr + len per string)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the array, x0 = array pointer
     emitter.instruction("mov x21, x0");                                         // x21 = array pointer (save in callee-saved reg)
 
@@ -116,7 +116,9 @@ fn emit_build_argv_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], r9");                        // save the borrowed OS pointer array across runtime calls
 
     emitter.instruction("mov rdi, r8");                                         // reserve capacity for every process argument
-    emitter.instruction("mov esi, 16");                                         // each string entry stores a pointer and byte length
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate a refcounted array with the managed heap header
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the allocated array pointer for the loop body and final return
 

@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_addslashes` runtime helper for PHP's `addslashes()`.
 ///
@@ -50,7 +51,7 @@ pub fn emit_addslashes(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length across the reservation call
     emitter.instruction("adds x0, x2, x2");                                     // compute the worst-case escaped result size and record unsigned wrap
     emitter.instruction("b.cs __rt_addslashes_size_overflow");                  // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov x9, x0");                                          // destination pointer
     emitter.instruction("mov x10, x0");                                         // save result start
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -89,7 +90,7 @@ pub fn emit_addslashes(emitter: &mut Emitter) {
     emitter.label("__rt_addslashes_done");
     emitter.instruction("mov x1, x10");                                         // result pointer
     emitter.instruction("sub x2, x9, x10");                                     // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the addslashes helper frame
     emitter.instruction("ret");                                                 // return
@@ -118,7 +119,7 @@ fn emit_addslashes_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the borrowed source length across the reservation call
     emitter.instruction("imul rax, rdx, 2");                                    // compute the worst-case escaped result size as 2 * source length
     emitter.instruction("jo __rt_addslashes_size_overflow_linux_x86_64");       // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov r9, rax");                                         // compute the destination write pointer where the escaped string begins
     emitter.instruction("mov r10, r9");                                         // preserve the escaped-string start pointer for the final result slice
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // track how many source bytes remain to be escaped
@@ -158,7 +159,7 @@ fn emit_addslashes_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r10");                                        // return the escaped-string start pointer in the x86_64 string result pointer register
     emitter.instruction("mov rdx, r9");                                         // snapshot the final destination write pointer before computing the escaped result length
     emitter.instruction("sub rdx, r10");                                        // compute the escaped result length from the write pointer minus the start pointer
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the addslashes spill slots before returning the escaped string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the escaped string
     emitter.instruction("ret");                                                 // return to the caller with the escaped string slice in rax/rdx

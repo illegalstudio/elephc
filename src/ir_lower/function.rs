@@ -2726,7 +2726,7 @@ fn logical_object_reference_body_signature(
             .get(index)
             .copied()
             .unwrap_or(false)
-            && matches!(source_type.codegen_repr(), PhpType::Object(_))
+            && matches!(source_type, PhpType::Object(_))
         {
             *php_type = source_type.clone();
         }
@@ -2748,7 +2748,7 @@ fn eir_runtime_metadata_signature(signature: &FunctionSig) -> FunctionSig {
 }
 
 /// Returns true when an inferred untyped parameter has an EIR-safe concrete ABI contract.
-fn preserve_untyped_eir_param_contract(
+pub(super) fn preserve_untyped_eir_param_contract(
     owner_name: &str,
     param_index: usize,
     param_name: &str,

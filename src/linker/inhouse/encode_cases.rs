@@ -8,6 +8,7 @@
 
 use super::FixupKind;
 
+#[cfg(test)]
 pub(super) const CASES: &[(&str, u32, Option<FixupKind>)] = &[
     ("adrp x9, _source_include_primed@PAGE", 0x90000009, Some(FixupKind::Page21)),
     ("adrp x0, _data_1631@PAGE", 0x90000000, Some(FixupKind::Page21)),

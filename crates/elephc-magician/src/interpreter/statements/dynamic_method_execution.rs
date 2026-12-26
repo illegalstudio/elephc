@@ -8,22 +8,61 @@
 //! - Called-class scope, reference modes, positional extraction, and writeback stay paired.
 
 use super::*;
-use crate::runtime_hooks::owner_frames::{with_runtime_owners, with_runtime_scope_owners};
+use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, StagedRuntimeOwners, finish_runtime_result,
+    with_runtime_owners, with_runtime_scope_owners,
+};
 
-/// Calls a wrapper hook while consuming only the fresh operands synthesized by its caller.
+/// Pins the receiver and consumes the fresh operands synthesized by the caller.
 pub(in crate::interpreter) fn eval_dynamic_method_with_owned_values(
     class_name: &str, called_class_name: &str, method: &EvalClassMethod,
-    object: RuntimeCellHandle, mut arguments: Vec<EvaluatedCallArg>,
+    object: RuntimeCellHandle, arguments: Vec<EvaluatedCallArg>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let owners: Vec<_> = arguments.iter().map(|argument| argument.value).collect();
-    for argument in &mut arguments { argument.value = argument.value.borrowed(); }
-    let result = with_runtime_owners(&owners, || {
-        eval_dynamic_method_with_values(
-            class_name, called_class_name, method, object, arguments, context, values,
+    eval_dynamic_method_with_staged_values(
+        class_name, called_class_name, method, object, context, values, |_, owners| {
+            for argument in &arguments { owners.stage(argument.value); }
+            Ok(arguments)
+        },
+    )
+}
+
+/// Collects temporary callback arguments under a published owner frame before invoking the method.
+pub(in crate::interpreter) fn eval_dynamic_method_with_staged_values<V: RuntimeValueOps>(
+    class_name: &str, called_class_name: &str, method: &EvalClassMethod,
+    object: RuntimeCellHandle, context: &mut ElephcEvalContext, values: &mut V,
+    prepare: impl FnOnce(&mut V, &StagedRuntimeOwners) -> Result<Vec<EvaluatedCallArg>, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let receiver = RuntimeOwnerSlot::empty();
+    let owners = StagedRuntimeOwners::default();
+    with_runtime_owners(&(&receiver, &owners), || {
+        let result = (|| {
+            let mut arguments = prepare(values, &owners)?;
+            receiver.publish(values.retain(object.borrowed())?);
+            for argument in &mut arguments { argument.value = argument.value.borrowed(); }
+            let result = eval_dynamic_method_with_values(
+                class_name, called_class_name, method, receiver.borrowed(), arguments, context, values,
+            )?;
+            promote_borrowed_result(result, values)
+        })();
+        finish_runtime_result(
+            result,
+            ResultErrorPrecedence::Operation,
+            &mut (context, values),
+            |(context, values)| {
+                let arguments = owners.release_with_policy(
+                    ReleaseOrder::Reverse, CleanupErrorPolicy::First,
+                    |cell| release_expr_result(cell, context, *values),
+                );
+                let receiver = receiver.take_optional().map_or(Ok(()), |cell| {
+                    release_expr_result(cell, context, *values)
+                });
+                arguments.and(receiver)
+            },
+            |(context, values), result| release_expr_result(result, context, *values),
         )
-    });
-    finish_synthesized_method_arguments(result, owners, context, values)
+    })
 }
 
 /// Executes one eval-declared class method with `$this` bound in method scope.
@@ -150,31 +189,43 @@ pub(in crate::interpreter) fn eval_dynamic_method_with_values_and_ref_mode(
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
         })
     });
-    let persist_result = persist_static_locals(
-        context,
-        &qualified_method_name,
-        &static_names,
-        &method_scope,
-        values,
-    );
-    let writeback_result = write_back_method_ref_args(
-        method.params(),
-        &evaluated_args,
-        &method_scope,
-        context,
-        values,
+    let (persist_result, writeback_result) = with_runtime_owners(
+        &(&evaluated_args, result.as_ref().ok()),
+        || {
+            with_runtime_scope_owners(&mut method_scope, |scope| {
+                let persist_result = persist_static_locals(
+                    context,
+                    &qualified_method_name,
+                    &static_names,
+                    scope,
+                    values,
+                );
+                let writeback_result = write_back_method_ref_args(
+                    method.params(),
+                    &evaluated_args,
+                    scope,
+                    context,
+                    values,
+                );
+                (persist_result, writeback_result)
+            })
+        },
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &qualified_method_name,
-            method.return_type(),
-            Some(class_name),
-            Some(called_class_name),
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            with_runtime_scope_owners(&mut method_scope, |_scope| {
+                eval_declared_return_control_value(
+                    &qualified_method_name,
+                    method.return_type(),
+                    Some(class_name),
+                    Some(called_class_name),
+                    control,
+                    context,
+                    values,
+                )
+            })
+        }
     };
     context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(
@@ -311,31 +362,43 @@ pub(in crate::interpreter) fn eval_dynamic_static_method_with_values_and_ref_mod
             binding_result.and_then(|()| execute_statements(method.body(), context, scope, values))
         })
     });
-    let persist_result = persist_static_locals(
-        context,
-        &qualified_method_name,
-        &static_names,
-        &method_scope,
-        values,
-    );
-    let writeback_result = write_back_method_ref_args(
-        method.params(),
-        &evaluated_args,
-        &method_scope,
-        context,
-        values,
+    let (persist_result, writeback_result) = with_runtime_owners(
+        &(&evaluated_args, result.as_ref().ok()),
+        || {
+            with_runtime_scope_owners(&mut method_scope, |scope| {
+                let persist_result = persist_static_locals(
+                    context,
+                    &qualified_method_name,
+                    &static_names,
+                    scope,
+                    values,
+                );
+                let writeback_result = write_back_method_ref_args(
+                    method.params(),
+                    &evaluated_args,
+                    scope,
+                    context,
+                    values,
+                );
+                (persist_result, writeback_result)
+            })
+        },
     );
     let return_result = match (persist_result, writeback_result, result) {
         (Err(status), _, _) | (_, Err(status), _) | (_, _, Err(status)) => Err(status),
-        (Ok(()), Ok(()), Ok(control)) => eval_declared_return_control_value(
-            &qualified_method_name,
-            method.return_type(),
-            Some(class_name),
-            Some(called_class_name),
-            control,
-            context,
-            values,
-        ),
+        (Ok(()), Ok(()), Ok(control)) => {
+            with_runtime_scope_owners(&mut method_scope, |_scope| {
+                eval_declared_return_control_value(
+                    &qualified_method_name,
+                    method.return_type(),
+                    Some(class_name),
+                    Some(called_class_name),
+                    control,
+                    context,
+                    values,
+                )
+            })
+        }
     };
     context.set_strict_types(caller_strict_types);
     let return_result = retain_static_local_return(

@@ -81,7 +81,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
         );
         abi::emit_store_to_address(ctx.emitter, result_reg, dest_reg, offset);
     }
-    emit_clone_declared_property_slots(ctx, source_reg, dest_reg, property_count,
+    emit_clone_declared_property_slots(ctx, source_reg, dest_reg, &class_name,
         &retained_offsets, &owned_reference_property_offsets);
     if allow_dynamic_properties {
         emit_clone_dynamic_property_hash(

@@ -50,13 +50,11 @@ pub(crate) fn emit_pcntl_data() -> String {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {key:?}\n"));
     }
     out.push_str("    .balign 8\n");
-    out.push_str(".globl __rt_pcntl_handler_kind\n__rt_pcntl_handler_kind:\n    .zero 1024\n");
-    out.push_str(".globl __rt_pcntl_handler_descriptor\n__rt_pcntl_handler_descriptor:\n    .zero 1024\n");
-    out.push_str(".globl __rt_pcntl_handler_value\n__rt_pcntl_handler_value:\n    .zero 1024\n");
+    elephc_memoir::pcntl_handlers::append_handler_tables(&mut out);
     out.push_str(".globl __rt_pcntl_async_enabled\n__rt_pcntl_async_enabled:\n    .quad 0\n");
     out.push_str(".globl __rt_pcntl_dispatching\n__rt_pcntl_dispatching:\n    .quad 0\n");
     out.push_str(".globl __rt_pcntl_dispatch_handler\n__rt_pcntl_dispatch_handler:\n    .quad 0\n");
-    out.push_str(".globl __rt_pcntl_dispatch_mask\n__rt_pcntl_dispatch_mask:\n    .zero 128\n");
+    elephc_memoir::pcntl_handlers::append_dispatch_mask(&mut out);
     out.push_str(".globl __rt_pcntl_signal_fn\n__rt_pcntl_signal_fn:\n    .quad 0\n");
     out.push_str(".globl __rt_pcntl_signal_next_fn\n__rt_pcntl_signal_next_fn:\n    .quad 0\n");
     out.push_str(".globl __rt_pcntl_dispatch_begin_fn\n__rt_pcntl_dispatch_begin_fn:\n    .quad 0\n");

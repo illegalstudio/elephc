@@ -169,15 +169,18 @@ pub(super) fn bind_reference_literal_entry(
             }
         }
     }
+    let array_value = LoweredValue { value: hash, ir_type: ctx.builder.value_type(hash) };
+    let (array_value, receiver_owner) = prepare_array_reference_receiver(ctx, array_value, span);
     let cell = ctx.emit_value(
         Op::LoadArrayElemRefCell,
-        vec![hash, key],
+        vec![array_value.value, key],
         None,
         PhpType::Mixed,
         Op::LoadArrayElemRefCell.default_effects(),
         Some(span),
     );
     bind_reference_literal_source(ctx, source, cell, PhpType::Mixed, span);
+    retire_array_reference_receiver(ctx, receiver_owner, span);
 }
 
 /// Binds the variable a `&$name` literal element aliases to the entry's managed reference cell.

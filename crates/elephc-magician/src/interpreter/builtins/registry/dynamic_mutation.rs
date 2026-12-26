@@ -14,6 +14,7 @@
 
 use super::super::super::*;
 use super::super::*;
+use crate::interpreter::builtins::collection_builder::with_collection_call;
 
 /// Dispatches dynamic builtin calls that must preserve by-reference caller targets.
 pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
@@ -55,7 +56,7 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
         "fsockopen" | "pfsockopen" => {
             eval_dynamic_fsockopen_call(evaluated_args, context, values)?
         }
-        "stream_select" => eval_dynamic_stream_select_call(evaluated_args, context, values)?,
+        "stream_select" => Some(eval_stream_select_evaluated_call(evaluated_args, context, values)?),
         "stream_socket_accept" => {
             eval_dynamic_stream_socket_accept_call(evaluated_args, context, values)?
         }
@@ -195,9 +196,11 @@ fn eval_dynamic_array_pop_shift_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let (result, replacement) = eval_array_pop_shift_replacement(name, array.value, values)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    with_collection_call(context, values, |context, values, _, result| {
+        let (removed, replacement) = eval_array_pop_shift_replacement(name, array.value, values)?;
+        result.replace(Some(removed));
+        write_back_owned_ref_target(target, replacement, context, values)
+    }).map(Some)
 }
 
 /// Evaluates dynamic `array_push()` or `array_unshift()` calls against a writable array.
@@ -217,11 +220,11 @@ fn eval_dynamic_array_push_unshift_call(
         return Err(EvalStatus::RuntimeFatal);
     }
     let inserted_values = inserted.iter().map(|arg| arg.value).collect::<Vec<_>>();
-    let replacement =
-        eval_array_push_unshift_replacement(name, array.value, &inserted_values, values)?;
-    let result = eval_array_push_unshift_count_result(array.value, inserted_values.len(), values)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    with_collection_call(context, values, |context, values, _, result| {
+        result.replace(Some(eval_array_push_unshift_count_result(array.value, inserted_values.len(), values)?));
+        let replacement = eval_array_push_unshift_replacement(name, array.value, &inserted_values, values)?;
+        write_back_owned_ref_target(target, replacement, context, values)
+    }).map(Some)
 }
 
 /// Evaluates a dynamic `array_splice()` call against a writable array.
@@ -242,15 +245,13 @@ fn eval_dynamic_array_splice_call(
     };
     let length = optional_evaluated_ref_arg(&bound, 2).map(|arg| arg.value);
     let replacement_arg = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
-    let (removed, replacement) = eval_array_splice_removed_and_replacement(
-        array.value,
-        offset.value,
-        length,
-        replacement_arg,
-        values,
-    )?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(removed))
+    with_collection_call(context, values, |context, values, _, result| {
+        let (removed, replacement) = eval_array_splice_removed_and_replacement(
+            array.value, offset.value, length, replacement_arg, values,
+        )?;
+        result.replace(Some(removed));
+        write_back_owned_ref_target(target, replacement, context, values)
+    }).map(Some)
 }
 
 /// Evaluates a dynamic internal array pointer call against a writable array.
@@ -291,10 +292,11 @@ fn eval_dynamic_array_sort_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement = eval_array_sort_replacement(name, array.value, flags, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    with_collection_call(context, values, |context, values, _, result| {
+        result.replace(Some(values.bool_value(true)?));
+        let replacement = eval_array_sort_replacement(name, array.value, flags, values)?;
+        write_back_owned_ref_target(target, replacement, context, values)
+    }).map(Some)
 }
 
 /// Evaluates a dynamic user-comparator sort call against a writable array.
@@ -311,11 +313,11 @@ fn eval_dynamic_user_sort_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement =
-        eval_user_sort_replacement(name, array.value, callback.value, context, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(target, replacement, context, values, None)?;
-    Ok(Some(result))
+    with_collection_call(context, values, |context, values, _, result| {
+        result.replace(Some(values.bool_value(true)?));
+        let replacement = eval_user_sort_replacement(name, array.value, callback.value, context, values)?;
+        write_back_owned_ref_target(target, replacement, context, values)
+    }).map(Some)
 }
 
 /// Evaluates a dynamic `preg_match()` call when `$matches` is a writable lvalue.
@@ -347,8 +349,7 @@ fn eval_dynamic_preg_match_call(
     let offset = eval_preg_offset_value(offset, values)?;
     let (result, matches_array) =
         eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
-    eval_write_preg_matches_target(target, matches_array, context, values)?;
-    Ok(Some(result))
+    eval_write_preg_matches_target(target, result, matches_array, context, values).map(Some)
 }
 
 /// Evaluates a dynamic `preg_match_all()` call when `$matches` is a writable lvalue.
@@ -380,8 +381,7 @@ fn eval_dynamic_preg_match_all_call(
     let offset = eval_preg_offset_value(offset, values)?;
     let (result, matches_array) =
         eval_preg_match_all_capture_result(pattern.value, subject.value, flags, offset, values)?;
-    eval_write_preg_matches_target(target, matches_array, context, values)?;
-    Ok(Some(result))
+    eval_write_preg_matches_target(target, result, matches_array, context, values).map(Some)
 }
 
 /// Evaluates a dynamic `flock()` call when `$would_block` is a writable lvalue.
@@ -436,67 +436,9 @@ fn eval_dynamic_fsockopen_call(
     }
     let error_code_target = optional_dynamic_ref_target(error_code)?;
     let error_message_target = optional_dynamic_ref_target(error_message)?;
-    let (result, error_code, error_message) =
-        eval_fsockopen_with_error_result(host.value, port.value, context, values)?;
-    if let Some(target) = error_code_target {
-        let error_code = values.int(error_code)?;
-        eval_write_direct_ref_target(
-            target,
-            error_code,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    if let Some(target) = error_message_target {
-        let error_message = values.string(&error_message)?;
-        eval_write_direct_ref_target(
-            target,
-            error_message,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    Ok(Some(result))
-}
-
-/// Evaluates a dynamic `stream_select()` call and writes conservative empty arrays.
-fn eval_dynamic_stream_select_call(
-    evaluated_args: &[EvaluatedCallArg],
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    let (bound, _) = bind_evaluated_ref_builtin_args(
-        &["read", "write", "except", "seconds", "microseconds"],
-        evaluated_args,
-        false,
-    )?;
-    let read = required_evaluated_ref_arg(&bound, 0)?;
-    let write = required_evaluated_ref_arg(&bound, 1)?;
-    let except = required_evaluated_ref_arg(&bound, 2)?;
-    let seconds = required_evaluated_ref_arg(&bound, 3)?;
-    let targets = [
-        read.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
-        write.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
-        except.ref_target.as_ref().ok_or(EvalStatus::RuntimeFatal)?,
-    ];
-    let mut selected_args = vec![read.value, write.value, except.value, seconds.value];
-    if let Some(microseconds) = optional_evaluated_ref_arg(&bound, 4) {
-        selected_args.push(microseconds.value);
-    }
-    let result = eval_stream_select_result(&selected_args, context, values)?;
-    for target in targets {
-        let value = values.array_new(0)?;
-        eval_write_direct_ref_target(
-            target,
-            value,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    Ok(Some(result))
+    eval_fsockopen_and_write_outputs(
+        host.value, port.value, error_code_target, error_message_target, context, values,
+    ).map(Some)
 }
 
 /// Evaluates a dynamic `stream_socket_accept()` call when `$peer_name` is writable.
@@ -517,19 +459,7 @@ fn eval_dynamic_stream_socket_accept_call(
     let Some(target) = peer_name.ref_target.as_ref() else {
         return Ok(None);
     };
-    let (result, peer_name) =
-        eval_stream_socket_accept_with_peer_result(socket.value, context, values)?;
-    if let Some(peer_name) = peer_name {
-        let peer_name = values.string(&peer_name)?;
-        eval_write_direct_ref_target(
-            target,
-            peer_name,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    Ok(Some(result))
+    eval_stream_socket_accept_and_write_peer(socket.value, Some(target), context, values).map(Some)
 }
 
 /// Evaluates a dynamic `stream_socket_recvfrom()` call when `$address` is writable.
@@ -551,19 +481,7 @@ fn eval_dynamic_stream_socket_recvfrom_call(
     let Some(target) = address.ref_target.as_ref() else {
         return Ok(None);
     };
-    let (result, address) =
-        eval_stream_socket_recvfrom_with_address_result(socket.value, length.value, context, values)?;
-    if let Some(address) = address {
-        let address = values.string(&address)?;
-        eval_write_direct_ref_target(
-            target,
-            address,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    Ok(Some(result))
+    eval_stream_socket_recvfrom_and_write_address(socket.value, length.value, Some(target), context, values).map(Some)
 }
 
 /// Returns a writable target for an optional dynamic by-reference argument.

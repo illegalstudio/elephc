@@ -12,7 +12,6 @@
 //! - Shared indexed payloads still require an identity-preserving representation adapter.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
 
 /// Emits graph filling and per-entry live-reference selection for associative capture output.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -28,26 +27,44 @@ pub(super) fn emit_reference_child_slot(emitter: &mut Emitter) {
     emitter.label_global(name);
     if arm {
         emitter.instruction(&format!("cbz x0, {name}_invalid"));                // reject a missing reference before reading its allocation header
-        emitter.instruction("ldurb w9, [x0, #-8]");                             // inspect the managed heap kind of the outer owner
-        emitter.instruction(&format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}"));   // native aliases use a two-word ref-cell
+        elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "w9", "x0");
+        elephc_memoir::heap_kind::emit_compare_kind(
+            emitter,
+            "w9",
+            elephc_memoir::layout::REFERENCE_CELL_KIND,
+        );                                                                      // native aliases use a two-word ref-cell
         emitter.instruction(&format!("b.eq {name}_valid"));                     // the first word is already the writable child slot
-        emitter.instruction("ldr x9, [x0]");                                    // eval references use a boxed Mixed wrapper
-        emitter.instruction("cmp x9, #7");                                      // require the nested Mixed tag
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+        elephc_memoir::emit_compare_value_tag(
+            emitter,
+            "x9",
+            elephc_memoir::ValueTag::MIXED,
+        );
         emitter.instruction(&format!("b.ne {name}_invalid"));                   // reject ordinary PHP values
-        emitter.instruction("ldr x9, [x0, #16]");                               // inspect eval's persistent-reference marker
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "x9", "x0");
         emitter.instruction("cmp x9, #1");                                      // reject detached nested boxes
         emitter.instruction(&format!("b.ne {name}_invalid"));                   // reject detached eval wrappers
-        emitter.instruction("add x0, x0, #8");                                  // return the wrapper's writable child slot
+        elephc_memoir::layout::emit_mixed_low_address(emitter, "x0", "x0");
     } else {
         emitter.instruction("test rax, rax");                                   // reject a missing reference
         emitter.instruction(&format!("jz {name}_invalid"));                     // reject a missing reference before reading its header
-        emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // recognize native ref-cells
+        elephc_memoir::heap_kind::emit_compare_kind_x86_64(
+            emitter,
+            "rax",
+            elephc_memoir::layout::REFERENCE_CELL_KIND,
+        );
         emitter.instruction(&format!("je {name}_valid"));                       // accept the native two-word reference cell
-        emitter.instruction("cmp QWORD PTR [rax], 7");                          // require an eval nested Mixed wrapper
+        elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rax");
+        elephc_memoir::emit_compare_value_tag(
+            emitter,
+            "r10",
+            elephc_memoir::ValueTag::MIXED,
+        );
         emitter.instruction(&format!("jne {name}_invalid"));                    // reject an ordinary boxed PHP value
-        emitter.instruction("cmp QWORD PTR [rax + 16], 1");                     // require a persistent eval reference
+        elephc_memoir::layout::emit_load_mixed_high(emitter, "r10", "rax");
+        emitter.instruction("cmp r10, 1");                                      // require a persistent eval reference
         emitter.instruction(&format!("jne {name}_invalid"));                    // reject a detached eval wrapper
-        emitter.instruction("add rax, 8");                                      // return the wrapper's writable child slot
+        elephc_memoir::layout::emit_mixed_low_address(emitter, "rax", "rax");
     }
     emitter.label(&format!("{name}_valid"));
     emitter.instruction("ret");                                                 // return the validated writable child slot

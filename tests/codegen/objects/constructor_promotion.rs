@@ -221,17 +221,11 @@ echo ":" . $fromReturn->getName();
     assert_eq!(out, "InDrC:idFC:id");
 }
 
-/// A `parent::__construct()` that OMITS a by-reference promoted default still binds a cell
-/// that outlives the call.
-///
-/// The caller-side cell for an omitted optional by-reference argument is an ordinary stack
-/// slot released when the call returns — except where the callee can KEEP the reference, and
-/// a constructor that promotes `&$value` into a property is exactly that case. `new Child()`
-/// reaches the parent constructor through the lexical-static lowering rather than the
-/// object-allocation one, so it needs the same exemption and nothing pinned it before.
+/// A parent constructor called through lexical static dispatch must keep its
+/// promoted default alive until the child releases it.
 #[test]
 fn test_parent_constructor_by_ref_promoted_default_outlives_the_call() {
-    let out = compile_and_run(
+    let out = compile_and_run_with_heap_debug(
         r#"<?php
 class Base {
     public function __construct(public int &$value = 1) {}
@@ -245,7 +239,9 @@ $c->value = 7;
 echo ":", $c->value;
 "#,
     );
-    assert_eq!(out, "1:7");
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1:7");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// `new $cls($var)` — a DYNAMIC constructor call with a runtime class string — reaches the
@@ -278,25 +274,11 @@ echo $shared, ":", $eager->value;
     assert_eq!(out, "42:42:7:1");
 }
 
-/// THE DYNAMIC-NEW CELL-LIFETIME PIN. `new $cls($holder->n)` passes a PROPERTY, not a local,
-/// to a by-reference promoted constructor parameter — and a property source is exactly the
-/// shape that plans a real caller-side cell (`plan_ref_arg_temp_cells` skips locals, whose
-/// own frame slot is passed directly, and array elements, which already have an address).
-///
-/// The promoted property BORROWS that cell for the object's whole life, so it must be heap
-/// storage: this fixture reads the property AFTER the constructor returned, which a
-/// caller-stack cell could not survive. Reverting the dynamic-new path to
-/// `RefArgCellLifetime::CallOnly` makes this program fail to compile — the receiver-register
-/// stager refuses to stage a cell while the receiver sits in a caller-saved register
-/// (verified by flipping the constant: *"receiver-register method call staging a
-/// by-reference cell with the receiver in x0"*).
-///
-/// HEAP BALANCE IS DELIBERATELY NOT ASSERTED: the borrowed cell is never freed (one 16-byte
-/// block per constructed object), the narrower pre-existing defect `materialize_temporary_ref_arg_cell`
-/// documents — only the object model can own that cell.
+/// Dynamic construction retains a property argument and fixed construction retains
+/// the omitted default. Both cells must retire with their respective objects.
 #[test]
 fn test_dynamic_new_by_ref_promoted_property_from_a_property_source_outlives_the_call() {
-    let out = compile_and_run(
+    let out = compile_and_run_with_heap_debug(
         r#"<?php
 class Box {
     public function __construct(public int &$value = 1) {}
@@ -309,7 +291,67 @@ $dynamic = new $cls($holder->n);
 echo $dynamic->value, ":", $holder->n, ":", $eager->value;
 "#,
     );
-    assert_eq!(out, "42:42:1");
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "42:42:1");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A default survives return, separates on clone, and retires even on constructor unwind.
+#[test]
+fn test_promoted_typed_reference_default_owners() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class TypedDefault {
+    public function __construct(public int &$value = 42) {}
+}
+class ThrowingDefault {
+    public function __construct(public int &$value = 9) { throw new Exception("caught"); }
+}
+function makeDefault(): TypedDefault { return new TypedDefault(); }
+function makeLocal(): TypedDefault {
+    $local = 48;
+    return new TypedDefault($local);
+}
+function exerciseDefaults(): void {
+    $escaped = makeLocal();
+    gc_collect_cycles();
+    echo $escaped->value, "|";
+    $original = makeDefault();
+    $copy = clone $original;
+    $original->value = 43;
+    echo $original->value, ":", $copy->value, "|";
+    $n = 7;
+    $alias = new TypedDefault($n);
+    $other = clone $alias;
+    $other->value = 8;
+    echo $n, ":", $alias->value, "|";
+    try { new ThrowingDefault(); } catch (Exception $e) { echo $e->getMessage(); }
+}
+exerciseDefaults();
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "48|43:42|8:8|caught");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Replacing a singleton property's string must leave the clone's bytes intact.
+#[test]
+fn test_promoted_typed_reference_clone_string_storage() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class StringDefault {
+    public function __construct(public string &$value = "hello") {}
+}
+function cloneStringDefault(): void {
+    $original = new StringDefault();
+    $original->value = "value" . strval(strlen("x"));
+    $copy = clone $original;
+    $original->value = "changed";
+    echo $copy->value, ":", $original->value;
+}
+cloneStringDefault();
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "value1:changed");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies a readonly by-reference promoted property compiles and throws PHP's catchable

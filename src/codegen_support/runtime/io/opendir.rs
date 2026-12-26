@@ -12,7 +12,7 @@
 //!   `readdir()`, `rewinddir()`, and `closedir()` can hand it back to libc.
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::buffers::native_fd_owner::{NativeHandleKind, NativeHandleOwner};
 
 /// opendir: open a directory stream and return its descriptor.
 /// Input:  AArch64 x1/x2 = directory path string
@@ -71,7 +71,7 @@ pub fn emit_opendir(emitter: &mut Emitter) {
     emitter.label("__rt_opendir_no_glob");
 
     // -- set up stack frame --
-    emitter.instruction("sub sp, sp, #32");                                     // frame for the saved registers and the DIR* slot
+    emitter.instruction("sub sp, sp, #96");                                     // frame for the saved registers and guarded DIR*
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
@@ -82,24 +82,32 @@ pub fn emit_opendir(emitter: &mut Emitter) {
     emitter.bl_c("opendir");
     emitter.instruction("cbz x0, __rt_opendir_fail");                           // a NULL DIR* means opendir failed
     emitter.instruction("str x0, [sp, #16]");                                   // save the DIR* across the dirfd call
+    let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(32), NativeHandleKind::DirectoryStream);
 
     // -- recover the underlying descriptor with dirfd --
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the guarded DIR* for dirfd
     emitter.bl_c("dirfd");
     emitter.instruction("sxtw x0, w0");                                         // normalize the C int descriptor before indexing the table
+    emitter.instruction("cmp x0, #0");                                          // dirfd can fail after opendir succeeds
+    emitter.instruction("b.lt __rt_opendir_bad_fd");                            // retire the unpublished DIR* on failure
+    emitter.instruction("str x0, [sp, #24]");                                   // preserve the descriptor through table growth
 
     // -- record the DIR* in the fd->DIR* table for readdir/closedir --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::DirHandles, "x0", "x9");
     emitter.instruction("ldr x10, [sp, #16]");                                  // reload the DIR* handle
-    emitter.instruction("str x10, [x9]");                                       // _dir_handles[fd] = DIR*
+    owner.emit_transfer_at(emitter);
+    emitter.instruction("ldr x0, [sp, #24]");                                   // return the published directory descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the frame
+    emitter.instruction("add sp, sp, #96");                                     // release the frame
     emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
+    emitter.label("__rt_opendir_bad_fd");
+    owner.emit_close_at(emitter);
     emitter.label("__rt_opendir_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 reports an opendir failure
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the frame
+    emitter.instruction("add sp, sp, #96");                                     // release the frame
     emitter.instruction("ret");                                                 // return the failure result
+    owner.emit_cleanup(emitter);
 }
 
 /// Emits the Linux x86_64 stream runtime helper for opendir.
@@ -155,7 +163,7 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // reserve a spill slot for the DIR* handle
+    emitter.instruction("sub rsp, 80");                                         // reserve the DIR* spill and native handle owner
 
     // -- null-terminate the directory path --
     emitter.instruction("call __rt_cstr");                                      // convert the path to a C string, rax = C string
@@ -166,6 +174,7 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // a NULL DIR* means opendir failed
     emitter.instruction("jz __rt_opendir_fail_x86");                            // bail out on an opendir failure
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the DIR* across the dirfd call
+    let owner = NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(0), NativeHandleKind::DirectoryStream);
 
     // -- recover the underlying descriptor with dirfd --
     emitter.instruction("mov rdi, rax");                                        // DIR* argument for dirfd
@@ -173,17 +182,23 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- record the DIR* in the fd->DIR* table for readdir/closedir --
     emitter.instruction("cdqe");                                                // normalize the C int descriptor before indexing the table
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::DirHandles, "rax", "r10");
+    emitter.instruction("test rax, rax");                                       // dirfd can fail after opendir succeeds
+    emitter.instruction("js __rt_opendir_bad_fd_x86");                          // retire the unpublished DIR* on failure
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the descriptor through table growth
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the DIR* handle
-    emitter.instruction("mov QWORD PTR [r10], r9");                             // _dir_handles[fd] = DIR*
-    emitter.instruction("add rsp, 16");                                         // release the frame
+    owner.emit_transfer_at(emitter);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the published directory descriptor
+    emitter.instruction("add rsp, 80");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
     emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
+    emitter.label("__rt_opendir_bad_fd_x86");
+    owner.emit_close_at(emitter);
     emitter.label("__rt_opendir_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 reports an opendir failure
-    emitter.instruction("add rsp, 16");                                         // release the frame
+    emitter.instruction("add rsp, 80");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure result
+    owner.emit_cleanup(emitter);
 }

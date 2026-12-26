@@ -51,8 +51,6 @@ pub(crate) const HIGHLIGHT: &str = "__rt_highlight";
 pub(crate) const SCAN_FN: &str = "_elephc_highlight_scan_fn";
 /// The slot a call site publishes the tokenizer bridge's scan release into.
 pub(crate) const RELEASE_FN: &str = "_elephc_highlight_release_fn";
-/// The texts the program set: an owned pointer (or zero) and a length per directive.
-const TEXTS_STORE: &str = "_highlight_texts";
 /// The startup texts, in the program's data: a pointer and a length per directive.
 const STARTUP_TEXTS: &str = "_highlight_startup_texts";
 
@@ -184,7 +182,10 @@ fn text_len(symbol: &str) -> usize {
 
 /// Appends the data directives of this module.
 pub(crate) fn emit_highlight_data(out: &mut String, target: Target) {
-    out.push_str(&comm_directive(TEXTS_STORE, 16 * crate::codegen_support::HIGHLIGHT_DIRECTIVES.len(), target));
+    out.push_str(&comm_directive(
+        elephc_memoir::persistent_text::HIGHLIGHT_TEXTS,
+        elephc_memoir::persistent_text::highlight_bytes(crate::codegen_support::HIGHLIGHT_DIRECTIVES.len()), target,
+    ));
     out.push_str(&comm_directive(SCAN_FN, 8, target));
     out.push_str(&comm_directive(RELEASE_FN, 8, target));
     for (symbol, text) in TEXTS.iter().chain(NEGATIVE_TEXTS.iter()) {
@@ -203,27 +204,12 @@ pub(crate) fn emit_highlight(emitter: &mut Emitter) {
 /// Links the cleanup record at `guard` into the exception activation chain, with `callback`
 /// and this frame's pointer as its data.
 fn link_guard(a: &mut Asm<'_>, guard: usize, callback: &str) {
-    let [t0, t1, t2, ..] = a.t;
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.area(t0, guard);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, callback);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    elephc_memoir::buffers::owned_bytes::emit_reader_guard(a.e, guard, callback);
 }
 
 /// Unlinks the cleanup record at `guard`.
 fn unlink_guard(a: &mut Asm<'_>, guard: usize) {
-    let record = a.arg(0);
-    a.area(record, guard);
-    a.call("__rt_exception_unguard_owned");
+    elephc_memoir::buffers::owned_bytes::emit_detach_reader(a.e, guard);
 }
 
 /// Writes `count` bytes of the data symbol `symbol` as one output write.

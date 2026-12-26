@@ -9,6 +9,46 @@
 
 use crate::support::*;
 
+/// Cleanup must skip the retiring frame before reading its released argument storage.
+/// The live outer caller must still appear, so an empty backtrace cannot satisfy this test.
+#[test]
+fn test_eval_cleanup_exception_backtrace_handles_retired_argument_storage() {
+    let out = compile_and_run_capture(
+        r#"<?php
+        function retire_eval_storage(): void {
+            eval('
+                class EvalBacktraceRetiredOwner {
+                    public function __destruct() { throw new RuntimeException("retired"); }
+                }
+                $resource = stream_context_create([
+                    "test" => ["owner" => new EvalBacktraceRetiredOwner()],
+                ]);
+            ');
+        }
+        function active_eval_caller(): void {
+            retire_eval_storage();
+            echo "unreachable";
+        }
+        active_eval_caller();"#,
+    );
+    assert_eq!(out.status.code(), Some(255), "{}\n{}", out.stdout, out.stderr);
+    assert!(
+        out.stderr.contains("Fatal error: Uncaught RuntimeException: retired"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("active_eval_caller()\n#1 {main}"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        !out.stderr.contains("retire_eval_storage()"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// Descendants preserve properties and custom constructor behavior inherited through user parents.
 #[test]
 fn test_throwable_grandchildren_preserve_inherited_storage_and_constructor() {

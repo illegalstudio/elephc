@@ -23,11 +23,16 @@ use crate::codegen_support::runtime::{
 };
 use crate::ir::RuntimeFnId;
 
-/// Temporary stack: the first array cell at 0, the callback cell being normalized at 32
-/// (where `acquire_callback_descriptor` expects it), the second array cell at 64 and the
-/// acquired key comparator descriptor at `KEY_DESCRIPTOR`.
-const BORROWED_BYTES: usize = 112;
-const KEY_DESCRIPTOR: usize = 96;
+use elephc_memoir::values::stack_cell::BORROWED_MIXED_ARG_CELL_BYTES;
+
+/// Callback cell passed to the existing callable normalizer.
+const CALLBACK_CELL: usize = BORROWED_MIXED_ARG_CELL_BYTES;
+/// Borrowed second-array cell, following the first-array and callback cells.
+const SECOND_ARRAY_CELL: usize = 2 * BORROWED_MIXED_ARG_CELL_BYTES;
+/// Stack slot retaining the key comparator until the call.
+const KEY_DESCRIPTOR: usize = 3 * BORROWED_MIXED_ARG_CELL_BYTES;
+/// Aligned stack reservation for the three cells and descriptor slot.
+const BORROWED_BYTES: usize = KEY_DESCRIPTOR + 16;
 
 /// One comparator set operation: its PHP name, runtime mode and comparator operands.
 struct SetForm {
@@ -158,7 +163,7 @@ fn lower_comparator(ctx: &mut FunctionContext<'_>, inst: &Instruction, form: &Se
     }
     abi::emit_reserve_temporary_stack(ctx.emitter, BORROWED_BYTES);
     super::boxed_membership::store_borrowed_cell(ctx, first, 0)?;
-    super::boxed_membership::store_borrowed_cell(ctx, second, 64)?;
+    super::boxed_membership::store_borrowed_cell(ctx, second, SECOND_ARRAY_CELL)?;
     let array_messages = if form.names_given_type {
         [
             format!("{name}(): Argument #1 ($array) must be of type array"),
@@ -170,7 +175,7 @@ fn lower_comparator(ctx: &mut FunctionContext<'_>, inst: &Instruction, form: &Se
             format!("{name}(): Argument #2 ($array2) must be of type array"),
         ]
     };
-    for (message, offset) in array_messages.iter().zip([0, 64]) {
+    for (message, offset) in array_messages.iter().zip([0, SECOND_ARRAY_CELL]) {
         super::boxed_predicates::validate_source_at(ctx, message, BORROWED_BYTES, offset);
     }
     if let (Some(value), Some(_)) = (form.value_comparator, form.key_comparator) {
@@ -189,7 +194,7 @@ fn lower_comparator(ctx: &mut FunctionContext<'_>, inst: &Instruction, form: &Se
     abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), result);
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 5), KEY_DESCRIPTOR);
     abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
-    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), 64);
+    abi::emit_temporary_stack_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), SECOND_ARRAY_CELL);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), form.mode);
     abi::emit_load_int_immediate(
         ctx.emitter,
@@ -210,6 +215,6 @@ fn acquire_comparator(
     (operand, error): (usize, &'static str),
 ) -> Result<()> {
     let callback = expect_operand(inst, operand)?;
-    super::boxed_membership::store_borrowed_cell(ctx, callback, 32)?;
+    super::boxed_membership::store_borrowed_cell(ctx, callback, CALLBACK_CELL)?;
     super::boxed_predicates::acquire_callback_descriptor(ctx, inst, callback, name, error)
 }

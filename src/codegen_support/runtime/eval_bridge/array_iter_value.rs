@@ -8,6 +8,7 @@
 //! - Integer key 1 and string key "1" remain distinct during traversal.
 //! - Returned cells own their payload and never expose mutable source element boxes.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
 
@@ -26,10 +27,10 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_deref");                                 // iterate the current array inside a reference wrapper
     emitter.instruction("str x0, [sp, #0]");                                    // save the concrete receiver before inspecting its tag
     emitter.instruction("cbz x0, __elephc_eval_value_array_iter_value_null");   // null handles produce a null value
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed Mixed runtime tag
-    emitter.instruction("cmp x9, #4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __elephc_eval_value_array_iter_value_indexed");   // indexed arrays expose integer positions as foreach values
-    emitter.instruction("cmp x9, #5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("b.eq __elephc_eval_value_array_iter_value_assoc");     // associative arrays expose insertion-order hash values
     emitter.instruction("b __elephc_eval_value_array_iter_value_null");         // scalar values have no foreach-visible value
     emitter.label("__elephc_eval_value_array_iter_value_indexed");
@@ -39,7 +40,7 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_array_get");                             // acquire an independent indexed element value
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // restore linkage with the owned element
     emitter.label("__elephc_eval_value_array_iter_value_assoc");
-    emitter.instruction("ldr x9, [x0, #8]");                                    // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x9", "x0");
     emit_branch_if_null_container(
         emitter,
         "x9",
@@ -63,22 +64,20 @@ fn aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // use the returned cursor for the next hash iterator call
     emitter.instruction("b __elephc_eval_value_array_iter_value_assoc_loop");   // continue walking until the requested position is reached
     emitter.label("__elephc_eval_value_array_iter_value_assoc_box");
-    emitter.instruction("cmp x5, #7");                                          // recognize an already boxed Mixed entry
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // recognize an already boxed Mixed entry
     emitter.instruction("b.eq __elephc_eval_value_array_iter_value_clone");     // detach existing boxes before exposing their values
     emitter.instruction("mov x0, x5");                                          // select the concrete per-entry tag
     emitter.instruction("mov x1, x3");                                          // borrow the iterator value low payload
     emitter.instruction("mov x2, x4");                                          // borrow the iterator value high payload
-    emitter.instruction("bl __rt_mixed_from_value");                            // copy strings or retain nested arrays independently
+    // Copy strings or retain nested arrays independently
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // return the acquired concrete value
     emitter.label("__elephc_eval_value_array_iter_value_clone");
     emitter.instruction("mov x0, x3");                                          // borrow the entry's boxed Mixed payload
     emitter.instruction("bl __rt_mixed_clone");                                 // create an independent value while retaining resource identity
     emitter.instruction("b __elephc_eval_value_array_iter_value_done");         // return the detached element owner
     emitter.label("__elephc_eval_value_array_iter_value_null");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 = null
-    emitter.instruction("mov x1, xzr");                                         // null values do not use a low payload word
-    emitter.instruction("mov x2, xzr");                                         // null values do not use a high payload word
-    emitter.instruction("bl __rt_mixed_from_value");                            // box null for invalid foreach-value requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_array_iter_value_done");
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the iterator-value wrapper frame
@@ -100,10 +99,10 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the concrete receiver for positional lookup
     emitter.instruction("test rdi, rdi");                                       // null handles produce a null value
     emitter.instruction("jz __elephc_eval_value_array_iter_value_null");        // branch to boxed null for null runtime cells
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the boxed Mixed runtime tag
-    emitter.instruction("cmp r10, 4");                                          // tag 4 = indexed array
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "r10", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __elephc_eval_value_array_iter_value_indexed");     // indexed arrays expose integer positions as foreach values
-    emitter.instruction("cmp r10, 5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("je __elephc_eval_value_array_iter_value_assoc");       // associative arrays expose insertion-order hash values
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_null");       // scalar values have no foreach-visible value
     emitter.label("__elephc_eval_value_array_iter_value_indexed");
@@ -113,7 +112,7 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_array_get");                           // acquire an independent indexed element value
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // restore linkage with the owned element
     emitter.label("__elephc_eval_value_array_iter_value_assoc");
-    emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                        // load the hash payload pointer from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "r10", "rdi");
     emit_branch_if_null_container(
         emitter,
         "r10",
@@ -137,22 +136,20 @@ fn x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, rax");                                        // use the returned cursor for the next hash iterator call
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_assoc_loop"); // continue walking until the requested position is reached
     emitter.label("__elephc_eval_value_array_iter_value_assoc_box");
-    emitter.instruction("cmp r9, 7");                                           // recognize an already boxed Mixed entry
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // recognize an already boxed Mixed entry
     emitter.instruction("je __elephc_eval_value_array_iter_value_clone");       // detach existing boxes before exposing their values
     emitter.instruction("mov rax, r9");                                         // select the concrete per-entry tag
     emitter.instruction("mov rdi, rcx");                                        // borrow the iterator value low payload
     emitter.instruction("mov rsi, r8");                                         // borrow the iterator value high payload
-    emitter.instruction("call __rt_mixed_from_value");                          // copy strings or retain nested arrays independently
+    // Copy strings or retain nested arrays independently
+    mixed_boxing::emit_prepared(emitter);
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // return the acquired concrete value
     emitter.label("__elephc_eval_value_array_iter_value_clone");
     emitter.instruction("mov rax, rcx");                                        // borrow the entry's boxed Mixed payload
     emitter.instruction("call __rt_mixed_clone");                               // create an independent value while retaining resource identity
     emitter.instruction("jmp __elephc_eval_value_array_iter_value_done");       // return the detached element owner
     emitter.label("__elephc_eval_value_array_iter_value_null");
-    emitter.instruction("mov eax, 8");                                          // runtime tag 8 = null
-    emitter.instruction("xor edi, edi");                                        // null values do not use a low payload word
-    emitter.instruction("xor esi, esi");                                        // null values do not use a high payload word
-    emitter.instruction("call __rt_mixed_from_value");                          // box null for invalid foreach-value requests
+    elephc_memoir::values::mixed_boxing::emit_null(emitter);
     emitter.label("__elephc_eval_value_array_iter_value_done");
     emitter.instruction("add rsp, 32");                                         // release the iterator-value wrapper slots
     emitter.instruction("pop rbp");                                             // restore the Rust caller frame pointer

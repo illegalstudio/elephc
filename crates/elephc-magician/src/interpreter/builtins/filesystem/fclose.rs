@@ -16,6 +16,7 @@ eval_builtin! {
 
 use super::super::super::*;
 use super::*;
+use super::user_wrapper_streams::{UserWrapperRetirement, eval_retire_user_wrapper_stream};
 
 /// Dispatches direct eval calls for the `fclose` filesystem builtin through the area dispatcher.
 pub(in crate::interpreter) fn eval_fclose_declared_call(
@@ -49,8 +50,9 @@ pub(in crate::interpreter) fn eval_builtin_fclose(
     let [stream] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let stream = eval_expr(stream, context, scope, values)?;
-    eval_fclose_result(stream, context, values)
+    with_eval_operands(&[stream], context, scope, values, |args, context, _, values| {
+        eval_fclose_result(args[0], context, values)
+    })
 }
 
 /// Closes one materialized stream resource and returns whether it succeeded.
@@ -60,9 +62,12 @@ pub(in crate::interpreter) fn eval_fclose_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id = eval_stream_resource_id(stream, values)?;
-    if let Some(result) = eval_user_wrapper_fclose_result(id, context, values)? {
-        if values.truthy(result)? { values.resource_closed(stream)?; }
-        return Ok(result);
+    if context.stream_resources().wrapper_operation_blocks_close(id) {
+        values.warning("fclose(): cannot close the provided stream, as it must not be manually closed")?;
+        return values.bool_value(false);
+    }
+    if eval_retire_user_wrapper_stream(id, UserWrapperRetirement::ExplicitClose(stream), context, values)? {
+        return values.bool_value(true);
     }
     let closed = context.stream_resources_mut().close(id);
     if closed { values.resource_closed(stream)?; }

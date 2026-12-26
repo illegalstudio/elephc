@@ -7,8 +7,6 @@
 //! Key details:
 //! - Copies raw memory bytes into a PHP byte string.
 
-use std::slice;
-
 use super::super::super::*;
 
 
@@ -57,6 +55,7 @@ fn eval_ptr_read_string_result(
         return Err(EvalStatus::RuntimeFatal);
     }
     let length = usize::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let bytes = unsafe { slice::from_raw_parts(address.cast::<u8>(), length) };
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(address.cast::<u8>(), length) }
+        .ok_or(EvalStatus::RuntimeFatal)?;
     values.string_bytes_value(bytes)
 }

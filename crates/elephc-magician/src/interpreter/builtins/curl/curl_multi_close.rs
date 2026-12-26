@@ -5,11 +5,8 @@
 //! - `crate::interpreter::builtins::curl` dispatch.
 //!
 //! Key details:
-//! - A NO-OP past argument validation, exactly as in PHP 8 and exactly as
-//!   `crate::curl_prelude::curl_multi_close` (an empty body) — the same shape
-//!   `curl_close()` already has here. The multi handle stays usable and stays allocated
-//!   until `EvalStreamResources::drop`, which is where every eval-owned curl handle is
-//!   freed.
+//! - PHP detaches each easy handle and leaves the multi handle available for reuse.
+//! - Detached PHP owners are retired after the bridge and table stop referencing them.
 
 eval_builtin! {
     contract: "curl_multi_close",
@@ -19,6 +16,8 @@ eval_builtin! {
 }
 
 use super::*;
+use crate::curl_ffi as ffi;
+use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder, RuntimeOwnerBatch};
 
 /// Evaluates `curl_multi_close($multi_handle)` over one eval expression.
 pub(in crate::interpreter) fn eval_builtin_curl_multi_close(
@@ -30,8 +29,9 @@ pub(in crate::interpreter) fn eval_builtin_curl_multi_close(
     let [multi_handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let multi_handle = eval_expr(multi_handle, context, scope, values)?;
-    eval_curl_multi_close_result(multi_handle, context, values)
+    with_eval_operands(&[multi_handle], context, scope, values, |arguments, context, _, values| {
+        eval_curl_multi_close_result(arguments[0], context, values)
+    })
 }
 
 /// Dispatches evaluated `curl_multi_close()` calls through the builtin leaf.
@@ -46,12 +46,23 @@ pub(in crate::interpreter) fn eval_curl_multi_close_values_result(
     eval_curl_multi_close_result(*multi_handle, context, values)
 }
 
-/// Validates `$multi_handle` and returns `null`, never touching the bridge.
+/// Detaches each registered easy owner before any of their destructors can run.
 fn eval_curl_multi_close_result(
     multi_handle: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_curl_multi_raw("curl_multi_close", multi_handle, context, values)?;
+    let (multi_id, multi_raw) = eval_curl_multi_handle("curl_multi_close", multi_handle, context, values)?;
+    let attached = context.stream_resources().curl_multi_attached(multi_id).unwrap_or_default();
+    let mut owners = RuntimeOwnerBatch::empty();
+    for easy_id in attached {
+        let Some(easy_raw) = context.resource_context(easy_id).stream_resources().curl_easy_raw(easy_id) else { continue; };
+        if ffi::multi_detach_for_close(multi_raw, easy_raw) == 0 {
+            owners.extend(context.stream_resources_mut().detach_curl_multi_easy(multi_id, easy_id));
+        }
+    }
+    crate::interpreter::scope_cells::retire_eval_owner_batch(
+        owners, ReleaseOrder::Forward, CleanupErrorPolicy::First, context, values,
+    )?;
     values.null()
 }

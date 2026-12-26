@@ -65,9 +65,6 @@ fn eval_inet_ntop_ipv6(address: &[u8]) -> Option<Vec<u8>> {
             text.len() as libc::socklen_t,
         )
     };
-    if rendered.is_null() {
-        return None;
-    }
-    // SAFETY: a non-null result is `text`, NUL-terminated by the formatter.
-    Some(unsafe { CStr::from_ptr(text.as_ptr()) }.to_bytes().to_vec())
+    // SAFETY: a non-null result points to `text`, NUL-terminated by the formatter.
+    unsafe { copy_c_string(rendered) }
 }

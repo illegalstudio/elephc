@@ -37,9 +37,8 @@ pub fn emit_zval_pack(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: zval_pack ---");
     emitter.label_global("__rt_zval_pack");
-    emitter.instruction("ldr x2, [x0, #16]");                                   // load the high payload word from the Mixed cell
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the low payload word from the Mixed cell
-    emitter.instruction("ldr x0, [x0]");                                        // load the runtime value tag from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x0");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x0");
     emitter.instruction("b __rt_zval_pack_element");                            // tail-call the shared dispatch core
 
     emit_zval_pack_element_aarch64(emitter);
@@ -55,9 +54,9 @@ fn emit_zval_pack_element_aarch64(emitter: &mut Emitter) {
     super::phpext_depth::emit_guard(emitter);
     emit_normalize_pointer_word_tag(emitter, "x0", "x1", "x9", "__rt_zval_pack_element_tag_ready");
 
-    emitter.instruction("cmp x0, #4");                                          // only container-shaped tags can carry the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("b.lt __rt_zval_pack_element_input_ready");             // scalar payloads preserve their original bits
-    emitter.instruction("cmp x0, #6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT); // indexed arrays, hashes, and objects occupy tags 4 through 6
     emitter.instruction("b.gt __rt_zval_pack_element_input_ready");             // nested Mixed and other tags use ordinary dispatch
     emit_branch_if_null_container(
         emitter,
@@ -67,7 +66,7 @@ fn emit_zval_pack_element_aarch64(emitter: &mut Emitter) {
     );
     emitter.instruction("b __rt_zval_pack_element_input_ready");                // pack the valid container payload
     emitter.label("__rt_zval_pack_element_null_input");
-    emitter.instruction("mov x0, #8");                                          // convert a legacy container-shaped null to IS_NULL
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL); // convert a legacy container-shaped null to IS_NULL
     emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
     emitter.instruction("mov x2, #0");                                          // canonical null has no high payload word
     emitter.label("__rt_zval_pack_element_input_ready");
@@ -81,25 +80,25 @@ fn emit_zval_pack_element_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #24]");                                   // save the high payload word
 
     // -- dispatch on the runtime value tag --
-    emitter.instruction("cmp x0, #0");                                          // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);                                          // tag 0 = integer
     emitter.instruction("b.eq __rt_zval_pack_int");                             // pack the integer payload as a PHP long
-    emitter.instruction("cmp x0, #1");                                          // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                          // tag 1 = string
     emitter.instruction("b.eq __rt_zval_pack_str");                             // pack the string payload as a zend_string
-    emitter.instruction("cmp x0, #2");                                          // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float
     emitter.instruction("b.eq __rt_zval_pack_float");                           // pack the float payload as a PHP double
-    emitter.instruction("cmp x0, #3");                                          // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool
     emitter.instruction("b.eq __rt_zval_pack_bool");                            // pack the bool payload as IS_TRUE/IS_FALSE
-    emitter.instruction("cmp x0, #8");                                          // tag 8 = null
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // tag 8 = null
     emitter.instruction("b.eq __rt_zval_pack_null");                            // pack as a PHP null
-    emitter.instruction("cmp x0, #4");                                          // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("b.eq __rt_zval_pack_idx_arr");                         // pack the indexed array into a packed zend_array
-    emitter.instruction("cmp x0, #5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("b.eq __rt_zval_pack_hash_arr");                        // pack the associative array into a hash zend_array
-    emitter.instruction("cmp x0, #7");                                          // tag 7 = nested Mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::MIXED);                                          // tag 7 = nested Mixed cell
     emitter.instruction("b.eq __rt_zval_pack_nested");                          // unwrap and pack the nested Mixed cell
-    emitter.instruction("cmp x0, #6");                                          // tag 6 = object
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("b.eq __rt_zval_pack_object");                          // pack the object pointer as IS_OBJECT_EX
-    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     emitter.instruction("b.eq __rt_zval_pack_resource");                        // pack the resource pointer as IS_RESOURCE_EX
     emitter.instruction("b __rt_zval_pack_null");                               // unknown kinds (callable, etc.) pack as null
 
@@ -188,13 +187,7 @@ fn emit_zval_pack_element_aarch64(emitter: &mut Emitter) {
 
     // -- build the 16-byte zval from the staged value and type_info --
     emitter.label("__rt_zval_pack_build");
-    emitter.instruction("mov x0, #16");                                         // zval structures are exactly 16 bytes
-    emitter.instruction("bl __rt_heap_alloc");                                  // x0 = zval storage pointer
-    emitter.instruction("ldr x10, [sp, #32]");                                  // reload the staged zval value
-    emitter.instruction("str x10, [x0]");                                       // store the zval value at offset 0
-    emitter.instruction("ldr w9, [sp, #40]");                                   // reload the staged type_info (32-bit)
-    emitter.instruction("str w9, [x0, #8]");                                    // store the type_info at offset 8
-    emitter.instruction("str wzr, [x0, #12]");                                  // zero the u2 slot at offset 12
+    elephc_memoir::interop::zval::emit_owned_staged_cell(emitter);
 
     emitter.label("__rt_zval_pack_done");
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
@@ -208,9 +201,8 @@ fn emit_zval_pack_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: zval_pack ---");
     emitter.label_global("__rt_zval_pack");
-    emitter.instruction("mov rcx, QWORD PTR [rax + 16]");                       // load the high payload word from the Mixed cell
-    emitter.instruction("mov rdx, QWORD PTR [rax + 8]");                        // load the low payload word from the Mixed cell
-    emitter.instruction("mov rax, QWORD PTR [rax]");                            // load the runtime value tag from the Mixed cell
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "rdx", "rcx", "rax");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rax");
     emitter.instruction("mov rsi, rcx");                                        // place the high payload word in the element hi register
     emitter.instruction("mov rdi, rdx");                                        // place the low payload word in the element lo register
     emitter.instruction("jmp __rt_zval_pack_element");                          // tail-call the shared dispatch core
@@ -226,9 +218,9 @@ fn emit_zval_pack_element_linux_x86_64(emitter: &mut Emitter) {
     super::phpext_depth::emit_guard(emitter);
     emit_normalize_pointer_word_tag(emitter, "rax", "rdi", "r10", "__rt_zval_pack_element_x86_tag_ready");
 
-    emitter.instruction("cmp rax, 4");                                          // only container-shaped tags can carry the null sentinel
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY); // only container-shaped tags can carry the null sentinel
     emitter.instruction("jl __rt_zval_pack_element_input_ready");               // scalar payloads preserve their original bits
-    emitter.instruction("cmp rax, 6");                                          // indexed arrays, hashes, and objects occupy tags 4 through 6
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT); // indexed arrays, hashes, and objects occupy tags 4 through 6
     emitter.instruction("jg __rt_zval_pack_element_input_ready");               // nested Mixed and other tags use ordinary dispatch
     emit_branch_if_null_container(
         emitter,
@@ -238,7 +230,7 @@ fn emit_zval_pack_element_linux_x86_64(emitter: &mut Emitter) {
     );
     emitter.instruction("jmp __rt_zval_pack_element_input_ready");              // pack the valid container payload
     emitter.label("__rt_zval_pack_element_null_input");
-    emitter.instruction("mov rax, 8");                                          // convert a legacy container-shaped null to IS_NULL
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL); // convert a legacy container-shaped null to IS_NULL
     emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
     emitter.instruction("xor esi, esi");                                        // canonical null has no high payload word
     emitter.label("__rt_zval_pack_element_input_ready");
@@ -253,25 +245,25 @@ fn emit_zval_pack_element_linux_x86_64(emitter: &mut Emitter) {
 
     // -- dispatch on the runtime value tag --
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the tag
-    emitter.instruction("cmp rax, 0");                                          // tag 0 = integer
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INT);                                          // tag 0 = integer
     emitter.instruction("je __rt_zval_pack_int");                               // pack the integer payload as a PHP long
-    emitter.instruction("cmp rax, 1");                                          // tag 1 = string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // tag 1 = string
     emitter.instruction("je __rt_zval_pack_str");                               // pack the string payload as a zend_string
-    emitter.instruction("cmp rax, 2");                                          // tag 2 = float
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float
     emitter.instruction("je __rt_zval_pack_float");                             // pack the float payload as a PHP double
-    emitter.instruction("cmp rax, 3");                                          // tag 3 = bool
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool
     emitter.instruction("je __rt_zval_pack_bool");                              // pack the bool payload as IS_TRUE/IS_FALSE
-    emitter.instruction("cmp rax, 8");                                          // tag 8 = null
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                          // tag 8 = null
     emitter.instruction("je __rt_zval_pack_null");                              // pack as a PHP null
-    emitter.instruction("cmp rax, 4");                                          // tag 4 = indexed array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag 4 = indexed array
     emitter.instruction("je __rt_zval_pack_idx_arr");                           // pack the indexed array into a packed zend_array
-    emitter.instruction("cmp rax, 5");                                          // tag 5 = associative array
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // tag 5 = associative array
     emitter.instruction("je __rt_zval_pack_hash_arr");                          // pack the associative array into a hash zend_array
-    emitter.instruction("cmp rax, 7");                                          // tag 7 = nested Mixed cell
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::MIXED);                                          // tag 7 = nested Mixed cell
     emitter.instruction("je __rt_zval_pack_nested");                            // unwrap and pack the nested Mixed cell
-    emitter.instruction("cmp rax, 6");                                          // tag 6 = object
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::OBJECT);                                          // tag 6 = object
     emitter.instruction("je __rt_zval_pack_object");                            // pack the object pointer as IS_OBJECT_EX
-    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                          // tag 9 = resource
     emitter.instruction("je __rt_zval_pack_resource");                          // pack the resource pointer as IS_RESOURCE_EX
     emitter.instruction("jmp __rt_zval_pack_null");                             // unknown kinds pack as null
 
@@ -353,15 +345,7 @@ fn emit_zval_pack_element_linux_x86_64(emitter: &mut Emitter) {
 
     // -- build the 16-byte zval from the staged value and type_info --
     emitter.label("__rt_zval_pack_build");
-    emitter.instruction("mov rax, 16");                                         // zval structures are exactly 16 bytes
-    emitter.instruction("call __rt_heap_alloc");                                // rax = zval storage pointer
-    emitter.instruction("mov rcx, rax");                                        // preserve the zval pointer across stores
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the staged zval value
-    emitter.instruction("mov QWORD PTR [rcx], rax");                            // store the zval value at offset 0
-    emitter.instruction("mov eax, DWORD PTR [rbp - 48]");                       // reload the staged type_info (32-bit)
-    emitter.instruction("mov DWORD PTR [rcx + 8], eax");                        // store the type_info at offset 8
-    emitter.instruction("mov DWORD PTR [rcx + 12], 0");                         // zero the u2 slot at offset 12
-    emitter.instruction("mov rax, rcx");                                        // return the zval pointer in rax
+    elephc_memoir::interop::zval::emit_owned_staged_cell(emitter);
 
     emitter.label("__rt_zval_pack_done");
     emitter.instruction("add rsp, 64");                                         // release the local slots

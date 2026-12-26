@@ -22,16 +22,16 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
         emitter.instruction("str x0, [sp]");                                    // retain the resolved object owner context for class and method metadata
         emitter.instruction("cbnz x0, __rt_mbstring_input_dynamic");            // eval identity takes precedence over a native stdClass payload
         emitter.instruction("ldr x10, [sp, #16]");                              // recover the concrete descriptor after the C metadata lookup
-        emitter.instruction("ldr x1, [x10, #8]");                               // recover the raw native object for context-free class-table lookup
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x10");
     }
-    emitter.instruction("ldr x11, [x1]");                                       // read the actual object's class identity rather than its static type
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x11", "x1");
     emitter.instruction("str x11, [sp, #32]");                                  // retain class identity across symbol-address helpers
-    abi::emit_load_symbol_to_reg(emitter, "x12", "_class_name_count", 0);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x12");
     emitter.instruction("cmp x11, x12");                                        // bound-check dense native class metadata, including negative eval ids
     emitter.instruction("b.hs __rt_mbstring_input_dynamic");                    // resolve synthetic classes through their active eval context
-    abi::emit_symbol_address(emitter, "x12", "_class_name_entries");
-    emitter.instruction("add x12, x12, x11, lsl #4");                           // address the immutable class-name pointer and length pair
-    emitter.instruction("ldp x1, x2, [x12]");                                   // borrow the actual class spelling without allocating
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x12");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x12", "x12", "x11", "x13");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x1", "x2", "x12");
     emitter.instruction("cbz x1, __rt_mbstring_input_dynamic");                 // table holes may require dynamic metadata
     emitter.instruction("cbz x2, __rt_mbstring_input_dynamic");                 // empty native names cannot describe PHP objects
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover the output descriptor
@@ -55,17 +55,17 @@ pub(super) fn aarch64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("cbz x0, __rt_mbstring_input_fatal");                   // dynamic class lookup requires a live context
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the original borrowed object box
     emitter.instruction("mov x2, #0");                                          // select the existing get_class metadata lookup operation
-    emitter.instruction("add x3, sp, #48");                                     // use the local versioned eval result tuple
+    abi::emit_temporary_stack_address(emitter, "x3", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("str x0, [sp, #112]");                                  // preserve the returned eval status during owner transfer
-    emitter.instruction("ldr x0, [sp, #56]");                                   // take the returned class-name cell even on malformed responses
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("ldr x10, [sp, #24]");                                  // locate the caller's metadata-owner slot
     emitter.instruction("str x0, [x10]");                                       // transfer class-name cell ownership before validating its contents
     emitter.instruction("ldr x9, [sp, #112]");                                  // reload the metadata lookup status
     emitter.instruction("cbnz x9, __rt_mbstring_input_fatal");                  // reject unavailable metadata after balancing any owned outputs
     emitter.instruction("cbz x0, __rt_mbstring_input_fatal");                   // successful metadata lookup must supply a class-name value
     emitter.instruction("bl __rt_mixed_unbox");                                 // borrow the class-name string inside its retained native cell
-    emitter.instruction("cmp x0, #1");                                          // metadata must preserve a binary string class name
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING); // metadata must preserve a binary string class name
     emitter.instruction("b.ne __rt_mbstring_input_fatal");                      // reject unexpected values after releasing their owner
     emitter.instruction("ldr x10, [sp, #16]");                                  // recover writable input metadata
     emitter.instruction("stp x1, x2, [x10, #16]");                              // retain class bytes through the caller-owned class-name cell
@@ -98,18 +98,16 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
         emitter.instruction("test rax, rax");                                   // determine whether eval metadata is available for this object
         emitter.instruction("jnz __rt_mbstring_input_dynamic");                 // prefer the actual eval class over its native backing payload
         emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                   // recover the writable concrete-value descriptor
-        emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                    // recover the raw object for context-free native class lookup
+        elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "r10");
     }
-    emitter.instruction("mov r11, QWORD PTR [rdi]");                            // inspect the actual object's runtime class identity
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r11", "rdi");
     emitter.instruction("mov QWORD PTR [rsp + 32], r11");                       // retain the class id through symbol-address materialization
-    abi::emit_load_symbol_to_reg(emitter, "r9", "_class_name_count", 0);
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r9");
     emitter.instruction("cmp r11, r9");                                         // bound-check native metadata and reject negative synthetic ids
     emitter.instruction("jae __rt_mbstring_input_dynamic");                     // use eval metadata for synthetic class identities
-    abi::emit_symbol_address(emitter, "r9", "_class_name_entries");
-    emitter.instruction("shl r11, 4");                                          // scale the class id to a pointer/length entry
-    emitter.instruction("add r9, r11");                                         // address the actual native class-name tuple
-    emitter.instruction("mov rdi, QWORD PTR [r9]");                             // borrow the binary class-name pointer
-    emitter.instruction("mov rdx, QWORD PTR [r9 + 8]");                         // preserve the complete class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r9");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r9", "r9", "r11", "r8");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rdi", "rdx", "r9");
     emitter.instruction("test rdi, rdi");                                       // table holes require dynamic metadata
     emitter.instruction("jz __rt_mbstring_input_dynamic");                      // do not publish an absent native class spelling
     emitter.instruction("test rdx, rdx");                                       // empty native class names are not valid object metadata
@@ -137,10 +135,10 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("jz __rt_mbstring_input_fatal");                        // reject missing metadata context before crossing the C ABI
     emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");                        // pass the original borrowed object box
     emitter.instruction("xor edx, edx");                                        // select get_class metadata lookup
-    emitter.instruction("lea rcx, [rsp + 48]");                                 // provide local storage for the eval result tuple
+    abi::emit_temporary_stack_address(emitter, "rcx", EVAL_CLASS_RESULT.bytes());
     emitter.bl_c("__elephc_eval_object_class_name");
     emitter.instruction("mov QWORD PTR [rsp + 112], rax");                      // preserve status while taking metadata ownership
-    emitter.instruction("mov rax, QWORD PTR [rsp + 56]");                       // take the returned class-name cell
+    EvalResultWords::emit_take_stack_cell(emitter, EVAL_CLASS_RESULT);
     emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                       // recover the metadata-owner output slot
     emitter.instruction("mov QWORD PTR [r10], rax");                            // transfer any class-name owner before validating the response
     emitter.instruction("cmp QWORD PTR [rsp + 112], 0");                        // require successful metadata lookup
@@ -148,12 +146,12 @@ pub(super) fn x86_64(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.instruction("test rax, rax");                                       // successful metadata lookup requires a value cell
     emitter.instruction("jz __rt_mbstring_input_fatal");                        // reject a missing class-name value
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the retained class-name cell's concrete value
-    emitter.instruction("cmp rax, 1");                                          // require a binary PHP string
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                          // require a binary PHP string
     emitter.instruction("jne __rt_mbstring_input_fatal");                       // reject malformed metadata after owner cleanup
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // recover writable input metadata
     emitter.instruction("mov QWORD PTR [r10 + 16], rdi");                       // borrow the class bytes from the retained native cell
     emitter.instruction("mov QWORD PTR [r10 + 24], rdx");                       // preserve binary class-name length
-    emitter.instruction("mov QWORD PTR [rsp + 80], 1");                         // build a non-owning PHP string cell for the method name
+    elephc_memoir::emit_store_value_tag(emitter, "rsp", 80, elephc_memoir::ValueTag::STRING); // build a non-owning PHP string cell for the method name
     abi::emit_symbol_address(emitter, "r9", "_mbstring_tostring_name");
     emitter.instruction("mov QWORD PTR [rsp + 88], r9");                        // borrow immutable __toString bytes
     emitter.instruction("mov QWORD PTR [rsp + 96], 10");                        // preserve the complete method-name length

@@ -7,6 +7,7 @@
 //! Key details:
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
+use elephc_memoir::callables::callback_environment;
 use super::*;
 
 /// Emits a local wrapper that prepends the hidden static called-class id.
@@ -35,11 +36,11 @@ pub(super) fn emit_static_method_callback_wrapper_aarch64(
     target: &StaticMethodCallbackTarget,
     visible_arg_types: &[PhpType],
 ) {
-    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
+    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, frame.environment_index());
     abi::emit_reserve_temporary_stack(ctx.emitter, frame.total_bytes);
     abi::emit_store_to_sp(ctx.emitter, "x30", frame.return_address_offset);
-    save_callback_visible_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_visible(ctx.emitter);
     match target.called_class {
         StaticCallbackCalledClass::Immediate(class_id) => {
             abi::emit_load_int_immediate(ctx.emitter, "x3", class_id as i64);
@@ -48,9 +49,9 @@ pub(super) fn emit_static_method_callback_wrapper_aarch64(
             abi::emit_load_from_address(ctx.emitter, "x3", env_reg, 0);
         }
     }
-    save_callback_hidden_arg(ctx, &frame, "x3");
-    box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
-    load_callback_target_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_receiver(ctx.emitter, "x3");
+    box_callback_mixed_args(ctx, &frame, visible_arg_types);
+    frame.emit_load_target(ctx.emitter);
     emit_static_callback_dispatch(ctx, target);
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x30", frame.return_address_offset);
@@ -64,12 +65,12 @@ pub(super) fn emit_static_method_callback_wrapper_x86_64(
     target: &StaticMethodCallbackTarget,
     visible_arg_types: &[PhpType],
 ) {
-    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
+    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, frame.environment_index());
     ctx.emitter.instruction("push rbp");                                        // preserve the runtime helper frame pointer for the nested static method call
     ctx.emitter.instruction("mov rbp, rsp");                                    // establish a wrapper frame while shifting callback arguments
     abi::emit_reserve_temporary_stack(ctx.emitter, frame.total_bytes);
-    save_callback_visible_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_visible(ctx.emitter);
     match target.called_class {
         StaticCallbackCalledClass::Immediate(class_id) => {
             abi::emit_load_int_immediate(ctx.emitter, "rcx", class_id as i64);
@@ -78,9 +79,9 @@ pub(super) fn emit_static_method_callback_wrapper_x86_64(
             abi::emit_load_from_address(ctx.emitter, "rcx", env_reg, 0);
         }
     }
-    save_callback_hidden_arg(ctx, &frame, "rcx");
-    box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
-    load_callback_target_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_receiver(ctx.emitter, "rcx");
+    box_callback_mixed_args(ctx, &frame, visible_arg_types);
+    frame.emit_load_target(ctx.emitter);
     emit_static_callback_dispatch(ctx, target);
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_release_temporary_stack(ctx.emitter, frame.total_bytes);
@@ -116,15 +117,15 @@ pub(super) fn emit_instance_method_callback_wrapper_aarch64(
     target: &InstanceMethodCallbackTarget,
     visible_arg_types: &[PhpType],
 ) {
-    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
+    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, frame.environment_index());
     abi::emit_reserve_temporary_stack(ctx.emitter, frame.total_bytes);
     abi::emit_store_to_sp(ctx.emitter, "x30", frame.return_address_offset);
-    save_callback_visible_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_visible(ctx.emitter);
     abi::emit_load_from_address(ctx.emitter, "x3", env_reg, 0);
-    save_callback_hidden_arg(ctx, &frame, "x3");
-    box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
-    load_callback_target_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_receiver(ctx.emitter, "x3");
+    box_callback_mixed_args(ctx, &frame, visible_arg_types);
+    frame.emit_load_target(ctx.emitter);
     abi::emit_call_label(ctx.emitter, &target.entry_label);
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x30", frame.return_address_offset);
@@ -138,16 +139,16 @@ pub(super) fn emit_instance_method_callback_wrapper_x86_64(
     target: &InstanceMethodCallbackTarget,
     visible_arg_types: &[PhpType],
 ) {
-    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
+    let env_reg = abi::int_arg_reg_name(ctx.emitter.target, frame.environment_index());
     ctx.emitter.instruction("push rbp");                                        // preserve the runtime helper frame pointer for the nested instance method call
     ctx.emitter.instruction("mov rbp, rsp");                                    // establish a wrapper frame while shifting callback arguments
     abi::emit_reserve_temporary_stack(ctx.emitter, frame.total_bytes);
-    save_callback_visible_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_visible(ctx.emitter);
     abi::emit_load_from_address(ctx.emitter, "rcx", env_reg, 0);
-    save_callback_hidden_arg(ctx, &frame, "rcx");
-    box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
-    load_callback_target_args(ctx, &frame, visible_arg_types);
+    frame.emit_save_receiver(ctx.emitter, "rcx");
+    box_callback_mixed_args(ctx, &frame, visible_arg_types);
+    frame.emit_load_target(ctx.emitter);
     abi::emit_call_label(ctx.emitter, &target.entry_label);
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_release_temporary_stack(ctx.emitter, frame.total_bytes);
@@ -207,7 +208,7 @@ pub(super) fn reserve_static_callback_env(
     let Some(source) = source else {
         return Ok(0);
     };
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+    callback_environment::emit_reserve_one_slot(ctx.emitter);
     match source {
         StaticCallbackEnvSource::Local(slot) => {
             let source_ty = ctx.load_local_to_result(slot)?;
@@ -250,23 +251,12 @@ pub(super) fn reserve_static_callback_env(
             );
         }
     }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("str x0, [sp]");                            // store the callback environment payload for the runtime helper
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the callback environment payload for the runtime helper
-        }
-    }
-    Ok(16)
+    callback_environment::emit_store_entry(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    Ok(callback_environment::SLOT_BYTES)
 }
 
 /// Loads the optional callback environment argument expected by sort runtime helpers.
 pub(super) fn load_static_callback_env_arg(ctx: &mut FunctionContext<'_>, env_reg: &str, env_bytes: usize) {
-    if env_bytes == 0 {
-        abi::emit_load_int_immediate(ctx.emitter, env_reg, 0);
-    } else {
-        abi::emit_temporary_stack_address(ctx.emitter, env_reg, 0);
-    }
+    callback_environment::emit_environment_arg(ctx.emitter, env_reg, env_bytes != 0);
 }
 

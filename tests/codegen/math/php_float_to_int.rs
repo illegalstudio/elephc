@@ -176,10 +176,14 @@ fn test_runtime_float_consumers_call_the_shared_helper() {
         );
         let array_set = asm.split_once("__rt_array_set_mixed_key:").expect("array-key writer exists").1
             .split_once("__rt_array_get_mixed_key:").expect("array-key reader follows writer").0;
-        assert_eq!(
-            array_set.matches(key_call).count(), 2,
-            "{arch:?} indexed and hash float-key writes must use the diagnostic wrapper"
-        );
+        let guarded_call = key_call.replace("__rt_float_key_to_int", "__rt_array_set_mixed_key_guarded_float");
+        let (writers, guard) = array_set.split_once("__rt_array_set_mixed_key_guarded_float:")
+            .expect("float key conversion owns an unwind guard");
+        assert_eq!(writers.matches(&guarded_call).count(), 2,
+            "{arch:?} indexed and hash writes must both guard the conversion");
+        assert!(!writers.contains(key_call), "{arch:?} writers must not bypass cleanup");
+        assert_eq!(guard.matches(key_call).count(), 1,
+            "{arch:?} the shared guard must invoke the diagnostic wrapper once");
         let cast = asm.split_once(cast_label).expect("Mixed float cast arm exists").1;
         assert!(
             cast.lines().take(4).any(|line| line.contains(conversion_call)),

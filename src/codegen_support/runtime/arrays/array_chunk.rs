@@ -56,14 +56,14 @@ pub fn emit_array_chunk(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save chunk size
 
     // -- calculate number of chunks: ceil(length / chunk_size) --
-    emitter.instruction("ldr x2, [x0]");                                        // x2 = source array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x2", "x0"); // x2 = source array length
     emitter.instruction("sub x3, x1, #1");                                      // x3 = chunk_size - 1
     emitter.instruction("add x2, x2, x3");                                      // x2 = length + chunk_size - 1
     emitter.instruction("udiv x2, x2, x1");                                     // x2 = ceil(length / chunk_size) = num chunks
 
     // -- create outer array to hold chunk pointers --
     emitter.instruction("mov x0, x2");                                          // x0 = capacity = num chunks
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size (8 bytes per pointer)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create outer array, x0 = outer ptr
     emitter.instruction("str x0, [sp, #16]");                                   // save outer array pointer
 
@@ -73,14 +73,14 @@ pub fn emit_array_chunk(emitter: &mut Emitter) {
     // -- outer loop: create one chunk per iteration --
     emitter.label("__rt_array_chunk_outer");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload source array pointer
-    emitter.instruction("ldr x3, [x0]");                                        // x3 = source array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0"); // x3 = source array length
     emitter.instruction("ldr x4, [sp, #24]");                                   // x4 = i (current position in source)
     emitter.instruction("cmp x4, x3");                                          // check if we've processed all elements
     emitter.instruction("b.ge __rt_array_chunk_done");                          // if i >= length, done
 
     // -- create inner array for this chunk --
     emitter.instruction("ldr x0, [sp, #8]");                                    // x0 = chunk_size (capacity for inner array)
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size (8 bytes per int)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create inner array, x0 = inner ptr
     emitter.instruction("str x0, [sp, #32]");                                   // save inner array pointer
     emit_array_value_type_inherit(emitter, "x0", "[sp, #0]");                   // the chunk holds the same element shape as its source
@@ -94,14 +94,15 @@ pub fn emit_array_chunk(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_chunk_push");                          // if chunk is full, push it
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload source array pointer
-    emitter.instruction("ldr x3, [x0]");                                        // x3 = source array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x3", "x0"); // x3 = source array length
     emitter.instruction("ldr x4, [sp, #24]");                                   // x4 = i
     emitter.instruction("cmp x4, x3");                                          // check if i >= source length
     emitter.instruction("b.ge __rt_array_chunk_push");                          // if source exhausted, push partial chunk
 
     // -- copy source[i] to inner array --
-    emitter.instruction("add x7, x0, #24");                                     // x7 = source data base
-    emitter.instruction("ldr x1, [x7, x4, lsl #3]");                            // x1 = source[i]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x4", "x1", "x7",
+    );
     emitter.instruction("ldr x0, [sp, #32]");                                   // x0 = inner array pointer
     emitter.instruction("bl __rt_array_push_int");                              // push element to inner array
 
@@ -151,24 +152,24 @@ fn emit_array_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // ROUNDED UP to a 16-byte multiple: `push rbp` already landed rsp on a 16-byte boundary, so reserving an odd multiple of 8 here would leave every `call` in this body misaligned and hand the callee a stack SysV x86_64 forbids. Pinned by `every_x86_64_runtime_call_site_is_sysv_aligned`; see arrays/array_free_deep.rs for the curl SIGSEGV that class of bug produced.
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the source indexed-array pointer across nested constructor and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested chunk size across nested constructor and append helper calls
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the source indexed-array logical length before computing the number of chunks
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "rax", "rdi"); // load the source indexed-array logical length before computing the number of chunks
     emitter.instruction("mov rcx, rsi");                                        // copy the requested chunk size before biasing the numerator for ceiling division
     emitter.instruction("sub rcx, 1");                                          // compute chunk_size - 1 for the ceiling-division numerator bias
     emitter.instruction("add rax, rcx");                                        // bias the source indexed-array logical length for ceiling division
     emitter.instruction("xor edx, edx");                                        // clear the high dividend half before dividing the biased length by the chunk size
     emitter.instruction("div rsi");                                             // compute ceil(length / chunk_size) in the standard x86_64 integer quotient register
     emitter.instruction("mov rdi, rax");                                        // pass the number of chunks as the outer indexed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the outer array stores inner indexed-array pointers
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the outer indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the outer indexed-array pointer across inner-array construction and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // initialize the source index to the first payload slot of the source indexed array
     emitter.label("__rt_array_chunk_outer_x86");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the source index before checking whether every source payload slot has been consumed
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before reading the logical length and candidate payloads
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare the source index against the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the source index against the source indexed-array logical length
     emitter.instruction("jge __rt_array_chunk_done_x86");                       // finish once every source payload slot has been assigned to some chunk
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the requested chunk size as the inner indexed-array capacity to the shared constructor
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the current implementation chunks scalar indexed arrays
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the current inner indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the current inner indexed-array pointer while filling it from the source array
     emit_array_value_type_inherit(emitter, "rax", "QWORD PTR [rbp - 8]");       // the chunk holds the same element shape as its source
@@ -178,10 +179,11 @@ fn emit_array_chunk_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_array_chunk_push_x86");                       // push the current inner indexed array once the requested chunk size has been reached
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the source indexed-array pointer before checking whether the source payload stream is exhausted
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the source index before checking whether the source payload stream is exhausted
-    emitter.instruction("cmp rcx, QWORD PTR [r10]");                            // compare the source index against the source indexed-array logical length
+    elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "rcx", "r10"); // compare the source index against the source indexed-array logical length
     emitter.instruction("jge __rt_array_chunk_push_x86");                       // push the partially-filled inner indexed array once the source payload stream is exhausted
-    emitter.instruction("lea r11, [r10 + 24]");                                 // compute the payload base address for the source indexed array
-    emitter.instruction("mov rsi, QWORD PTR [r11 + rcx * 8]");                  // load the current scalar payload from the source indexed array into the append helper value register
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "rcx", "rsi", "r11",
+    );
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the current inner indexed-array pointer into the append helper receiver register
     emitter.instruction("call __rt_array_push_int");                            // append the current scalar payload into the current inner indexed array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // persist the possibly-grown current inner indexed-array pointer after the append helper returns

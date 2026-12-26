@@ -7,6 +7,7 @@
 //! Key details:
 //! - Literal defaults and constructor argument ownership preserve their established layout.
 
+use elephc_memoir::layout::object_declared_slot_offset;
 use super::*;
 
 /// Selects direct literal copies or the class's EIR initializer for object property slots.
@@ -33,7 +34,7 @@ pub(super) fn collect_property_initialization(
         {
             continue;
         }
-        let offset = 8 + index * 16;
+        let offset = object_declared_slot_offset(index);
         let declaring_class = class_info.property_declaring_classes.get(property)
             .map(String::as_str);
         let context = crate::codegen::const_default_values::ConstDefaultContext {
@@ -261,7 +262,10 @@ pub(super) fn emit_property_default(
         }
         LiteralDefaultValue::NullSentinel => {
             let int_reg = abi::int_result_reg(ctx.emitter);
-            abi::emit_load_int_immediate(ctx.emitter, int_reg, RUNTIME_NULL_SENTINEL);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(
+                ctx.emitter,
+                int_reg,
+            );
             abi::emit_store_to_address(ctx.emitter, int_reg, object_reg, default.offset);
             abi::emit_store_zero_to_address(ctx.emitter, object_reg, default.offset + 8);
         }
@@ -393,14 +397,12 @@ pub(super) fn emit_constructor_call(
     let mut ref_params = Vec::with_capacity(constructor_ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend_from_slice(constructor_ref_params);
-    let lifetime = super::super::constructor_ref_cell_lifetime(ctx, class_name);
     let call_args = super::super::materialize_direct_call_args_with_refs_and_options(
         ctx,
         &args,
         &param_types,
         &ref_params,
         true,
-        lifetime,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);

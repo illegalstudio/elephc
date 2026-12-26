@@ -99,7 +99,11 @@ pub(super) fn emit_eval_scope_get_for_loaded_scope(
 }
 
 /// Calls `__elephc_eval_scope_set` using an already-loaded scope handle arg.
-pub(super) fn emit_eval_scope_set_for_loaded_scope(ctx: &mut FunctionContext<'_>, name: &str, flags: i64) {
+pub(super) fn emit_eval_scope_set_for_loaded_scope(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    flags: EvalScopeFlags,
+) {
     let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
     let name_arg = abi::int_arg_reg_name(ctx.emitter.target, 1);
     abi::emit_symbol_address(ctx.emitter, name_arg, &name_label);
@@ -108,15 +112,16 @@ pub(super) fn emit_eval_scope_set_for_loaded_scope(ctx: &mut FunctionContext<'_>
         abi::int_arg_reg_name(ctx.emitter.target, 2),
         name_len as i64,
     );
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 3),
-        EVAL_TEMP_CELL_OFFSET,
-    );
+    let cell_arg = abi::int_arg_reg_name(ctx.emitter.target, 3);
+    if flags.contains(EvalScopeFlags::NATIVE_RETIRED) {
+        abi::emit_load_int_immediate(ctx.emitter, cell_arg, 0);
+    } else {
+        abi::emit_load_temporary_stack_slot(ctx.emitter, cell_arg, EVAL_TEMP_CELL_OFFSET);
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         abi::int_arg_reg_name(ctx.emitter.target, 4),
-        flags,
+        flags.abi_i64(),
     );
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_set");
     abi::emit_call_label(ctx.emitter, &symbol);

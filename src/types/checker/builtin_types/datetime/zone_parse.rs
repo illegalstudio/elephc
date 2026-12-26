@@ -1057,5 +1057,3 @@ fn s_expr(value: crate::parser::ast::Expr) -> Stmt {
 fn s_break(levels: usize) -> Stmt {
     crate::synthetic_class::s_break(levels)
 }
-
-

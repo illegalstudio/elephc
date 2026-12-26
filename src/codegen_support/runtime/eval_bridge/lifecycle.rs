@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::codegen_support::runtime::exceptions::emit_protected;
+use elephc_memoir::protected_callback::ProtectedCallbackFrame;
 
 /// Emits C entry points whose native callbacks cannot unwind through a Rust caller.
 pub(super) fn emit(emitter: &mut Emitter) {
@@ -22,11 +23,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
 fn release_body(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x0, [sp, #224]");                          // recover the retained owned value from the C callback frame
+            ProtectedCallbackFrame::emit_load_argument(emitter, 0, "x0");
             emitter.instruction("bl __rt_decref_mixed");                        // finish recursive cleanup before propagating a destructor exception
         },
         Arch::X86_64 => {
-            emitter.instruction("mov rax, QWORD PTR [rsp + 224]");              // adapt the retained C owner to the native Mixed release convention
+            ProtectedCallbackFrame::emit_load_argument(emitter, 0, "rax");
             emitter.instruction("call __rt_decref_mixed");                      // contain destructor throws until the complete release has finished
         },
     }

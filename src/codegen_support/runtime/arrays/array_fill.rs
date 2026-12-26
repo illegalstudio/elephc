@@ -42,12 +42,11 @@ pub fn emit_array_fill(emitter: &mut Emitter) {
 
     // -- create new array with capacity = count --
     emitter.instruction("mov x0, x1");                                          // x0 = capacity = count
-    emitter.instruction("mov x1, #8");                                          // x1 = elem_size = 8 (integers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("str x0, [sp, #16]");                                   // save new array pointer
 
     // -- fill array with the value --
-    emitter.instruction("add x3, x0, #24");                                     // x3 = data base of new array
     emitter.instruction("ldr x4, [sp, #0]");                                    // x4 = count
     emitter.instruction("ldr x5, [sp, #8]");                                    // x5 = fill value
     emitter.instruction("mov x6, #0");                                          // x6 = i = 0
@@ -55,7 +54,9 @@ pub fn emit_array_fill(emitter: &mut Emitter) {
     emitter.label("__rt_array_fill_loop");
     emitter.instruction("cmp x6, x4");                                          // compare i with count
     emitter.instruction("b.ge __rt_array_fill_done");                           // if i >= count, filling complete
-    emitter.instruction("str x5, [x3, x6, lsl #3]");                            // data[i] = fill value
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x0", "x6", "x5", "x3",
+    );
     emitter.instruction("add x6, x6, #1");                                      // i += 1
     emitter.instruction("b __rt_array_fill_loop");                              // continue loop
 
@@ -63,7 +64,7 @@ pub fn emit_array_fill(emitter: &mut Emitter) {
     emitter.label("__rt_array_fill_done");
     emitter.instruction("ldr x0, [sp, #16]");                                   // x0 = new array pointer
     emitter.instruction("ldr x9, [sp, #0]");                                    // x9 = count
-    emitter.instruction("str x9, [x0]");                                        // set array length = count
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9"); // set array length = count
 
     // -- tear down stack frame and return --
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -93,23 +94,24 @@ fn emit_array_fill_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // preserve the requested element count across destination-array allocation and fill bookkeeping
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the scalar fill payload across destination-array allocation and fill bookkeeping
     emitter.instruction("mov rdi, rsi");                                        // pass the requested element count as the destination indexed-array capacity to the x86_64 constructor
-    emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because this helper fills scalar indexed arrays
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the destination indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the destination indexed-array pointer while the fill loop writes payload slots
-    emitter.instruction("lea r8, [rax + 24]");                                  // compute the destination indexed-array payload base address once before the fill loop starts
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the requested element count before entering the fill loop
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the scalar fill payload before entering the fill loop
     emitter.instruction("xor rcx, rcx");                                        // initialize the fill loop index to the first destination payload slot
     emitter.label("__rt_array_fill_loop_x86");
     emitter.instruction("cmp rcx, r9");                                         // compare the current fill loop index against the requested element count
     emitter.instruction("jge __rt_array_fill_done_x86");                        // stop once every requested destination payload slot has been initialized
-    emitter.instruction("mov QWORD PTR [r8 + rcx * 8], r10");                   // write the scalar fill payload into the current destination indexed-array slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "rax", "rcx", "r10", "r8",
+    );
     emitter.instruction("add rcx, 1");                                          // advance the fill loop index after initializing one destination payload slot
     emitter.instruction("jmp __rt_array_fill_loop_x86");                        // continue filling scalar payload slots until the requested count is satisfied
     emitter.label("__rt_array_fill_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the destination indexed-array pointer before publishing the filled logical length
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the requested element count before publishing the filled logical length
-    emitter.instruction("mov QWORD PTR [rax], r9");                             // publish the filled logical length in the destination indexed-array header
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r9");
     emitter.instruction("add rsp, 32");                                         // release the scalar fill spill slots before returning
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return the filled destination indexed-array pointer in rax

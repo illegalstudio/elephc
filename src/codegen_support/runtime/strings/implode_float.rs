@@ -18,5 +18,9 @@ use crate::codegen_support::emit::Emitter;
 /// ABI (ARM64): x1/x2 = glue_ptr/glue_len, x3 = array_ptr → x1 = result_ptr, x2 = result_len.
 /// ABI (x86_64): rdi/rsi = glue_ptr/glue_len, rdx = array_ptr → rax = result_ptr, rdx = result_len.
 pub fn emit_implode_float(emitter: &mut Emitter) {
-    super::implode::emit_implode_typed_entry(emitter, "__rt_implode_float", 2);
+    super::implode::emit_implode_typed_entry(
+        emitter,
+        "__rt_implode_float",
+        elephc_memoir::ValueTag::FLOAT.into(),
+    );
 }

@@ -83,6 +83,17 @@ class ArtifactGraphTests(unittest.TestCase):
                 self.assertIn("image: ${{ needs.plan.outputs.ci-image }}", body, name)
                 self.assertIn("ELEPHC_CI_IMAGE: ${{ needs.plan.outputs.ci-image }}", body, name)
 
+    def test_macos_codegen_uses_matching_native_toolchain_stamps(self):
+        """The producer and shard restore paths use the same toolchain stamper."""
+        producer = jobs((ROOT / ".github/workflows/ci-build-host.yml").read_text())
+        attempt = (ROOT / ".github/actions/test-shard-attempt/action.yml").read_text()
+        cache = (ROOT / ".github/actions/cache-codegen-native/action.yml").read_text()
+        stamp = "scripts/ci/native_toolchain_stamp.py --target "
+        self.assertIn(stamp + "macos-aarch64 --github-output",
+                      producer["build-archive-macos-aarch64"])
+        self.assertIn("uses: ./.github/actions/cache-codegen-native", attempt)
+        self.assertIn(stamp + "${{ inputs.target }} --github-output", cache)
+
     def test_every_ios_link_consumer_restores_its_target_variant(self):
         for name, body in self.jobs.items():
             if 'ELEPHC_CI_PREBUILT_IOS_BRIDGES: "1"' in body:

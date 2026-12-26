@@ -10,6 +10,8 @@
 //! - `__rt_array_walk_keyed` passes `(element, key)` and that environment as the third argument.
 //! - Array helpers operate on runtime array headers and element cells; mutations must respect capacity and COW contracts.
 
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -48,7 +50,7 @@ fn emit_array_walk_aarch64(emitter: &mut Emitter, symbol: &str, keyed: bool) {
     emitter.instruction("str x1, [sp, #0]");                                    // save source array pointer to stack
 
     // -- read source array length --
-    emitter.instruction("ldr x9, [x1]");                                        // x9 = source array length
+    packed_slots::emit_load_length(emitter, "x9", "x1");
     emitter.instruction("str x9, [sp, #8]");                                    // save length to stack
 
     // -- set up loop counter --
@@ -62,8 +64,7 @@ fn emit_array_walk_aarch64(emitter: &mut Emitter, symbol: &str, keyed: bool) {
 
     // -- load element from source array --
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload source array pointer
-    emitter.instruction("add x1, x1, #24");                                     // skip header to data region
-    emitter.instruction("ldr x0, [x1, x20, lsl #3]");                           // x0 = source[i]
+    packed_slots::emit_load_indexed_word(emitter, "x1", "x20", "x0", "x9");
     if keyed {
         emitter.instruction("mov x1, x20");                                     // x1 = integer key i
     }
@@ -118,7 +119,7 @@ fn emit_array_walk_linux_x86_64(emitter: &mut Emitter, symbol: &str, keyed: bool
     emitter.instruction("mov r12, rdi");                                        // keep the callback address in a callee-saved register across the walk loop
     emitter.instruction("mov r14, rdx");                                        // keep the optional callback environment pointer across every callback invocation
     emitter.instruction("mov QWORD PTR [rbp - 32], rsi");                       // save the source array pointer so the loop can reload it after callback calls
-    emitter.instruction("mov r10, QWORD PTR [rsi]");                            // load the source array length from the first field of the array header
+    packed_slots::emit_load_length(emitter, "r10", "rsi");
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // save the source array length for loop termination checks
     emitter.instruction("xor r13d, r13d");                                      // start the source index at zero before walking the source array
 
@@ -126,7 +127,7 @@ fn emit_array_walk_linux_x86_64(emitter: &mut Emitter, symbol: &str, keyed: bool
     emitter.instruction("cmp r13, QWORD PTR [rbp - 40]");                       // stop once the source index reaches the saved source-array length
     emitter.instruction(&format!("jge {done_label}"));                          // finish walking once every source element has been passed to the callback
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the source array pointer after the previous callback invocation
-    emitter.instruction("mov rdi, QWORD PTR [r10 + r13 * 8 + 24]");             // load the current source element into the first SysV integer argument register
+    packed_slots::emit_load_indexed_word(emitter, "r10", "r13", "rdi", "r11");
     if keyed {
         emitter.instruction("mov rsi, r13");                                    // pass the integer key in the second SysV integer argument register
     }

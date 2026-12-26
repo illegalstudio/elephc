@@ -8,6 +8,7 @@
 //! Key details:
 //! - The key is boxed through `__rt_mixed_from_value` (tail call); empty containers yield a boxed null.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth, ZeroEncoding};
 use crate::codegen_support::runtime::arrays::hash_layout;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -30,69 +31,67 @@ pub fn emit_array_edge_key(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_edge_key ---");
     emitter.label_global("__rt_array_edge_key");
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load the uniform heap-kind header word
-    emitter.instruction("and x9, x9, #0xff");                                   // isolate the low-byte heap kind
-    emitter.instruction("cmp x9, #5");                                          // is the container a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x9", "x0");
+    elephc_memoir::heap_kind::emit_extract_kind_byte(emitter, "x9", "x9");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::MIXED_KIND);                                          // is the container a boxed mixed cell?
     emitter.instruction("b.eq __rt_array_edge_key_mixed");                      // mixed cells are unwrapped first
-    emitter.instruction("cmp x9, #2");                                          // is the container an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::ARRAY_KIND);                                          // is the container an indexed array?
     emitter.instruction("b.eq __rt_array_edge_key_indexed");                    // indexed arrays use positional keys
-    emitter.instruction("cmp x9, #3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "x9", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("b.eq __rt_array_edge_key_hash");                       // hashes read the head/tail slot
     emitter.instruction("b __rt_array_edge_key_null");                          // any other kind has no key
     emitter.label("__rt_array_edge_key_indexed");
-    emitter.instruction("ldr x10, [x0, #0]");                                   // x10 = element count from the array header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x0");
     emitter.instruction("cbz x10, __rt_array_edge_key_null");                   // empty arrays have no key
     emitter.instruction("cbz x1, __rt_array_edge_key_idx_first");               // which == 0 selects the first index
     emitter.instruction("sub x10, x10, #1");                                    // last index = element count - 1
     emitter.instruction("mov x1, x10");                                         // value_lo = last index
-    emitter.instruction("mov x0, #0");                                          // value_tag = 0 (integer)
-    emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_low_payload(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64, ZeroEncoding::Immediate);
     emitter.label("__rt_array_edge_key_idx_first");
-    emitter.instruction("mov x0, #0");                                          // value_tag = 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);
     emitter.instruction("mov x1, #0");                                          // value_lo = first index 0
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_hash");
     emitter.instruction("cbz x1, __rt_array_edge_key_hash_head");               // which == 0 selects the insertion-order head
-    emitter.instruction("ldr x11, [x0, #32]");                                  // x11 = tail slot index
+    hash_layout::emit_load_header_field(emitter, "x11", "x0", hash_layout::HeaderField::Tail);
     emitter.instruction("b __rt_array_edge_key_hash_slot");                     // load the selected entry
     emitter.label("__rt_array_edge_key_hash_head");
-    emitter.instruction("ldr x11, [x0, #24]");                                  // x11 = head slot index
+    hash_layout::emit_load_header_field(emitter, "x11", "x0", hash_layout::HeaderField::Head);
     emitter.label("__rt_array_edge_key_hash_slot");
     emitter.instruction("cmn x11, #1");                                         // is the selected slot empty (index == -1)?
     emitter.instruction("b.eq __rt_array_edge_key_null");                       // empty hashes have no key
-    emitter.instruction("mov x12, #64");                                        // hash entry stride in bytes
     hash_layout::emit_entry_address(emitter, "x12", "x0", "x11");
-    emitter.instruction("ldr x13, [x12, #16]");                                 // x13 = key_len (-1 marks an integer key)
-    emitter.instruction("ldr x14, [x12, #8]");                                  // x14 = key payload (integer value or string pointer)
+    hash_layout::emit_load_entry_field(emitter, "x13", "x12", hash_layout::EntryField::KeyHigh);
+    hash_layout::emit_load_entry_field(emitter, "x14", "x12", hash_layout::EntryField::KeyLow);
     emitter.instruction("cmn x13, #1");                                         // is the entry keyed by an integer?
     emitter.instruction("b.eq __rt_array_edge_key_int");                        // integer keys box with tag 0
-    emitter.instruction("mov x0, #1");                                          // value_tag = 1 (string)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);
     emitter.instruction("mov x1, x14");                                         // value_lo = key string pointer
     emitter.instruction("mov x2, x13");                                         // value_hi = key string length
-    emitter.instruction("b __rt_mixed_from_value");                             // box (and persist) the string key and return it
+    // Box (and persist) the string key and return it
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_int");
-    emitter.instruction("mov x0, #0");                                          // value_tag = 0 (integer)
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INT);
     emitter.instruction("mov x1, x14");                                         // value_lo = integer key
     emitter.instruction("mov x2, #0");                                          // value_hi unused for integers
-    emitter.instruction("b __rt_mixed_from_value");                             // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_prepared(emitter);
     emitter.label("__rt_array_edge_key_mixed");
-    emitter.instruction("ldr x9, [x0]");                                        // load the boxed mixed value tag
-    emitter.instruction("cmp x9, #4");                                          // does the cell box an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("b.eq __rt_array_edge_key_unwrap");                     // unwrap indexed array payloads
-    emitter.instruction("cmp x9, #5");                                          // does the cell box an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("b.eq __rt_array_edge_key_unwrap");                     // unwrap associative array payloads
     emitter.instruction("b __rt_array_edge_key_null");                          // non-array mixed payloads have no key
     emitter.label("__rt_array_edge_key_unwrap");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // unbox the container pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_array_edge_key_null");
     emitter.instruction("b __rt_array_edge_key");                               // re-dispatch with the same which selector in x1
     emitter.label("__rt_array_edge_key_null");
-    emitter.instruction("mov x0, #8");                                          // value_tag = 8 (null)
-    emitter.instruction("mov x1, #0");                                          // canonical null has no low payload word
-    emitter.instruction("mov x2, #0");                                          // value_hi unused
-    emitter.instruction("b __rt_mixed_from_value");                             // box canonical null and return it to the caller
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }
 
 /// x86_64 Linux implementation of `__rt_array_edge_key`.
@@ -102,16 +101,16 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_edge_key ---");
     emitter.label_global("__rt_array_edge_key");
-    emitter.instruction("movzx eax, BYTE PTR [rdi - 8]");                       // load the low-byte heap kind from the uniform header
-    emitter.instruction("cmp eax, 5");                                          // is the container a boxed mixed cell?
+    elephc_memoir::heap_kind::emit_load_kind_byte(emitter, "eax", "rdi");
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::MIXED_KIND);                                          // is the container a boxed mixed cell?
     emitter.instruction("je __rt_array_edge_key_mixed");                        // mixed cells are unwrapped first
-    emitter.instruction("cmp eax, 2");                                          // is the container an indexed array?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::ARRAY_KIND);                                          // is the container an indexed array?
     emitter.instruction("je __rt_array_edge_key_indexed");                      // indexed arrays use positional keys
-    emitter.instruction("cmp eax, 3");                                          // is the container an associative hash?
+    elephc_memoir::heap_kind::emit_compare_kind(emitter, "eax", elephc_memoir::layout::HASH_KIND);                                          // is the container an associative hash?
     emitter.instruction("je __rt_array_edge_key_hash");                         // hashes read the head/tail slot
     emitter.instruction("jmp __rt_array_edge_key_null");                        // any other kind has no key
     emitter.label("__rt_array_edge_key_indexed");
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // r10 = element count from the array header
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi");
     emitter.instruction("test r10, r10");                                       // is the array empty?
     emitter.instruction("je __rt_array_edge_key_null");                         // empty arrays have no key
     emitter.instruction("test rsi, rsi");                                       // which == 0 selects the first index?
@@ -119,51 +118,48 @@ fn emit_array_edge_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r10, 1");                                          // last index = element count - 1
     emitter.instruction("mov rdi, r10");                                        // value_lo = last index
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    emitter.instruction("mov rax, 0");                                          // value_tag = 0 (integer)
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_idx_first");
     emitter.instruction("xor edi, edi");                                        // value_lo = first index 0
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    emitter.instruction("mov rax, 0");                                          // value_tag = 0 (integer)
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_hash");
     emitter.instruction("test rsi, rsi");                                       // which == 0 selects the insertion-order head?
     emitter.instruction("je __rt_array_edge_key_hash_head");                    // load the head slot
-    emitter.instruction("mov r11, QWORD PTR [rdi + 32]");                       // r11 = tail slot index
+    hash_layout::emit_load_header_field(emitter, "r11", "rdi", hash_layout::HeaderField::Tail);
     emitter.instruction("jmp __rt_array_edge_key_hash_slot");                   // load the selected entry
     emitter.label("__rt_array_edge_key_hash_head");
-    emitter.instruction("mov r11, QWORD PTR [rdi + 24]");                       // r11 = head slot index
+    hash_layout::emit_load_header_field(emitter, "r11", "rdi", hash_layout::HeaderField::Head);
     emitter.label("__rt_array_edge_key_hash_slot");
     emitter.instruction("cmp r11, -1");                                         // is the selected slot empty (index == -1)?
     emitter.instruction("je __rt_array_edge_key_null");                         // empty hashes have no key
     hash_layout::emit_entry_address(emitter, "rcx", "rdi", "r11");
-    emitter.instruction("mov r8, QWORD PTR [rcx + 16]");                        // r8 = key_len (-1 marks an integer key)
-    emitter.instruction("mov r9, QWORD PTR [rcx + 8]");                         // r9 = key payload (integer value or string pointer)
+    hash_layout::emit_load_entry_field(emitter, "r8", "rcx", hash_layout::EntryField::KeyHigh);
+    hash_layout::emit_load_entry_field(emitter, "r9", "rcx", hash_layout::EntryField::KeyLow);
     emitter.instruction("cmp r8, -1");                                          // is the entry keyed by an integer?
     emitter.instruction("je __rt_array_edge_key_int");                          // integer keys box with tag 0
     emitter.instruction("mov rdi, r9");                                         // value_lo = key string pointer
     emitter.instruction("mov rsi, r8");                                         // value_hi = key string length
-    emitter.instruction("mov rax, 1");                                          // value_tag = 1 (string)
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box (and persist) the string key and return it
+    // Box (and persist) the string key and return it
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_int");
     emitter.instruction("mov rdi, r9");                                         // value_lo = integer key
     emitter.instruction("xor esi, esi");                                        // value_hi unused for integers
-    emitter.instruction("mov rax, 0");                                          // value_tag = 0 (integer)
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box the integer key and return it to the caller
+    // Box the integer key and return it to the caller
+    mixed_boxing::emit_tail_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.label("__rt_array_edge_key_mixed");
-    emitter.instruction("mov rax, QWORD PTR [rdi]");                            // load the boxed mixed value tag
-    emitter.instruction("cmp rax, 4");                                          // does the cell box an indexed array?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rax", "rdi");
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);
     emitter.instruction("je __rt_array_edge_key_unwrap");                       // unwrap indexed array payloads
-    emitter.instruction("cmp rax, 5");                                          // does the cell box an associative array?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::ASSOC_ARRAY);
     emitter.instruction("je __rt_array_edge_key_unwrap");                       // unwrap associative array payloads
     emitter.instruction("jmp __rt_array_edge_key_null");                        // non-array mixed payloads have no key
     emitter.label("__rt_array_edge_key_unwrap");
-    emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // unbox the container pointer from mixed[8]
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rdi");
     emit_branch_if_null_container(emitter, "rdi", "r10", "__rt_array_edge_key_null");
     emitter.instruction("jmp __rt_array_edge_key");                             // re-dispatch with the same which selector in rsi
     emitter.label("__rt_array_edge_key_null");
-    emitter.instruction("xor edi, edi");                                        // canonical null has no low payload word
-    emitter.instruction("xor esi, esi");                                        // value_hi unused
-    emitter.instruction("mov rax, 8");                                          // value_tag = 8 (null)
-    emitter.instruction("jmp __rt_mixed_from_value");                           // box canonical null and return it to the caller
+    elephc_memoir::values::mixed_boxing::emit_tail_null(emitter);
 }

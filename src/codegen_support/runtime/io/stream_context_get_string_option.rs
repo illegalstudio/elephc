@@ -20,7 +20,7 @@
 //!   are left untouched on miss so callers can pre-load a fallback
 //!   default into them.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// `__rt_get_string_context_option`:
 /// Input:  AArch64 x0 = wrapper_ptr, x1 = wrapper_len,
@@ -61,7 +61,7 @@ pub fn emit_get_string_context_option(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #40]");                                   // store runtime value
 
     // -- load top-level options hash; bail when null --
-    abi::emit_symbol_address(emitter, "x9", "_stream_context_options");
+    elephc_memoir::buffers::stream_context_owners::emit_options_address(emitter, "x9");
     emitter.instruction("ldr x0, [x9]");                                        // load runtime value
     emitter.instruction("cbz x0, __rt_gsco_miss");                              // branch when the checked value is zero or equal
 
@@ -77,7 +77,7 @@ pub fn emit_get_string_context_option(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #24]");                                   // opt_len
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=lo, x2=hi, x3=tag
     emitter.instruction("cbz x0, __rt_gsco_miss");                              // branch when the checked value is zero or equal
-    emitter.instruction("cmp x3, #1");                                          // require string tag
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::STRING);                                          // require string tag
     emitter.instruction("b.ne __rt_gsco_miss");                                 // branch when the checked value is nonzero or different
 
     // -- write (ptr, len) through the caller's output addresses --
@@ -121,7 +121,7 @@ fn emit_get_string_context_option_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // store runtime value
 
     // -- load top-level options hash --
-    abi::emit_load_symbol_to_reg(emitter, "rdi", "_stream_context_options", 0); // prepare SysV call argument
+    elephc_memoir::buffers::stream_context_owners::emit_load_options(emitter, "rdi");
     emitter.instruction("test rdi, rdi");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_gsco_miss_x86");                               // branch when the checked value is zero or equal
 

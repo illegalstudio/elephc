@@ -24,6 +24,8 @@ use crate::abi::{ElephcEvalContext, ElephcEvalResult, ABI_VERSION};
 use crate::errors::EvalStatus;
 use crate::interpreter::{self, EvalOutcome};
 use crate::runtime_hooks::ElephcRuntimeOps;
+#[cfg(not(test))]
+use crate::runtime_hooks::owner_frames::{with_consumed_runtime_cell, with_replaced_runtime_cell};
 use crate::interpreter::RuntimeValueOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
@@ -34,7 +36,7 @@ const MEMBER_LOOKUP_PROPERTY_EXISTS: u64 = 1;
 const CLASS_RELATION_IMPLEMENTS: u64 = 0;
 const CLASS_RELATION_PARENTS: u64 = 1;
 const CLASS_RELATION_USES: u64 = 2;
-const RUNTIME_TAG_OBJECT: u64 = 6;
+const RUNTIME_TAG_OBJECT: u64 = elephc_memoir::ValueTag::OBJECT.abi_u64();
 
 /// Tests an eval class string against a target and its compiled inheritance candidates.
 /// The first NUL-separated candidate is the target used by the exclude-self rule.
@@ -153,16 +155,34 @@ pub unsafe extern "C" fn __elephc_eval_dynamic_object_class_name(
         if context.abi_version() != ABI_VERSION {
             return EvalStatus::AbiMismatch.code();
         }
-        // `eval_object_class_name_inner` consumes a boxed runtime cell, while compiled
-        // callers hold the raw object payload. Box it with the runtime heap kind and release
-        // that wrapper once the lookup has published its own result cell.
+        let Some(lookup) = object_class_name_lookup(lookup_kind) else {
+            return EvalStatus::RuntimeFatal.code();
+        };
+        // Compiled callers hold the raw object payload. The temporary box and the returned
+        // name have independent leases until the native caller can take the name.
         let mut values = ElephcRuntimeOps::new();
         let Ok(boxed) = values.raw_heap_word_value(object as u64) else {
             return EVAL_DYNAMIC_CLASS_NOT_FOUND;
         };
-        let status = eval_object_class_name_inner(context, boxed.as_ptr(), lookup_kind, out);
-        let _ = values.release(boxed);
-        status
+        clear_result(out);
+        let result = with_replaced_runtime_cell(
+            boxed, &mut (context, values),
+            |(context, _), boxed| {
+                let mut values = ElephcRuntimeOps::with_context(*context as *const ElephcEvalContext);
+                interpreter::execute_context_object_class_name(context, lookup, boxed, &mut values).map(Some)
+            },
+            |(_, values), name| values.retain(name),
+            |(_, values), boxed| {
+                // This ABI continues to report lookup status independently of boxing cleanup.
+                let _ = values.release(boxed);
+                Ok(())
+            },
+        );
+        match result {
+            Ok(Some(name)) => write_outcome(EvalOutcome::Value(name), out).code(),
+            Ok(None) => EvalStatus::RuntimeFatal.code(),
+            Err(status) => status.code(),
+        }
     })
     .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }
@@ -188,13 +208,14 @@ pub unsafe extern "C" fn __elephc_eval_dynamic_object_has_to_string(
         else { return 0; };
         let Some(context) = context.as_mut() else { return 0; };
         if context.abi_version() != ABI_VERSION { return 0; }
-        let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
+        let values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
         let Ok(boxed) = ElephcRuntimeOps::object_from_raw(object) else { return 0; };
-        let available = interpreter::execute_context_object_has_to_string(
-            context, boxed.borrowed(), &mut values,
+        let available = with_consumed_runtime_cell(
+            boxed, &mut (context, values),
+            |(context, values), boxed| interpreter::execute_context_object_has_to_string(context, boxed, values),
+            |(_, values), boxed| values.release(boxed),
         );
-        let released = values.release(boxed);
-        u64::from(matches!((available, released), (Ok(true), Ok(()))))
+        u64::from(matches!(available, Ok(true)))
     }).unwrap_or(0)
 }
 
@@ -299,10 +320,8 @@ unsafe fn eval_object_class_name_inner(
     if object_or_class.is_null() {
         return EvalStatus::RuntimeFatal.code();
     }
-    let lookup = match lookup_kind {
-        CLASS_LOOKUP_GET_CLASS => "get_class",
-        CLASS_LOOKUP_GET_PARENT_CLASS => "get_parent_class",
-        _ => return EvalStatus::RuntimeFatal.code(),
+    let Some(lookup) = object_class_name_lookup(lookup_kind) else {
+        return EvalStatus::RuntimeFatal.code();
     };
     clear_result(out);
     let mut values = ElephcRuntimeOps::with_context(context as *const ElephcEvalContext);
@@ -314,6 +333,16 @@ unsafe fn eval_object_class_name_inner(
     ) {
         Ok(result) => write_outcome(EvalOutcome::Value(result), out).code(),
         Err(status) => status.code(),
+    }
+}
+
+/// Resolves the shared lookup discriminator for both raw and boxed object entry points.
+#[cfg(not(test))]
+fn object_class_name_lookup(lookup_kind: u64) -> Option<&'static str> {
+    match lookup_kind {
+        CLASS_LOOKUP_GET_CLASS => Some("get_class"),
+        CLASS_LOOKUP_GET_PARENT_CLASS => Some("get_parent_class"),
+        _ => None,
     }
 }
 

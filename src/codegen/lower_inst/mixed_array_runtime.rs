@@ -118,11 +118,6 @@ pub(super) fn lower_array_fetch_for_write_runtime_call(
                 ctx.prepare_mutated_source_local_owner(slot, receiver)?;
             }
             let indexed = matches!(receiver_ty, PhpType::Array(_));
-            let tag: i64 = if indexed {
-                4
-            } else {
-                5
-            };
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
                     hashes::materialize_hash_key_aarch64_with(ctx, key, normalization)?;
@@ -131,13 +126,17 @@ pub(super) fn lower_array_fetch_for_write_runtime_call(
                     if indexed {
                         abi::emit_push_reg(ctx.emitter, "x0");
                         abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-                        ctx.emitter.instruction("cmp x0, #3");                  // a runtime-promoted array must be fetched through associative storage
-                        ctx.emitter.instruction("mov x1, #4");                  // indexed payloads keep their normal fetch tag
-                        ctx.emitter.instruction("mov x9, #5");                  // hashes use the associative payload tag
+                        elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x0", elephc_memoir::layout::HASH_KIND);                  // a runtime-promoted array must be fetched through associative storage
+                        elephc_memoir::emit_load_value_tag(ctx.emitter, "x1", elephc_memoir::ValueTag::INDEXED_ARRAY);                  // indexed payloads keep their normal fetch tag
+                        elephc_memoir::emit_load_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                  // hashes use the associative payload tag
                         ctx.emitter.instruction("csel x1, x9, x1, eq");         // select the actual container shape instead of its static Array type
                         abi::emit_pop_reg(ctx.emitter, "x0");
                     } else {
-                        abi::emit_load_int_immediate(ctx.emitter, "x1", tag);
+                        elephc_memoir::emit_load_value_tag(
+                            ctx.emitter,
+                            "x1",
+                            elephc_memoir::ValueTag::ASSOC_ARRAY,
+                        );
                     }
                     abi::emit_pop_reg_pair(ctx.emitter, "x2", "x3");
                 }
@@ -149,13 +148,17 @@ pub(super) fn lower_array_fetch_for_write_runtime_call(
                         abi::emit_push_reg(ctx.emitter, "rdi");
                         ctx.emitter.instruction("mov rax, rdi");                // heap-kind queries take their payload in the integer result register
                         abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
-                        ctx.emitter.instruction("cmp rax, 3");                  // a runtime-promoted array must be fetched through associative storage
-                        ctx.emitter.instruction("mov rsi, 4");                  // indexed payloads keep their normal fetch tag
-                        ctx.emitter.instruction("mov r10, 5");                  // hashes use the associative payload tag
+                        elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);                  // a runtime-promoted array must be fetched through associative storage
+                        elephc_memoir::emit_load_value_tag(ctx.emitter, "rsi", elephc_memoir::ValueTag::INDEXED_ARRAY);                  // indexed payloads keep their normal fetch tag
+                        elephc_memoir::emit_load_value_tag(ctx.emitter, "r10", elephc_memoir::ValueTag::ASSOC_ARRAY);                  // hashes use the associative payload tag
                         ctx.emitter.instruction("cmove rsi, r10");              // select the actual container shape instead of its static Array type
                         abi::emit_pop_reg(ctx.emitter, "rdi");
                     } else {
-                        abi::emit_load_int_immediate(ctx.emitter, "rsi", tag);
+                        elephc_memoir::emit_load_value_tag(
+                            ctx.emitter,
+                            "rsi",
+                            elephc_memoir::ValueTag::ASSOC_ARRAY,
+                        );
                     }
                     abi::emit_pop_reg_pair(ctx.emitter, "rdx", "rcx");
                 }
@@ -219,7 +222,7 @@ pub(super) fn lower_mixed_array_runtime_set_aarch64(
         emit_box_current_value_as_mixed(ctx.emitter, &ctx.mixed_box_type(value)?);
     }
     abi::emit_push_reg(ctx.emitter, "x0");
-    hashes::materialize_hash_key_aarch64_with(ctx, key, normalization)?;
+    hashes::materialize_hash_key_for_stacked_array_value(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
     ctx.load_value_to_reg(receiver, "x0")?;
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
@@ -244,7 +247,7 @@ pub(super) fn lower_mixed_array_runtime_set_x86_64(
         emit_box_current_value_as_mixed(ctx.emitter, &ctx.mixed_box_type(value)?);
     }
     abi::emit_push_reg(ctx.emitter, "rax");
-    hashes::materialize_hash_key_x86_64_with(ctx, key, normalization)?;
+    hashes::materialize_hash_key_for_stacked_array_value(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
     ctx.load_value_to_reg(receiver, "rdi")?;
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");

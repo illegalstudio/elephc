@@ -101,6 +101,11 @@ pub(crate) fn lower_stream_socket_accept(
     if inst.operands.len() == 3 {
         let peer = expect_operand(inst, 2)?;
         store_accept_peer_name(ctx, peer)?;
+    } else {
+        discard_socket_handoff(
+            ctx,
+            elephc_memoir::strings::owned_handoff::ACCEPT_PEER,
+        );
     }
     store_if_result(ctx, inst)
 }
@@ -277,6 +282,11 @@ pub(crate) fn lower_stream_socket_recvfrom(
     if inst.operands.len() == 4 {
         let address = expect_operand(inst, 3)?;
         store_recvfrom_address(ctx, address)?;
+    } else {
+        discard_socket_handoff(
+            ctx,
+            elephc_memoir::strings::owned_handoff::RECVFROM_ADDRESS,
+        );
     }
     store_if_result(ctx, inst)
 }

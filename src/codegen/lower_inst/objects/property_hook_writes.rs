@@ -34,7 +34,7 @@ pub(super) fn emit_hook_aware_property_store(
     // Retire that owner here; EIR still owns the original evaluated argument.
     load_property_store_value_to_result(ctx, value, &parameter)?;
     match parameter.php_type.codegen_repr() {
-        PhpType::Str => abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe"),
+        PhpType::Str => elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter),
         ty => abi::emit_decref_if_refcounted(ctx.emitter, &ty),
     }
     Ok(())

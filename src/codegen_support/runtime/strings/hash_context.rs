@@ -44,6 +44,7 @@
 //!   `__rt_hash_ctx_free` remains the single destructor and still runs exactly
 //!   once at scope exit, including for a context whose reuse was rejected.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::abi;
 use crate::codegen_support::hash_crypto;
 use crate::codegen_support::emit::Emitter;
@@ -139,11 +140,12 @@ fn emit_hash_init(emitter: &mut Emitter) {
 
             emitter.instruction("mov x1, x0");                                  // Mixed payload = the context handle
 
-            emitter.instruction("mov x2, #2");                                  // resource kind 2 = HashContext (stored in the high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::HASH_CONTEXT); // stamp the HashContext high payload word
 
-            emitter.instruction("mov x0, #9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the handle as a PHP resource
+            // Box the handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp]");                          // restore frame pointer and return address
 
@@ -181,11 +183,12 @@ fn emit_hash_init(emitter: &mut Emitter) {
 
             emitter.instruction("mov rdi, rax");                                // Mixed payload = the context handle
 
-            emitter.instruction("mov esi, 2");                                  // resource kind 2 = HashContext (stored in the high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "esi", elephc_memoir::ResourceKind::HASH_CONTEXT); // stamp the HashContext high payload word
 
-            emitter.instruction("mov eax, 9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the handle as a PHP resource
+            // Box the handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -486,11 +489,12 @@ fn emit_hash_copy(emitter: &mut Emitter) {
             emitter.label("__rt_hash_copy_done");
             emitter.instruction("mov x1, x0");                                  // Mixed payload = the cloned context handle
 
-            emitter.instruction("mov x2, #2");                                  // resource kind 2 = HashContext (stored in the high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "x2", elephc_memoir::ResourceKind::HASH_CONTEXT); // stamp the cloned HashContext high payload word
 
-            emitter.instruction("mov x0, #9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the cloned handle as a PHP resource
+            // Box the cloned handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -532,11 +536,12 @@ fn emit_hash_copy(emitter: &mut Emitter) {
             emitter.label("__rt_hash_copy_done_x86");
             emitter.instruction("mov rdi, rax");                                // Mixed payload = the cloned context handle
 
-            emitter.instruction("mov esi, 2");                                  // resource kind 2 = HashContext (stored in the high payload word)
+            elephc_memoir::emit_load_resource_kind(emitter, "esi", elephc_memoir::ResourceKind::HASH_CONTEXT); // stamp the cloned HashContext high payload word
 
-            emitter.instruction("mov eax, 9");                                  // runtime tag 9 = resource
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::RESOURCE);                                  // runtime tag 9 = resource
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the cloned handle as a PHP resource
+            // Box the cloned handle as a PHP resource
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

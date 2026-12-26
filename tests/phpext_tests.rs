@@ -113,6 +113,25 @@ impl Drop for Project {
     }
 }
 
+/// A mock Zend bailout checks detached and parked native record retirement without an SDK.
+#[test]
+fn hosted_retirement_releases_exception_records_on_destructor_bailout() {
+    let project = Project::new();
+    let source = project.0.join("hosted_retirement_model.c");
+    fs::write(&source, include_str!("phpext/hosted_retirement_model.c")).unwrap();
+    fs::write(
+        project.0.join("hosted_retirement.c"),
+        elephc_memoir::interop::HOSTED_RETIREMENT_SUPPORT,
+    ).unwrap();
+    let executable = project.0.join("hosted-retirement-model");
+    let compiled = Command::new("cc")
+        .args(["-std=c17", "-O2", "-Wall", "-Wextra", "-Werror"])
+        .arg(&source).arg("-o").arg(&executable).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let run = Command::new(executable).output().unwrap();
+    assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
+}
+
 /// PHP extension timing output includes SDK discovery, adapter compilation and module linking.
 #[test]
 #[ignore = "requires a real PHP 8.5 development SDK"]

@@ -15,6 +15,8 @@ eval_builtin! {
     values: Symbols,
 }
 
+use crate::interpreter::builtins::collection_builder::with_collection_cells;
+use crate::runtime_hooks::owner_frames::with_consumed_runtime_cell;
 use super::super::super::*;
 
 /// Evaluates direct `is_callable(...)` calls inside an eval fragment.
@@ -135,12 +137,13 @@ pub(in crate::interpreter) fn eval_is_callable_value(
     else {
         return Ok(false);
     };
-    let probed = eval_callable_probe_exists(&callback, context, values);
-    let released = receiver.map_or(Ok(()), |receiver| values.release(receiver));
-    match (probed, released) {
-        (Err(status), _) => Err(status),
-        (Ok(_), Err(status)) => Err(status),
-        (Ok(exists), Ok(())) => Ok(exists),
+    match receiver {
+        Some(receiver) => with_consumed_runtime_cell(
+            receiver, values,
+            |values, _| eval_callable_probe_exists(&callback, context, values),
+            RuntimeValueOps::release,
+        ),
+        None => eval_callable_probe_exists(&callback, context, values),
     }
 }
 
@@ -211,9 +214,8 @@ fn eval_callable_display_name(
             .unwrap_or_else(|| String::from("Array")));
     }
     let string = values.cast_string(value)?;
-    let bytes = values.string_bytes(string);
-    values.release(string)?;
-    String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)
+    let bytes = read_and_release_eval_cell(string, values, RuntimeValueOps::string_bytes)?;
+    String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Builds PHP's `$callable_name` output for a syntactically valid callable array.
@@ -225,22 +227,24 @@ fn eval_callable_array_display_name(
     if values.array_len(value)? != 2 {
         return Ok(None);
     }
-    let zero = values.int(0)?;
-    let one = values.int(1)?;
-    let receiver = values.array_get(value, zero)?;
-    let method = values.array_get(value, one)?;
-    if values.type_tag(method)? != EVAL_TAG_STRING {
-        return Ok(None);
-    }
-    let method =
-        String::from_utf8(values.string_bytes(method)?).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let receiver_name = match values.type_tag(receiver)? {
-        EVAL_TAG_OBJECT => eval_callable_object_class_name(receiver, context, values)?,
-        EVAL_TAG_STRING => String::from_utf8(values.string_bytes(receiver)?)
-            .map_err(|_| EvalStatus::RuntimeFatal)?,
-        _ => return Ok(None),
-    };
-    Ok(Some(format!("{receiver_name}::{method}")))
+    with_collection_cells(values, |values, owners| {
+        let zero = owners.stage(values.int(0)?);
+        let one = owners.stage(values.int(1)?);
+        let receiver = owners.stage(values.array_get(value, zero)?);
+        let method = owners.stage(values.array_get(value, one)?);
+        if values.type_tag(method)? != EVAL_TAG_STRING {
+            return Ok(None);
+        }
+        let method =
+            String::from_utf8(values.string_bytes(method)?).map_err(|_| EvalStatus::RuntimeFatal)?;
+        let receiver_name = match values.type_tag(receiver)? {
+            EVAL_TAG_OBJECT => eval_callable_object_class_name(receiver, context, values)?,
+            EVAL_TAG_STRING => String::from_utf8(values.string_bytes(receiver)?)
+                .map_err(|_| EvalStatus::RuntimeFatal)?,
+            _ => return Ok(None),
+        };
+        Ok(Some(format!("{receiver_name}::{method}")))
+    })
 }
 
 /// Returns the PHP-visible class name used when formatting callable object probes.

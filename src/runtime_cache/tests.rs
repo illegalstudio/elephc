@@ -86,6 +86,7 @@ use super::*;
             RuntimeFeatures { popen_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { pgsql_legacy_resources: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { directory_resource: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { process_resource: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { handler_state: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { object_clone: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { native_reference_validation: true, ..RuntimeFeatures::none() },
@@ -140,10 +141,16 @@ use super::*;
     #[test]
     fn runtime_build_identity_tracks_source_tree_membership() {
         let build_script = include_str!("../../build.rs");
-        assert!(
-            build_script.contains("cargo:rerun-if-changed=src"),
-            "runtime build identity must be recomputed when src tree membership changes"
-        );
+        assert!(build_script.contains("cargo:rerun-if-changed=src"));
+        assert!(build_script.contains(r#"hash_rust_sources(Path::new("src"), &mut state)"#));
+        // Packaged builds use the registry dependency and have no local Memoir tree.
+        let (_, memoir) = build_script.split_once(
+            r#"let memoir_sources = Path::new("crates/elephc-memoir/src");"#,
+        ).expect("the local Memoir tree participates in runtime identity");
+        let body = memoir.split_once("if memoir_sources.is_dir() {").unwrap().1;
+        let local = body.split_once("\n    }").unwrap().0;
+        assert!(local.contains(r#"println!("cargo:rerun-if-changed={}", memoir_sources.display())"#));
+        assert!(local.contains("hash_rust_sources(memoir_sources, &mut state)"));
     }
 
     /// Verifies the runtime cache directory is private to its owner so another

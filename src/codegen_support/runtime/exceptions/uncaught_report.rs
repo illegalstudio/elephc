@@ -78,9 +78,14 @@
 //!   restores its own saved registers on exit. x86_64 realigns `rsp` once at the entry because the
 //!   tail jump may arrive 8-off.
 
+use elephc_memoir::{
+    activation_records::FRAME_READER,
+    values::builtin_diagnostic_frame::{self, Field as BuiltinFrameField},
+    buffers::output::{self, ControlField},
+};
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNING_PREFIX};
-use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
+use elephc_memoir::coroutine_storage::{self, CoroutineField};
 use crate::codegen_support::{abi, emit::Emitter};
 
 mod eval_class_name;
@@ -167,12 +172,12 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     // nothing at all on stdout. Nothing is live yet at the entry, so the call costs no spill.
     emitter.instruction("mov x10, #0");                                         // zero clears the capture flags below
     abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
+    output::emit_store_control(emitter, "x10", ControlField::InHandler);
     emitter.instruction("bl __rt_ob_flush_all");                                // drain every open output buffer before the report is written
     emitter.instruction("bl __rt_fatal_route_enable");                          // the report text follows display_errors (stdout, stderr or nothing)
 
     abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_report_mode", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
     emitter.instruction("cbz x9, __rt_uncaught_fallback");                      // no throwable published: keep the constant message rather than dereferencing null
 
     emitter.instruction("sub sp, sp, #16");                                     // reserve the report's own linkage frame
@@ -186,26 +191,27 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("bl __rt_stdout_write");                                // PHP writes this report to stdout, not stderr (measured)
 
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_throwable_capture_trace");                     // a no-op unless this exception bypassed the ordinary throw helper
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_uncaught_chain_length");                       // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov x1, x0");                                          // render exactly that many links
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_uncaught_render_chain");                       // previous chain first, then the thrown exception, each with its trace
 
     // -- closing `  thrown in <file> on line <n>` for the OUTERMOST exception --
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_throwable_location_borrowed");                 // the same effective location the getters report
     emitter.instruction("cbz x3, __rt_uncaught_newline");                       // no known origin: omit rather than invent
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_thrown_in");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_THROWN_IN_LEN));       // "\n  thrown in "
     emitter.instruction("bl __rt_stdout_write");                                // introduce the file of the thrown exception
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_uncaught_write_location_file");                // its effective filename
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_on_line");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_ON_LINE_LEN));         // " on line "
     emitter.instruction("bl __rt_stdout_write");                                // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_throwable_location_borrowed");                 // the effective line, in x0
     emitter.instruction("bl __rt_itoa");                                        // returns pointer in x1 and length in x2
     emitter.instruction("mov x0, x1");                                          // the write funnel takes the digits pointer in x0
@@ -336,25 +342,26 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
         emitter.instruction("bl __rt_uncaught_write_eval_class_name");          // an eval class writes its own name; x0 = 1 when it did
         emitter.instruction("cbnz x0, __rt_uncaught_no_name");                  // the class name is already on the output
     }
-    emitter.instruction("ldr x10, [x19]");                                      // runtime class id from the object header
-    abi::emit_symbol_address(emitter, "x11", "_class_name_count");
-    emitter.instruction("ldr x11, [x11]");                                      // number of named class ids
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "x10", "x19");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "x11"); // number of named class ids
     emitter.instruction("cmp x10, x11");                                        // is the class id inside the name table?
     emitter.instruction("b.hs __rt_uncaught_no_name");                          // an unknown id writes no class name, exactly as var_dump does
-    abi::emit_symbol_address(emitter, "x11", "_class_name_entries");
-    emitter.instruction("add x11, x11, x10, lsl #4");                           // each entry is a 16-byte (ptr, len) pair
-    emitter.instruction("ldr x0, [x11]");                                       // class-name pointer
-    emitter.instruction("ldr x1, [x11, #8]");                                   // class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "x11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "x11", "x11", "x10", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "x0", "x1", "x11");
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable class name
 
     emitter.label("__rt_uncaught_no_name");
-    emitter.instruction("ldr x1, [x19, #16]");                                  // Throwable message length lives at payload offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "x0", "x1", "x19",
+    );
     emitter.instruction("cbz x1, __rt_uncaught_location");                      // an EMPTY message drops the ": " separator, matching reference PHP -- but keeps the location
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("bl __rt_stdout_write");                                // write the message separator
-    emitter.instruction("ldr x0, [x19, #8]");                                   // Throwable message pointer lives at payload offset 8
-    emitter.instruction("ldr x1, [x19, #16]");                                  // and its length at offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "x0", "x1", "x19",
+    );
     emitter.instruction("bl __rt_stdout_write");                                // write the throwable message
 
     emitter.label("__rt_uncaught_location");
@@ -425,11 +432,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label_global("__rt_uncaught_write_internal_frame");
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // preserve frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_internal_frame_valid", 0);
-    emitter.instruction("cbz x10, __rt_uncaught_internal_frame_none");          // no builtin frame is pending
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_uncaught_internal_frame_owner", 0);
-    emitter.instruction("cmp x0, x10");                                         // is this Throwable the frame's owner?
-    emitter.instruction("b.ne __rt_uncaught_internal_frame_none");              // another exception: no synthetic frame
+    builtin_diagnostic_frame::emit_branch_if_unavailable(emitter, "__rt_uncaught_internal_frame_none");
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_hash");
     emitter.instruction(&format!("mov x1, #{}", UNCAUGHT_HASH_LEN));            // "#"
     emitter.instruction("bl __rt_stdout_write");                                // write the "#" prefix
@@ -441,9 +444,9 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_space");
     emitter.instruction("mov x1, #1");                                          // " "
     emitter.instruction("bl __rt_stdout_write");                                // write the space separator
-    abi::emit_load_symbol_to_reg(emitter, "x1", "_uncaught_internal_frame_file_len", 0);
+    BuiltinFrameField::FileLength.emit_load(emitter, "x1");
     emitter.instruction("cbz x1, __rt_uncaught_internal_frame_script_file");    // no call-site file: use the script path
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_uncaught_internal_frame_file_ptr", 0);
+    BuiltinFrameField::FilePointer.emit_load(emitter, "x0");
     emitter.instruction("b __rt_uncaught_internal_frame_file_ready");           // use the call-site file when present
     emitter.label("__rt_uncaught_internal_frame_script_file");
     abi::emit_symbol_address(emitter, "x0", "_script_source_file");
@@ -453,7 +456,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_open");
     emitter.instruction("mov x1, #1");                                          // "("
     emitter.instruction("bl __rt_stdout_write");                                // write the opening parenthesis
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_uncaught_internal_frame_line", 0);
+    BuiltinFrameField::Line.emit_load(emitter, "x0");
     emitter.instruction("bl __rt_itoa");                                        // render the frame line as decimal
     emitter.instruction("mov x0, x1");                                          // pass the rendered digits
     emitter.instruction("mov x1, x2");                                          // pass their byte length
@@ -461,18 +464,14 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_close");
     emitter.instruction("mov x1, #3");                                          // "): "
     emitter.instruction("bl __rt_stdout_write");                                // write "): "
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_name_ptr");
-    emitter.instruction("ldr x0, [x9]");                                        // the builtin's PHP-visible name
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_name_len");
-    emitter.instruction("ldr x1, [x9]");                                        // and its byte length
+    BuiltinFrameField::NamePointer.emit_load(emitter, "x0");
+    BuiltinFrameField::NameLength.emit_load(emitter, "x1");
     emitter.instruction("bl __rt_stdout_write");                                // write the builtin name
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_object_open");
     emitter.instruction("mov x1, #8");                                          // "(Object("
     emitter.instruction("bl __rt_stdout_write");                                // write "(Object("
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_class_ptr");
-    emitter.instruction("ldr x0, [x9]");                                        // the refused value's class name
-    abi::emit_symbol_address(emitter, "x9", "_uncaught_internal_frame_class_len");
-    emitter.instruction("ldr x1, [x9]");                                        // and its byte length
+    BuiltinFrameField::ClassPointer.emit_load(emitter, "x0");
+    BuiltinFrameField::ClassLength.emit_load(emitter, "x1");
     emitter.instruction("bl __rt_stdout_write");                                // write the refused value's class
     abi::emit_symbol_address(emitter, "x0", "_uncaught_exc_internal_close");
     emitter.instruction("mov x1, #3");                                          // "))\n"
@@ -492,10 +491,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("sub sp, sp, #48");                                     // reserve the cursor, the index, the coroutine and linkage
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the frame pointer
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, "x10");
     emitter.instruction("str x10, [sp]");                                       // cursor starts at the innermost live activation
     emitter.instruction("str x0, [sp, #8]");                                    // the start index: 1 after a synthetic builtin frame
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_fiber_current", 0);
+    coroutine_storage::CURRENT_FIBER.emit_load(emitter, "x10");
     emitter.instruction("str x10, [sp, #16]");                                  // the coroutine owning this chain, or zero on the main stack
     emitter.label("__rt_uncaught_write_trace_loop");
     emitter.instruction("ldr x0, [sp]");                                        // current activation record
@@ -503,7 +502,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("ldr x11, [x0, #16]");                                  // activation self-pointer, or an owned-value payload
     emitter.instruction("cmp x11, x0");                                         // an ownership guard stores its own address here
     emitter.instruction("b.eq __rt_uncaught_write_trace_next");                 // guards are not PHP frames
-    emitter.instruction("ldr x10, [x0, #24]");                                  // the frame reader published by the function prologue
+    emitter.instruction(&format!("ldr x10, [x0, #{FRAME_READER}]"));            // the frame reader published by the function prologue
     emitter.instruction("cbz x10, __rt_uncaught_write_trace_next");             // a hidden or synthetic frame exposes no reader
     emitter.instruction(&format!("mov x1, #{}", uncaught_trace_options()));     // pass the configured exception trace options
     emitter.instruction("ldr x2, [sp, #8]");                                    // the zero-based output index of this frame
@@ -521,10 +520,10 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label("__rt_uncaught_write_trace_resumer");
     emitter.instruction("ldr x9, [sp, #16]");                                   // the coroutine whose frames are exhausted
     emitter.instruction("cbz x9, __rt_uncaught_write_trace_done");              // the main stack has no resumer
-    emitter.instruction(&format!("ldr x9, [x9, #{}]", FIBER_CALLER_OFFSET));    // the coroutine that resumed it, or zero for the main stack
+    coroutine_storage::emit_load_field(emitter, "x9", "x9", CoroutineField::Caller);
     emitter.instruction("str x9, [sp, #16]");                                   // continue with that owner
     emitter.instruction("cbz x9, __rt_uncaught_write_trace_main_resumer");      // the main stack parks its chain in a global
-    emitter.instruction(&format!("ldr x10, [x9, #{}]", FIBER_OWN_CALL_FRAME_OFFSET)); // the resuming coroutine parked its own chain
+    coroutine_storage::emit_load_field(emitter, "x10", "x9", CoroutineField::OwnCallFrame);
     emitter.instruction("str x10, [sp]");                                       // resume the walk at its innermost activation
     emitter.instruction("b __rt_uncaught_write_trace_loop");                    // print the resumer's frames
     emitter.label("__rt_uncaught_write_trace_main_resumer");
@@ -556,7 +555,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.label_global("__rt_debuginfo_fatal");
     emitter.instruction("mov x10, #0");                                         // zero clears the capture flags below
     abi::emit_store_reg_to_symbol(emitter, "x10", "_print_r_mode", 0);          // the fatal abandons a print_r(..., true) capture: it must reach stdout
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
+    output::emit_store_control(emitter, "x10", ControlField::InHandler);
     emitter.instruction("sub sp, sp, #16");                                     // reserve the linkage frame
     emitter.instruction("stp x29, x30, [sp]");                                  // save frame pointer and return address for the helper calls
     emitter.instruction("mov x29, sp");                                         // establish the frame pointer
@@ -606,7 +605,7 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.blank();
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "x9");
     emitter.instruction("cbz x9, __rt_debuginfo_report_value_ready");           // keep the existing null fallback for an absent thrown value
     emitter.instruction("ldr x9, [x9]");                                        // inspect only the class word of the private eight-byte marker
     emitter.instruction("cmn x9, #3");                                          // coroutine cancellation is not a PHP Throwable
@@ -628,12 +627,12 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("and rsp, -16");                                        // realign the stack for the C-ABI flush; this helper never returns
     emitter.instruction("xor r10d, r10d");                                      // zero clears the capture flags below
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // an escaping exception abandons a print_r(..., true) capture: the report must reach stdout
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
+    output::emit_store_control(emitter, "r10", ControlField::InHandler);
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the report is written
     emitter.instruction("call __rt_fatal_route_enable");                        // the report text follows display_errors (stdout, stderr or nothing)
 
     abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_report_mode", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r8", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r8");
     emitter.instruction("test r8, r8");                                         // no throwable published: keep the constant message rather than dereferencing null
     emitter.instruction("jz __rt_uncaught_fallback");                           // use the constant fallback when no throwable is published
 
@@ -646,27 +645,28 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.label("__rt_uncaught_prefix_ready");
     emitter.instruction("call __rt_stdout_write");                              // PHP writes this report to stdout, not stderr (measured)
 
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_throwable_capture_trace");                   // a no-op unless this exception bypassed the ordinary throw helper
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_uncaught_chain_length");                     // count the distinct links: a re-run constructor can close a cycle
     emitter.instruction("mov rdi, rax");                                        // render exactly that many links
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_uncaught_render_chain");                     // previous chain first, then the thrown exception, each with its trace
 
     // -- closing `  thrown in <file> on line <n>` for the OUTERMOST exception --
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_throwable_location_borrowed");               // the same effective location the getters report
     emitter.instruction("test r8, r8");                                         // is the origin known?
     emitter.instruction("jz __rt_uncaught_newline");                            // no known origin: omit rather than invent
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_thrown_in");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_THROWN_IN_LEN));       // "\n  thrown in "
     emitter.instruction("call __rt_stdout_write");                              // introduce the file of the thrown exception
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_uncaught_write_location_file");              // its effective filename
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_on_line");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_ON_LINE_LEN));         // " on line "
     emitter.instruction("call __rt_stdout_write");                              // introduce the line number
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "rax");
     emitter.instruction("call __rt_throwable_location_borrowed");               // the effective line, in rcx
     emitter.instruction("mov rax, rcx");                                        // itoa takes the line in rax
     emitter.instruction("call __rt_itoa");                                      // returns pointer in rax and length in rdx
@@ -808,27 +808,27 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
         emitter.instruction("test rax, rax");                                   // did the eval bridge know this class?
         emitter.instruction("jnz __rt_uncaught_no_name");                       // the class name is already on the output
     }
-    emitter.instruction("mov r9, QWORD PTR [r12]");                             // runtime class id from the object header
-    abi::emit_symbol_address(emitter, "r10", "_class_name_count");
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // number of named class ids
+    elephc_memoir::values::object_storage::emit_load_class_id(emitter, "r9", "r12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(emitter, "r10"); // number of named class ids
     emitter.instruction("cmp r9, r10");                                         // is the class id inside the name table?
     emitter.instruction("jae __rt_uncaught_no_name");                           // an unknown id writes no class name, exactly as var_dump does
-    abi::emit_symbol_address(emitter, "r10", "_class_name_entries");
-    emitter.instruction("shl r9, 4");                                           // each entry is a 16-byte (ptr, len) pair
-    emitter.instruction("add r10, r9");                                         // address of this class's entry
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // class-name pointer
-    emitter.instruction("mov rsi, QWORD PTR [r10 + 8]");                        // class-name length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(emitter, "r10", "r10", "r9", "r9");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(emitter, "rdi", "rsi", "r10");
     emitter.instruction("call __rt_stdout_write");                              // write the throwable class name
 
     emitter.label("__rt_uncaught_no_name");
-    emitter.instruction("mov rdx, QWORD PTR [r12 + 16]");                       // Throwable message length lives at payload offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "rdi", "rdx", "r12",
+    );
     emitter.instruction("test rdx, rdx");                                       // an EMPTY message drops the ": " separator, matching reference PHP
     emitter.instruction("jz __rt_uncaught_location");                           // an EMPTY message keeps the location suffix, only the ": " separator goes
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_sep");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_SEPARATOR_LEN));       // ": "
     emitter.instruction("call __rt_stdout_write");                              // write the message separator
-    emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // Throwable message pointer lives at payload offset 8
-    emitter.instruction("mov rsi, QWORD PTR [r12 + 16]");                       // and its length at offset 16
+    elephc_memoir::values::throwable_storage::emit_load_message_pair(
+        emitter, "rdi", "rsi", "r12",
+    );
     emitter.instruction("call __rt_stdout_write");                              // write the throwable message
 
     emitter.label("__rt_uncaught_location");
@@ -897,12 +897,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.label_global("__rt_uncaught_write_internal_frame");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align the stack
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_internal_frame_valid", 0);
-    emitter.instruction("test r10, r10");                                       // no builtin frame is pending
-    emitter.instruction("jz __rt_uncaught_internal_frame_none");                // no builtin frame is pending
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_uncaught_internal_frame_owner", 0);
-    emitter.instruction("cmp rax, r10");                                        // is this Throwable the frame's owner?
-    emitter.instruction("jne __rt_uncaught_internal_frame_none");               // another exception: no synthetic frame
+    builtin_diagnostic_frame::emit_branch_if_unavailable(emitter, "__rt_uncaught_internal_frame_none");
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_hash");
     emitter.instruction(&format!("mov esi, {}", UNCAUGHT_HASH_LEN));            // "#"
     emitter.instruction("call __rt_stdout_write");                              // write the "#" prefix
@@ -914,10 +909,10 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_space");
     emitter.instruction("mov esi, 1");                                          // " "
     emitter.instruction("call __rt_stdout_write");                              // write the space separator
-    abi::emit_load_symbol_to_reg(emitter, "rsi", "_uncaught_internal_frame_file_len", 0);
+    BuiltinFrameField::FileLength.emit_load(emitter, "rsi");
     emitter.instruction("test rsi, rsi");                                       // no call-site file: use the script path
     emitter.instruction("jz __rt_uncaught_internal_frame_script_file");         // no call-site file: use the script path
-    abi::emit_load_symbol_to_reg(emitter, "rdi", "_uncaught_internal_frame_file_ptr", 0);
+    BuiltinFrameField::FilePointer.emit_load(emitter, "rdi");
     emitter.instruction("jmp __rt_uncaught_internal_frame_file_ready");         // use the call-site file when present
     emitter.label("__rt_uncaught_internal_frame_script_file");
     abi::emit_symbol_address(emitter, "rdi", "_script_source_file");
@@ -927,7 +922,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_open");
     emitter.instruction("mov esi, 1");                                          // "("
     emitter.instruction("call __rt_stdout_write");                              // write the opening parenthesis
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_uncaught_internal_frame_line", 0);
+    BuiltinFrameField::Line.emit_load(emitter, "rax");
     emitter.instruction("call __rt_itoa");                                      // render the frame line as decimal
     emitter.instruction("mov rdi, rax");                                        // pass the rendered digits
     emitter.instruction("mov rsi, rdx");                                        // pass their byte length
@@ -935,18 +930,14 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_close");
     emitter.instruction("mov esi, 3");                                          // "): "
     emitter.instruction("call __rt_stdout_write");                              // write "): "
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_name_ptr");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the builtin's PHP-visible name
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_name_len");
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // and its byte length
+    BuiltinFrameField::NamePointer.emit_load(emitter, "rdi");
+    BuiltinFrameField::NameLength.emit_load(emitter, "rsi");
     emitter.instruction("call __rt_stdout_write");                              // write the builtin name
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_object_open");
     emitter.instruction("mov esi, 8");                                          // "(Object("
     emitter.instruction("call __rt_stdout_write");                              // write "(Object("
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_class_ptr");
-    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the refused value's class name
-    abi::emit_symbol_address(emitter, "r10", "_uncaught_internal_frame_class_len");
-    emitter.instruction("mov rsi, QWORD PTR [r10]");                            // and its byte length
+    BuiltinFrameField::ClassPointer.emit_load(emitter, "rdi");
+    BuiltinFrameField::ClassLength.emit_load(emitter, "rsi");
     emitter.instruction("call __rt_stdout_write");                              // write the refused value's class
     abi::emit_symbol_address(emitter, "rdi", "_uncaught_exc_internal_close");
     emitter.instruction("mov esi, 3");                                          // "))\n"
@@ -966,10 +957,10 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer and align the stack
     emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
     emitter.instruction("sub rsp, 32");                                         // reserve the cursor, the index and the coroutine, keeping alignment
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_call_frame_top", 0);
+    elephc_memoir::exception_state::CALL_FRAME_CHAIN.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // cursor starts at the innermost live activation
     emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // the start index: 1 after a synthetic builtin frame
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_current", 0);
+    coroutine_storage::CURRENT_FIBER.emit_load(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // the coroutine owning this chain, or zero on the main stack
     emitter.label("__rt_uncaught_write_trace_loop");
     emitter.instruction("mov rdi, QWORD PTR [rsp]");                            // current activation record
@@ -977,7 +968,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("jz __rt_uncaught_write_trace_resumer");                // continue in the frames that resumed a coroutine
     emitter.instruction("cmp QWORD PTR [rdi + 16], rdi");                       // an ownership guard stores its own address here
     emitter.instruction("je __rt_uncaught_write_trace_next");                   // guards are not PHP frames
-    emitter.instruction("mov r10, QWORD PTR [rdi + 24]");                       // the frame reader published by the function prologue
+    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {FRAME_READER}]")); // the frame reader published by the function prologue
     emitter.instruction("test r10, r10");                                       // a hidden or synthetic frame exposes no reader
     emitter.instruction("jz __rt_uncaught_write_trace_next");                   // skip frames without a reader
     emitter.instruction(&format!("mov esi, {}", uncaught_trace_options()));     // pass the configured exception trace options
@@ -995,11 +986,11 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("mov r10, QWORD PTR [rsp + 16]");                       // the coroutine whose frames are exhausted
     emitter.instruction("test r10, r10");                                       // are these already the main-stack frames?
     emitter.instruction("jz __rt_uncaught_write_trace_done");                   // the main stack has no resumer
-    emitter.instruction(&format!("mov r10, QWORD PTR [r10 + {}]", FIBER_CALLER_OFFSET)); // the coroutine that resumed it, or zero for the main stack
+    coroutine_storage::emit_load_field(emitter, "r10", "r10", CoroutineField::Caller);
     emitter.instruction("mov QWORD PTR [rsp + 16], r10");                       // continue with that owner
     emitter.instruction("test r10, r10");                                       // was it resumed from the main stack?
     emitter.instruction("jz __rt_uncaught_write_trace_main_resumer");           // the main stack parks its chain in a global
-    emitter.instruction(&format!("mov r10, QWORD PTR [r10 + {}]", FIBER_OWN_CALL_FRAME_OFFSET)); // the resuming coroutine parked its own chain
+    coroutine_storage::emit_load_field(emitter, "r10", "r10", CoroutineField::OwnCallFrame);
     emitter.instruction("mov QWORD PTR [rsp], r10");                            // resume the walk at its innermost activation
     emitter.instruction("jmp __rt_uncaught_write_trace_loop");                  // print the resumer's frames
     emitter.label("__rt_uncaught_write_trace_main_resumer");
@@ -1035,7 +1026,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("and rsp, -16");                                        // realign the stack for the C-ABI flush; this helper never returns
     emitter.instruction("xor r10d, r10d");                                      // zero clears the capture flags below
     abi::emit_store_reg_to_symbol(emitter, "r10", "_print_r_mode", 0);          // the fatal abandons a print_r(..., true) capture: it must reach stdout
-    abi::emit_store_reg_to_symbol(emitter, "r10", "_ob_in_handler", 0);         // and output produced inside an ob_start() handler is no longer discarded
+    output::emit_store_control(emitter, "r10", ControlField::InHandler);
     emitter.instruction("call __rt_ob_flush_all");                              // drain every open output buffer before the fatal is written
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // the fatal line with its location
     abi::emit_shutdown_functions_call(emitter, false);
@@ -1085,7 +1076,7 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.comment("--- runtime: report_debuginfo_exception ---");
     emitter.label_global("__rt_report_debuginfo_exception");
     emitter.instruction("and rsp, -16");                                        // the tail jump from __rt_throw_current may arrive 8-off: realign for the report calls
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_load(emitter, "r10");
     emitter.instruction("test r10, r10");                                       // keep the existing null fallback for an absent thrown value
     emitter.instruction("jz __rt_debuginfo_report_value_ready");                // no object header is available to inspect
     emitter.instruction("cmp QWORD PTR [r10], -3");                             // cancellation owns only its private class word
@@ -1192,7 +1183,7 @@ mod tests {
         emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_uncaught_write_trace:\n"));
-        assert!(asm.contains("_exc_call_frame_top"));
+        assert!(asm.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()));
         assert!(asm.contains("ldr x10, [x0, #24]"));
         assert!(asm.contains("blr x10"));
         assert!(asm.contains("b.eq __rt_uncaught_write_trace_next"));
@@ -1280,7 +1271,7 @@ mod tests {
         emit_report_uncaught_exception(&mut emitter, false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_uncaught_write_trace:\n"));
-        assert!(asm.contains("_exc_call_frame_top"));
+        assert!(asm.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()));
         assert!(asm.contains("mov r10, QWORD PTR [rdi + 24]"));
         assert!(asm.contains("call r10"));
         assert!(asm.contains("cmp QWORD PTR [rdi + 16], rdi"));

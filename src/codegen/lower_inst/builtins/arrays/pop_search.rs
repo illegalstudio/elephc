@@ -8,21 +8,24 @@
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 //! - A removed live slot transfers its owner into the result after COW separation.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
+use elephc_memoir::values::packed_slots;
+
 use super::*;
 
-/// Returns the runtime value_type tag used by the array-to-Mixed widening helper.
-pub(super) fn runtime_value_tag(name: &str, elem: &PhpType) -> Result<u8> {
+/// Returns Memoir's canonical value tag used by the array-to-Mixed widening helper.
+pub(super) fn runtime_value_tag(name: &str, elem: &PhpType) -> Result<elephc_memoir::ValueTag> {
     match elem {
-        PhpType::Int => Ok(0),
-        PhpType::Str => Ok(1),
-        PhpType::Float => Ok(2),
-        PhpType::Bool => Ok(3),
-        PhpType::Array(_) => Ok(4),
-        PhpType::AssocArray { .. } => Ok(5),
-        PhpType::Object(_) => Ok(6),
-        PhpType::Mixed => Ok(7),
-        PhpType::Void => Ok(8),
-        PhpType::Callable => Ok(10),
+        PhpType::Int => Ok(elephc_memoir::ValueTag::INT),
+        PhpType::Str => Ok(elephc_memoir::ValueTag::STRING),
+        PhpType::Float => Ok(elephc_memoir::ValueTag::FLOAT),
+        PhpType::Bool => Ok(elephc_memoir::ValueTag::BOOL),
+        PhpType::Array(_) => Ok(elephc_memoir::ValueTag::INDEXED_ARRAY),
+        PhpType::AssocArray { .. } => Ok(elephc_memoir::ValueTag::ASSOC_ARRAY),
+        PhpType::Object(_) => Ok(elephc_memoir::ValueTag::OBJECT),
+        PhpType::Mixed => Ok(elephc_memoir::ValueTag::MIXED),
+        PhpType::Void => Ok(elephc_memoir::ValueTag::NULL),
+        PhpType::Callable => Ok(elephc_memoir::ValueTag::CALLABLE),
         other => Err(CodegenIrError::unsupported(format!(
             "{} Mixed widening for element PHP type {:?}",
             name, other
@@ -98,10 +101,10 @@ pub(super) fn lower_array_pop_aarch64(
     let empty_label = ctx.next_label("array_pop_empty");
     let done_label = ctx.next_label("array_pop_done");
     ctx.load_value_to_reg(array, "x0")?;
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the indexed-array length before deciding whether pop is empty
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x0"); // load the indexed-array length before deciding whether pop is empty
     ctx.emitter.instruction(&format!("cbz x9, {}", empty_label));               // return boxed null when array_pop() runs on an empty array
     ctx.emitter.instruction("sub x9, x9, #1");                                  // convert the old length into the removed last-element index
-    ctx.emitter.instruction("str x9, [x0]");                                    // persist the shortened indexed-array length in the header
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x9"); // persist the shortened indexed-array length in the header
     emit_array_pop_value_aarch64(ctx, elem_ty)?;
     crate::codegen::emit_box_current_owned_value_as_mixed(ctx.emitter, elem_ty);
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the empty-array boxed-null path after loading the removed value
@@ -120,11 +123,11 @@ pub(super) fn lower_array_pop_x86_64(
     let empty_label = ctx.next_label("array_pop_empty");
     let done_label = ctx.next_label("array_pop_done");
     ctx.load_value_to_reg(array, "rax")?;
-    ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                        // load the indexed-array length before deciding whether pop is empty
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r10", "rax"); // load the indexed-array length before deciding whether pop is empty
     ctx.emitter.instruction("test r10, r10");                                   // check whether the indexed array has any live elements
     ctx.emitter.instruction(&format!("jz {}", empty_label));                    // return boxed null when array_pop() runs on an empty array
     ctx.emitter.instruction("sub r10, 1");                                      // convert the old length into the removed last-element index
-    ctx.emitter.instruction("mov QWORD PTR [rax], r10");                        // persist the shortened indexed-array length in the header
+    elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r10"); // persist the shortened indexed-array length in the header
     emit_array_pop_value_x86_64(ctx, elem_ty)?;
     crate::codegen::emit_box_current_owned_value_as_mixed(ctx.emitter, elem_ty);
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the empty-array boxed-null path after loading the removed value
@@ -143,26 +146,37 @@ pub(super) fn emit_array_pop_value_aarch64(ctx: &mut FunctionContext<'_>, elem_t
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            ctx.emitter.instruction("add x10, x0, #24");                        // compute the first pointer-sized payload slot in the indexed array
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the removed pointer-sized payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "x0",
+                "x10",
+            );
         }
         PhpType::Float => {
-            ctx.emitter.instruction("add x10, x0, #24");                        // compute the first float payload slot in the indexed array
-            ctx.emitter.instruction("ldr d0, [x10, x9, lsl #3]");               // load the removed float payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "d0",
+                "x10",
+            );
         }
         PhpType::Str => {
-            ctx.emitter.instruction("lsl x10, x9, #4");                         // scale the removed index by the 16-byte string slot size
-            ctx.emitter.instruction("add x10, x0, x10");                        // advance from the array base to the removed string slot
-            ctx.emitter.instruction("add x10, x10, #24");                       // skip the indexed-array header before loading string payloads
-            ctx.emitter.instruction("ldr x1, [x10]");                           // load the removed string pointer into the mixed payload register
-            ctx.emitter.instruction("ldr x2, [x10, #8]");                       // load the removed string length into the mixed payload high word
+            packed_slots::emit_load_indexed_pair(ctx.emitter, "x0", "x9", "x1", "x2", "x10");
         }
         PhpType::Void | PhpType::Never => {
             ctx.emitter.instruction("mov x0, #0");                              // materialize a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            ctx.emitter.instruction("add x10, x0, #24");                        // compute the first refcounted payload slot in the indexed array
-            ctx.emitter.instruction("ldr x0, [x10, x9, lsl #3]");               // load the removed heap pointer into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                "x0",
+                "x10",
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -183,29 +197,44 @@ pub(super) fn emit_array_pop_value_x86_64(ctx: &mut FunctionContext<'_>, elem_ty
         | PhpType::Mixed
         | PhpType::Pointer(_)
         | PhpType::Buffer(_) => {
-            ctx.emitter.instruction("lea r11, [rax + 24]");                     // compute the first pointer-sized payload slot in the indexed array
-            ctx.emitter
-                .instruction("mov rax, QWORD PTR [r11 + r10 * 8]"); // load the removed pointer-sized payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "r11",
+            );
         }
         PhpType::Float => {
-            ctx.emitter.instruction("lea r11, [rax + 24]");                     // compute the first float payload slot in the indexed array
-            ctx.emitter
-                .instruction("movsd xmm0, QWORD PTR [r11 + r10 * 8]"); // load the removed float payload into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_f64(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "xmm0",
+                "r11",
+            );
         }
         PhpType::Str => {
-            ctx.emitter.instruction("lea r11, [rax + 24]");                     // compute the first string payload slot in the indexed array
-            ctx.emitter.instruction("shl r10, 4");                              // scale the removed index by the 16-byte string slot size
-            ctx.emitter.instruction("add r11, r10");                            // advance to the removed string slot payload
-            ctx.emitter.instruction("mov rax, QWORD PTR [r11]");                // load the removed string pointer into the string result register
-            ctx.emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");            // load the removed string length into the string result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "rdx",
+                "r11",
+            );
         }
         PhpType::Void | PhpType::Never => {
             ctx.emitter.instruction("xor eax, eax");                            // materialize a null payload for impossible void-array live elements
         }
         other if other.is_refcounted() => {
-            ctx.emitter.instruction("lea r11, [rax + 24]");                     // compute the first refcounted payload slot in the indexed array
-            ctx.emitter
-                .instruction("mov rax, QWORD PTR [r11 + r10 * 8]"); // load the removed heap pointer into the result register
+            elephc_memoir::values::packed_slots::emit_load_indexed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                "rax",
+                "r11",
+            );
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(
@@ -298,16 +327,19 @@ pub(super) fn lower_array_search_string_aarch64(
     let done_label = ctx.next_label("array_search_str_done");
 
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed string-array payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the string search at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", miss_label));                   // finish with false after all string elements are scanned
-    ctx.emitter.instruction("lsl x13, x12, #4");                                // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("ldr x1, [x10, x13]");                              // load the current string element pointer for comparison
-    ctx.emitter.instruction("add x14, x13, #8");                                // compute the current string element length-slot offset
-    ctx.emitter.instruction("ldr x2, [x10, x14]");                              // load the current string element length for comparison
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x1",
+        "x2",
+        "x13",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     ctx.load_string_value_to_regs(needle, "x3", "x4")?;
@@ -321,8 +353,7 @@ pub(super) fn lower_array_search_string_aarch64(
     ctx.emitter.label(&found_label);
     ctx.emitter.instruction("mov x1, x12");                                     // move the found index into the mixed helper payload register
     ctx.emitter.instruction("mov x2, #0");                                      // integer mixed payloads do not use a high word
-    ctx.emitter.instruction("mov x0, #0");                                      // runtime tag 0 = integer
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip false boxing after producing the found index
     ctx.emitter.label(&miss_label);
     box_array_search_miss(ctx);
@@ -342,17 +373,20 @@ pub(super) fn lower_array_search_string_x86_64(
     let done_label = ctx.next_label("array_search_str_done");
 
     ctx.load_value_to_reg(array, "r10")?;
-    ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                        // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("lea r12, [r10 + 24]");                             // point at the first indexed string-array payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load indexed string-array length before scanning payload slots
+    ctx.emitter.instruction("mov r12, r10");                                    // preserve the full indexed-array owner across helper calls
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the string search at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r11");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", miss_label));                    // finish with false after all string elements are scanned
-    ctx.emitter.instruction("mov rcx, r13");                                    // copy the scan index before scaling it to a byte offset
-    ctx.emitter.instruction("shl rcx, 4");                                      // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("mov rdi, QWORD PTR [r12 + rcx]");                  // load the current string element pointer for comparison
-    ctx.emitter
-        .instruction("mov rsi, QWORD PTR [r12 + rcx + 8]"); // load the current string element length for comparison
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "r12",
+        "r13",
+        "rdi",
+        "rsi",
+        "rcx",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     ctx.load_string_value_to_regs(needle, "rdx", "rcx")?;
@@ -366,8 +400,7 @@ pub(super) fn lower_array_search_string_x86_64(
     ctx.emitter.label(&found_label);
     ctx.emitter.instruction("mov rdi, r13");                                    // move the found index into the mixed helper payload register
     ctx.emitter.instruction("xor esi, esi");                                    // integer mixed payloads do not use a high word
-    ctx.emitter.instruction("xor eax, eax");                                    // runtime tag 0 = integer
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip false boxing after producing the found index
     ctx.emitter.label(&miss_label);
     box_array_search_miss(ctx);
@@ -388,8 +421,7 @@ pub(super) fn box_array_search_result(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&found_label);
             ctx.emitter.instruction("mov x1, x0");                              // move the found index into the mixed helper payload register
             ctx.emitter.instruction("mov x2, #0");                              // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #0");                              // runtime tag 0 = integer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
             ctx.emitter.label(&end_label);
         }
         Arch::X86_64 => {
@@ -398,10 +430,7 @@ pub(super) fn box_array_search_result(ctx: &mut FunctionContext<'_>) {
             box_array_search_miss(ctx);
             ctx.emitter.instruction(&format!("jmp {}", end_label));             // skip integer boxing after producing false for a miss
             ctx.emitter.label(&found_label);
-            ctx.emitter.instruction("mov rdi, rax");                            // move the found index into the mixed helper payload register
-            ctx.emitter.instruction("xor esi, esi");                            // integer mixed payloads do not use a high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
             ctx.emitter.label(&end_label);
         }
     }
@@ -411,16 +440,10 @@ pub(super) fn box_array_search_result(ctx: &mut FunctionContext<'_>) {
 pub(super) fn box_array_search_miss(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, #0");                              // false mixed payload is zero
-            ctx.emitter.instruction("mov x2, #0");                              // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word64);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("xor edi, edi");                            // false mixed payload is zero
-            ctx.emitter.instruction("xor esi, esi");                            // bool mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = bool
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_false(ctx.emitter, TagWidth::Word32);
         }
     }
 }

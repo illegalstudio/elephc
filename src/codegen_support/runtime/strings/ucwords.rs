@@ -44,7 +44,7 @@ pub fn emit_ucwords(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #16");                                    // set frame pointer
     emitter.instruction("stp x3, x4, [sp]");                                    // preserve the separator set across the copy, which clobbers x6-x12
-    emitter.instruction("bl __rt_strcopy");                                     // copy string to mutable concat_buf
+    elephc_memoir::strings::strcopy::emit_copy_result(emitter);
     emitter.instruction("ldp x3, x4, [sp]");                                    // restore the separator pointer and length after the copy
     emitter.instruction("cbz x2, __rt_ucwords_done");                           // empty string → nothing to do
     emitter.instruction("mov x9, x1");                                          // cursor pointer
@@ -153,7 +153,7 @@ fn emit_ucwords_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 8], rcx");                        // preserve the separator length across the copy
     emitter.instruction("mov rax, rdi");                                        // __rt_strcopy reads its source pointer from rax, not from the SysV first argument register
     emitter.instruction("mov rdx, rsi");                                        // __rt_strcopy reads its source length from rdx, not from the SysV second argument register
-    emitter.instruction("call __rt_strcopy");                                   // copy the source string into concat storage so ucwords() can mutate bytes in place without touching borrowed input
+    elephc_memoir::strings::strcopy::emit_copy_result(emitter);
     emitter.instruction("mov QWORD PTR [rsp + 16], rax");                       // spill the copied string pointer that must be returned
     emitter.instruction("mov QWORD PTR [rsp + 24], rdx");                       // spill the copied string length that must be returned
     emitter.instruction("test rdx, rdx");                                       // skip the word-start scan when ucwords() receives an empty string

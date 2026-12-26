@@ -43,7 +43,7 @@ pub(super) fn lower_generator_yield(ctx: &mut FunctionContext<'_>, inst: &Instru
             ctx.load_value_to_result(value)?;
         }
         Some(value) => emit_value_as_owned_mixed(ctx, value)?,
-        None => emit_owned_null_mixed(ctx),
+        None => elephc_memoir::values::mixed_boxing::emit_null(ctx.emitter),
     }
     abi::emit_push_reg(ctx.emitter, result_reg);
 
@@ -149,27 +149,9 @@ pub(in crate::codegen::lower_inst) fn emit_value_as_owned_mixed(ctx: &mut Functi
     emit_box_current_value_as_mixed(ctx.emitter, &ctx.mixed_box_type(value)?);
     super::ownership::release_string_byte_stage(ctx, staged);
     if matches!(repr, PhpType::Mixed | PhpType::Union(_)) {
-        abi::emit_call_label(ctx.emitter, "__rt_incref"); // own the borrowed Mixed cell handed to the generator
+        elephc_memoir::reference_count::retain(ctx.emitter); // own the borrowed Mixed cell handed to the generator
     }
     Ok(())
-}
-
-/// Boxes PHP null into an owned Mixed cell in the result register.
-pub(super) fn emit_owned_null_mixed(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #8");                              // runtime tag 8 = PHP null
-            ctx.emitter.instruction("mov x1, #0");                              // null has no low payload word
-            ctx.emitter.instruction("mov x2, #0");                              // null has no high payload word
-            ctx.emitter.instruction("bl __rt_mixed_from_value");                // allocate a boxed Mixed null cell
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, 8");                              // runtime tag 8 = PHP null
-            ctx.emitter.instruction("xor edi, edi");                            // null has no low payload word
-            ctx.emitter.instruction("xor esi, esi");                            // null has no high payload word
-            ctx.emitter.instruction("call __rt_mixed_from_value");              // allocate a boxed Mixed null cell
-        }
-    }
 }
 
 /// Lowers built-in `Generator` methods to their runtime helpers.

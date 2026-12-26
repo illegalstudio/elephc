@@ -59,74 +59,12 @@ const HASH_VALUE_MIXED: i64 = 7;
 /// The key length `__rt_hash_get` and `__rt_hash_set` read as "the key is an integer".
 const INT_KEY: i64 = -1;
 
+use elephc_memoir::getopt::*;
+
 // Bytes of the argument syntax.
 const DASH: i64 = b'-' as i64;
 const COLON: i64 = b':' as i64;
 const EQUALS: i64 = b'=' as i64;
-
-// One entry of the option table.
-const ENTRY_SHIFT: u32 = 5;
-const E_CHAR: usize = 0;
-const E_NEED: usize = 8;
-const E_NAME: usize = 16;
-const E_NAME_LEN: usize = 24;
-
-// Frame slots.
-const SHORT: usize = 8;
-const SHORT_LEN: usize = 16;
-const LONG_CELL: usize = 24;
-const LONG_HASH: usize = 32;
-const LONG_OWNED: usize = 40;
-const OPTS: usize = 48;
-const COUNT: usize = 56;
-const ARGC: usize = 64;
-const ARGV: usize = 72;
-const OPTIND: usize = 80;
-const OPTCHR: usize = 88;
-const DASH_SEEN: usize = 96;
-const ARG: usize = 104;
-const ARG_START: usize = 112;
-const ARG_END: usize = 120;
-const ENTRY: usize = 128;
-const OPTARG: usize = 136;
-const RESULT: usize = 144;
-const KEY: usize = 152;
-const KEY_LEN: usize = 160;
-const VALUE: usize = 168;
-const VALUE_HIGH: usize = 176;
-const TAG: usize = 184;
-const CURSOR: usize = 192;
-const INDEX: usize = 200;
-const TEXT: usize = 208;
-const TEXT_LEN: usize = 216;
-const OWNED_TEXT: usize = 224;
-const BOX: usize = 232;
-/// One byte: the name of a short option, borrowed as its key.
-const CHAR: usize = 240;
-const FRAME: usize = 256;
-
-// Slots of the argument parser that the long option pass borrows before it runs, and slots
-// of the long option pass that recording a repeated option borrows after it.
-const NEED: usize = ARG_END;
-const NAME: usize = ENTRY;
-const INNER: usize = CURSOR;
-const OLD: usize = TEXT;
-const OLD_HIGH: usize = TEXT_LEN;
-const OLD_TAG: usize = OWNED_TEXT;
-
-/// The cleanup record of the long option pass: 48 bytes starting `GUARD` bytes below the frame
-/// pointer, so it covers the argument parser's slots from `ARG_START` down to `ARGV`, which
-/// `parse_arguments` only initializes once the record has left the chain. The words are the
-/// previous activation, the cleanup callback, its data (this frame's pointer), two unused
-/// words and the GC owner visitor, null because the record publishes no owner slot.
-const GUARD: usize = ARG_START;
-const GUARD_BYTES: usize = 48;
-/// The cleanup callback of the record.
-const UNWIND: &str = "__rt_getopt_unwind";
-// Frame slots of the cleanup callback.
-const UNWIND_FRAME: usize = 32;
-const UNWOUND: usize = 8;
-const UNWIND_INDEX: usize = 16;
 
 /// Emits `__rt_getopt` for the active target.
 pub fn emit_getopt(emitter: &mut Emitter) {
@@ -157,85 +95,6 @@ pub fn emit_getopt(emitter: &mut Emitter) {
     emit_unwind(emitter);
 }
 
-/// Links this frame's cleanup record at the head of the exception activation chain.
-fn guard_long_options(a: &mut Asm<'_>) {
-    let [record, word, top, ..] = a.t;
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.note("-- converting a long option runs PHP code: a throw releases what this frame owns --");
-    a.area(record, GUARD);
-    a.symbol(top, "_exc_call_frame_top");
-    a.load_word(word, top, 0);
-    a.store_word(word, record, 0);
-    a.symbol(word, UNWIND);
-    a.store_word(word, record, 8);
-    a.store_word(frame, record, 16);
-    a.li(word, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(word, record, offset);
-    }
-    a.store_word(record, top, 0);
-}
-
-/// Emits `__rt_getopt_unwind`, the cleanup callback the exception unwinder calls with the
-/// frame pointer of a `__rt_getopt` whose long option conversion threw.
-fn emit_unwind(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: getopt unwind cleanup ---");
-    emitter.label_global(UNWIND);
-    abi::emit_frame_prologue(emitter, UNWIND_FRAME);
-    let mut a = Asm::new(emitter, UNWIND);
-    let [t0, t1, t2, ..] = a.t;
-    let ret = a.ret;
-    let frame = a.arg(0);
-    a.store(frame, UNWOUND);
-    a.note("-- the string form and the box of the long option being converted --");
-    load_unwound(&mut a, ret, OWNED_TEXT);
-    a.bri(Cond::Eq, ret, 0, "text_released");
-    a.call("__rt_heap_free_safe");
-    a.label("text_released");
-    load_unwound(&mut a, ret, BOX);
-    a.bri(Cond::Eq, ret, 0, "box_released");
-    a.call("__rt_decref_mixed");
-    a.label("box_released");
-    a.note("-- the names the table holds, then the table --");
-    load_unwound(&mut a, t2, OPTS);
-    a.bri(Cond::Eq, t2, 0, "table_released");
-    a.li(t0, 0);
-    a.store(t0, UNWIND_INDEX);
-    a.label("name_next");
-    a.load(t0, UNWIND_INDEX);
-    load_unwound(&mut a, t1, COUNT);
-    a.br(Cond::Ge, t0, t1, "names_released");
-    load_unwound(&mut a, t2, OPTS);
-    a.mov(t1, t0);
-    a.shl(t1, ENTRY_SHIFT);
-    a.add(t2, t1);
-    a.load_word(ret, t2, E_NAME);
-    a.addi(t0, 1);
-    a.store(t0, UNWIND_INDEX);
-    a.bri(Cond::Eq, ret, 0, "name_next");
-    a.call("__rt_heap_free");
-    a.jmp("name_next");
-    a.label("names_released");
-    load_unwound(&mut a, ret, OPTS);
-    a.call("__rt_heap_free");
-    a.label("table_released");
-    a.note("-- the long options hash: an indexed array's projection or a retained hash --");
-    load_unwound(&mut a, ret, LONG_OWNED);
-    a.bri(Cond::Eq, ret, 0, "done");
-    a.call("__rt_decref_hash");
-    a.label("done");
-    abi::emit_frame_restore(a.e, UNWIND_FRAME);
-    abi::emit_return(a.e);
-}
-
-/// Loads the `__rt_getopt` frame slot `slot` of the frame being unwound into `dst`.
-fn load_unwound(a: &mut Asm<'_>, dst: &str, slot: usize) {
-    a.load(dst, UNWOUND);
-    a.subi(dst, slot as u32);
-    a.load_word(dst, dst, 0);
-}
-
 /// Turns the `$long_options` cell into a hash this frame owns, and counts its entries into
 /// `CURSOR`. The cell is borrowed, and converting an entry runs PHP code that can reassign the
 /// variable it came from, so the walk keeps its own reference: an indexed array's projection,
@@ -262,7 +121,7 @@ fn load_long_options(a: &mut Asm<'_>) {
     a.note("-- a hash is retained: the conversions run PHP code that can drop the caller's --");
     a.store(low, LONG_HASH);
     a.load(ret, LONG_HASH);
-    a.call("__rt_incref");
+    elephc_memoir::reference_count::retain(a.e);
     a.load(ret, LONG_HASH);
     a.store(ret, LONG_OWNED);
     a.label("long_count");
@@ -271,27 +130,6 @@ fn load_long_options(a: &mut Asm<'_>) {
     a.call("__rt_hash_count");
     a.store(ret, CURSOR);
     a.label("long_loaded");
-}
-
-/// Allocates the option table: one entry per byte of the short specification and per long
-/// option, which bounds both.
-fn allocate_table(a: &mut Asm<'_>) {
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    a.load(ret, SHORT_LEN);
-    a.load(t0, CURSOR);
-    a.add(ret, t0);
-    a.addi(ret, 1);
-    a.shl(ret, ENTRY_SHIFT);
-    a.call("__rt_heap_alloc");
-    a.store(ret, OPTS);
-}
-
-/// Loads the address of the table entry whose index is in `index` into `entry`.
-fn entry_address(a: &mut Asm<'_>, entry: &str, index: &str) {
-    a.load(entry, OPTS);
-    a.shl(index, ENTRY_SHIFT);
-    a.add(entry, index);
 }
 
 /// Fills one entry per leading letter or digit of the short specification, as php-src's
@@ -372,7 +210,7 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.load(low, VALUE);
     a.load(high, VALUE_HIGH);
     a.load(tag, TAG);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.jmp("long_cast");
     a.label("long_mixed");
@@ -422,56 +260,11 @@ fn parse_long_options(a: &mut Asm<'_>) {
     a.store(t0, TEXT_LEN);
     a.store(t4, NEED);
 
-    a.note("-- keep a copy of the name in a new entry: the string form may be scratch --");
-    a.mov(ret, t0);
-    a.addi(ret, 1);
-    a.call("__rt_heap_alloc");
-    a.store(ret, NAME);
-    a.load(t0, COUNT);
-    entry_address(a, t1, t0);
-    a.li(t2, 0);
-    a.store_word(t2, t1, E_CHAR);
-    a.load(t2, NEED);
-    a.store_word(t2, t1, E_NEED);
-    a.store_word(ret, t1, E_NAME);
-    a.load(t2, TEXT_LEN);
-    a.store_word(t2, t1, E_NAME_LEN);
-    a.load(t0, COUNT);
-    a.addi(t0, 1);
-    a.store(t0, COUNT);
-    let memcpy = a.e.target.extern_symbol("memcpy");
-    let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
-    a.load(destination, NAME);
-    a.load(from, TEXT);
-    a.load(count, TEXT_LEN);
-    a.call(&memcpy);
-    a.note("-- release the string form and the box it was cast from --");
-    a.note("-- a cast result is a heap block or scratch; the safe free skips scratch --");
-    take_owner(a, ret, OWNED_TEXT);
-    a.call("__rt_heap_free_safe");
-    take_owner(a, ret, BOX);
-    a.bri(Cond::Eq, ret, 0, "long_next");
-    a.call("__rt_decref_mixed");
-    a.jmp("long_next");
-
+    copy_name(a);
+    release_conversion(a);
     a.label("long_done");
-    take_owner(a, ret, LONG_OWNED);
-    a.bri(Cond::Eq, ret, 0, "long_released");
-    a.call("__rt_decref_hash");
-    a.label("long_released");
-    a.note("-- the pass is over: the cleanup record leaves the chain --");
-    let record = a.arg(0);
-    a.area(record, GUARD);
-    a.call("__rt_exception_unguard_owned");
-}
+    unguard(a);
 
-/// Moves the owner in frame slot `slot` into `dst` and clears the slot, so the cleanup
-/// callback cannot release it a second time.
-fn take_owner(a: &mut Asm<'_>, dst: &str, slot: usize) {
-    let [t0, ..] = a.t;
-    a.load(dst, slot);
-    a.li(t0, 0);
-    a.store(t0, slot);
 }
 
 /// Runs php-src's `php_getopt()` over the process arguments and records every option.
@@ -900,37 +693,18 @@ fn append(a: &mut Asm<'_>, list_slot: usize, low_slot: usize, high_slot: usize, 
 /// Publishes the index of the first argument left unparsed, frees the option table and boxes
 /// the result.
 fn finish(a: &mut Asm<'_>) {
-    let [t0, t1, t2, ..] = a.t;
+    let [t0, ..] = a.t;
     let ret = a.ret;
     a.label("finish");
     a.load(t0, OPTIND);
     abi::emit_store_reg_to_symbol(a.e, t0, GETOPT_REST_INDEX, 0);
-    a.note("-- free the copies of the long names, then the table --");
-    a.li(t0, 0);
-    a.store(t0, INDEX);
-    a.label("free_next");
-    a.load(t0, INDEX);
-    a.load(t1, COUNT);
-    a.br(Cond::Ge, t0, t1, "free_table");
-    entry_address(a, t2, t0);
-    a.load_word(t1, t2, E_CHAR);
-    a.bri(Cond::Ne, t1, 0, "free_skip");
-    a.load_word(ret, t2, E_NAME);
-    a.call("__rt_heap_free");
-    a.label("free_skip");
-    a.load(t0, INDEX);
-    a.addi(t0, 1);
-    a.store(t0, INDEX);
-    a.jmp("free_next");
-    a.label("free_table");
-    a.load(ret, OPTS);
-    a.call("__rt_heap_free");
+    release_table(a);
     a.note("-- box the result; the box takes its own reference --");
     let [tag, low, high] = a.boxed;
     a.load(low, RESULT);
     a.li(high, 0);
     a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, BOX);
     a.load(ret, RESULT);
     a.call("__rt_decref_hash");

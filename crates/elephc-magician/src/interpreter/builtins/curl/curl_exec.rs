@@ -31,8 +31,9 @@ pub(in crate::interpreter) fn eval_builtin_curl_exec(
     let [handle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let handle = eval_expr(handle, context, scope, values)?;
-    eval_curl_exec_result(handle, context, values)
+    with_eval_operands(&[handle], context, scope, values, |arguments, context, _, values| {
+        eval_curl_exec_result(arguments[0], context, values)
+    })
 }
 
 /// Dispatches evaluated `curl_exec()` calls through the builtin leaf.

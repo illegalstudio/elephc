@@ -37,7 +37,9 @@
 //!   consumes, so the selected member is boxed from the value the classifier already parsed and
 //!   the string is never scanned twice.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
+use elephc_memoir::{ValueTag, strings::owned_handoff};
 use crate::codegen::lower_inst::runtime_class_messages;
 use crate::codegen_support::emit::Emitter;
 use crate::types::diagnostic_names::php_type_name;
@@ -46,45 +48,24 @@ use crate::types::diagnostic_names::php_union_type_name;
 
 /// Runtime tags `__rt_mixed_unbox` can report, with the PHP type name each carries into a
 /// `TypeError` message. Tag 7 never reaches here: the unbox helper peels nested boxes.
-pub(in crate::codegen) const RUNTIME_TAGS: [(u8, &str); 10] = [
-    (0, "int"),
-    (1, "string"),
-    (2, "float"),
-    (3, "bool"),
-    (4, "array"),
-    (5, "array"),
-    (6, "object"),
-    (8, "null"),
-    (9, "resource"),
-    (10, "Closure"),
+pub(in crate::codegen) const RUNTIME_TAGS: [(ValueTag, &str); 10] = [
+    (ValueTag::INT, "int"),
+    (ValueTag::STRING, "string"),
+    (ValueTag::FLOAT, "float"),
+    (ValueTag::BOOL, "bool"),
+    (ValueTag::INDEXED_ARRAY, "array"),
+    (ValueTag::ASSOC_ARRAY, "array"),
+    (ValueTag::OBJECT, "object"),
+    (ValueTag::NULL, "null"),
+    (ValueTag::RESOURCE, "resource"),
+    (ValueTag::CALLABLE, "Closure"),
 ];
-
-/// The runtime tag carrying a PHP string payload.
-const STRING_TAG: u8 = 1;
-/// The runtime tag carrying a PHP float payload.
-const FLOAT_TAG: u8 = 2;
-/// The runtime tag carrying a PHP object payload.
-pub(in crate::codegen) const OBJECT_TAG: u8 = 6;
-/// The runtime tag carrying a PHP bool payload.
-pub(in crate::codegen) const BOOL_TAG: u8 = 3;
 
 /// Stack layout of the string-to-int diagnostic frame.
 const STRING_TO_INT_PTR_OFFSET: usize = 0;
 const STRING_TO_INT_LEN_OFFSET: usize = 8;
 const STRING_TO_INT_VALUE_OFFSET: usize = 16;
 const STRING_TO_INT_FRAME_BYTES: usize = 32;
-
-/// Stack layout of the `__toString` persistence frame.
-const TOSTRING_SOURCE_PTR_OFFSET: usize = 0;
-const TOSTRING_SOURCE_LEN_OFFSET: usize = 8;
-const TOSTRING_OWNED_PTR_OFFSET: usize = 16;
-const TOSTRING_OWNED_LEN_OFFSET: usize = 24;
-const TOSTRING_FRAME_BYTES: usize = 32;
-
-/// Stack layout of the boxed-string handover frame.
-const BOXED_STRING_SOURCE_PTR_OFFSET: usize = 0;
-const BOXED_STRING_CELL_OFFSET: usize = 16;
-const BOXED_STRING_FRAME_BYTES: usize = 32;
 
 /// What the guard does with one runtime tag.
 #[derive(Clone, Debug)]
@@ -195,8 +176,8 @@ pub(super) fn emit_false_slot_mixed_guard(
     let tag_reg = abi::int_result_reg(ctx.emitter);
     let bool_arm = ctx.next_label("false_slot_bool");
     let ok_label = ctx.next_label("false_slot_ok");
-    let mut refuse_arms: Vec<(u8, String, String)> = Vec::new();
-    for (tag, name) in RUNTIME_TAGS.iter().filter(|(tag, _)| *tag != BOOL_TAG) {
+    let mut refuse_arms: Vec<(ValueTag, String, String)> = Vec::new();
+    for (tag, name) in RUNTIME_TAGS.iter().filter(|(tag, _)| *tag != ValueTag::BOOL) {
         refuse_arms.push((
             *tag,
             (*name).to_string(),
@@ -204,15 +185,25 @@ pub(super) fn emit_false_slot_mixed_guard(
         ));
     }
     for (tag, _, label) in &refuse_arms {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            *tag,
+            label,
+        );
     }
-    super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(BOOL_TAG), &bool_arm);
+    super::super::enums::emit_mixed_tag_branch(
+        ctx,
+        tag_reg,
+        elephc_memoir::ValueTag::BOOL,
+        &bool_arm,
+    );
     // A tag outside the table never reaches the unbox helper (tag 7 is a nested box it peels),
     // so this fall-through is a defensive refusal rather than a live path.
     refuse(ctx, "mixed");
     for (tag, name, label) in refuse_arms {
         ctx.emitter.label(&label);
-        if tag == OBJECT_TAG {
+        if tag == ValueTag::OBJECT {
             emit_object_property_type_error(ctx, slot);
         } else {
             refuse(ctx, &name);
@@ -266,7 +257,12 @@ fn emit_guard_for_actions(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag_reg = abi::int_result_reg(ctx.emitter);
     for ((tag, _), label) in RUNTIME_TAGS.iter().zip(arm_labels.iter()) {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
+        super::super::enums::emit_mixed_tag_branch(
+            ctx,
+            tag_reg,
+            *tag,
+            label,
+        );
     }
     abi::emit_jump(ctx.emitter, &unknown_label);
 
@@ -292,10 +288,10 @@ fn emit_guard_for_actions(
             // An object is refused BY CLASS even when no class could have satisfied the
             // declared type: php-src always prints the runtime class here, so `int $n = new T()`
             // reports `T`, never the word `object`.
-            TagAction::Reject if *tag == OBJECT_TAG => emit_object_property_type_error(ctx, slot),
+            TagAction::Reject if *tag == ValueTag::OBJECT => emit_object_property_type_error(ctx, slot),
             // php-src names a refused bool BY VALUE, `true` or `false`, never `bool`, the same
             // way `count()`'s refusal does.
-            TagAction::Reject if *tag == BOOL_TAG => emit_bool_property_type_error(ctx, slot),
+            TagAction::Reject if *tag == ValueTag::BOOL => emit_bool_property_type_error(ctx, slot),
             TagAction::Reject => emit_property_type_error(ctx, slot, type_name),
             TagAction::AcceptIntoInt => {
                 let refuse_label =
@@ -334,7 +330,9 @@ fn emit_guard_for_actions(
                 require_numeric_string,
                 fallback,
             } => {
-                if *target == PhpType::Int && matches!(*tag, STRING_TAG | FLOAT_TAG) {
+                if *target == PhpType::Int
+                    && matches!(*tag, ValueTag::STRING | ValueTag::FLOAT)
+                {
                     // A union that narrows to `int` owes the same PHP 8.5 diagnostics a plain
                     // `int` property owes: a lossy value is deprecated, and one the int range
                     // cannot hold moves on to the union's next member instead.
@@ -418,75 +416,15 @@ fn emit_object_plan(
     // it held before the assignment started.
     ctx.emitter.label(&stringify_label);
     super::super::conversions::emit_mixed_string_context_result(ctx, value)?;
-    emit_persist_and_release_tostring_result(ctx);
+    let adopted = ctx.next_label("typed_prop_tostring_taken_over");
+    owned_handoff::emit_persist_owned_string_result(ctx.emitter, &adopted);
     if slot.php_type.codegen_repr() != PhpType::Str {
-        emit_box_persisted_string_and_release(ctx);
+        owned_handoff::emit_box_persisted_string_result(ctx.emitter);
     }
     emit_release_untransferred_source_box(ctx, value, slot)?;
     abi::emit_jump(ctx.emitter, done_label);
     ctx.emitter.label(&rejected_label);
     Ok(true)
-}
-
-/// Persists the `__toString` result into the slot's own storage and releases the call's own.
-///
-/// `__toString` hands back an OWNED string the consumer has to release, which is why the
-/// ordinary `(string)` cast path emits a release for the same value through its EIR ownership
-/// annotation. The guard has no SSA value to annotate, so the release is emitted here; without
-/// it every accepted Stringable assignment leaked one string per write.
-///
-/// `__rt_str_persist` takes a concat temporary over IN PLACE rather than duplicating it, so the
-/// release is skipped when it handed back the very pointer it was given. Releasing that pointer
-/// would free the string the property is about to store.
-fn emit_persist_and_release_tostring_result(ctx: &mut FunctionContext<'_>) {
-    let keep_label = ctx.next_label("typed_prop_tostring_taken_over");
-    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, TOSTRING_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, TOSTRING_SOURCE_PTR_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, len_reg, TOSTRING_SOURCE_LEN_OFFSET);
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, TOSTRING_OWNED_PTR_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, len_reg, TOSTRING_OWNED_LEN_OFFSET);
-    let source_reg = abi::int_result_reg(ctx.emitter);
-    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, source_reg, TOSTRING_SOURCE_PTR_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, scratch_reg, TOSTRING_OWNED_PTR_OFFSET);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", source_reg, scratch_reg)); // did str_persist take the source block over in place?
-            ctx.emitter.instruction(&format!("b.eq {}", keep_label));           // a taken-over block is now the property's own storage
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {}, {}", source_reg, scratch_reg)); // did str_persist take the source block over in place?
-            ctx.emitter.instruction(&format!("je {}", keep_label));             // a taken-over block is now the property's own storage
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    ctx.emitter.label(&keep_label);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, TOSTRING_OWNED_PTR_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, len_reg, TOSTRING_OWNED_LEN_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, TOSTRING_FRAME_BYTES);
-}
-
-/// Boxes an owned string into a `Mixed` cell and releases the string the box copied.
-///
-/// `__rt_mixed_from_value` persists a string payload into storage the CELL owns, and the source
-/// reaching here is already an owned kind-1 block (`__rt_str_persist` retagged or duplicated it),
-/// so the persist inside the box always duplicates rather than taking the block over. The source
-/// therefore has exactly one owner left, this sequence, and leaks without the release.
-fn emit_box_persisted_string_and_release(ctx: &mut FunctionContext<'_>) {
-    let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, BOXED_STRING_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, ptr_reg, BOXED_STRING_SOURCE_PTR_OFFSET);
-    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
-    abi::emit_store_to_sp(ctx.emitter, result_reg, BOXED_STRING_CELL_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, BOXED_STRING_SOURCE_PTR_OFFSET);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, BOXED_STRING_CELL_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, BOXED_STRING_FRAME_BYTES);
 }
 
 /// Branches to `accepted_label` when the unboxed string payload is a PHP numeric string.
@@ -577,17 +515,9 @@ fn emit_classify_numeric_string_and_box(emitter: &mut Emitter, refuse_label: &st
 
     // The classifier already left the runtime tag in the boxing helper's tag register and the
     // parsed value in its low-word register; an int and a float payload both use the low word.
-    let (_, high_arg_reg) = mixed_from_value_payload_regs(emitter);
+    let high_arg_reg = elephc_memoir::values::mixed_boxing::payload_registers(emitter).high;
     abi::emit_load_int_immediate(emitter, high_arg_reg, 0); // neither an int nor a float member uses the high payload word
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
-}
-
-/// Returns the low and high payload argument registers `__rt_mixed_from_value` reads.
-fn mixed_from_value_payload_regs(emitter: &Emitter) -> (&'static str, &'static str) {
-    match emitter.target.arch {
-        Arch::AArch64 => ("x1", "x2"),
-        Arch::X86_64 => ("rdi", "rsi"),
-    }
+    mixed_boxing::emit_prepared(emitter);
 }
 
 /// Branches to `accepted_label` when the unboxed object belongs to an accepted class.
@@ -598,7 +528,11 @@ fn emit_accept_object_classes(emitter: &mut Emitter, class_ids: &[u64], accepted
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(emitter.target);
     let class_reg = abi::secondary_scratch_reg(emitter);
     let expected_reg = abi::tertiary_scratch_reg(emitter);
-    abi::emit_load_from_address(emitter, class_reg, payload_reg, 0);
+    elephc_memoir::values::object_storage::emit_load_class_id(
+        emitter,
+        class_reg,
+        payload_reg,
+    );
     for class_id in class_ids {
         abi::emit_load_int_immediate(emitter, expected_reg, *class_id as i64);
         match emitter.target.arch {
@@ -622,12 +556,12 @@ fn emit_accept_object_classes(emitter: &mut Emitter, class_ids: &[u64], accepted
 /// anything outside the int range are a `TypeError` rather than a silently wrapped integer.
 fn emit_int_destination_diagnostics(
     ctx: &mut FunctionContext<'_>,
-    tag: u8,
+    tag: ValueTag,
     refuse_label: &str,
 ) {
     match tag {
-        FLOAT_TAG => emit_float_into_int_diagnostics(ctx, refuse_label),
-        STRING_TAG => emit_string_into_int_diagnostics(ctx, refuse_label),
+        ValueTag::FLOAT => emit_float_into_int_diagnostics(ctx, refuse_label),
+        ValueTag::STRING => emit_string_into_int_diagnostics(ctx, refuse_label),
         _ => {}
     }
 }
@@ -777,7 +711,7 @@ fn emit_coerced_property_value(
         return emit_release_untransferred_source_box(ctx, value, slot);
     }
     if *target == PhpType::Str {
-        emit_box_persisted_string_and_release(ctx);
+        owned_handoff::emit_box_persisted_string_result(ctx.emitter);
     } else {
         emit_box_current_value_as_mixed(ctx.emitter, target);
     }
@@ -896,7 +830,7 @@ fn plan_tag_actions(
         PhpType::Void | PhpType::Never => Some(null_actions()),
         PhpType::Array(_) | PhpType::AssocArray { .. } => Some(array_actions()),
         PhpType::Iterable => Some(iterable_actions(ctx)),
-        PhpType::Object(class_name) if class_name.is_empty() => Some(any_object_actions()),
+        ty if ty.uses_boxed_object_storage() => Some(any_object_actions()),
         PhpType::Object(class_name) => {
             Some(object_actions(ctx, std::slice::from_ref(class_name)))
         }
@@ -906,7 +840,7 @@ fn plan_tag_actions(
 }
 
 /// Builds an action list from one closure over the runtime tag table.
-fn actions_for(mut action: impl FnMut(u8) -> TagAction) -> Vec<TagAction> {
+fn actions_for(mut action: impl FnMut(ValueTag) -> TagAction) -> Vec<TagAction> {
     RUNTIME_TAGS.iter().map(|(tag, _)| action(*tag)).collect()
 }
 
@@ -914,8 +848,8 @@ fn actions_for(mut action: impl FnMut(u8) -> TagAction) -> Vec<TagAction> {
 /// precision diagnostics, nothing else.
 fn int_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 3 => TagAction::Accept,
-        STRING_TAG | FLOAT_TAG => TagAction::AcceptIntoInt,
+        ValueTag::INT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::STRING | ValueTag::FLOAT => TagAction::AcceptIntoInt,
         _ => TagAction::Reject,
     })
 }
@@ -926,8 +860,8 @@ fn int_actions() -> Vec<TagAction> {
 /// already refused by the numeric-string rule, so there is nothing left for PHP to deprecate.
 fn float_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 2 | 3 => TagAction::Accept,
-        STRING_TAG => TagAction::NumericString,
+        ValueTag::INT | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::STRING => TagAction::NumericString,
         _ => TagAction::Reject,
     })
 }
@@ -935,7 +869,7 @@ fn float_actions() -> Vec<TagAction> {
 /// `bool` properties: every scalar coerces, including non-numeric strings.
 fn bool_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        0 | 1 | 2 | 3 => TagAction::Accept,
+        ValueTag::INT | ValueTag::STRING | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -945,8 +879,8 @@ fn bool_actions() -> Vec<TagAction> {
 fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
     let stringable = stringable_class_ids(ctx)?;
     Ok(actions_for(|tag| match tag {
-        0 | 1 | 2 | 3 => TagAction::Accept,
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::INT | ValueTag::STRING | ValueTag::FLOAT | ValueTag::BOOL => TagAction::Accept,
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             stringable: stringable.clone(),
             ..ObjectPlan::default()
         }),
@@ -957,7 +891,7 @@ fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
 /// A slot whose declared type is PHP `null` accepts only null.
 fn null_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        8 => TagAction::Accept,
+        ValueTag::NULL => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -965,7 +899,7 @@ fn null_actions() -> Vec<TagAction> {
 /// `array` properties accept both runtime container shapes and nothing else.
 fn array_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        4 | 5 => TagAction::Accept,
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -979,8 +913,8 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
     let traversable = [TRAVERSABLE_INTERFACE.to_string()];
     let class_ids = compatible_class_ids(ctx, &traversable);
     actions_for(|tag| match tag {
-        4 | 5 => TagAction::Accept,
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY => TagAction::Accept,
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
             ..ObjectPlan::default()
         }),
@@ -991,10 +925,11 @@ fn iterable_actions(ctx: &FunctionContext<'_>) -> Vec<TagAction> {
 /// The bare `object` type accepts every object and refuses every non-object.
 fn any_object_actions() -> Vec<TagAction> {
     actions_for(|tag| match tag {
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             any_class: true,
             ..ObjectPlan::default()
         }),
+        ValueTag::CALLABLE => TagAction::Accept,
         _ => TagAction::Reject,
     })
 }
@@ -1003,7 +938,7 @@ fn any_object_actions() -> Vec<TagAction> {
 fn object_actions(ctx: &FunctionContext<'_>, class_names: &[String]) -> Vec<TagAction> {
     let class_ids = compatible_class_ids(ctx, class_names);
     actions_for(|tag| match tag {
-        6 => TagAction::ObjectClasses(ObjectPlan {
+        ValueTag::OBJECT => TagAction::ObjectClasses(ObjectPlan {
             accepted: class_ids.clone(),
             ..ObjectPlan::default()
         }),
@@ -1084,10 +1019,10 @@ fn union_actions(
             }
         };
         return Ok(Some(actions_for(|tag| match tag {
-            0 if has(&MemberKind::Int) => TagAction::Accept,
-            1 => narrow(true),
-            2 | 3 => narrow(false),
-            8 if has(&MemberKind::Null) => TagAction::Accept,
+            ValueTag::INT if has(&MemberKind::Int) => TagAction::Accept,
+            ValueTag::STRING => narrow(true),
+            ValueTag::FLOAT | ValueTag::BOOL => narrow(false),
+            ValueTag::NULL if has(&MemberKind::Null) => TagAction::Accept,
             _ => TagAction::Reject,
         })));
     }
@@ -1128,16 +1063,16 @@ fn union_actions(
     };
     let string_action = || union_string_action(&kinds);
     Ok(Some(actions_for(|tag| match tag {
-        0 => scalar_action(
+        ValueTag::INT => scalar_action(
             MemberKind::Int,
             &[MemberKind::Float, MemberKind::Str, MemberKind::Bool],
         ),
-        1 => string_action(),
-        2 => scalar_action(
+        ValueTag::STRING => string_action(),
+        ValueTag::FLOAT => scalar_action(
             MemberKind::Float,
             &[MemberKind::Int, MemberKind::Str, MemberKind::Bool],
         ),
-        3 if !has(&MemberKind::Bool) && has(&MemberKind::False) => {
+        ValueTag::BOOL if !has(&MemberKind::Bool) && has(&MemberKind::False) => {
             TagAction::FalseOrScalar(
                 [MemberKind::Int, MemberKind::Float, MemberKind::Str]
                     .iter()
@@ -1145,13 +1080,14 @@ fn union_actions(
                     .map(&member_type),
             )
         }
-        3 => scalar_action(
+        ValueTag::BOOL => scalar_action(
             MemberKind::Bool,
             &[MemberKind::Int, MemberKind::Float, MemberKind::Str],
         ),
-        4 | 5 if has(&MemberKind::Array) => TagAction::Accept,
-        6 if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
-        8 if has(&MemberKind::Null) => TagAction::Accept,
+        ValueTag::INDEXED_ARRAY | ValueTag::ASSOC_ARRAY if has(&MemberKind::Array) => TagAction::Accept,
+        ValueTag::OBJECT if !object_plan.rejects_every_class() => TagAction::ObjectClasses(object_plan.clone()),
+        ValueTag::CALLABLE if object_plan.any_class => TagAction::Accept,
+        ValueTag::NULL if has(&MemberKind::Null) => TagAction::Accept,
         _ => TagAction::Reject,
     })))
 }
@@ -1223,7 +1159,7 @@ fn classify_member(member: &PhpType) -> Option<MemberKind> {
         PhpType::False => Some(MemberKind::False),
         PhpType::Void | PhpType::Never => Some(MemberKind::Null),
         PhpType::Array(_) | PhpType::AssocArray { .. } => Some(MemberKind::Array),
-        PhpType::Object(class_name) if class_name.is_empty() => Some(MemberKind::AnyObject),
+        ty if ty.uses_boxed_object_storage() => Some(MemberKind::AnyObject),
         PhpType::Object(class_name) => Some(MemberKind::Object(class_name.clone())),
         _ => None,
     }
@@ -1356,7 +1292,7 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_classify_numeric_string_and_box(&mut emitter, ".L_refuse");
             let (_, status_reg) = abi::string_result_regs(&emitter);
-            let (_, high_arg_reg) = mixed_from_value_payload_regs(&emitter);
+            let high_arg_reg = elephc_memoir::values::mixed_boxing::payload_registers(&emitter).high;
             let asm = emitter.output();
 
             let classify = asm.find("__rt_str_numeric_value").unwrap_or_else(|| {
@@ -1576,6 +1512,20 @@ mod tests {
         assert_eq!(php_type_name(&PhpType::Object(String::new())), "object");
         assert_eq!(php_type_name(&PhpType::Mixed), "mixed");
         assert_eq!(php_type_name(&PhpType::Iterable), "Traversable|array");
+    }
+
+    /// Generic object property storage accepts the runtime Closure descriptor tag.
+    #[test]
+    fn generic_object_property_accepts_closure_tag() {
+        let closure = RUNTIME_TAGS
+            .iter()
+            .position(|(tag, _)| *tag == ValueTag::CALLABLE)
+            .expect("the runtime tag table contains Closure");
+        assert!(matches!(any_object_actions()[closure], TagAction::Accept));
+        assert_eq!(
+            classify_member(&PhpType::Object("object".to_string())),
+            Some(MemberKind::AnyObject)
+        );
     }
 
     /// Every declared type the guard declines to model is a recorded decision with a reason.

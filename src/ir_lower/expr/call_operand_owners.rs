@@ -443,16 +443,17 @@ pub(super) fn retire_call_argument_intermediates(
     }
 }
 
-/// Retains a managed element cell before a later argument can replace its parent container.
+/// Selects and retains a managed element before a later argument can replace its container.
 ///
 /// Calls that use the argument-evaluation ledger retire the lease immediately after their call
 /// and ordinary writebacks. Legacy call surfaces receive the bare `AcquireRefCell` result, which
 /// lets their shared ABI materializer identify and retire the already-published lease. Acquiring
 /// here is essential because later argument evaluation can replace the parent container before
 /// backend call materialization begins.
-pub(super) fn lease_managed_call_argument_ref_cell(
+pub(super) fn lower_managed_array_element_argument(
     ctx: &mut LoweringContext<'_, '_>,
-    cell_ptr: LoweredValue,
+    receiver: LoweredValue,
+    index: LoweredValue,
     span: Span,
 ) -> LoweredValue {
     // Ref-place preparation may lower synthetic receiver expressions below the depth at which
@@ -460,7 +461,18 @@ pub(super) fn lease_managed_call_argument_ref_cell(
     // authoritative: a nested call pushes and retires its own scope before returning here.
     let has_evaluation_scope = !ctx.call_argument_evaluation_scopes.is_empty();
     let (temp_name, owner) = ctx.predeclare_returned_ref_cell_staging();
+    // The slot starts empty. Link its record first so retiring the receiver pops the
+    // receiver's record and leaves the pending argument protected through the call.
     register_owned_call_operand(ctx, owner, span);
+    let (receiver, receiver_owner) = prepare_array_reference_receiver(ctx, receiver, span);
+    let cell_ptr = ctx.emit_value(
+        Op::LoadArrayElemRefCell,
+        vec![receiver.value, index.value],
+        None,
+        PhpType::Pointer(None),
+        Op::LoadArrayElemRefCell.default_effects(),
+        Some(span),
+    );
     let captured = ctx.emit_value(
         Op::AcquireRefCell,
         vec![cell_ptr.value],
@@ -469,6 +481,7 @@ pub(super) fn lease_managed_call_argument_ref_cell(
         Op::AcquireRefCell.default_effects(),
         Some(span),
     );
+    retire_array_reference_receiver(ctx, receiver_owner, span);
     if !has_evaluation_scope {
         return captured;
     }

@@ -100,7 +100,7 @@ fn emit_web_answer(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, tag, TAG_BOOL);
     abi::emit_load_int_immediate(ctx.emitter, low, 0);
     abi::emit_load_int_immediate(ctx.emitter, high, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(ctx.emitter);
 }
 
 /// Lowers the read of `$rest_index`: the argument index the last `getopt()` call stopped at.

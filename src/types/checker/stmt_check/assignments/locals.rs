@@ -385,14 +385,14 @@ fn check_assign_value_type(
             }
             env.insert(name.to_string(), ty.clone());
         }
-        if checker.local_conditional_depth == 0 {
-            let boxed_source = matches!(&value.kind, ExprKind::Variable(source)
-                if checker.boxed_parameter_locals.contains(source));
-            if boxed_source {
-                checker.boxed_parameter_locals.insert(name.to_string());
-            } else {
-                checker.boxed_parameter_locals.remove(name);
-            }
+        // A conditional copy can introduce a boxed value. Only a store that runs
+        // on every path can prove the previous boxed binding is gone.
+        if matches!(&value.kind, ExprKind::Variable(source)
+            if checker.boxed_parameter_locals.contains(source))
+        {
+            checker.boxed_parameter_locals.insert(name.to_string());
+        } else if checker.local_conditional_depth == 0 {
+            checker.boxed_parameter_locals.remove(name);
         }
         // Whatever the environment holds for `name` from here on was put there by this store,
         // so a guard that narrowed the name no longer speaks for it. `merge_local_assignment_type`

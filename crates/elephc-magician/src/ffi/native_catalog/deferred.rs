@@ -97,7 +97,9 @@ unsafe fn can_defer_inner(
     let Ok(len) = usize::try_from(code_len) else { return 0; };
     if context.eval_scope_sync_requires_full() || (len != 0 && code_ptr.is_null())
         || len > 64 * 1024 { return 0; }
-    let code = if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(code_ptr, len) } };
+    let Some(code) = (unsafe { elephc_memoir::runtime_bytes::borrow(code_ptr, len) }) else {
+        return 0;
+    };
     let Ok(program) = crate::parse_cache::parse_fragment_cached(code) else { return 0; };
     #[cfg(not(test))]
     {
@@ -210,7 +212,19 @@ mod tests {
             assert!(accepts(code, &scope, Some(EVAL_TAG_INT)), "{code}");
             assert!(accepts(code, &scope, Some(EVAL_TAG_FLOAT)), "{code}");
         }
-        for tag in [1, 3, 4, 5, 6, 7, 8, 9, 10, 11] {
+        for tag in [
+            elephc_memoir::ValueTag::STRING,
+            elephc_memoir::ValueTag::BOOL,
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            elephc_memoir::ValueTag::ASSOC_ARRAY,
+            elephc_memoir::ValueTag::OBJECT,
+            elephc_memoir::ValueTag::MIXED,
+            elephc_memoir::ValueTag::NULL,
+            elephc_memoir::ValueTag::RESOURCE,
+            elephc_memoir::ValueTag::CALLABLE,
+            elephc_memoir::ValueTag::REFERENCE_CELL,
+        ] {
+            let tag = u64::from(tag.raw());
             assert!(!accepts("$sum=$sum+3;", &scope, Some(tag)), "tag {tag}");
             assert!(!accepts("$sum=3;", &scope, Some(tag)), "release tag {tag}");
         }
@@ -227,15 +241,15 @@ mod tests {
             "if(true){$sum=3;}", "function f(){}", "$r=&$sum;"] {
             assert!(!accepts(code, &scope, Some(EVAL_TAG_INT)), "{code}");
         }
-        scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed);
-        assert!(!accepts("$sum+=3;", &scope, Some(0)));
+        assert!(scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed).is_empty());
+        assert!(!accepts("$sum+=3;", &scope, Some(EVAL_TAG_INT)));
         let mut scope = super::tests::scope();
         scope.mark_global_alias("sum");
-        assert!(!accepts("$sum+=3;", &scope, Some(0)));
+        assert!(!accepts("$sum+=3;", &scope, Some(EVAL_TAG_INT)));
         let mut scope = super::tests::scope();
         scope.declare_local_type("sum".into(), crate::eval_ir::EvalParameterType::new(
             vec![crate::eval_ir::EvalParameterTypeVariant::Int], false));
-        assert!(!accepts("$sum+=3;", &scope, Some(0)));
+        assert!(!accepts("$sum+=3;", &scope, Some(EVAL_TAG_INT)));
     }
 
     /// Dropping arrays, objects, resources or indirect bindings can invoke PHP before eval starts.
@@ -245,11 +259,20 @@ mod tests {
         for tag in [EVAL_TAG_INT, EVAL_TAG_STRING, EVAL_TAG_FLOAT, EVAL_TAG_BOOL, EVAL_TAG_NULL] {
             assert!(trivial_scope_replacement(&scope, |_| Some(tag)), "trivial tag {tag}");
         }
-        for tag in [4, 5, 6, 7, 9, 10, 11] {
+        for tag in [
+            elephc_memoir::ValueTag::INDEXED_ARRAY,
+            elephc_memoir::ValueTag::ASSOC_ARRAY,
+            elephc_memoir::ValueTag::OBJECT,
+            elephc_memoir::ValueTag::MIXED,
+            elephc_memoir::ValueTag::RESOURCE,
+            elephc_memoir::ValueTag::CALLABLE,
+            elephc_memoir::ValueTag::REFERENCE_CELL,
+        ] {
+            let tag = u64::from(tag.raw());
             assert!(!trivial_scope_replacement(&scope, |_| Some(tag)), "callback tag {tag}");
         }
         assert!(!trivial_scope_replacement(&scope, |_| None));
-        scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed);
+        assert!(scope.set_reference("alias", "sum", RuntimeCellHandle::from_raw(1usize as *mut _), ScopeCellOwnership::Borrowed).is_empty());
         assert!(!trivial_scope_replacement(&scope, |_| Some(EVAL_TAG_INT)));
     }
 
@@ -259,7 +282,13 @@ mod tests {
         let mut scope = scope();
         scope.set("unused", RuntimeCellHandle::from_raw(2usize as *mut _), ScopeCellOwnership::Borrowed);
         let program = crate::parser::parse_fragment(b"$sum+=3;").unwrap();
-        let tag = |cell: RuntimeCellHandle| Some(if cell.as_ptr() as usize == 1 { EVAL_TAG_INT } else { 6 });
+        let tag = |cell: RuntimeCellHandle| {
+            Some(if cell.as_ptr() as usize == 1 {
+                EVAL_TAG_INT
+            } else {
+                elephc_memoir::ValueTag::OBJECT.abi_u64()
+            })
+        };
         assert!(numeric_fragment(&program, &scope, tag));
         assert!(!metadata_free_fragment(&program, &scope, None, tag));
         let globals = scope;
@@ -273,13 +302,13 @@ mod tests {
         let scope = scope();
         let number = EvalExpr::Const(EvalConst::Int(1));
         let program = EvalProgram::new(0, vec![EvalStmt::Expr(number.clone()); 257]);
-        assert!(!numeric_fragment(&program, &scope, |_| Some(0)));
+        assert!(!numeric_fragment(&program, &scope, |_| Some(EVAL_TAG_INT)));
         let mut expression = number.clone();
         for _ in 0..34 {
             expression = EvalExpr::Binary { op: EvalBinOp::Add,
                 left: Box::new(expression), right: Box::new(number.clone()) };
         }
         let program = EvalProgram::new(0, vec![EvalStmt::Expr(expression)]);
-        assert!(!numeric_fragment(&program, &scope, |_| Some(0)));
+        assert!(!numeric_fragment(&program, &scope, |_| Some(EVAL_TAG_INT)));
     }
 }

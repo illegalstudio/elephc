@@ -37,8 +37,7 @@ pub fn emit_feof(emitter: &mut Emitter) {
     super::read_ahead::emit_buffered_bytes_test(emitter, "x0", ["x9", "x10", "x11"], "__rt_feof_buffered");
 
     // -- load eof flag for this fd from the growable _eof_flags table --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "x0", "x9", "x10");
-    emitter.instruction("ldrb w0, [x9]");                                       // load _eof_flags[fd] (0 past the table) into the return register
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "x0", "w0", "x9", "x10");
     emitter.instruction("ret");                                                 // return to caller
     emitter.label("__rt_feof_buffered");
     emitter.instruction("mov x0, #0");                                          // buffered bytes remain: not at end of file
@@ -61,8 +60,7 @@ fn emit_feof_linux_x86_64(emitter: &mut Emitter) {
 
     // -- unread filtered bytes mean the stream is not at EOF yet, as in PHP --
     super::read_ahead::emit_buffered_bytes_test(emitter, "rdi", ["r10", "r11", "r9"], "__rt_feof_buffered_x86");
-    fd_tables::emit_fd_slot_address(emitter, FdTable::EofFlags, "rdi", "r10", "r11");
-    emitter.instruction("movzx eax, BYTE PTR [r10]");                           // load the tracked eof flag byte (0 past the table) into the integer result register
+    fd_tables::emit_load_fd_byte(emitter, FdTable::EofFlags, "rdi", "eax", "r10", "r11");
     emitter.instruction("ret");                                                 // return the eof flag to the caller using the standard x86_64 integer result register
     emitter.label("__rt_feof_buffered_x86");
     emitter.instruction("xor eax, eax");                                        // buffered bytes remain: not at end of file

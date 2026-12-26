@@ -17,7 +17,6 @@
 //!   `ValueError`, naming its second parameter.
 //! - The core takes the read buffer over (flag bit 1) and frees it.
 
-use super::layout::TAG_BOOL;
 use super::ops;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::io::include_read::{READ, READ_DONE, READ_FAILED};
@@ -143,11 +142,7 @@ fn negative_memory(a: &mut Asm<'_>) {
 /// The failure path: the reader sent php's warnings and holds nothing; the answer is false.
 fn fail(a: &mut Asm<'_>) {
     a.label("false");
-    let [tag, low, high] = a.boxed;
-    a.li(low, 0);
-    a.li(high, 0);
-    a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_false(a.e, elephc_memoir::values::mixed_boxing::TagWidth::Word64);
     a.label("done");
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);

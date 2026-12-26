@@ -15,26 +15,25 @@ use crate::abi::{
     SCOPE_FLAG_PRESENT, SCOPE_FLAG_UNSET,
 };
 use crate::errors::EvalStatus;
-#[cfg(not(test))]
 use crate::interpreter::EvalOutcome;
+use elephc_memoir::owner_layout::EvalResultOwner;
 use crate::scope::{ScopeCellOwnership, ScopeEntry};
 use crate::value::RuntimeCellHandle;
-use std::slice;
 
 /// Converts an ABI name byte slice into an owned Rust string.
 pub(crate) fn abi_name_to_string(name_ptr: *const u8, name_len: u64) -> Result<String, EvalStatus> {
-    if name_len > 0 && name_ptr.is_null() {
-        return Err(EvalStatus::RuntimeFatal);
-    }
-    let name_len = usize::try_from(name_len).map_err(|_| EvalStatus::RuntimeFatal)?;
-    let bytes = if name_len == 0 {
-        &[]
-    } else {
-        unsafe { slice::from_raw_parts(name_ptr, name_len) }
-    };
-    std::str::from_utf8(bytes)
-        .map(|name| name.to_string())
-        .map_err(|_| EvalStatus::RuntimeFatal)
+    unsafe { borrow_abi_name(name_ptr, name_len) }.map(str::to_owned)
+}
+
+/// Validates a native name for a lookup that needs only a borrowed UTF-8 view.
+/// # Safety
+/// The byte span must be readable and unmodified for the lifetime of the returned view.
+pub(crate) unsafe fn borrow_abi_name<'a>(
+    name_ptr: *const u8, name_len: u64,
+) -> Result<&'a str, EvalStatus> {
+    let bytes = unsafe { elephc_memoir::runtime_bytes::borrow(name_ptr, name_len) }
+        .ok_or(EvalStatus::RuntimeFatal)?;
+    std::str::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)
 }
 
 /// Converts internal scope-entry flags into stable ABI bit flags.
@@ -64,7 +63,7 @@ pub(crate) fn release_owned_scope_cells(scope: &mut ElephcEvalScope) -> Option<R
     let cells = scope.drain_owned_cells();
     #[cfg(not(test))]
     {
-        crate::runtime_hooks::release::release_native_cells(cells, None)
+        crate::runtime_hooks::release::release_native_owner_batch(cells, None)
     }
     #[cfg(test)]
     {
@@ -88,32 +87,26 @@ pub(crate) fn release_scope_cell(cell: RuntimeCellHandle) -> Option<RuntimeCellH
 
 /// Clears optional result storage before an ABI call writes a result.
 pub(crate) unsafe fn clear_result(out: *mut ElephcEvalResult) {
-    if !out.is_null() {
-        (*out).clear();
-    }
+    unsafe { ElephcEvalResult::clear_output(out); }
 }
 
 /// Writes an eval execution outcome into optional ABI result storage.
 #[cfg(not(test))]
 pub(crate) unsafe fn write_outcome(outcome: EvalOutcome, out: *mut ElephcEvalResult) -> EvalStatus {
-    match outcome {
-        EvalOutcome::Value(result) => {
-            if !out.is_null() {
-                (*out).kind = 0;
-                (*out).value_cell = result.as_ptr();
-                (*out).error = std::ptr::null_mut();
-            }
-            EvalStatus::Ok
-        }
-        EvalOutcome::Throwable(error) => {
-            if !out.is_null() {
-                (*out).kind = 3;
-                (*out).value_cell = std::ptr::null_mut();
-                (*out).error = error.as_ptr();
-            }
-            EvalStatus::UncaughtThrowable
-        }
-    }
+    unsafe { publish_outcome(outcome, out, release_scope_cell) }
+}
+
+/// Transfers an outcome or drains the discarded owner and subsequent cleanup throws.
+unsafe fn publish_outcome(
+    outcome: EvalOutcome, out: *mut ElephcEvalResult,
+    retire: impl FnMut(RuntimeCellHandle) -> Option<RuntimeCellHandle>,
+) -> EvalStatus {
+    let (owner, kind, status) = match outcome {
+        EvalOutcome::Value(owner) => (owner, EvalResultOwner::Value, EvalStatus::Ok),
+        EvalOutcome::Throwable(owner) => (owner, EvalResultOwner::Throwable, EvalStatus::UncaughtThrowable),
+    };
+    unsafe { ElephcEvalResult::publish_owned_or_retire(out, kind, owner, retire); }
+    status
 }
 
 /// Copies a PHP data payload from the ABI without requiring symbol-name UTF-8 validity.
@@ -121,8 +114,55 @@ pub(crate) unsafe fn write_outcome(outcome: EvalOutcome, out: *mut ElephcEvalRes
 /// # Safety
 /// A non-null pointer must be readable for `data_len` bytes; null is accepted only for length zero.
 pub(crate) unsafe fn abi_data_bytes(data_ptr: *const u8, data_len: u64) -> Result<Vec<u8>, EvalStatus> {
-    if data_len > 0 && data_ptr.is_null() { return Err(EvalStatus::RuntimeFatal); }
-    let len = usize::try_from(data_len).map_err(|_| EvalStatus::RuntimeFatal)?;
-    if len == 0 { return Ok(Vec::new()); }
-    Ok(unsafe { slice::from_raw_parts(data_ptr, len) }.to_vec())
+    unsafe { elephc_memoir::runtime_bytes::copy_borrowed(data_ptr, data_len) }
+        .ok_or(EvalStatus::RuntimeFatal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{mem::MaybeUninit, ptr::null_mut};
+
+    /// Omitted output retires both outcome kinds, including any secondary destructor throw.
+    #[test]
+    fn discarded_eval_outcome_retires_the_owner_and_cleanup_throw() {
+        let mut cells = [0u64; 2];
+        let first = RuntimeCellHandle::from_raw(std::ptr::from_mut(&mut cells[0]).cast());
+        let cleanup = RuntimeCellHandle::from_raw(std::ptr::from_mut(&mut cells[1]).cast());
+        for (outcome, expected) in [
+            (EvalOutcome::Value(first), EvalStatus::Ok),
+            (EvalOutcome::Throwable(first), EvalStatus::UncaughtThrowable),
+        ] {
+            let mut retired = Vec::new();
+            let status = unsafe {
+                publish_outcome(outcome, null_mut(), |owner| {
+                    retired.push(owner);
+                    (owner == first).then_some(cleanup)
+                })
+            };
+            assert_eq!(retired, [first, cleanup]);
+            assert_eq!(status, expected);
+        }
+    }
+
+    /// The caller receives the owner in exactly one slot and no retirement runs.
+    #[test]
+    fn eval_outcome_transfers_ownership_to_initialized_result_words() {
+        let mut cell = 0u64;
+        let first = RuntimeCellHandle::from_raw(std::ptr::from_mut(&mut cell).cast());
+        let mut storage = MaybeUninit::uninit();
+        unsafe { clear_result(storage.as_mut_ptr()); }
+        let empty = unsafe { storage.assume_init() };
+        assert_eq!(empty.kind, 0);
+        assert!(empty.value_cell.is_null() && empty.error.is_null());
+
+        for (outcome, kind) in [(EvalOutcome::Value(first), 0), (EvalOutcome::Throwable(first), 3)] {
+            let mut storage = MaybeUninit::uninit();
+            unsafe { publish_outcome(outcome, storage.as_mut_ptr(), |_| panic!("unexpected retirement")); }
+            let storage = unsafe { storage.assume_init() };
+            assert_eq!(storage.kind, kind);
+            let slots = if kind == 0 { [first.as_ptr(), null_mut()] } else { [null_mut(), first.as_ptr()] };
+            assert_eq!([storage.value_cell, storage.error], slots);
+        }
+    }
 }

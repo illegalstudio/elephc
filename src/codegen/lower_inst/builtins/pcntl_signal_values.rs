@@ -8,6 +8,14 @@
 //! - Indexed and associative arrays share PHP weak integer coercion, warnings, and deprecations.
 //! - Fresh normalization arrays are released on success, OS failure, and catchable validation errors.
 
+use elephc_memoir::{
+    pcntl_storage::{
+        SignalNormalizationField, SignalNormalizationFrame, SignalStringCoercionField,
+        SignalStringCoercionFrame,
+    },
+    values::packed_slots,
+};
+
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, CodegenIrError, Result};
@@ -61,12 +69,6 @@ fn signal_codegen_element_supported(ty: &PhpType) -> bool {
     )
 }
 
-const NORMALIZE_SOURCE_OFFSET: usize = 0;
-const NORMALIZE_DEST_OFFSET: usize = 8;
-const NORMALIZE_INDEX_OFFSET: usize = 16;
-const NORMALIZE_COUNT_OFFSET: usize = 24;
-const NORMALIZE_CURSOR_OFFSET: usize = 32;
-const NORMALIZE_FRAME_BYTES: usize = 48;
 
 /// Copies an indexed scalar array into fresh contiguous integer storage in source order.
 fn normalize_indexed_signal_array(
@@ -77,26 +79,28 @@ fn normalize_indexed_signal_array(
 ) -> Result<()> {
     let loop_label = ctx.next_label("pcntl_signal_normalize_indexed_loop");
     let done = ctx.next_label("pcntl_signal_normalize_indexed_done");
-    abi::emit_reserve_temporary_stack(ctx.emitter, NORMALIZE_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_SOURCE_OFFSET);
+    abi::emit_reserve_temporary_stack(ctx.emitter, SignalNormalizationFrame::BYTES);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Source.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("ldr x9, [x0]");                            // load the source signal count
-            abi::emit_store_to_sp(ctx.emitter, "x9", NORMALIZE_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x9", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("mov x0, x9");                              // allocate one destination slot per source value
-            ctx.emitter.instruction("mov x1, #8");                              // normalized signals use eight-byte integer slots
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov r9, QWORD PTR [rax]");                 // load the source signal count
-            abi::emit_store_to_sp(ctx.emitter, "r9", NORMALIZE_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "r9", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("mov rdi, r9");                             // allocate one destination slot per source value
-            ctx.emitter.instruction("mov esi, 8");                              // normalized signals use eight-byte integer slots
+            elephc_memoir::values::packed_slots::emit_load_slot_width(
+                ctx.emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_DEST_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Destination.offset());
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_INDEX_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Index.offset());
     ctx.emitter.label(&loop_label);
     emit_load_indexed_signal_value(ctx, element, &done);
     emit_loaded_signal_value_as_int(ctx, element, name, argument)?;
@@ -116,29 +120,41 @@ fn emit_load_indexed_signal_value(
     let wide = matches!(element.codegen_repr(), PhpType::Str | PhpType::TaggedScalar);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", NORMALIZE_INDEX_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", NORMALIZE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", SignalNormalizationField::Index.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("cmp x10, x9");                             // stop after every source value is normalized
             ctx.emitter.instruction(&format!("b.ge {done}"));                   // finish the normalized array
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x11", NORMALIZE_SOURCE_OFFSET);
-            ctx.emitter.instruction(&format!("add x11, x11, x10, lsl #{}", if wide { 4 } else { 3 })); // select the source slot
-            ctx.emitter.instruction("add x11, x11, #24");                       // skip the indexed-array header
-            ctx.emitter.instruction("ldr x3, [x11]");                           // load the source payload low word
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x11", SignalNormalizationField::Source.offset());
             if wide {
-                ctx.emitter.instruction("ldr x4, [x11, #8]");                   // load the source payload high word
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "x11",
+                    "x10",
+                    "x3",
+                    "x4",
+                    "x12",
+                );
+            } else {
+                packed_slots::emit_load_indexed_word(ctx.emitter, "x11", "x10", "x3", "x12");
             }
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", NORMALIZE_INDEX_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", NORMALIZE_COUNT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", SignalNormalizationField::Index.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("cmp r10, r9");                             // stop after every source value is normalized
             ctx.emitter.instruction(&format!("jge {done}"));                    // finish the normalized array
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", NORMALIZE_SOURCE_OFFSET);
-            ctx.emitter.instruction(&format!("shl r10, {}", if wide { 4 } else { 3 })); // scale by the source slot width
-            ctx.emitter.instruction("add r11, r10");                            // select the source slot
-            ctx.emitter.instruction("mov rcx, QWORD PTR [r11 + 24]");           // load the source payload low word
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", SignalNormalizationField::Source.offset());
             if wide {
-                ctx.emitter.instruction("mov r8, QWORD PTR [r11 + 32]");        // load the source payload high word
+                packed_slots::emit_load_indexed_pair(
+                    ctx.emitter,
+                    "r11",
+                    "r10",
+                    "rcx",
+                    "r8",
+                    "rax",
+                );
+            } else {
+                packed_slots::emit_load_indexed_word(ctx.emitter, "r11", "r10", "rcx", "rax");
             }
         }
     }
@@ -153,44 +169,46 @@ fn normalize_assoc_signal_array(
 ) -> Result<()> {
     let loop_label = ctx.next_label("pcntl_signal_normalize_assoc_loop");
     let done = ctx.next_label("pcntl_signal_normalize_assoc_done");
-    abi::emit_reserve_temporary_stack(ctx.emitter, NORMALIZE_FRAME_BYTES);
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_SOURCE_OFFSET);
+    abi::emit_reserve_temporary_stack(ctx.emitter, SignalNormalizationFrame::BYTES);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Source.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_call_label(ctx.emitter, "__rt_hash_count");
-            abi::emit_store_to_sp(ctx.emitter, "x0", NORMALIZE_COUNT_OFFSET);
-            ctx.emitter.instruction("mov x1, #8");                              // normalized signals use eight-byte integer slots
+            abi::emit_store_to_sp(ctx.emitter, "x0", SignalNormalizationField::Count.offset());
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rdi, rax");                            // pass the source hash to the count helper
             abi::emit_call_label(ctx.emitter, "__rt_hash_count");
-            abi::emit_store_to_sp(ctx.emitter, "rax", NORMALIZE_COUNT_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", SignalNormalizationField::Count.offset());
             ctx.emitter.instruction("mov rdi, rax");                            // allocate one slot per associative value
-            ctx.emitter.instruction("mov esi, 8");                              // normalized signals use eight-byte integer slots
+            elephc_memoir::values::packed_slots::emit_load_slot_width(
+                ctx.emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_DEST_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Destination.offset());
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_INDEX_OFFSET);
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), NORMALIZE_CURSOR_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Index.offset());
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalNormalizationField::Cursor.offset());
     ctx.emitter.label(&loop_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", NORMALIZE_SOURCE_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", NORMALIZE_CURSOR_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalNormalizationField::Source.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalNormalizationField::Cursor.offset());
             abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
             ctx.emitter.instruction("cmp x0, #-1");                             // detect the insertion-order end sentinel
             ctx.emitter.instruction(&format!("b.eq {done}"));                   // finish after the last associative value
-            abi::emit_store_to_sp(ctx.emitter, "x0", NORMALIZE_CURSOR_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x0", SignalNormalizationField::Cursor.offset());
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", NORMALIZE_SOURCE_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", NORMALIZE_CURSOR_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalNormalizationField::Source.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalNormalizationField::Cursor.offset());
             abi::emit_call_label(ctx.emitter, "__rt_hash_iter_next_value");
             ctx.emitter.instruction("cmp rax, -1");                             // detect the insertion-order end sentinel
             ctx.emitter.instruction(&format!("je {done}"));                     // finish after the last associative value
-            abi::emit_store_to_sp(ctx.emitter, "rax", NORMALIZE_CURSOR_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rax", SignalNormalizationField::Cursor.offset());
         }
     }
     emit_loaded_signal_value_as_int(ctx, element, name, argument)?;
@@ -205,19 +223,24 @@ fn normalize_assoc_signal_array(
 fn store_normalized_signal_value(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", NORMALIZE_INDEX_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x11", NORMALIZE_DEST_OFFSET);
-            ctx.emitter.instruction("add x11, x11, #24");                       // address the normalized payload base
-            ctx.emitter.instruction("str x0, [x11, x10, lsl #3]");              // store the normalized signal value
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x10", SignalNormalizationField::Index.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x11", SignalNormalizationField::Destination.offset());
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(
+                ctx.emitter,
+                "x11",
+                "x10",
+                "x0",
+                "x12",
+            );
             ctx.emitter.instruction("add x10, x10, #1");                        // advance the destination index
-            abi::emit_store_to_sp(ctx.emitter, "x10", NORMALIZE_INDEX_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x10", SignalNormalizationField::Index.offset());
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", NORMALIZE_INDEX_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", NORMALIZE_DEST_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [r11 + r10 * 8 + 24], rax"); // store the normalized signal value
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", SignalNormalizationField::Index.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r11", SignalNormalizationField::Destination.offset());
+            elephc_memoir::values::packed_slots::emit_store_indexed_word(ctx.emitter, "r11", "r10", "rax", "r8");
             ctx.emitter.instruction("add r10, 1");                              // advance the destination index
-            abi::emit_store_to_sp(ctx.emitter, "r10", NORMALIZE_INDEX_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "r10", SignalNormalizationField::Index.offset());
         }
     }
 }
@@ -226,17 +249,17 @@ fn store_normalized_signal_value(ctx: &mut FunctionContext<'_>) {
 fn finish_normalized_signal_array(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", NORMALIZE_DEST_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", NORMALIZE_INDEX_OFFSET);
-            ctx.emitter.instruction("str x9, [x0]");                            // publish the normalized logical length
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", SignalNormalizationField::Destination.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", SignalNormalizationField::Index.offset());
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x9");
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", NORMALIZE_DEST_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", NORMALIZE_INDEX_OFFSET);
-            ctx.emitter.instruction("mov QWORD PTR [rax], r9");                 // publish the normalized logical length
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", SignalNormalizationField::Destination.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r9", SignalNormalizationField::Index.offset());
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "rax", "r9");
         }
     }
-    abi::emit_release_temporary_stack(ctx.emitter, NORMALIZE_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, SignalNormalizationFrame::BYTES);
 }
 
 /// Converts one loaded array payload to PHP's weak integer-parameter value.
@@ -262,11 +285,11 @@ fn emit_loaded_signal_value_as_int(
             let done = ctx.next_label("pcntl_signal_tagged_done");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x4, #8");                      // runtime tag 8 marks null
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x4", elephc_memoir::ValueTag::NULL);                      // runtime tag 8 marks null
                     ctx.emitter.instruction(&format!("b.eq {null}"));           // null coerces to zero
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp r8, 8");                       // runtime tag 8 marks null
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "r8", elephc_memoir::ValueTag::NULL);                       // runtime tag 8 marks null
                     ctx.emitter.instruction(&format!("je {null}"));             // null coerces to zero
                 }
             }
@@ -387,44 +410,39 @@ fn emit_loaded_mixed_signal_value_as_int(
     Ok(())
 }
 
-const STRING_COERCE_PTR_OFFSET: usize = 0;
-const STRING_COERCE_LEN_OFFSET: usize = 8;
-const STRING_COERCE_INT_OFFSET: usize = 16;
-const STRING_COERCE_FULL_OFFSET: usize = 24;
-const STRING_COERCE_FRAME_BYTES: usize = 32;
 
 /// Coerces a loaded PHP string to int, emitting PHP's leading-numeric warning and precision deprecation.
 fn emit_signal_string_to_int(ctx: &mut FunctionContext<'_>, name: &str, argument: usize) {
     let numeric = ctx.next_label("pcntl_signal_string_numeric");
     let fully_numeric = ctx.next_label("pcntl_signal_string_fully_numeric");
     let done = ctx.next_label("pcntl_signal_string_coerce_done");
-    abi::emit_reserve_temporary_stack(ctx.emitter, STRING_COERCE_FRAME_BYTES);
+    abi::emit_reserve_temporary_stack(ctx.emitter, SignalStringCoercionFrame::BYTES);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_store_to_sp(ctx.emitter, "x3", STRING_COERCE_PTR_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "x4", STRING_COERCE_LEN_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x3", SignalStringCoercionField::Pointer.offset());
+            abi::emit_store_to_sp(ctx.emitter, "x4", SignalStringCoercionField::Length.offset());
             ctx.emitter.instruction("mov x1, x3");                              // pass the original string pointer to the bounded C-string helper
             ctx.emitter.instruction("mov x2, x4");                              // pass the original string length to the bounded C-string helper
             abi::emit_call_label(ctx.emitter, "__rt_cstr");
             abi::emit_call_label(ctx.emitter, "__rt_php_num_scan");
-            abi::emit_store_to_sp(ctx.emitter, "x1", STRING_COERCE_FULL_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "x1", SignalStringCoercionField::FullyNumeric.offset());
             ctx.emitter.instruction("ldrb w9, [x0]");                           // test whether any leading numeric run exists
             ctx.emitter.instruction(&format!("cbnz w9, {numeric}"));            // numeric prefixes follow weak PHP coercion
         }
         Arch::X86_64 => {
-            abi::emit_store_to_sp(ctx.emitter, "rcx", STRING_COERCE_PTR_OFFSET);
-            abi::emit_store_to_sp(ctx.emitter, "r8", STRING_COERCE_LEN_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rcx", SignalStringCoercionField::Pointer.offset());
+            abi::emit_store_to_sp(ctx.emitter, "r8", SignalStringCoercionField::Length.offset());
             ctx.emitter.instruction("mov rax, rcx");                            // pass the original string pointer to the bounded C-string helper
             ctx.emitter.instruction("mov rdx, r8");                             // pass the original string length to the bounded C-string helper
             abi::emit_call_label(ctx.emitter, "__rt_cstr");
             ctx.emitter.instruction("mov rdi, rax");                            // pass the writable C string to PHP's numeric scanner
             abi::emit_call_label(ctx.emitter, "__rt_php_num_scan");
-            abi::emit_store_to_sp(ctx.emitter, "rdx", STRING_COERCE_FULL_OFFSET);
+            abi::emit_store_to_sp(ctx.emitter, "rdx", SignalStringCoercionField::FullyNumeric.offset());
             ctx.emitter.instruction("cmp BYTE PTR [rax], 0");                   // test whether any leading numeric run exists
             ctx.emitter.instruction(&format!("jne {numeric}"));                 // numeric prefixes follow weak PHP coercion
         }
     }
-    abi::emit_release_temporary_stack(ctx.emitter, STRING_COERCE_FRAME_BYTES);
+    abi::emit_release_temporary_stack(ctx.emitter, SignalStringCoercionFrame::BYTES);
     release_in_progress_normalized_signal_array(ctx, 0);
     super::super::exceptions::emit_type_error(
         ctx,
@@ -435,8 +453,8 @@ fn emit_signal_string_to_int(ctx: &mut FunctionContext<'_>, name: &str, argument
     ctx.emitter.label(&numeric);
     reload_signal_string_result(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_str_to_int");
-    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), STRING_COERCE_INT_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::secondary_scratch_reg(ctx.emitter), STRING_COERCE_FULL_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalStringCoercionField::Integer.offset());
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::secondary_scratch_reg(ctx.emitter), SignalStringCoercionField::FullyNumeric.offset());
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("cbnz {}, {fully_numeric}", abi::secondary_scratch_reg(ctx.emitter))), // fully numeric strings skip the warning
         Arch::X86_64 => {
@@ -452,28 +470,28 @@ fn emit_signal_string_to_int(ctx: &mut FunctionContext<'_>, name: &str, argument
     emit_signal_float_string_precision_check(ctx, &done);
     emit_signal_float_string_deprecation(ctx);
     ctx.emitter.label(&done);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), STRING_COERCE_INT_OFFSET);
-    abi::emit_release_temporary_stack(ctx.emitter, STRING_COERCE_FRAME_BYTES);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), SignalStringCoercionField::Integer.offset());
+    abi::emit_release_temporary_stack(ctx.emitter, SignalStringCoercionFrame::BYTES);
 }
 
 /// Reloads the saved signal string into the target's canonical string-result registers.
 fn reload_signal_string_result(ctx: &mut FunctionContext<'_>) {
     let (ptr, len) = abi::string_result_regs(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr, STRING_COERCE_PTR_OFFSET);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, len, STRING_COERCE_LEN_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr, SignalStringCoercionField::Pointer.offset());
+    abi::emit_load_temporary_stack_slot(ctx.emitter, len, SignalStringCoercionField::Length.offset());
 }
 
 /// Branches past the deprecation when the numeric string's float value is exactly integral.
 fn emit_signal_float_string_precision_check(ctx: &mut FunctionContext<'_>, done: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", STRING_COERCE_INT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", SignalStringCoercionField::Integer.offset());
             ctx.emitter.instruction("scvtf d1, x9");                            // convert the truncated integer back to double
             ctx.emitter.instruction("fcmp d0, d1");                             // did truncation lose fractional precision?
             ctx.emitter.instruction(&format!("b.eq {done}"));                   // exact integral float strings emit no deprecation
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", STRING_COERCE_INT_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", SignalStringCoercionField::Integer.offset());
             ctx.emitter.instruction("cvtsi2sd xmm1, r10");                      // convert the truncated integer back to double
             ctx.emitter.instruction("ucomisd xmm0, xmm1");                      // did truncation lose fractional precision?
             ctx.emitter.instruction(&format!("je {done}"));                     // exact integral float strings emit no deprecation
@@ -486,12 +504,12 @@ fn emit_signal_float_string_deprecation(ctx: &mut FunctionContext<'_>) {
     emit_static_signal_diagnostic(ctx, "Deprecated: Implicit conversion from float-string \"", false);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", STRING_COERCE_PTR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", STRING_COERCE_LEN_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x1", SignalStringCoercionField::Pointer.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "x2", SignalStringCoercionField::Length.offset());
         }
         Arch::X86_64 => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", STRING_COERCE_PTR_OFFSET);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", STRING_COERCE_LEN_OFFSET);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", SignalStringCoercionField::Pointer.offset());
+            abi::emit_load_temporary_stack_slot(ctx.emitter, "rsi", SignalStringCoercionField::Length.offset());
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_warning_fragment");
@@ -535,7 +553,7 @@ fn release_in_progress_normalized_signal_array(ctx: &mut FunctionContext<'_>, ex
     abi::emit_load_temporary_stack_slot(
         ctx.emitter,
         abi::int_result_reg(ctx.emitter),
-        extra_offset + NORMALIZE_DEST_OFFSET,
+        extra_offset + SignalNormalizationField::Destination.offset(),
     );
     abi::emit_call_label(ctx.emitter, "__rt_decref_array");
 }

@@ -69,12 +69,12 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x0]");                                        // load the first operand cell
     emitter.instruction("str x0, [sp, #40]");                                   // the first operand is the initial result
     emitter.instruction("cbz x0, __rt_mmx_slow_first");                         // a null cell unboxes to PHP null through the shared helper
-    emitter.instruction("ldr x9, [x0]");                                        // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cbz x9, __rt_mmx_fast_first");                         // an integer cell needs no peeling
-    emitter.instruction("cmp x9, #2");                                          // is the operand a float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float cell?
     emitter.instruction("b.ne __rt_mmx_slow_first");                            // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_first");
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x0");
     emitter.instruction("mov x2, #0");                                          // numbers carry no high payload word
     emitter.instruction("mov x0, x9");                                          // return the numeric tag
     emitter.instruction("b __rt_mmx_peeled_first");                             // skip the unboxing helper
@@ -87,7 +87,7 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     // -- an int starts in integer mode, a float in double mode, anything else in generic mode --
     emitter.instruction("mov x9, #2");                                          // assume the generic zend_compare mode
     emitter.instruction("cbz x0, __rt_mmx_first_int");                          // an integer first operand starts in integer mode
-    emitter.instruction("cmp x0, #2");                                          // is the first operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the first operand a float?
     emitter.instruction("b.ne __rt_mmx_mode_ready");                            // a non-numeric first operand keeps the generic mode
     emitter.instruction("mov x9, #1");                                          // a float first operand starts in double mode
     emitter.instruction("b __rt_mmx_mode_ready");                               // the starting mode is known
@@ -106,12 +106,12 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // load the candidate cell
     emitter.instruction("str x0, [sp, #72]");                                   // save the candidate cell
     emitter.instruction("cbz x0, __rt_mmx_slow_next");                          // a null cell unboxes to PHP null through the shared helper
-    emitter.instruction("ldr x9, [x0]");                                        // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
     emitter.instruction("cbz x9, __rt_mmx_fast_next");                          // an integer cell needs no peeling
-    emitter.instruction("cmp x9, #2");                                          // is the operand a float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float cell?
     emitter.instruction("b.ne __rt_mmx_slow_next");                             // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_next");
-    emitter.instruction("ldr x1, [x0, #8]");                                    // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x0");
     emitter.instruction("mov x2, #0");                                          // numbers carry no high payload word
     emitter.instruction("mov x0, x9");                                          // return the numeric tag
     emitter.instruction("b __rt_mmx_peeled_next");                              // skip the unboxing helper
@@ -129,7 +129,7 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
 
     // -- integer mode: an int candidate stays, a float needs the integer result as a double --
     emitter.instruction("cbz x0, __rt_mmx_compare");                            // two integers compare exactly
-    emitter.instruction("cmp x0, #2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("b.ne __rt_mmx_enter_generic");                         // any other candidate switches to generic comparison
     emitter.instruction("scvtf d2, x11");                                       // convert the integer result to a double
     emitter.instruction("fcvtzs x13, d2");                                      // convert it back to an integer
@@ -142,7 +142,7 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x9, [sp, #32]");                                   // save the comparison mode
     emitter.instruction("b __rt_mmx_compare");                                  // compare the pair as doubles
     emitter.label("__rt_mmx_double_mode");
-    emitter.instruction("cmp x0, #2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("b.eq __rt_mmx_compare");                               // two doubles compare directly
     emitter.instruction("cbnz x0, __rt_mmx_enter_generic");                     // a non-numeric candidate switches to generic comparison
     emitter.instruction("scvtf d2, x1");                                        // convert the integer candidate to a double
@@ -159,11 +159,11 @@ fn emit_mixed_min_max_select_aarch64(emitter: &mut Emitter) {
     // -- order result against candidate: x12 = -1/0/1, x13 = unordered --
     emitter.label("__rt_mmx_compare");
     emitter.instruction("cbz x10, __rt_mmx_result_numeric");                    // an integer result compares numerically
-    emitter.instruction("cmp x10, #2");                                         // is the result a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x10", elephc_memoir::ValueTag::FLOAT);                                         // is the result a float?
     emitter.instruction("b.ne __rt_mmx_generic_compare");                       // a non-numeric result needs PHP's comparison table
     emitter.label("__rt_mmx_result_numeric");
     emitter.instruction("cbz x0, __rt_mmx_both_numeric");                       // an integer candidate compares numerically
-    emitter.instruction("cmp x0, #2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("b.ne __rt_mmx_generic_compare");                       // a non-numeric candidate needs PHP's comparison table
     emitter.label("__rt_mmx_both_numeric");
     emitter.instruction("orr x12, x10, x0");                                    // a zero combined tag means two integers
@@ -280,13 +280,13 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // the first operand is the initial result
     emitter.instruction("test rax, rax");                                       // a null cell unboxes to PHP null through the shared helper
     emitter.instruction("jz __rt_mmx_slow_first_x86");                          // take the unboxing helper for a null cell
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "rax");
     emitter.instruction("test rcx, rcx");                                       // is the operand an integer cell?
     emitter.instruction("jz __rt_mmx_fast_first_x86");                          // an integer cell needs no peeling
-    emitter.instruction("cmp rcx, 2");                                          // is the operand a float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float cell?
     emitter.instruction("jne __rt_mmx_slow_first_x86");                         // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_first_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rax");
     emitter.instruction("xor edx, edx");                                        // numbers carry no high payload word
     emitter.instruction("mov rax, rcx");                                        // return the numeric tag
     emitter.instruction("jmp __rt_mmx_peeled_first_x86");                       // skip the unboxing helper
@@ -301,7 +301,7 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, 2");                                          // assume the generic zend_compare mode
     emitter.instruction("test rax, rax");                                       // is the first operand an integer?
     emitter.instruction("jz __rt_mmx_first_int_x86");                           // an integer first operand starts in integer mode
-    emitter.instruction("cmp rax, 2");                                          // is the first operand a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // is the first operand a float?
     emitter.instruction("jne __rt_mmx_mode_ready_x86");                         // a non-numeric first operand keeps the generic mode
     emitter.instruction("mov rcx, 1");                                          // a float first operand starts in double mode
     emitter.instruction("jmp __rt_mmx_mode_ready_x86");                         // the starting mode is known
@@ -319,13 +319,13 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // save the candidate cell
     emitter.instruction("test rax, rax");                                       // a null cell unboxes to PHP null through the shared helper
     emitter.instruction("jz __rt_mmx_slow_next_x86");                           // take the unboxing helper for a null cell
-    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the operand's runtime tag
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "rcx", "rax");
     emitter.instruction("test rcx, rcx");                                       // is the operand an integer cell?
     emitter.instruction("jz __rt_mmx_fast_next_x86");                           // an integer cell needs no peeling
-    emitter.instruction("cmp rcx, 2");                                          // is the operand a float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "rcx", elephc_memoir::ValueTag::FLOAT);                                          // is the operand a float cell?
     emitter.instruction("jne __rt_mmx_slow_next_x86");                          // every other tag goes through the unboxing helper
     emitter.label("__rt_mmx_fast_next_x86");
-    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the numeric payload word
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "rdi", "rax");
     emitter.instruction("xor edx, edx");                                        // numbers carry no high payload word
     emitter.instruction("mov rax, rcx");                                        // return the numeric tag
     emitter.instruction("jmp __rt_mmx_peeled_next_x86");                        // skip the unboxing helper
@@ -346,7 +346,7 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     // -- integer mode: an int candidate stays, a float needs the integer result as a double --
     emitter.instruction("test rax, rax");                                       // is the candidate an integer?
     emitter.instruction("jz __rt_mmx_compare_x86");                             // two integers compare exactly
-    emitter.instruction("cmp rax, 2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("jne __rt_mmx_enter_generic_x86");                      // any other candidate switches to generic comparison
     emitter.instruction("cvtsi2sd xmm2, r9");                                   // convert the integer result to a double
     emitter.instruction("cvttsd2si r10, xmm2");                                 // convert it back; 2^63 yields the integer indefinite value
@@ -355,7 +355,7 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], 1");                         // continue in double mode
     emitter.instruction("jmp __rt_mmx_compare_x86");                            // compare the pair as doubles
     emitter.label("__rt_mmx_double_mode_x86");
-    emitter.instruction("cmp rax, 2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("je __rt_mmx_compare_x86");                             // two doubles compare directly
     emitter.instruction("test rax, rax");                                       // is the candidate an integer?
     emitter.instruction("jnz __rt_mmx_enter_generic_x86");                      // a non-numeric candidate switches to generic comparison
@@ -370,12 +370,12 @@ fn emit_mixed_min_max_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mmx_compare_x86");
     emitter.instruction("test r8, r8");                                         // is the result an integer?
     emitter.instruction("jz __rt_mmx_result_numeric_x86");                      // an integer result compares numerically
-    emitter.instruction("cmp r8, 2");                                           // is the result a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "r8", elephc_memoir::ValueTag::FLOAT);                                           // is the result a float?
     emitter.instruction("jne __rt_mmx_generic_compare_x86");                    // a non-numeric result needs PHP's comparison table
     emitter.label("__rt_mmx_result_numeric_x86");
     emitter.instruction("test rax, rax");                                       // is the candidate an integer?
     emitter.instruction("jz __rt_mmx_both_numeric_x86");                        // an integer candidate compares numerically
-    emitter.instruction("cmp rax, 2");                                          // is the candidate a float?
+    elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::FLOAT);                                          // is the candidate a float?
     emitter.instruction("jne __rt_mmx_generic_compare_x86");                    // a non-numeric candidate needs PHP's comparison table
     emitter.label("__rt_mmx_both_numeric_x86");
     emitter.instruction("xor r10d, r10d");                                      // assume an ordered pair

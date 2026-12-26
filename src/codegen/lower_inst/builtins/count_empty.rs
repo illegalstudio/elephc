@@ -44,14 +44,38 @@ pub(in crate::codegen) fn emit_count_countable_guard_from_result(
     let resource_case = ctx.next_label("count_type_resource");
 
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    for tag in [4u8, 5, 6] {
+    for tag in [
+        elephc_memoir::ValueTag::INDEXED_ARRAY,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+        elephc_memoir::ValueTag::OBJECT,
+    ] {
         super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, tag, &countable);
     }
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 0, &int_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 1, &string_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 2, &float_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 3, &bool_case);
-    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(ctx, 9, &resource_case);
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::INT,
+        &int_case,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::STRING,
+        &string_case,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::FLOAT,
+        &float_case,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::BOOL,
+        &bool_case,
+    );
+    super::scalar_metadata::emit_branch_on_gettype_mixed_tag(
+        ctx,
+        elephc_memoir::ValueTag::RESOURCE,
+        &resource_case,
+    );
     // Every remaining tag is PHP's null.
     emit_count_type_error(ctx, "null");
 
@@ -113,13 +137,13 @@ fn emit_non_countable_object_type_error(
     // to come from the object itself.
     ctx.load_value_to_result(value)?;
     let receiver_reg = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::layout::emit_load_mixed_low(ctx.emitter, receiver_reg, receiver_reg);
     let not_countable = ctx.next_label("count_object_not_countable");
     let user_minus_one = ctx.next_label("count_object_user_minus_one");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // unbox the object payload from the Mixed cell
             // -- a Countable class may answer -1 itself: only a class without `count` raises --
-            ctx.emitter.instruction("ldr x11, [x0]");                           // load the receiver's class id (x9 is the symbol scratch)
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x11", "x0");
             ctx.emitter.instruction(&format!("tbnz x11, #63, {}", not_countable)); // synthetic negative ids have no metadata
             abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_iface_method_count", 0);
             ctx.emitter.instruction("cmp x11, x10");                            // is the id within the dense table?
@@ -129,9 +153,8 @@ fn emit_non_countable_object_type_error(
             ctx.emitter.instruction(&format!("cbnz x10, {}", user_minus_one));  // a Countable class returned -1 itself
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // unbox the object payload from the Mixed cell
             // -- a Countable class may answer -1 itself: only a class without `count` raises --
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the receiver's class id
+            elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r10", "rax");
             ctx.emitter.instruction("test r10, r10");                           // reject negative synthetic class ids
             ctx.emitter.instruction(&format!("js {}", not_countable));          // synthetic ids have no metadata
             ctx.emitter.instruction("cmp r10, QWORD PTR [rip + _class_iface_method_count]"); // is the id within the dense table?
@@ -330,7 +353,7 @@ pub(in crate::codegen::lower_inst) fn emit_sentinel_null_or_zero_empty_bool(
     }
     let sentinel_reg = abi::secondary_scratch_reg(ctx.emitter);
     let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, crate::codegen::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, sentinel_reg);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
@@ -376,11 +399,11 @@ pub(in crate::codegen::lower_inst) fn emit_int_result_zero_bool(ctx: &mut Functi
     let result_reg = abi::int_result_reg(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {}, #0", result_reg));        // compare the empty() integer operand against zero
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, result_reg, elephc_memoir::ValueTag::INT);        // compare the empty() integer operand against zero
             ctx.emitter.instruction(&format!("cset {}, eq", result_reg));       // return true when the integer operand is zero
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {}, 0", result_reg));         // compare the empty() integer operand against zero
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, result_reg, elephc_memoir::ValueTag::INT);         // compare the empty() integer operand against zero
             ctx.emitter.instruction("sete al");                                 // materialize true when the integer operand is zero
             ctx.emitter.instruction("movzx rax, al");                           // widen the boolean byte into the integer result register
         }

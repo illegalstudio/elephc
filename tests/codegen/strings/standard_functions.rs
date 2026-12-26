@@ -182,17 +182,18 @@ echo implode("|", $words), "\n";
     );
 }
 
-/// Verifies the string `strtok()` still holds when the program ends is released, as php-src
-/// frees it at request shutdown, so the heap report shows no live block.
+/// Verifies a previous token survives subject replacement and shutdown retires the last subject.
 #[test]
 fn test_strtok_releases_its_held_string_at_exit() {
     let output = compile_and_run_with_heap_debug(
         r#"<?php
-echo strtok("alpha beta gamma", " "), "|", strtok(" "), "\n";
+$first = strtok("alpha beta gamma", " ");
+$second = strtok(" ");
+echo strtok("delta epsilon", " "), "|", $first, "|", $second, "|", strtok(" "), "\n";
 "#,
     );
     assert!(output.success, "stderr: {}", output.stderr);
-    assert_eq!(output.stdout, "alpha|beta\n");
+    assert_eq!(output.stdout, "delta|alpha|beta|epsilon\n");
     assert!(
         output.stderr.contains("HEAP DEBUG: leak summary: clean"),
         "stderr: {}",
@@ -306,6 +307,34 @@ try { query("x"); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
     assert_eq!(
         out,
         "a=1&d%5Bx%5D=y+z|o%5Ba%5D=1&o%5Bd%5D%5Bx%5D=y+z|p0=1.5&a%5B0%5D%5B0%5D=1&a%5B0%5D%5B1%5D=2\na%20b=c%26d&amp;list%5B0%5D=1&amp;list%5B1%5D=2&amp;list%5B2%5D%5Bdeep%5D=1&amp;f=1.0E%2B25&amp;%5Bx%5D=0.5\nq=caf%C3%A9+%2B+tea&num_5=0|\nhttp_build_query(): Argument #1 ($data) must be of type array, string given\n"
+    );
+}
+
+/// Verifies a throwing coercion handler retires the output buffer and nested query owners.
+#[test]
+fn test_http_build_query_releases_nested_owners_after_nan_warning() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+set_error_handler(function(int $level, string $message): bool {
+    echo http_build_query(["inside" => "x y"]), "\n";
+    throw new RuntimeException("query warning", $level);
+});
+try {
+    $padding = str_repeat(" ", 4096);
+    echo http_build_query(["padding" => $padding, "nested" => [["nan" => NAN]]]);
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), "\n";
+}
+restore_error_handler();
+echo http_build_query(["after" => "a b"]), "\n";
+"#,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "inside=x+y\nquery warning\nafter=a+b\n");
+    assert!(
+        output.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "stderr: {}",
+        output.stderr
     );
 }
 

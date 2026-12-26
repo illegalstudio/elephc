@@ -21,13 +21,18 @@ pub(super) fn lower_in_array_bool_array_with_preloaded_needle_aarch64(
     let done_label = ctx.next_label("in_array_bool_done");
 
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed bool-array length before scanning payload slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed bool payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed bool-array length before scanning payload slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the bool membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all bool elements are scanned
-    ctx.emitter.instruction("ldr x13, [x10, x12, lsl #3]");                     // load the current bool element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x13",
+        "x14",
+    );
     ctx.emitter.instruction(&format!("cmp x13, {}", needle_reg));               // compare element bool against needle bool
     ctx.emitter.instruction(&format!("b.eq {}", found_label));                  // stop as soon as a loosely equal bool is found
     ctx.emitter.instruction("add x12, x12, #1");                                // advance to the next indexed bool element
@@ -53,13 +58,18 @@ pub(super) fn lower_in_array_bool_array_with_preloaded_needle_x86_64(
     let done_label = ctx.next_label("in_array_bool_done");
 
     ctx.load_value_to_reg(array, "r11")?;
-    ctx.emitter.instruction("mov r12, QWORD PTR [r11]");                        // load indexed bool-array length before scanning payload slots
-    ctx.emitter.instruction("lea r11, [r11 + 24]");                             // point at the first indexed bool payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r12", "r11"); // load indexed bool-array length before scanning payload slots
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the bool membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r12");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all bool elements are scanned
-    ctx.emitter.instruction("mov rax, QWORD PTR [r11 + r13*8]");                // load the current bool element
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "r11",
+        "r13",
+        "rax",
+        "r9",
+    );
     ctx.emitter.instruction(&format!("cmp rax, {}", needle_reg));               // compare element bool against needle bool
     ctx.emitter.instruction(&format!("je {}", found_label));                    // stop as soon as a loosely equal bool is found
     ctx.emitter.instruction("add r13, 1");                                      // advance to the next indexed bool element
@@ -99,16 +109,19 @@ pub(super) fn lower_in_array_string_aarch64(
     let done_label = ctx.next_label("in_array_str_done");
 
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed string-array payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the string membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all string elements are scanned
-    ctx.emitter.instruction("lsl x13, x12, #4");                                // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("ldr x1, [x10, x13]");                              // load the current string element pointer for comparison
-    ctx.emitter.instruction("add x14, x13, #8");                                // compute the current string element length-slot offset
-    ctx.emitter.instruction("ldr x2, [x10, x14]");                              // load the current string element length for comparison
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x1",
+        "x2",
+        "x13",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     ctx.load_string_value_to_regs(needle, "x3", "x4")?;
@@ -186,17 +199,22 @@ pub(super) fn lower_in_array_mixed_string_aarch64(
     let done_label = ctx.next_label("in_array_mix_done");
 
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load array<Mixed> length before scanning boxed slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first boxed Mixed cell slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load array<Mixed> length before scanning boxed slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against the array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false once every cell is scanned
-    ctx.emitter.instruction("ldr x0, [x10, x12, lsl #3]");                      // load the current boxed Mixed cell pointer from its 8-byte slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x0",
+        "x13",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // unbox the cell → x0=tag, x1=string ptr, x2=string len
-    ctx.emitter.instruction("cmp x0, #1");                                      // is this cell a string value (runtime tag 1)?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                                      // is this cell a string value (runtime tag 1)?
     ctx.emitter
         .instruction(&format!("b.ne {}", not_string_label)); // non-string cells can never equal a string needle
     ctx.load_string_value_to_regs(needle, "x3", "x4")?;
@@ -235,17 +253,23 @@ pub(super) fn lower_in_array_mixed_string_x86_64(
     let done_label = ctx.next_label("in_array_mix_done");
 
     ctx.load_value_to_reg(array, "r10")?;
-    ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                        // load array<Mixed> length before scanning boxed slots
-    ctx.emitter.instruction("lea r12, [r10 + 24]");                             // point at the first boxed Mixed cell slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load array<Mixed> length before scanning boxed slots
+    ctx.emitter.instruction("mov r12, r10");                                    // preserve the full indexed-array owner across helper calls
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r11");                                    // compare the scan index against the array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false once every cell is scanned
-    ctx.emitter.instruction("mov rax, QWORD PTR [r12 + r13*8]");                // load the boxed Mixed cell pointer into rax (the unbox input register)
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        ctx.emitter,
+        "r12",
+        "r13",
+        "rax",
+        "r9",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox"); // unbox the cell → rax=tag, rdi=string ptr, rdx=string len
-    ctx.emitter.instruction("cmp rax, 1");                                      // is this cell a string value (runtime tag 1)?
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                                      // is this cell a string value (runtime tag 1)?
     ctx.emitter
         .instruction(&format!("jne {}", not_string_label)); // non-string cells can never equal a string needle
     ctx.emitter.instruction("mov rsi, rdx");                                    // move the unboxed string length into the comparison argument
@@ -283,17 +307,20 @@ pub(super) fn lower_in_array_string_x86_64(
     let done_label = ctx.next_label("in_array_str_done");
 
     ctx.load_value_to_reg(array, "r10")?;
-    ctx.emitter.instruction("mov r11, QWORD PTR [r10]");                        // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("lea r12, [r10 + 24]");                             // point at the first indexed string-array payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10"); // load indexed string-array length before scanning payload slots
+    ctx.emitter.instruction("mov r12, r10");                                    // preserve the full indexed-array owner across helper calls
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the string membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r11");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all string elements are scanned
-    ctx.emitter.instruction("mov rcx, r13");                                    // copy the scan index before scaling it to a byte offset
-    ctx.emitter.instruction("shl rcx, 4");                                      // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("mov rdi, QWORD PTR [r12 + rcx]");                  // load the current string element pointer for comparison
-    ctx.emitter
-        .instruction("mov rsi, QWORD PTR [r12 + rcx + 8]"); // load the current string element length for comparison
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "r12",
+        "r13",
+        "rdi",
+        "rsi",
+        "rcx",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     ctx.load_string_value_to_regs(needle, "rdx", "rcx")?;

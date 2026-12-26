@@ -26,31 +26,13 @@ pub(in crate::interpreter) fn eval_builtin_json_decode(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [json] => {
-            let json = eval_expr(json, context, scope, values)?;
-            eval_json_decode_result(json, None, None, None, context, values)
-        }
-        [json, associative] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), None, None, context, values)
-        }
-        [json, associative, depth] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            let depth = eval_expr(depth, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), Some(depth), None, context, values)
-        }
-        [json, associative, depth, flags] => {
-            let json = eval_expr(json, context, scope, values)?;
-            let associative = eval_expr(associative, context, scope, values)?;
-            let depth = eval_expr(depth, context, scope, values)?;
-            let flags = eval_expr(flags, context, scope, values)?;
-            eval_json_decode_result(json, Some(associative), Some(depth), Some(flags), context, values)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
+    if !(1..=4).contains(&args.len()) {
+        return Err(EvalStatus::RuntimeFatal);
     }
+    let args: Vec<_> = args.iter().collect();
+    with_eval_operands(&args, context, scope, values, |args, context, _, values| {
+        eval_json_decode_values_result(args, context, values)
+    })
 }
 
 /// Dispatches by-value `json_decode()` calls after argument binding.
@@ -109,23 +91,47 @@ fn eval_json_decode_result(
     let depth = depth
         .map(|depth| eval_int_value(depth, values))
         .transpose()?
-        .unwrap_or(512);
+        .unwrap_or(DEFAULT_JSON_DEPTH as i64);
     if depth <= 0 {
         return Err(EvalStatus::RuntimeFatal);
     }
 
     let bytes = values.string_bytes(json)?;
+    eval_json_decode_bytes(&bytes, depth as usize, flags, objects_as_assoc, context, values)
+}
+
+const DEFAULT_JSON_DEPTH: usize = 512;
+
+/// Decodes native JSON bytes using the associative form and default PHP parameters.
+#[cfg(feature = "curl")]
+pub(in crate::interpreter) fn eval_json_decode_assoc_bytes(
+    bytes: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_json_decode_bytes(bytes, DEFAULT_JSON_DEPTH, 0, true, context, values)
+}
+
+/// Parses bytes and updates the PHP JSON error state before materializing the result.
+fn eval_json_decode_bytes(
+    bytes: &[u8],
+    depth: usize,
+    flags: i64,
+    objects_as_assoc: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let decoded_result = if flags & EVAL_JSON_INVALID_UTF8_SUBSTITUTE != 0 {
-        json_validate::decode_result_substituting_invalid_utf8(&bytes, depth as usize)
+        json_validate::decode_result_substituting_invalid_utf8(bytes, depth)
     } else if flags & EVAL_JSON_INVALID_UTF8_IGNORE != 0 {
-        json_validate::decode_result_ignoring_invalid_utf8(&bytes, depth as usize)
+        json_validate::decode_result_ignoring_invalid_utf8(bytes, depth)
     } else {
-        json_validate::decode_result(&bytes, depth as usize)
+        json_validate::decode_result(bytes, depth)
     };
     let decoded = match decoded_result {
         Ok(decoded) => decoded,
         Err(error) => {
-            let (code, message) = eval_json_parse_error_details(error, &bytes);
+            let (code, message) = eval_json_parse_error_details(error, bytes);
             if flags & EVAL_JSON_THROW_ON_ERROR != 0 {
                 return eval_throw_json_exception(code, &message, context, values);
             }
@@ -182,22 +188,19 @@ fn eval_json_decode_object_to_cell(
     flags: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let object = values.new_object("stdClass")?;
-    let result = (|| {
+    use super::super::collection_builder::{with_collection_cells, with_collection_result};
+
+    with_collection_result(values, |values, object| {
+        object.replace(Some(values.new_object("stdClass")?));
         for (key, value) in entries {
             let key = std::str::from_utf8(&key).map_err(|_| EvalStatus::RuntimeFatal)?;
-            let value = eval_json_decode_to_cell(value, flags, false, values)?;
-            let inserted = values.property_set(object, key, value);
-            let released = values.release(value);
-            inserted.and(released)?;
+            with_collection_cells(values, |values, owners| {
+                let value = owners.stage(eval_json_decode_to_cell(value, flags, false, values)?);
+                values.property_set(object.borrowed(), key, value.borrowed())
+            })?;
         }
         Ok(())
-    })();
-    if let Err(status) = result {
-        let _ = values.release(object);
-        return Err(status);
-    }
-    Ok(object)
+    })
 }
 
 /// Materializes one JSON number as an int when possible and as a float otherwise.
@@ -262,12 +265,7 @@ pub(super) fn eval_throw_json_exception(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     context.set_json_error(code, message.to_string());
-    let exception = values.new_object("JsonException")?;
-    let message = values.string(message)?;
-    let code = values.int(code)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception_with_code("JsonException", message, code, context, values)
 }
 
 /// Maps eval JSON parser failures to PHP `JSON_ERROR_*` codes and messages.

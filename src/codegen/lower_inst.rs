@@ -12,8 +12,7 @@
 use crate::codegen::platform::Arch;
 use crate::codegen::{
     abi, callable_descriptor, callable_invoker_args, emit_box_current_owned_value_as_mixed,
-    emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, runtime,
-    runtime_value_tag,
+    emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, runtime_value_tag,
 };
 use crate::intrinsics::{IntrinsicCall, IntrinsicCallKind};
 use crate::ir::{
@@ -187,7 +186,7 @@ pub(super) use runtime_wrappers::{
     emit_runtime_extern_wrapper_inline, runtime_builtin_wrapper_sig,
 };
 
-const BORROWED_MIXED_ARG_CELL_BYTES: usize = 32;
+use elephc_memoir::values::stack_cell::BORROWED_MIXED_ARG_CELL_BYTES;
 
 /// Emits a fused integer compare's flags for its block's `cond_br` and returns the predicate
 /// that holds when the branch's then-edge must be taken.

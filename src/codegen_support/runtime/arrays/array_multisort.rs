@@ -29,12 +29,12 @@ pub fn emit_array_multisort(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_multisort ---");
     emitter.label_global("__rt_array_multisort");
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = arr1 length (used for both arrays)
-    emitter.instruction("ldr x8, [x1]");                                        // x8 = arr2 length for the consistency check
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0");
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x8", "x1");
     emitter.instruction("cmp x9, x8");                                          // PHP requires every sorted array to have equal length
     emitter.instruction("b.ne __rt_array_multisort_mismatch");                  // reject before moving either array
-    emitter.instruction("add x10, x0, #24");                                    // x10 = arr1 data base (skip header)
-    emitter.instruction("add x11, x1, #24");                                    // x11 = arr2 data base (skip header)
+    emitter.instruction("mov x10, x0");                                         // preserve the primary packed array
+    emitter.instruction("mov x11, x1");                                         // preserve the secondary packed array
     emitter.instruction("cmp x9, #2");                                          // arrays shorter than 2 elements are already sorted
     emitter.instruction("b.lt __rt_array_multisort_done");                      // nothing to sort
     emitter.label("__rt_array_multisort_outer");
@@ -44,25 +44,44 @@ pub fn emit_array_multisort(emitter: &mut Emitter) {
     emitter.label("__rt_array_multisort_inner");
     emitter.instruction("cmp x13, x14");                                        // has j reached length - 1?
     emitter.instruction("b.ge __rt_array_multisort_pass_end");                  // end of this bubble pass
-    emitter.instruction("add x16, x13, #1");                                    // x16 = j + 1
-    emitter.instruction("ldr x15, [x10, x13, lsl #3]");                         // x15 = arr1[j]
-    emitter.instruction("ldr x17, [x10, x16, lsl #3]");                         // x17 = arr1[j+1]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x10", "x13", "x15", "x4",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x10", "x13", "x17", "x4", 1,
+    );
     emitter.instruction("cmp x15, x17");                                        // compare the primary keys for these adjacent rows
     emitter.instruction("b.gt __rt_array_multisort_swap");                      // a descending primary pair must move together
     emitter.instruction("b.lt __rt_array_multisort_no_swap");                   // an ascending primary pair is already ordered
-    emitter.instruction("ldr x5, [x11, x13, lsl #3]");                          // equal primary keys are ordered by arr2[j]
-    emitter.instruction("ldr x6, [x11, x16, lsl #3]");                          // load arr2[j+1] as the secondary key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x13", "x5", "x4",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x11", "x13", "x6", "x4", 1,
+    );
     emitter.instruction("cmp x5, x6");                                          // compare the secondary keys for an equal-primary pair
     emitter.instruction("b.le __rt_array_multisort_no_swap");                   // keep rows whose full key tuple is ordered or equal
     emitter.label("__rt_array_multisort_swap");
-    emitter.instruction("str x17, [x10, x13, lsl #3]");                         // swap: arr1[j] = old arr1[j+1]
-    emitter.instruction("str x15, [x10, x16, lsl #3]");                         // swap: arr1[j+1] = old arr1[j]
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x10", "x13", "x17", "x4",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "x10", "x13", "x15", "x4", 1,
+    );
     emitter.instruction("cmp x10, x11");                                        // identical receivers already moved their shared row once
     emitter.instruction("b.eq __rt_array_multisort_swapped");                   // do not undo the primary swap through the same payload
-    emitter.instruction("ldr x15, [x11, x13, lsl #3]");                         // x15 = arr2[j]
-    emitter.instruction("ldr x17, [x11, x16, lsl #3]");                         // x17 = arr2[j+1]
-    emitter.instruction("str x17, [x11, x13, lsl #3]");                         // tandem swap: arr2[j] = old arr2[j+1]
-    emitter.instruction("str x15, [x11, x16, lsl #3]");                         // tandem swap: arr2[j+1] = old arr2[j]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x13", "x15", "x4",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x11", "x13", "x17", "x4", 1,
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x11", "x13", "x17", "x4",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "x11", "x13", "x15", "x4", 1,
+    );
     emitter.label("__rt_array_multisort_swapped");
     emitter.instruction("mov x12, #1");                                         // mark that a swap happened this pass
     emitter.label("__rt_array_multisort_no_swap");
@@ -86,11 +105,11 @@ fn emit_array_multisort_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_multisort ---");
     emitter.label_global("__rt_array_multisort");
-    emitter.instruction("mov r9, QWORD PTR [rdi]");                             // r9 = arr1 length (used for both arrays)
-    emitter.instruction("cmp r9, QWORD PTR [rsi]");                             // PHP requires every sorted array to have equal length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r9", "rdi");
+    elephc_memoir::values::packed_slots::emit_compare_index_to_length(emitter, "r9", "rsi"); // PHP requires every sorted array to have equal length
     emitter.instruction("jne __rt_array_multisort_mismatch");                   // reject before moving either array
-    emitter.instruction("lea r10, [rdi + 24]");                                 // r10 = arr1 data base (skip header)
-    emitter.instruction("lea r11, [rsi + 24]");                                 // r11 = arr2 data base (skip header)
+    emitter.instruction("mov r10, rdi");                                        // preserve the primary packed array
+    emitter.instruction("mov r11, rsi");                                        // preserve the secondary packed array
     emitter.instruction("cmp r9, 2");                                           // arrays shorter than 2 elements are already sorted
     emitter.instruction("jl __rt_array_multisort_done");                        // nothing to sort
     emitter.label("__rt_array_multisort_outer");
@@ -101,24 +120,44 @@ fn emit_array_multisort_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rcx, 1");                                          // rcx = length - 1 (last comparable index)
     emitter.instruction("cmp rax, rcx");                                        // has j reached length - 1?
     emitter.instruction("jge __rt_array_multisort_pass_end");                   // end of this bubble pass
-    emitter.instruction("mov rcx, QWORD PTR [r10 + rax * 8]");                  // rcx = arr1[j]
-    emitter.instruction("mov rdx, QWORD PTR [r10 + rax * 8 + 8]");              // rdx = arr1[j+1]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r10", "rax", "rcx", "r8",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "r10", "rax", "rdx", "r8", 1,
+    );
     emitter.instruction("cmp rcx, rdx");                                        // compare the primary keys for these adjacent rows
     emitter.instruction("jg __rt_array_multisort_swap");                        // a descending primary pair must move together
     emitter.instruction("jl __rt_array_multisort_no_swap");                     // an ascending primary pair is already ordered
-    emitter.instruction("mov rdi, QWORD PTR [r11 + rax * 8]");                  // equal primary keys are ordered by arr2[j]
-    emitter.instruction("mov rsi, QWORD PTR [r11 + rax * 8 + 8]");              // load arr2[j+1] as the secondary key
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r11", "rax", "rdi", "r8",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "r11", "rax", "rsi", "r8", 1,
+    );
     emitter.instruction("cmp rdi, rsi");                                        // compare the secondary keys for an equal-primary pair
     emitter.instruction("jle __rt_array_multisort_no_swap");                    // keep rows whose full key tuple is ordered or equal
     emitter.label("__rt_array_multisort_swap");
-    emitter.instruction("mov QWORD PTR [r10 + rax * 8], rdx");                  // swap: arr1[j] = old arr1[j+1]
-    emitter.instruction("mov QWORD PTR [r10 + rax * 8 + 8], rcx");              // swap: arr1[j+1] = old arr1[j]
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "r10", "rax", "rdx", "r8",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "r10", "rax", "rcx", "r8", 1,
+    );
     emitter.instruction("cmp r10, r11");                                        // identical receivers already moved their shared row once
     emitter.instruction("je __rt_array_multisort_swapped");                     // do not undo the primary swap through the same payload
-    emitter.instruction("mov rcx, QWORD PTR [r11 + rax * 8]");                  // rcx = arr2[j]
-    emitter.instruction("mov rdx, QWORD PTR [r11 + rax * 8 + 8]");              // rdx = arr2[j+1]
-    emitter.instruction("mov QWORD PTR [r11 + rax * 8], rdx");                  // tandem swap: arr2[j] = old arr2[j+1]
-    emitter.instruction("mov QWORD PTR [r11 + rax * 8 + 8], rcx");              // tandem swap: arr2[j+1] = old arr2[j]
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "r11", "rax", "rcx", "r8",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "r11", "rax", "rdx", "r8", 1,
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "r11", "rax", "rdx", "r8",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "r11", "rax", "rcx", "r8", 1,
+    );
     emitter.label("__rt_array_multisort_swapped");
     emitter.instruction("mov r8, 1");                                           // mark that a swap happened this pass
     emitter.label("__rt_array_multisort_no_swap");
@@ -148,8 +187,8 @@ fn emit_array_multisort_boxed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #64]");                             // preserve the caller across Mixed comparisons
     emitter.instruction("add x29, sp, #64");                                    // establish an aligned helper frame
     emitter.instruction("stp x0, x1, [sp]");                                    // retain both borrowed array payload pointers
-    emitter.instruction("ldr x9, [x0]");                                        // load the primary array length
-    emitter.instruction("ldr x10, [x1]");                                       // load the secondary array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // load the primary array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x10", "x1"); // load the secondary array length
     emitter.instruction("cmp x9, x10");                                         // every row must have a value in both arrays
     emitter.instruction("b.ne __rt_array_multisort_boxed_mismatch");            // reject unequal lengths before moving cell owners
     emitter.instruction("str x9, [sp, #16]");                                   // preserve the common length across comparator calls
@@ -167,22 +206,26 @@ fn emit_array_multisort_boxed_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub x10, x10, #1");                                    // the final row has no right-hand neighbor
     emitter.instruction("cmp x9, x10");                                         // has this pass compared every adjacent pair?
     emitter.instruction("b.hs __rt_array_multisort_boxed_pass_end");            // inspect whether another pass is required
-    emitter.instruction("add x10, x9, #1");                                     // form the right row index
-    emitter.instruction("ldr x11, [sp]");                                       // reload the primary array payload
-    emitter.instruction("add x11, x11, #24");                                   // advance to its Mixed slot base
-    emitter.instruction("ldr x0, [x11, x9, lsl #3]");                           // borrow the left primary Mixed cell
-    emitter.instruction("ldr x1, [x11, x10, lsl #3]");                          // borrow the right primary Mixed cell
+    emitter.instruction("ldr x11, [sp]");                                       // reload the primary packed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x0", "x14",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x11", "x9", "x1", "x14", 1,
+    );
     emitter.instruction("stp x0, x1, [sp, #40]");                               // retain both primary cells across comparisons
     emitter.instruction("bl __rt_php_compare_slots");                           // apply PHP ordering to the primary keys
     emitter.instruction("cmp x0, #0");                                          // classify the primary comparison result
     emitter.instruction("b.gt __rt_array_multisort_boxed_swap");                // descending primary keys require a tandem move
     emitter.instruction("b.lt __rt_array_multisort_boxed_no_swap");             // ascending primary keys already determine the row order
     emitter.instruction("ldr x9, [sp, #32]");                                   // recover the left row index for the secondary lookup
-    emitter.instruction("add x10, x9, #1");                                     // recover the adjacent right row index
     emitter.instruction("ldr x11, [sp, #8]");                                   // equal primary keys defer to the secondary array
-    emitter.instruction("add x11, x11, #24");                                   // advance to the secondary Mixed slot base
-    emitter.instruction("ldr x0, [x11, x9, lsl #3]");                           // borrow the left secondary Mixed cell
-    emitter.instruction("ldr x1, [x11, x10, lsl #3]");                          // borrow the right secondary Mixed cell
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x0", "x14",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x11", "x9", "x1", "x14", 1,
+    );
     emitter.instruction("bl __rt_php_compare_slots");                           // apply PHP ordering to the secondary keys
     emitter.instruction("cmp x0, #0");                                          // equal full tuples stay stable
     emitter.instruction("b.le __rt_array_multisort_boxed_no_swap");             // ordered or equal secondary keys do not move
@@ -190,21 +233,30 @@ fn emit_array_multisort_boxed_aarch64(emitter: &mut Emitter) {
     // -- exchange both complete rows without changing Mixed cell ownership --
     emitter.label("__rt_array_multisort_boxed_swap");
     emitter.instruction("ldr x9, [sp, #32]");                                   // recover the left row index after comparator calls
-    emitter.instruction("add x10, x9, #1");                                     // recover the adjacent right row index
-    emitter.instruction("ldr x11, [sp]");                                       // reload the primary array payload
-    emitter.instruction("add x11, x11, #24");                                   // advance to its Mixed slot base
+    emitter.instruction("ldr x11, [sp]");                                       // reload the primary packed array
     emitter.instruction("ldp x12, x13, [sp, #40]");                             // reload the borrowed primary cell pointers
-    emitter.instruction("str x13, [x11, x9, lsl #3]");                          // transfer the right primary owner into the left slot
-    emitter.instruction("str x12, [x11, x10, lsl #3]");                         // transfer the left primary owner into the right slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x11", "x9", "x13", "x14",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "x11", "x9", "x12", "x14", 1,
+    );
     emitter.instruction("ldp x12, x13, [sp]");                                  // reload both payloads before considering the secondary swap
     emitter.instruction("cmp x12, x13");                                        // the same reference must exchange each pair only once
     emitter.instruction("b.eq __rt_array_multisort_boxed_swapped");             // skip the second exchange when the payloads coincide
-    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the secondary array payload
-    emitter.instruction("add x11, x11, #24");                                   // advance to its Mixed slot base
-    emitter.instruction("ldr x12, [x11, x9, lsl #3]");                          // load the left secondary cell owner
-    emitter.instruction("ldr x13, [x11, x10, lsl #3]");                         // load the right secondary cell owner
-    emitter.instruction("str x13, [x11, x9, lsl #3]");                          // transfer the right secondary owner into the left slot
-    emitter.instruction("str x12, [x11, x10, lsl #3]");                         // transfer the left secondary owner into the right slot
+    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the secondary packed array
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x11", "x9", "x12", "x14",
+    );
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(
+        emitter, "x11", "x9", "x13", "x14", 1,
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(
+        emitter, "x11", "x9", "x13", "x14",
+    );
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(
+        emitter, "x11", "x9", "x12", "x14", 1,
+    );
     emitter.label("__rt_array_multisort_boxed_swapped");
     emitter.instruction("mov x11, #1");                                         // mark that this pass changed row order
     emitter.instruction("str x11, [sp, #24]");                                  // preserve the flag across later comparisons
@@ -242,8 +294,9 @@ fn emit_array_multisort_boxed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 64");                                         // reserve sorter state with SysV call alignment
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // retain the borrowed primary array payload
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // retain the borrowed secondary array payload
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the primary array length
-    emitter.instruction("cmp r10, QWORD PTR [rsi]");                            // every row must have a value in both arrays
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the primary array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rsi");
+    emitter.instruction("cmp r10, r11");                                        // every row must have a value in both arrays
     emitter.instruction("jne __rt_array_multisort_boxed_mismatch");             // reject unequal lengths before moving cell owners
     emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // preserve the common length across comparator calls
     emitter.instruction("cmp r10, 2");                                          // zero and one-row inputs are already ordered
@@ -261,8 +314,8 @@ fn emit_array_multisort_boxed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, r11");                                        // has this pass compared every adjacent pair?
     emitter.instruction("jae __rt_array_multisort_boxed_pass_end");             // inspect whether another pass is required
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the primary array payload
-    emitter.instruction("mov rdi, QWORD PTR [r11 + r10 * 8 + 24]");             // borrow the left primary Mixed cell
-    emitter.instruction("mov rsi, QWORD PTR [r11 + r10 * 8 + 32]");             // borrow the right primary Mixed cell
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(emitter, "r11", "r10", "rsi", "r9", 1);
     emitter.instruction("mov QWORD PTR [rbp - 48], rdi");                       // retain the left primary cell across comparisons
     emitter.instruction("mov QWORD PTR [rbp - 56], rsi");                       // retain the right primary cell across comparisons
     emitter.instruction("call __rt_php_compare_slots");                         // apply PHP ordering to the primary keys
@@ -271,8 +324,8 @@ fn emit_array_multisort_boxed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jl __rt_array_multisort_boxed_no_swap");               // ascending primary keys already determine the row order
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // recover the left row index for the secondary lookup
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // equal primary keys defer to the secondary array
-    emitter.instruction("mov rdi, QWORD PTR [r11 + r10 * 8 + 24]");             // borrow the left secondary Mixed cell
-    emitter.instruction("mov rsi, QWORD PTR [r11 + r10 * 8 + 32]");             // borrow the right secondary Mixed cell
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(emitter, "r11", "r10", "rsi", "r9", 1);
     emitter.instruction("call __rt_php_compare_slots");                         // apply PHP ordering to the secondary keys
     emitter.instruction("cmp rax, 0");                                          // equal full tuples stay stable
     emitter.instruction("jle __rt_array_multisort_boxed_no_swap");              // ordered or equal secondary keys do not move
@@ -283,15 +336,15 @@ fn emit_array_multisort_boxed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the primary array payload
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // reload the left primary cell owner
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // reload the right primary cell owner
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8 + 24], rsi");             // transfer the right primary owner into the left slot
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8 + 32], rdi");             // transfer the left primary owner into the right slot
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r11", "r10", "rsi", "r11");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(emitter, "r11", "r10", "rdi", "r9", 1);
     emitter.instruction("cmp r11, QWORD PTR [rbp - 16]");                       // the same reference must exchange each pair only once
     emitter.instruction("je __rt_array_multisort_boxed_swapped");               // skip the second exchange when the payloads coincide
     emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload the secondary array payload
-    emitter.instruction("mov rdi, QWORD PTR [r11 + r10 * 8 + 24]");             // load the left secondary cell owner
-    emitter.instruction("mov rsi, QWORD PTR [r11 + r10 * 8 + 32]");             // load the right secondary cell owner
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8 + 24], rsi");             // transfer the right secondary owner into the left slot
-    emitter.instruction("mov QWORD PTR [r11 + r10 * 8 + 32], rdi");             // transfer the left secondary owner into the right slot
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
+    elephc_memoir::values::packed_slots::emit_load_indexed_word_delta(emitter, "r11", "r10", "rsi", "r9", 1);
+    elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r11", "r10", "rsi", "r11");
+    elephc_memoir::values::packed_slots::emit_store_indexed_word_delta(emitter, "r11", "r10", "rdi", "r9", 1);
     emitter.label("__rt_array_multisort_boxed_swapped");
     emitter.instruction("mov QWORD PTR [rbp - 32], 1");                         // mark that this pass changed row order
 
@@ -339,13 +392,15 @@ mod tests {
             if name == "linux-x86_64" {
                 assert!(asm.contains("je __rt_array_multisort_swapped"), "{name}");
                 assert!(asm.contains("je __rt_array_multisort_boxed_swapped"), "{name}");
-                assert!(asm.contains("mov QWORD PTR [r11 + r10 * 8 + 24], rsi"), "{name}");
+                assert!(asm.contains("mov QWORD PTR [r11 + 24 + r10 * 8], rsi"), "{name}");
                 assert!(asm.contains("mov QWORD PTR [r11 + r10 * 8 + 32], rdi"), "{name}");
             } else {
                 assert!(asm.contains("b.eq __rt_array_multisort_swapped"), "{name}");
                 assert!(asm.contains("b.eq __rt_array_multisort_boxed_swapped"), "{name}");
-                assert!(asm.contains("str x13, [x11, x9, lsl #3]"), "{name}");
-                assert!(asm.contains("str x12, [x11, x10, lsl #3]"), "{name}");
+                assert!(asm.contains("add x14, x11, x9, lsl #3"), "{name}");
+                assert!(asm.contains("add x14, x14, #24"), "{name}");
+                assert!(asm.contains("str x13, [x14]"), "{name}");
+                assert!(asm.contains("str x12, [x14, #8]"), "{name}");
             }
         }
     }

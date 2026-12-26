@@ -66,7 +66,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     // it consistently. capacity=4 is a reasonable starting point; the
     // scalar or refcounted append helper grows the array if needed.
     emitter.instruction("mov x0, #4");                                          // initial capacity
-    emitter.instruction("mov x1, #8");                                          // elem_size = 8 (raw integers, later Mixed pointers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // call the array new helper
     emitter.instruction("str x0, [sp, #24]");                                   // park the array pointer
 
@@ -220,7 +220,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cbnz x11, __rt_json_decode_array_real_fail");          // trailing commas are invalid JSON
     // -- box the populated array and retire its construction owner --
     emitter.instruction("ldr x1, [sp, #24]");                                   // array ptr
-    emitter.instruction("mov x0, #4");                                          // tag = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array
     emitter.instruction("mov x2, #0");                                          // load or prepare JSON decoder state
     emitter.instruction("bl __rt_json_box_owned_container");                    // call the mixed from value helper
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // load or prepare JSON decoder state
@@ -288,7 +288,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // park slice_len
 
     emitter.instruction("mov rdi, 4");                                          // initial capacity
-    emitter.instruction("mov rsi, 8");                                          // elem_size = 8 (raw integers, later Mixed pointers)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // rax = array pointer
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // park array pointer
 
@@ -435,7 +435,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_json_decode_array_real_fail_x");              // trailing commas are invalid JSON
     // -- box the populated array and retire its construction owner --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // array ptr
-    emitter.instruction("mov rax, 4");                                          // tag = indexed array
+    elephc_memoir::emit_load_value_tag(emitter, "rax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // tag = indexed array
     emitter.instruction("xor rsi, rsi");                                        // update the JSON decoder cursor or counter
     emitter.instruction("call __rt_json_box_owned_container");                  // call the mixed from value helper
     emitter.instruction("mov rsp, rbp");                                        // load or prepare JSON decoder state

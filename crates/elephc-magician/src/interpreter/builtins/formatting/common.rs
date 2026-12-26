@@ -10,12 +10,15 @@
 //!   `precision` (14) significant digits and report PHP 8.5's NAN-to-string warning.
 
 use super::super::super::*;
+use super::super::collection_builder::with_collection_cells;
 
 /// Converts one eval value to PHP float and returns the scalar payload.
 pub(in crate::interpreter) fn eval_float_value(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    let value = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(value)?))
+    with_collection_cells(values, |values, owners| {
+        let float = owners.stage(values.cast_float(value)?);
+        values.raw_value_word(float.borrowed()).map(f64::from_bits)
+    })
 }

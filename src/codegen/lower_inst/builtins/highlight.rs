@@ -162,7 +162,7 @@ pub(crate) fn lower_highlight(ctx: &mut FunctionContext<'_>, inst: &Instruction,
     abi::emit_store_to_sp(ctx.emitter, length, ARG_TEXT_LEN);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
     abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_FLAGS);

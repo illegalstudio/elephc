@@ -28,12 +28,12 @@ pub(super) fn emit_generic_dynamic_new_class_string(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #1");                      // require a boxed string class name for dynamic construction
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING); // require a boxed string class name for dynamic construction
                     ctx.emitter
                         .instruction(&format!("b.ne {}", non_string_label)); // non-string class names produce the runtime null fallback
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 1");                      // require a boxed string class name for dynamic construction
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING); // require a boxed string class name for dynamic construction
                     ctx.emitter
                         .instruction(&format!("jne {}", non_string_label)); // non-string class names produce the runtime null fallback
                     ctx.emitter.instruction("mov rax, rdi");                    // move the unboxed string pointer into the string result register
@@ -832,6 +832,15 @@ pub(super) fn emit_dynamic_new_mixed_spl_fixed_array_candidate(
     ctx.store_result_value(result)
 }
 
+/// Both allocation helpers return a fresh raw object. Generic PHP object storage
+/// is already boxed, so use the native object view and transfer the allocation.
+fn box_dynamic_object_result(ctx: &mut FunctionContext<'_>) {
+    emit_box_current_owned_value_as_mixed(
+        ctx.emitter,
+        &PhpType::Object(crate::ir::RUNTIME_OBJECT_VIEW_CLASS.into()),
+    );
+}
+
 /// Allocates a dynamic SPL doubly-linked-list-family candidate through runtime storage.
 pub(super) fn emit_dynamic_new_mixed_spl_dll_candidate(
     ctx: &mut FunctionContext<'_>,
@@ -845,7 +854,7 @@ pub(super) fn emit_dynamic_new_mixed_spl_dll_candidate(
     );
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
     abi::emit_call_label(ctx.emitter, "__rt_spl_dll_new");
-    emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+    box_dynamic_object_result(ctx);
     ctx.store_result_value(result)
 }
 
@@ -871,7 +880,6 @@ pub(super) fn emit_dynamic_new_mixed_constructor_call(
     let mut ref_params = Vec::with_capacity(constructor.ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend_from_slice(&constructor.ref_params);
-    let lifetime = super::super::constructor_ref_cell_lifetime(ctx, &candidate.class_name);
     let call_args = materialize_method_call_args_with_receiver_reg_and_refs(
         ctx,
         object_reg,
@@ -879,7 +887,6 @@ pub(super) fn emit_dynamic_new_mixed_constructor_call(
         &operands,
         &param_types,
         &ref_params,
-        lifetime,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
@@ -959,18 +966,12 @@ fn emit_dynamic_new_mixed_constructor_container_call_at_offset(
 
     let result_reg = abi::int_result_reg(ctx.emitter).to_string();
     let descriptor_reg = abi::nested_call_reg(ctx.emitter).to_string();
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     abi::emit_load_temporary_stack_slot(ctx.emitter, &result_reg, object_stack_offset);
     abi::emit_incref_if_refcounted(ctx.emitter, &receiver_ty);
     abi::emit_push_reg(ctx.emitter, &result_reg);
-    abi::emit_load_int_immediate(ctx.emitter, &result_reg, total_bytes as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter
-        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // preserve the runtime constructor descriptor while copying its static header
-    callable_descriptor::emit_copy_static_descriptor_to_runtime(
-        ctx.emitter,
-        &descriptor_reg,
-        &descriptor_label,
+    elephc_memoir::callables::storage::emit_new_from_static(
+        ctx.emitter, total_bytes, &descriptor_reg, &descriptor_label, elephc_memoir::callables::storage::ObjectHandle::Internal,
     );
     abi::emit_pop_reg(ctx.emitter, &result_reg);
     callable_descriptor::emit_store_current_result_to_runtime_capture(
@@ -1002,7 +1003,7 @@ pub(super) fn emit_dynamic_new_mixed_fallback(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_new_by_name");
             ctx.emitter.instruction(&format!("cbz x0, {}", miss_label));        // registry miss is PHP's class-not-found fatal for source-level dynamic construction
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+            box_dynamic_object_result(ctx);
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the fatal path after a registry allocation
             ctx.emitter.label(&miss_label);
             emit_dynamic_new_class_not_found_fatal(ctx);
@@ -1015,7 +1016,7 @@ pub(super) fn emit_dynamic_new_mixed_fallback(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("test rax, rax");                           // did the runtime class registry produce an object?
             ctx.emitter.instruction(&format!("jz {}", miss_label));             // registry miss is PHP's class-not-found fatal
             abi::emit_release_temporary_stack(ctx.emitter, 16);
-            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Object(String::new()));
+            box_dynamic_object_result(ctx);
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the fatal path after a registry allocation
             ctx.emitter.label(&miss_label);
             emit_dynamic_new_class_not_found_fatal(ctx);

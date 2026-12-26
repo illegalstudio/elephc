@@ -42,12 +42,12 @@ pub fn emit_array_column(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp, #8]");                                // save column key ptr/len
 
     // -- load outer array length --
-    emitter.instruction("ldr x9, [x0]");                                        // x9 = outer array length
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "x9", "x0"); // x9 = outer array length
     emitter.instruction("str x9, [sp, #24]");                                   // save outer length
 
     // -- create result array (string values, elem_size=16) --
     emitter.instruction("mov x0, x9");                                          // capacity = outer length
-    emitter.instruction("mov x1, #8");                                          // element size = 8 (values)
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // create result array
     emitter.instruction("str x0, [sp, #32]");                                   // save result array pointer
 
@@ -62,8 +62,9 @@ pub fn emit_array_column(emitter: &mut Emitter) {
 
     // -- load inner assoc array pointer at index --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload outer array
-    emitter.instruction("add x0, x0, #24");                                     // skip header
-    emitter.instruction("ldr x0, [x0, x9, lsl #3]");                            // load inner hash table pointer at index
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(
+        emitter, "x0", "x9", "x0", "x10",
+    );
 
     // -- look up column key in inner hash table --
     emitter.instruction("ldp x1, x2, [sp, #8]");                                // reload column key ptr/len
@@ -113,10 +114,10 @@ fn emit_array_column_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the outer indexed-array pointer across helper calls inside the column-extraction loop
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the requested column key pointer across helper calls inside the column-extraction loop
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the requested column key length across helper calls inside the column-extraction loop
-    emitter.instruction("mov r10, QWORD PTR [rdi]");                            // load the outer indexed-array logical length so the result array can be sized exactly once
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r10", "rdi"); // load the outer indexed-array logical length so the result array can be sized exactly once
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // preserve the outer indexed-array logical length for the loop termination check
     emitter.instruction("mov rdi, r10");                                        // pass the outer indexed-array logical length as the result-array capacity argument
-    emitter.instruction("mov rsi, 8");                                          // choose 8-byte scalar slots for the extracted indexed-array result values
+    elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the result indexed array before walking the outer array of associative arrays
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the result indexed-array pointer across hash lookups and append helper calls
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // initialize the outer indexed-array loop cursor to the first row
@@ -126,7 +127,7 @@ fn emit_array_column_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r10, QWORD PTR [rbp - 32]");                       // compare the current outer indexed-array loop cursor against the saved logical length
     emitter.instruction("jae __rt_ac_done");                                    // stop once every outer row has been examined for the requested column
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the outer indexed-array pointer after prior helper calls clobbered caller-saved registers
-    emitter.instruction("mov rdi, QWORD PTR [r11 + r10 * 8 + 24]");             // load the current inner associative-array hash pointer from the outer indexed-array payload
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r11", "r10", "rdi", "r9");
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the requested column key pointer for the inner associative-array lookup
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the requested column key length for the inner associative-array lookup
     emitter.instruction("call __rt_hash_get");                                  // look up the requested column key in the current inner associative-array row

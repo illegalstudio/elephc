@@ -1,0 +1,470 @@
+# Function | enclosing branches | typed call and arguments, in source order.
+src/codegen/block_emit.rs
+    emit_generator_constructor | for (idx, ty) in param_types.iter().enumerate() / match gen_param_kind(ty) / _ if converted == Some(idx) => abi::load_at_offset(emitter, gen_reg, slot), GenParamKind::Mixed => | abi::load_at_offset(emitter, gen_reg, slot); reference_count::retain(emitter)
+src/codegen/context/eval_reference_snapshots.rs
+    own_eval_ref_cell_snapshot_to_mixed |  | reference_count::retain(self.emitter)
+src/codegen/eval_argument_helpers.rs
+    emit_consumed_intrinsic_arguments | for &index in intrinsic.consumed_mixed_parameters() | reference_count::retain(emitter)
+src/codegen/eval_callable_helpers.rs
+    emit_eval_callback_wrapper | match module.target.arch / crate::codegen::platform::Arch::AArch64 => | emitter.instruction("mov x0, x1"); reference_count::retain(emitter)
+    emit_eval_callback_wrapper | match module.target.arch / crate::codegen::platform::Arch::X86_64 => | emitter.instruction("mov rax, rsi"); reference_count::retain(emitter)
+    emit_aarch64_eval_dynamic_callable_descriptor |  | emitter.instruction("ldr x0, [x29, #-16]"); reference_count::retain(emitter)
+    emit_x86_64_eval_dynamic_callable_descriptor |  | emitter.instruction("mov rax, QWORD PTR [rbp - 40]"); reference_count::retain(emitter)
+src/codegen/eval_method_helpers.rs
+    emit_box_borrowed_method_result | if matches!(return_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) | reference_count::retain(emitter)
+src/codegen/eval_property_helpers/dynamic_properties.rs
+    emit_dynamic_property_set_fallback | match emitter.target.arch / Arch::AArch64 => | emitter.instruction("ldr x0, [sp, #24]"); reference_count::retain(emitter)
+    emit_dynamic_property_set_fallback | match emitter.target.arch / Arch::X86_64 => | emitter.instruction("mov rax, QWORD PTR [rbp - 32]"); reference_count::retain(emitter)
+src/codegen/eval_property_helpers/replacement.rs
+    emit_owned_slot_replacement |  | reference_count::release(emitter)
+src/codegen/eval_property_helpers/unset.rs
+    emit_unset_slot | if slot.ty == PhpType::Str | reference_count::release(emitter)
+src/codegen/eval_property_helpers/unset_boundary.rs
+    emit |  | abi::load_at_offset(emitter, result, THROWN); reference_count::release(emitter)
+src/codegen/eval_property_helpers.rs
+    emit_aarch64_box_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => / else | reference_count::retain(emitter)
+    emit_x86_64_box_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => / else | reference_count::retain(emitter)
+    emit_aarch64_store_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => | emitter.instruction("ldr x0, [sp, #24]"); reference_count::retain(emitter)
+    emit_x86_64_store_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => | emitter.instruction("mov rax, QWORD PTR [rbp - 32]"); reference_count::retain(emitter)
+src/codegen/eval_reflection_helpers.rs
+    emit_set_args_property_aarch64 |  | emitter.instruction("mov x0, x1"); reference_count::retain(emitter)
+    emit_set_args_property_x86_64 |  | emitter.instruction("mov rax, rdi"); reference_count::retain(emitter)
+src/codegen/eval_static_property_helpers/reference_getter.rs
+    emit_slot_bodies | for slot in slots | abi::emit_load_from_address(emitter, result, result, 0); reference_count::retain(emitter)
+src/codegen/eval_static_property_helpers.rs
+    emit_aarch64_box_static_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => / else | reference_count::retain(emitter)
+    emit_x86_64_box_static_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => / else | reference_count::retain(emitter)
+    emit_aarch64_store_static_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => | emitter.instruction("ldr x0, [sp, #32]"); reference_count::retain(emitter)
+    emit_x86_64_store_static_property_slot | match slot.ty.codegen_repr() / PhpType::Mixed | PhpType::Union(_) => | emitter.instruction("mov rax, QWORD PTR [rbp - 40]"); reference_count::retain(emitter)
+src/codegen/lower_inst/builtins/arrays/boxed_map_callback.rs
+    lower_array_map_identity |  | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/builtins/arrays/multisort.rs
+    prepare_multisort_receivers | if detached_second && arr1 != arr2 | ctx.load_value_to_result(arr2)?; reference_count::release(ctx.emitter)
+src/codegen/lower_inst/builtins/arrays/slice_splice.rs
+    lower_mixed_array_slice_aarch64 |  | } ctx.emitter.instruction("mov x0, x1"); reference_count::retain(ctx.emitter)
+    lower_mixed_array_slice_x86_64 |  | } ctx.emitter.instruction("mov rax, rdi"); reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/builtins/arrays/values.rs
+    emit_loaded_boxed_array_values | match ctx.emitter.target.arch / Arch::AArch64 => | reference_count::retain(ctx.emitter)
+    emit_loaded_boxed_array_values | match ctx.emitter.target.arch / Arch::X86_64 => | reference_count::retain(ctx.emitter)
+    emit_assoc_array_converted_append_aarch64 |  | ctx.emitter.instruction("mov x0, x3"); reference_count::retain(ctx.emitter)
+    emit_assoc_array_native_append_aarch64 | match value_ty / PhpType::Mixed => | ctx.emitter.instruction("mov x0, x3"); reference_count::retain(ctx.emitter)
+    emit_assoc_array_native_append_aarch64 | match value_ty / other => / if other.is_refcounted() | ctx.emitter.instruction("mov x0, x3"); reference_count::retain(ctx.emitter)
+    emit_assoc_array_converted_append_x86_64 |  | ctx.emitter.instruction("mov rax, rcx"); reference_count::retain(ctx.emitter)
+    emit_assoc_array_native_append_x86_64 | match value_ty / PhpType::Mixed => | ctx.emitter.instruction("mov rax, rcx"); reference_count::retain(ctx.emitter)
+    emit_assoc_array_native_append_x86_64 | match value_ty / other => / if other.is_refcounted() | ctx.emitter.instruction("mov rax, rcx"); reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/builtins/eval/introspection.rs
+    emit_discarded_object_string_context |  | reference_count::release(ctx.emitter)
+src/codegen/lower_inst/builtins/eval/inventories.rs
+    append_eval_inventory | if constants | abi::emit_load_temporary_stack_slot(ctx.emitter, result, INVENTORY_ENTRY_OFFSET + EvalInventoryWords::VALUE_CELL); reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/builtins/io/close_crypto_arch.rs
+    lower_stream_socket_enable_crypto_attach_aarch64 |  | fd_tables::emit_publish_fd_word(ctx.emitter, FdTable::TlsSessions, "x10", "x0", "x11")
+    lower_stream_socket_enable_crypto_attach_x86_64 |  | fd_tables::emit_publish_fd_word(ctx.emitter, FdTable::TlsSessions, "r10", "rax", "r11")
+src/codegen/lower_inst/builtins/io/pgsql_legacy.rs
+    lower |  | reference_count::release(emitter)
+    lower | if temporary | reference_count::release(emitter)
+src/codegen/lower_inst/builtins/io/stream_context.rs
+    lower_stream_context_get_options | match ctx.emitter.target.arch / Arch::AArch64 => | reference_count::retain(ctx.emitter)
+    lower_stream_context_get_options | match ctx.emitter.target.arch / Arch::X86_64 => | ctx.emitter.instruction("mov rdi, rax"); reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/builtins/io/stream_options.rs
+    lower_stream_set_chunk_size | match ctx.emitter.target.arch / Arch::AArch64 => | fd_tables::emit_replace_fd_word( ctx.emitter, FdTable::ChunkSize, "x2", "x1", "x10", "x9", )
+    lower_stream_set_chunk_size | match ctx.emitter.target.arch / Arch::X86_64 => | fd_tables::emit_replace_fd_word( ctx.emitter, FdTable::ChunkSize, "rdi", "rsi", "rax", "r9", )
+src/codegen/lower_inst/builtins/io/stream_read_helpers.rs
+    lower_stream_copy_loop_aarch64 |  | ctx.emitter.instruction("ldr x0, [sp, #24]"); reference_count::release(ctx.emitter)
+    lower_stream_copy_loop_x86_64 |  | ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]"); reference_count::release(ctx.emitter)
+src/codegen/lower_inst/builtins/io/wrapper_dispatch.rs
+    emit_file_exists_wrapper_dispatch | match ctx.emitter.target.arch / Arch::AArch64 => | ctx.emitter.instruction("str x10, [sp, #0]"); reference_count::release(ctx.emitter)
+    emit_file_exists_wrapper_dispatch | match ctx.emitter.target.arch / Arch::X86_64 => | ctx.emitter.instruction("mov rax, rdi"); reference_count::release(ctx.emitter)
+src/codegen/lower_inst/core_closures.rs
+    emit_runtime_closure_descriptor_with_captures | for (idx, ((_, capture_ty, by_ref), operand)) in captures.iter().zip(operands.iter()).enumerate() / if *by_ref | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/direct_calls.rs
+    materialize_plain_call_arg | if cleanup.is_some() && super::call_cleanup::argument_widens_typed_array(&source_ty, param_ty) | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/generator_instructions.rs
+    emit_value_as_owned_mixed | if matches!(repr, PhpType::Mixed | PhpType::Union(_)) | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/hashes.rs
+    lower_hash_reference_set_aarch64 |  | } abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16); reference_count::retain(ctx.emitter)
+    lower_hash_reference_set_x86_64 |  | } abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16); reference_count::retain(ctx.emitter)
+    emit_hash_get_mixed_for_write_aarch64 |  | reference_count::retain(ctx.emitter)
+    emit_hash_get_mixed_for_write_x86_64 |  | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/iterators.rs
+    emit_release_successor_keys |  | iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, iterator_storage::KeyOwnership::Release)
+    emit_retain_successor_keys |  | iterator_storage::emit_change_key_owners(ctx.emitter, offset, &done, iterator_storage::KeyOwnership::Retain)
+    box_tagged_hash_payload_as_mixed_aarch64 |  | reference_count::retain(ctx.emitter)
+    box_tagged_hash_payload_as_mixed_x86_64 |  | reference_count::retain(ctx.emitter)
+    load_current_dynamic_indexed_value_as_mixed_aarch64 |  | reference_count::retain(ctx.emitter)
+    load_current_dynamic_indexed_value_as_mixed_x86_64 |  | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/objects/allocation_clone.rs
+    emit_release_existing_dynamic_property_hash |  | abi::emit_load_from_address(ctx.emitter, result_reg, dest_reg, offset); reference_count::release(ctx.emitter)
+src/codegen/lower_inst/objects/mixed_property_type_guard/reference_coercion.rs
+    emit_candidate |  | ctx.load_value_to_result(value)?; reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/objects/runtime_property_writes.rs
+    detach_and_release_unset_property_value | match prop_ty / => | reference_count::release(ctx.emitter)
+src/codegen/lower_inst/objects/throwable_new.rs
+    emit_throwable_previous_field_aarch64 | if let Some(previous) = previous | reference_count::retain(ctx.emitter)
+    emit_throwable_previous_field_x86_64 | if let Some(previous) = previous | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/offset_unset.rs
+    lower_array_unset_with_key_diagnostics |  | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/runtime_calls.rs
+    lower_mixed_cell_resolve_for_write |  | reference_count::retain(ctx.emitter)
+    lower_auto_vivify_array |  | reference_count::retain(ctx.emitter)
+src/codegen/lower_inst/scalar_param_guard.rs
+    emit_throw_with_name | if complete | owned_bytes::emit_release_safe(ctx.emitter, result)
+    emit_throw_with_name |  | owned_bytes::emit_release_safe(ctx.emitter, result)
+src/codegen/lower_inst/throwable_methods.rs
+    lower_throwable_get_previous | match ctx.emitter.target.arch / Arch::AArch64 => / if !result_is_mixed | reference_count::retain(ctx.emitter)
+    lower_throwable_get_previous | match ctx.emitter.target.arch / Arch::X86_64 => / if !result_is_mixed | reference_count::retain(ctx.emitter)
+src/codegen_support/cdylib/boundary.rs
+    emit_release_hidden_collector |  | reference_count::release(emitter)
+    emit_scalar_export_aarch64 |  | reference_count::release(emitter)
+    emit_scalar_export_x86_64 |  | reference_count::release(emitter)
+src/codegen_support/cdylib/owned_string.rs
+    emit_capture_exception | match emitter.target.arch / Arch::AArch64 => | reference_count::release(emitter)
+    emit_capture_exception | match emitter.target.arch / Arch::X86_64 => | reference_count::release(emitter)
+src/codegen_support/cdylib/phpext.rs
+    emit_object_retain |  | abi::emit_reg_move(emitter, abi::int_result_reg(emitter), abi::int_arg_reg_name(emitter.target, 0)); reference_count::retain(emitter)
+    emit_export |  | reference_count::release(emitter)
+src/codegen_support/interface_wrappers.rs
+    emit_count_int_wrapper | match emitter.target.arch / crate::codegen_support::platform::Arch::AArch64 => / if owned_payload.is_some() | emitter.instruction("ldr x0, [sp, #16]"); reference_count::release(emitter)
+    emit_count_int_wrapper | match emitter.target.arch / crate::codegen_support::platform::Arch::X86_64 => / if owned_payload.is_some() | emitter.instruction("mov rax, QWORD PTR [rbp - 8]"); reference_count::release(emitter)
+src/codegen_support/runtime/arrays/array_fill_keys_refcounted.rs
+    emit_array_fill_keys_refcounted_linux_x86_64 |  | incref::emit_retain_staged_pointer(emitter, 16)
+src/codegen_support/runtime/arrays/array_to_hash_unique.rs
+    emit_array_to_hash_unique |  | incref::emit_retain_staged_pointer(emitter, 48)
+    emit_array_to_hash_unique_linux_x86_64 |  | incref::emit_retain_staged_pointer(emitter, 56)
+src/codegen_support/runtime/arrays/float_sort/mod.rs
+    emit_entry |  | native_words::emit_release_frame_vector(a.emitter, 32)
+src/codegen_support/runtime/arrays/hash_slice.rs
+    emit_hash_slice |  | incref::emit_retain_staged_pointer(emitter, 8)
+    emit_hash_slice_linux_x86_64 |  | incref::emit_retain_staged_pointer(emitter, 24)
+src/codegen_support/runtime/arrays/hash_sort.rs
+    emit_user_sort_entry |  | native_words::emit_release_frame_vector(emitter, sort_frame::ORDER_BUFFER)
+    emit_user_sort_entry |  | native_words::emit_release_frame_vector(emitter, sort_frame::ORDER_BUFFER)
+src/codegen_support/runtime/arrays/hash_to_hash_unique.rs
+    emit_hash_to_hash_unique_aarch64 |  | frame_owners::emit_retire_runtime_slot(emitter, 16, NativeOwnerRelease::Hash)
+    emit_hash_to_hash_unique_x86_64 |  | frame_owners::emit_retire_runtime_slot(emitter, 24, NativeOwnerRelease::Hash)
+src/codegen_support/runtime/arrays/mixed_cast_array.rs
+    emit_mixed_cast_array_aarch64 |  | incref::emit_retain_staged_pointer(emitter, 0)
+    emit_mixed_cast_array_x86_64 |  | incref::emit_retain_staged_pointer(emitter, 8)
+src/codegen_support/runtime/arrays/shuffle.rs
+    emit_hash_shuffle_links_aarch64 |  | native_words::emit_release_frame_vector(emitter, 72)
+    emit_hash_shuffle_links_linux_x86_64 |  | native_words::emit_release_frame_vector(emitter, 16)
+src/codegen_support/runtime/callables/closure_bind.rs
+    emit_closure_bind |  | emitter.instruction("mov x0, x2"); reference_count::retain(emitter)
+    emit_closure_bind_x86_64 |  | emitter.instruction("mov rax, rdx"); reference_count::retain(emitter)
+src/codegen_support/runtime/callables/closure_copy.rs
+    emit_callable_closure_copy |  | emitter.instruction("ldr x0, [sp, #0]"); reference_count::retain(emitter)
+    emit_callable_closure_copy_x86_64 |  | emitter.instruction("mov rax, [rsp]"); reference_count::retain(emitter)
+src/codegen_support/runtime/curl/callbacks.rs
+    emit_curl_invoke_callback |  | emitter.instruction("cbz x0, __rt_curl_invoke_cb_done"); reference_count::release(emitter)
+    emit_curl_invoke_callback_x86_64 |  | emitter.instruction("jz __rt_curl_invoke_cb_done_x86"); reference_count::release(emitter)
+src/codegen_support/runtime/eval_bridge/aarch64_arrays.rs
+    emit_aarch64_arrays |  | emitter.instruction("ldr x0, [sp, #8]"); reference_count::retain(emitter)
+src/codegen_support/runtime/eval_bridge/aarch64_output.rs
+    emit_aarch64_output |  | reference_count::tail_release(emitter)
+    emit_aarch64_output |  | reference_count::tail_retain(emitter)
+    emit_aarch64_output |  | emitter.instruction("cbz x0, __elephc_eval_pcntl_aot_signal_handler_none"); reference_count::tail_retain(emitter)
+src/codegen_support/runtime/eval_bridge/spl_storage_write.rs
+    body_aarch64 |  | ProtectedCallbackFrame::emit_load_argument(emitter, 3, "x0"); reference_count::retain(emitter)
+    body_x86_64 |  | ProtectedCallbackFrame::emit_load_argument(emitter, 3, "rax"); reference_count::retain(emitter)
+src/codegen_support/runtime/eval_bridge/x86_64_arrays.rs
+    emit_x86_64_arrays |  | emitter.instruction("mov rax, QWORD PTR [rbp - 16]"); reference_count::retain(emitter)
+src/codegen_support/runtime/eval_bridge/x86_64_output.rs
+    emit_x86_64_output |  | emitter.instruction("mov rax, rdi"); reference_count::tail_release(emitter)
+    emit_x86_64_output |  | emitter.instruction("mov rax, rdi"); reference_count::tail_retain(emitter)
+    emit_x86_64_output |  | emitter.instruction("jz __elephc_eval_pcntl_aot_signal_handler_none_x86"); reference_count::tail_retain(emitter)
+src/codegen_support/runtime/exceptions/chain.rs
+    emit_aarch64 |  | emitter.instruction("add sp, sp, #64"); reference_count::tail_release(emitter)
+    emit_x86_64 |  | emitter.instruction("leave"); reference_count::tail_release(emitter)
+src/codegen_support/runtime/exceptions/owned_values.rs
+    release_unconstructed_object_body |  | reference_count::release(emitter)
+src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs
+    emit | match emitter.target.arch / Arch::AArch64 => | EvalResultWords::emit_borrow_stack_cell(emitter, record)
+    emit | match emitter.target.arch / Arch::AArch64 => | EvalResultWords::emit_release_stack_cell(emitter, record)
+    emit | match emitter.target.arch / Arch::X86_64 => | EvalResultWords::emit_borrow_stack_cell(emitter, record)
+    emit | match emitter.target.arch / Arch::X86_64 => | EvalResultWords::emit_release_stack_cell(emitter, record)
+src/codegen_support/runtime/fibers/api/arm64.rs
+    emit_throw |  | emitter.instruction("mov x0, x20"); reference_count::retain(emitter)
+    emit_get_return |  | reference_count::retain(emitter)
+src/codegen_support/runtime/fibers/api/x86_64.rs
+    emit_throw_x86_64 |  | emitter.instruction("mov rax, r13"); reference_count::retain(emitter)
+    emit_get_return_x86_64 |  | reference_count::retain(emitter)
+src/codegen_support/runtime/fibers/force_close.rs
+    close |  | reference_count::release(e)
+    close |  | reference_count::release(e)
+    absorb |  | reference_count::release(e)
+    error |  | reference_count::release(e)
+src/codegen_support/runtime/io/closedir.rs
+    emit_closedir |  | fd_tables::emit_take_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9", "x11")
+    emit_closedir |  | fd_tables::emit_take_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9", "x11")
+    emit_closedir_linux_x86_64 |  | fd_tables::emit_take_fd_word(emitter, FdTable::GlobHandles, "rdi", "r10", "r9", "r11")
+    emit_closedir_linux_x86_64 |  | fd_tables::emit_take_fd_word(emitter, FdTable::DirHandles, "rdi", "r10", "r9", "r11")
+src/codegen_support/runtime/io/csv_parse.rs
+    emit_csv_parse |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_csv_parse |  | owned_bytes::emit_release(emitter, "x23")
+    emit_csv_parse |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_csv_parse_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_csv_parse_x86_64 |  | owned_bytes::emit_release(emitter, "rbx")
+    emit_csv_parse_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+src/codegen_support/runtime/io/fgetcsv.rs
+    emit_fgetcsv |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_fgetcsv_linux_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+src/codegen_support/runtime/io/file_get_contents.rs
+    emit_file_get_contents |  | owned_bytes::emit_release(emitter, "x0")
+    emit_file_get_contents_linux_x86_64 |  | owned_bytes::emit_release(emitter, "rax")
+src/codegen_support/runtime/io/file_get_contents_range.rs
+    emit_file_get_contents_range |  | owned_bytes::emit_release(emitter, "x0")
+    emit_file_get_contents_range_x86_64 |  | owned_bytes::emit_release(emitter, "rax")
+src/codegen_support/runtime/io/fopen_php_url.rs
+    emit_fopen_php_url |  | NativeFdOwner::emit_adopt_at(emitter, 80)
+    emit_fopen_php_url |  | NativeFdOwner::emit_transfer_at(emitter, 80)
+    emit_fopen_php_url |  | NativeFdOwner::emit_adopt_at(emitter, 80)
+    emit_fopen_php_url |  | NativeFdOwner::emit_transfer_at(emitter, 80)
+    emit_fopen_php_url_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, 0)
+    emit_fopen_php_url_linux_x86_64 |  | NativeFdOwner::emit_transfer_at(emitter, 0)
+    emit_fopen_php_url_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, 0)
+    emit_fopen_php_url_linux_x86_64 |  | NativeFdOwner::emit_transfer_at(emitter, 0)
+src/codegen_support/runtime/io/fputcsv.rs
+    emit_fputcsv |  | owned_bytes::emit_release(emitter, "x24")
+    emit_fputcsv_linux_x86_64 |  | owned_bytes::emit_release(emitter, "r13")
+src/codegen_support/runtime/io/fsockopen.rs
+    emit_fsockopen |  | NativeTlsFdOwner::emit_adopt_at(emitter, TLS_OWNER)
+    emit_fsockopen |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11")
+    emit_fsockopen |  | NativeTlsFdOwner::emit_transfer_at(emitter, TLS_OWNER)
+    emit_fsockopen |  | NativeTlsFdOwner::emit_close_at(emitter, TLS_OWNER)
+    emit_fsockopen_linux_x86_64 |  | NativeTlsFdOwner::emit_adopt_at(emitter, TLS_OWNER)
+    emit_fsockopen_linux_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "r10", "rax", "r11")
+    emit_fsockopen_linux_x86_64 |  | NativeTlsFdOwner::emit_transfer_at(emitter, TLS_OWNER)
+    emit_fsockopen_linux_x86_64 |  | NativeTlsFdOwner::emit_close_at(emitter, TLS_OWNER)
+src/codegen_support/runtime/io/ftp.rs
+    emit_ftp |  | NativeTlsFdOwner::emit_adopt_at(emitter, CONTROL_OWNER)
+    emit_ftp |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11")
+    emit_ftp |  | NativeTlsFdOwner::emit_adopt_at(emitter, DATA_OWNER)
+    emit_ftp |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "x10", "x0", "x11")
+    emit_ftp |  | NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER)
+    emit_ftp |  | NativeTlsFdOwner::emit_transfer_at(emitter, DATA_OWNER)
+    emit_ftp |  | NativeTlsFdOwner::emit_close_at(emitter, DATA_OWNER)
+    emit_ftp |  | NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER)
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_adopt_at(emitter, CONTROL_OWNER)
+    emit_ftp_linux_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "rcx", "rax", "r10")
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_adopt_at(emitter, DATA_OWNER)
+    emit_ftp_linux_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::TlsSessions, "rcx", "rax", "r10")
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER)
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_transfer_at(emitter, DATA_OWNER)
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_close_at(emitter, DATA_OWNER)
+    emit_ftp_linux_x86_64 |  | NativeTlsFdOwner::emit_close_at(emitter, CONTROL_OWNER)
+src/codegen_support/runtime/io/http.rs
+    emit_http |  | NativeFdOwner::emit_adopt_at(emitter, SOCKET_OWNER)
+    emit_http |  | NativeFdOwner::emit_close_at(emitter, SOCKET_OWNER)
+    emit_http |  | NativeFdOwner::emit_adopt_at(emitter, TEMP_OWNER)
+    emit_http |  | NativeFdOwner::emit_transfer_at(emitter, TEMP_OWNER)
+    emit_http_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, SOCKET_OWNER)
+    emit_http_linux_x86_64 |  | NativeFdOwner::emit_close_at(emitter, SOCKET_OWNER)
+    emit_http_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, TEMP_OWNER)
+    emit_http_linux_x86_64 |  | NativeFdOwner::emit_transfer_at(emitter, TEMP_OWNER)
+src/codegen_support/runtime/io/include_open.rs
+    setup |  | owned_bytes::emit_reader_guard(a.e, GUARD, UNWIND)
+    answer |  | owned_bytes::emit_detach_reader(a.e, GUARD)
+    emit_unwind |  | owned_bytes::emit_reader_unwind(&mut a, [WORK, REAL], FD)
+src/codegen_support/runtime/io/include_read.rs
+    setup |  | owned_bytes::emit_reader_guard(a.e, GUARD, UNWIND)
+    done |  | owned_bytes::emit_reader_result(a, OUT_RECORD, BUF, SIZE)
+    unlink_and_release |  | owned_bytes::emit_detach_reader(a.e, GUARD)
+    emit_unwind |  | owned_bytes::emit_reader_unwind(&mut a, [WORK, BUF], FD)
+src/codegen_support/runtime/io/ob_process.rs
+    aarch64 |  | output::emit_hold_process_exception(emitter)
+    x86_64 |  | output::emit_hold_process_exception(emitter)
+src/codegen_support/runtime/io/opendir.rs
+    emit_opendir |  | NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(32), NativeHandleKind::DirectoryStream)
+    emit_opendir |  | owner.emit_transfer_at(emitter)
+    emit_opendir |  | owner.emit_close_at(emitter)
+    emit_opendir |  | owner.emit_cleanup(emitter)
+    emit_opendir_linux_x86_64 |  | NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(0), NativeHandleKind::DirectoryStream)
+    emit_opendir_linux_x86_64 |  | owner.emit_transfer_at(emitter)
+    emit_opendir_linux_x86_64 |  | owner.emit_close_at(emitter)
+    emit_opendir_linux_x86_64 |  | owner.emit_cleanup(emitter)
+src/codegen_support/runtime/io/opendir_glob.rs
+    emit_opendir_glob |  | NativeFdOwner::emit_adopt_at(emitter, 80)
+    emit_opendir_glob |  | fd_tables::emit_publish_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9")
+    emit_opendir_glob |  | NativeFdOwner::emit_transfer_at(emitter, 80)
+    emit_opendir_glob |  | NativeFdOwner::emit_close_at(emitter, 80)
+    emit_opendir_glob_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, 0)
+    emit_opendir_glob_linux_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::GlobHandles, "rax", "r10", "r9")
+    emit_opendir_glob_linux_x86_64 |  | NativeFdOwner::emit_transfer_at(emitter, 0)
+    emit_opendir_glob_linux_x86_64 |  | NativeFdOwner::emit_close_at(emitter, 0)
+src/codegen_support/runtime/io/pclose.rs
+    emit_pclose |  | fd_tables::emit_take_fd_word(emitter, FdTable::PopenFiles, "x0", "x10", "x9", "x11")
+    emit_pclose_linux_x86_64 |  | fd_tables::emit_take_fd_word(emitter, FdTable::PopenFiles, "rdi", "r10", "r9", "r11")
+src/codegen_support/runtime/io/popen.rs
+    emit_popen |  | NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(64), NativeHandleKind::PopenFile)
+    emit_popen |  | owner.emit_transfer_at(emitter)
+    emit_popen |  | owner.emit_close_at(emitter)
+    emit_popen |  | owner.emit_cleanup(emitter)
+    emit_popen_linux_x86_64 |  | NativeHandleOwner::emit_adopt_at(emitter, elephc_memoir::RecordOffset::new(0), NativeHandleKind::PopenFile)
+    emit_popen_linux_x86_64 |  | owner.emit_transfer_at(emitter)
+    emit_popen_linux_x86_64 |  | owner.emit_close_at(emitter)
+    emit_popen_linux_x86_64 |  | owner.emit_cleanup(emitter)
+src/codegen_support/runtime/io/stash_connect_host.rs
+    emit_stash_connect_host |  | NativeFdOwner::emit_adopt_at(emitter, 48)
+    emit_stash_connect_host |  | NativeFdOwner::emit_transfer_at(emitter, 48)
+    emit_stash_connect_host_linux_x86_64 |  | NativeFdOwner::emit_adopt_at(emitter, 0)
+    emit_stash_connect_host_linux_x86_64 |  | NativeFdOwner::emit_transfer_at(emitter, 0)
+src/codegen_support/runtime/io/stream_inner_sources.rs
+    emit_opened_release | if emitter.target.arch == Arch::AArch64 | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_opened_release | else | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_inner_own_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_inner_own_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+src/codegen_support/runtime/io/stream_php_filter.rs
+    emit_unwind | if emitter.target.arch == Arch::AArch64 | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_unwind | else | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+src/codegen_support/runtime/io/stream_url_contents.rs
+    emit_url_contents_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_url_contents_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+    emit_url_fopen_aarch64 |  | owned_bytes::emit_release_safe(emitter, "x0")
+    emit_url_fopen_x86_64 |  | owned_bytes::emit_release_safe(emitter, "rax")
+src/codegen_support/runtime/io/touch_meta_array.rs
+    emit_touch_meta_array |  | emitter.instruction("ldr x0, [sp, #24]"); reference_count::release(emitter)
+    emit_touch_meta_array_linux_x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rbp - 32]"); reference_count::release(emitter)
+src/codegen_support/runtime/io/user_wrapper_unbox.rs
+    emit_discarder | else | reference_count::tail_release(emitter)
+    emit_own_wrapper_box |  | reference_count::retain(emitter)
+src/codegen_support/runtime/objects/debug_info.rs
+    emit_render_epilogue |  | abi::load_at_offset(emitter, result, OWNER); reference_count::release(emitter)
+src/codegen_support/runtime/objects/native_debug.rs
+    emit_native_debug |  | frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(CELL), elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry())
+    emit_native_debug | for offset in [HASH, OWNER] | frame_owners::emit_release(emitter, elephc_memoir::FrameOffset::new(offset), elephc_memoir::cleanup::NativeOwnerRelease::Dynamic.entry())
+src/codegen_support/runtime/objects/object_vars.rs
+    emit_object_to_hash_aarch64 |  | emitter.instruction("mov x0, x1"); reference_count::retain(emitter)
+    emit_object_to_hash_x86_64 |  | emitter.instruction("mov rax, rdi"); reference_count::retain(emitter)
+src/codegen_support/runtime/objects/stdclass.rs
+    emit_stdclass_get_aarch64 |  | emitter.instruction("mov x0, x1"); reference_count::retain(emitter)
+    emit_stdclass_get_x86_64 |  | reference_count::retain(emitter)
+src/codegen_support/runtime/pdo/pdo_call_agg_final.rs
+    emit_pdo_call_agg_final |  | emitter.instruction("cbz x0, __rt_pdo_call_agg_final_slot0_null"); reference_count::retain(emitter)
+    emit_pdo_call_agg_final_linux_x86_64 |  | emitter.instruction("jz __rt_pdo_call_agg_final_slot0_null_x86"); reference_count::retain(emitter)
+src/codegen_support/runtime/pdo/pdo_call_agg_step.rs
+    emit_pdo_call_agg_step |  | emitter.instruction("cbz x0, __rt_pdo_call_agg_step_slot0_null"); reference_count::retain(emitter)
+    emit_pdo_call_agg_step_linux_x86_64 |  | emitter.instruction("jz __rt_pdo_call_agg_step_slot0_null_x86"); reference_count::retain(emitter)
+src/codegen_support/runtime/resource_inventory.rs
+    emit_get_resources_aarch64 |  | resource_weak::emit_load_node_field(emitter, "x0", "x9", ResourceNodeField::Cell); reference_count::retain(emitter)
+    emit_get_resources_x86_64 |  | resource_weak::emit_load_node_field(emitter, "rax", "r10", ResourceNodeField::Cell); reference_count::retain(emitter)
+src/codegen_support/runtime/strings/hebrev.rs
+    emit_hebrev_aarch64 |  | owned_bytes::emit_release(e, "x0")
+    emit_hebrev_linux_x86_64 |  | owned_bytes::emit_release(e, "rax")
+src/codegen_support/runtime/strings/http_build_query.rs
+    emit_entry |  | reference_count::retain(a.e)
+    emit_entry |  | frame_owners::emit_release(a.e, query_owners::OUTPUT_HASH, "__rt_decref_hash")
+    emit_walk |  | frame_owners::emit_release(a.e, query_owners::WALK_HASH, "__rt_decref_hash")
+src/codegen_support/runtime/strings/levenshtein.rs
+    emit_levenshtein_aarch64 |  | owned_bytes::emit_release(e, "x0")
+    emit_levenshtein_linux_x86_64 |  | owned_bytes::emit_release(e, "rax")
+src/codegen_support/runtime/strings/mbstring/array_argument.rs
+    aarch64 |  | emitter.instruction("stp xzr, xzr, [x9, #16]"); reference_count::release(emitter)
+    x86_64 |  | emitter.instruction("mov QWORD PTR [r10 + 24], 0"); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/array_value/publish_throw.rs
+    aarch64 |  | emitter.instruction("mov x0, x1"); reference_count::retain(emitter)
+    x86_64 |  | emitter.instruction("mov rax, rdi"); reference_count::retain(emitter)
+src/codegen_support/runtime/strings/mbstring/callback/invoke.rs
+    emit |  | load_result(emitter, 40); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/callback/resolve.rs
+    emit |  | load_result(emitter, 24); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/callback/values.rs
+    array | for index in 0..count | load_result(emitter, 32); reference_count::release(emitter)
+    array |  | load_result(emitter, 24); reference_count::release(emitter)
+    captures |  | load_result(emitter, 48); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/callbacks.rs
+    release_body | if emitter.target.arch == Arch::AArch64 | ProtectedCallbackFrame::emit_load_argument(emitter, 1, "x0"); reference_count::release(emitter)
+    release_body | else | ProtectedCallbackFrame::emit_load_argument(emitter, 1, "rax"); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/capture_reference_begin.rs
+    emit |  | reference_count::retain(emitter)
+src/codegen_support/runtime/strings/mbstring/catalog.rs
+    emit |  | reference_count::retain(emitter)
+    emit |  | reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/exception.rs
+    aarch64 |  | emitter.instruction("ldr x0, [sp, #16]"); reference_count::release(emitter)
+    x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rsp + 16]"); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/input.rs
+    aarch64 |  | reference_count::release(emitter)
+    x86_64 |  | reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring/restore.rs
+    emit |  | reference_count::tail_release(emitter)
+    aarch64 |  | emitter.instruction("b.lo __rt_mbstring_build_value_ready"); reference_count::retain(emitter)
+    x86_64 |  | emitter.instruction("jb __rt_mbstring_build_value_ready"); reference_count::retain(emitter)
+src/codegen_support/runtime/strings/mbstring/result.rs
+    aarch64 |  | emitter.instruction("ldr x0, [sp, #16]"); reference_count::release(emitter)
+    x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rsp]"); reference_count::release(emitter)
+src/codegen_support/runtime/strings/mbstring.rs
+    emit_aarch64 |  | emitter.instruction("ldr x0, [sp, #48]"); reference_count::release(emitter)
+    emit_x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rsp + 48]"); reference_count::release(emitter)
+src/codegen_support/runtime/strings/metaphone.rs
+    emit_metaphone_aarch64 |  | owned_bytes::emit_release(e, "x0")
+    emit_metaphone_linux_x86_64 |  | owned_bytes::emit_release(e, "rax")
+src/codegen_support/runtime/strings/unpack.rs
+    emit_unpack |  | owned_bytes::emit_release(a.e, ret)
+src/codegen_support/runtime/strings/version_compare.rs
+    emit_version_compare_aarch64 |  | owned_bytes::emit_release(e, "x0")
+    emit_version_compare_linux_x86_64 |  | owned_bytes::emit_release(e, "rax")
+src/codegen_support/runtime/system/assertions.rs
+    emit_assert |  | reference_count::retain(a.e)
+    emit_assert_options |  | reference_count::retain(a.e)
+src/codegen_support/runtime/system/getopt.rs
+    load_long_options |  | reference_count::retain(a.e)
+src/codegen_support/runtime/system/highlight/entry.rs
+    release_held |  | reference_count::release(a.e)
+src/codegen_support/runtime/system/highlight/ini.rs
+    emit_set |  | persistent_text::replace_highlight(&mut a, INDEX, VALUE, VALUE_LEN)
+    emit_release |  | persistent_text::clear_highlights(&mut a, crate::codegen_support::HIGHLIGHT_DIRECTIVES.len())
+src/codegen_support/runtime/system/highlight/mod.rs
+    emit_highlight_data |  | persistent_text::highlight_bytes(crate::codegen_support::HIGHLIGHT_DIRECTIVES.len())
+    link_guard |  | owned_bytes::emit_reader_guard(a.e, guard, callback)
+    unlink_guard |  | owned_bytes::emit_detach_reader(a.e, guard)
+src/codegen_support/runtime/system/highlight/output.rs
+    emit_tag |  | TAG_OWNER.guard(&mut a, TAG_UNWIND)
+    emit_tag |  | TAG_OWNER.allocate(&mut a)
+    emit_tag |  | TAG_OWNER.release(&mut a)
+    emit_tag_unwind |  | TAG_OWNER.unwind(&mut a)
+    emit_colour |  | persistent_text::load_highlight(&mut a, STARTUP_TEXTS)
+src/codegen_support/runtime/system/ini_config.rs
+    emit_set_include_path |  | owned_bytes::emit_release_safe(a.e, ret)
+    emit_include_path_release |  | owned_bytes::emit_release_safe(a.e, block)
+src/codegen_support/runtime/system/ini_parse/actions.rs
+    adopt_heap_string |  | owned_bytes::emit_release_safe(a.e, a.ret)
+src/codegen_support/runtime/system/json_decode_mixed/objects.rs
+    emit_aarch64 |  | emitter.instruction("ldr x0, [sp, #40]"); reference_count::release(emitter)
+    emit_x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rbp - 48]"); reference_count::release(emitter)
+src/codegen_support/runtime/system/serialize/custom.rs
+    emit |  | abi::load_at_offset(emitter, result, 72); reference_count::release(emitter)
+src/codegen_support/runtime/system/serialize/sleep_result.rs
+    emit_sleep_result |  | reference_count::release(emitter)
+src/codegen_support/runtime/system/shutdown_functions.rs
+    emit_run |  | reference_count::release(a.e)
+src/codegen_support/runtime/system/tick_functions.rs
+    emit_run |  | a.load_word(ret, node, NODE_DESCRIPTOR); reference_count::retain(a.e)
+    emit_run |  | a.load_word(ret, node, NODE_ARGUMENTS); reference_count::retain(a.e)
+src/codegen_support/runtime/system/unserialize/storage_aarch64.rs
+    emit_object_storage |  | emitter.instruction("mov x0, x10"); reference_count::release(emitter)
+src/codegen_support/runtime/system/unserialize/storage_x86_64.rs
+    emit_object_storage |  | emitter.instruction("mov QWORD PTR [rsp], rcx"); reference_count::release(emitter)
+src/codegen_support/source_method_adapters.rs
+    emit_method_adapter | if plan.appends_collector() | reference_count::release(emitter)
+    emit_method_adapter | for &offset in boxed_offsets.iter().rev() | reference_count::release(emitter)
+src/codegen_support/stream_filters/bzip2.rs
+    emit_compress_arm64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::BzstreamHandles, "x0", "x10", "x9")
+    emit_compress_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::BzstreamHandles, "rdi", "r10", "r9")
+src/codegen_support/stream_filters/iconv_write.rs
+    emit_arm64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::IconvHandles, "x1", "x0", "x9")
+    emit_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::IconvHandles, "rdi", "rax", "r9")
+src/codegen_support/stream_filters/zlib.rs
+    emit_arm64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "x0", "x10", "x9")
+    emit_x86_64 |  | fd_tables::emit_publish_fd_word(emitter, FdTable::ZstreamHandles, "rdi", "r10", "r9")
+src/codegen_support/wrappers/fiber.rs
+    retain_refcounted_capture_for_closure_frame | match emitter.target.arch / Arch::AArch64 => | reference_count::retain(emitter)
+    retain_refcounted_capture_for_closure_frame | match emitter.target.arch / Arch::X86_64 => | reference_count::retain(emitter)

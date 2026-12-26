@@ -53,12 +53,12 @@ pub(in crate::interpreter) fn eval_ob_start_result(
             // every other shape (string names, closures, arrays, invokables) at
             // invocation time.
             let tag = values.type_tag(callback)?;
-            if matches!(tag, 0 | 2 | 3) {
+            if matches!(tag, EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL) {
                 eval_ob_echo_line(values, "Warning: ob_start(): no array or string given\n")?;
                 eval_ob_echo_line(values, "Notice: ob_start(): Failed to create buffer\n")?;
                 return values.bool_value(false);
             }
-            name = if tag == 1 {
+            name = if tag == EVAL_TAG_STRING {
                 String::from_utf8_lossy(&values.string_bytes(callback)?).into_owned()
             } else {
                 "Closure::__invoke".to_string()
@@ -77,7 +77,7 @@ pub(in crate::interpreter) fn eval_ob_start_result(
     let handler_id = match handler {
         Some(callback) => {
             let retained = values.retain(callback)?;
-            match crate::ffi::ob_handlers::register_ob_handler(context as *mut _, retained) {
+            match crate::ffi::ob_handlers::register_ob_handler(context, retained) {
                 Some(id) => Some(id),
                 None => {
                     eval_release_value(context, values, retained)?;
@@ -90,7 +90,7 @@ pub(in crate::interpreter) fn eval_ob_start_result(
     let started = values.ob_start_ex(handler_id, &name, chunk_size, flags);
     if !matches!(started, Ok(true)) {
         if let Some(id) = handler_id {
-            if let Some(owner) = crate::ffi::ob_handlers::unregister_ob_handler(id, context as *mut _) {
+            if let Some(owner) = crate::ffi::ob_handlers::unregister_ob_handler(id, context) {
                 eval_release_value(context, values, owner)?;
             }
         }
@@ -105,7 +105,5 @@ fn eval_ob_echo_line(
     values: &mut impl RuntimeValueOps,
     line: &str,
 ) -> Result<(), EvalStatus> {
-    let cell = values.string_bytes_value(line.as_bytes())?;
-    values.echo(cell)?;
-    values.release(cell)
+    values.echo_bytes(line.as_bytes())
 }

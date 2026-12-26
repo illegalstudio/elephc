@@ -9,6 +9,10 @@
 //! - Embedders without native class capabilities keep their ordinary property behavior.
 
 use super::*;
+use crate::interpreter::consume_eval_truthiness;
+use crate::runtime_hooks::owner_frames::{
+    RuntimeOwnerSlot, StagedRuntimeOwners, with_replaced_runtime_cell, with_runtime_owners,
+};
 
 /// Applies a native read-modify-write after its RHS has been evaluated by the caller.
 pub(in crate::interpreter) fn update(
@@ -30,24 +34,26 @@ pub(in crate::interpreter) fn update(
         .and_then(|class| class.operators)
         .and_then(|operators| operators.property_method(elephc_builtin_contract::ObjectProperty::Update))
         .ok_or(EvalStatus::RuntimeFatal)?;
-    let mut owners = Vec::new();
-    let result = (|| {
-        owners.push(values.string(property)?);
-        owners.push(values.int(operation as i64)?);
-        owners.push(values.bool_value(post)?);
-        values.operator_method_call(object.borrowed(), method,
-            vec![owners[0].borrowed(), right.borrowed(), owners[1].borrowed(), owners[2].borrowed()])
-    })();
-    let mut cleanup = Ok(());
-    for owner in owners.into_iter().rev() {
-        let released = values.release(owner);
-        if cleanup.is_ok() { cleanup = released; }
-    }
-    match (result, cleanup) {
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => { let _ = values.release(value); Err(status) }
-        (Ok(value), Ok(())) => Ok(Some(value)),
-    }
+    use elephc_memoir::runtime_owners::{CleanupErrorPolicy, ReleaseOrder};
+    let owners = StagedRuntimeOwners::default();
+    let output = RuntimeOwnerSlot::empty();
+    with_runtime_owners(&(&owners, &output), || {
+        let operation = (|| {
+            let name = owners.stage(values.string(property)?);
+            let operation = owners.stage(values.int(operation as i64)?);
+            let post = owners.stage(values.bool_value(post)?);
+            let result = values.operator_method_call(object.borrowed(), method,
+                vec![name.borrowed(), right.borrowed(), operation.borrowed(), post.borrowed()])?;
+            output.replace(Some(result));
+            Ok(())
+        })();
+        let cleanup = owners.release_with_policy(
+            ReleaseOrder::Reverse,
+            CleanupErrorPolicy::First,
+            |owner| values.release(owner),
+        );
+        output.finish(operation.and(cleanup), |value| values.release(value)).map(Some)
+    })
 }
 
 /// Recognizes native XML properties without fetching or materializing a selection.
@@ -99,9 +105,7 @@ pub(in crate::interpreter) fn empty(
         Some(values.operator_method_call(object.borrowed(), "__elephc_dimension_empty", vec![index.borrowed()])?)
     };
     let Some(result) = result else { return Ok(None); };
-    let empty = values.truthy(result);
-    let released = values.release(result);
-    empty.and_then(|empty| released.map(|()| Some(empty)))
+    consume_eval_truthiness(result, values).map(Some)
 }
 
 /// Dispatches a native XML property operation, or returns None for an ordinary object.
@@ -114,15 +118,9 @@ pub(in crate::interpreter) fn invoke(
         .and_then(|class| class.operators).and_then(|operators| operators.property_method(operation))
         .ok_or(EvalStatus::RuntimeFatal)?;
     let name = values.string(property)?;
-    let mut arguments = vec![name];
-    arguments.extend(assigned);
-    let result = values.operator_method_call(object, method, arguments);
-    let released = values.release(name);
-    match result {
-        Ok(value) => match released {
-            Ok(()) => Ok(Some(value)),
-            Err(status) => { let _ = values.release(value); Err(status) },
-        },
-        Err(status) => Err(status),
-    }
+    with_replaced_runtime_cell(name, values, |values, name| {
+        let mut arguments = vec![name];
+        arguments.extend(assigned);
+        values.operator_method_call(object, method, arguments).map(Some)
+    }, RuntimeValueOps::retain, RuntimeValueOps::release)
 }

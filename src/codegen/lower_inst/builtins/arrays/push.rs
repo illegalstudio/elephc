@@ -61,14 +61,17 @@ fn require_available_boxed_hash_key(ctx: &mut FunctionContext<'_>, array: ValueI
     let done = ctx.next_label("array_push_boxed_key_checked");
     ctx.load_value_to_result(array)?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    elephc_memoir::emit_compare_value_tag(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    );                                                                          // only associative payloads can exhaust automatic integer keys
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #5");                              // only associative payloads can exhaust automatic integer keys
             ctx.emitter.instruction(&format!("b.ne {done}"));                   // indexed arrays use their logical length
             ctx.emitter.instruction("mov x0, x1");                              // pass the hash payload to the shared append-key guard
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 5");                              // only associative payloads can exhaust automatic integer keys
             ctx.emitter.instruction(&format!("jne {done}"));                    // indexed arrays use their logical length
         }
     }
@@ -84,11 +87,11 @@ fn require_non_null_boxed_receiver(ctx: &mut FunctionContext<'_>, array: ValueId
     let non_null = ctx.next_label("array_push_boxed_non_null");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #8");                              // compare the runtime cell tag with PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::NULL);                              // compare the runtime cell tag with PHP null
             ctx.emitter.instruction(&format!("b.ne {non_null}"));               // non-null cells continue to array validation
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 8");                              // compare the runtime cell tag with PHP null
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::NULL);                              // compare the runtime cell tag with PHP null
             ctx.emitter.instruction(&format!("jne {non_null}"));                // non-null cells continue to array validation
         }
     }
@@ -211,12 +214,12 @@ fn load_array_push_length_to_result(
         Arch::AArch64 => {
             // -- a typed indexed array keeps its logical length in the first payload word --
             ctx.load_value_to_reg(array, "x0")?;
-            ctx.emitter.instruction("ldr x0, [x0]");                            // read the post-append element count as the int result
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x0", "x0");
         }
         Arch::X86_64 => {
             // -- a typed indexed array keeps its logical length in the first payload word --
             ctx.load_value_to_reg(array, "rax")?;
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // read the post-append element count as the int result
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "rax", "rax");
         }
     }
     Ok(())

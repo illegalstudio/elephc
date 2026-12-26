@@ -11,6 +11,7 @@
 //!   independent of the payload. Always go through `eval_resource_payload()`.
 
 use super::super::super::*;
+
 /// Converts a runtime resource cell into eval's zero-based stream id.
 pub(in crate::interpreter) fn eval_stream_resource_id(
     stream: RuntimeCellHandle,

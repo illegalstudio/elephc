@@ -23,18 +23,40 @@ pub(in crate::interpreter) fn eval_builtin_strstr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_string_search_operands(args, context, scope, values, eval_strstr_result)
+}
+
+/// Evaluates and retires the direct operands shared by the substring search hooks.
+pub(super) fn eval_string_search_operands<V: RuntimeValueOps>(
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    search: impl FnOnce(RuntimeCellHandle, RuntimeCellHandle, bool, &mut V) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let run = |args: &[RuntimeCellHandle], _: &mut ElephcEvalContext, _: &mut ElephcEvalScope, values: &mut V| {
+        eval_string_search_values(args, values, search)
+    };
     match args {
-        [haystack, needle] => {
-            let haystack = eval_expr(haystack, context, scope, values)?;
-            let needle = eval_expr(needle, context, scope, values)?;
-            eval_strstr_result(haystack, needle, false, values)
-        }
+        [haystack, needle] => with_eval_operands(&[haystack, needle], context, scope, values, run),
         [haystack, needle, before_needle] => {
-            let haystack = eval_expr(haystack, context, scope, values)?;
-            let needle = eval_expr(needle, context, scope, values)?;
-            let before_needle = eval_expr(before_needle, context, scope, values)?;
-            let before_needle = values.truthy(before_needle)?;
-            eval_strstr_result(haystack, needle, before_needle, values)
+            with_eval_operands(&[haystack, needle, before_needle], context, scope, values, run)
+        }
+        _ => Err(EvalStatus::RuntimeFatal),
+    }
+}
+
+/// Passes borrowed search inputs to the selected substring operation.
+pub(in crate::interpreter) fn eval_string_search_values<V: RuntimeValueOps>(
+    args: &[RuntimeCellHandle],
+    values: &mut V,
+    search: impl FnOnce(RuntimeCellHandle, RuntimeCellHandle, bool, &mut V) -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    match args {
+        [haystack, needle] => search(*haystack, *needle, false, values),
+        [haystack, needle, before_needle] => {
+            let before_needle = values.truthy(*before_needle)?;
+            search(*haystack, *needle, before_needle, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

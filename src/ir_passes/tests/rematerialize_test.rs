@@ -86,7 +86,10 @@ fn rematerialize_scalars_have_no_spill_slots() {
             recipes.push((b.emit_const_i64(n), ScalarConstant::Integer(n)));
         }
         recipes.push((b.emit_const_bool(true), ScalarConstant::Integer(1)));
-        recipes.push((b.emit_const_null(), ScalarConstant::Integer(0x7fff_ffff_ffff_fffe)));
+        recipes.push((
+            b.emit_const_null(),
+            ScalarConstant::Integer(elephc_memoir::layout::NULL_SENTINEL),
+        ));
         for bits in [0, 1 << 63, 0x7ff0_0000_0000_0000, 0x7ff8_0000_0000_1234] {
             recipes.push((b.emit_const_f64(f64::from_bits(bits)), ScalarConstant::Float(bits)));
         }

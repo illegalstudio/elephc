@@ -46,9 +46,9 @@ pub(in crate::interpreter) fn eval_builtin_string_search_named(
     let [haystack, needle] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let haystack = eval_expr(haystack, context, scope, values)?;
-    let needle = eval_expr(needle, context, scope, values)?;
-    eval_string_search_named_result(name, haystack, needle, values)
+    with_eval_operands(&[haystack, needle], context, scope, values, |operands, _, _, values| {
+        eval_string_search_named_result(name, operands[0], operands[1], values)
+    })
 }
 
 /// Checks one converted haystack for one converted needle using PHP byte-string semantics.

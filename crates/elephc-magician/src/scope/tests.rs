@@ -10,6 +10,24 @@
 
 use super::*;
 
+/// A separate lease for the same cell remains owned when another scope name is removed.
+#[test]
+fn unsetting_reference_retires_its_independent_lease_when_alias_already_owns() {
+    let mut scope = ElephcEvalScope::new();
+    let cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
+    for name in ["source", "other"] {
+        assert!(scope.set_reference(name, name, cell, ScopeCellOwnership::Owned).is_empty());
+    }
+    let retired = scope.unset_respecting_references("source").unwrap();
+    assert_eq!(retired, cell);
+    assert!(!retired.is_borrowed());
+    assert_eq!(scope.visible_cell("source"), None);
+    assert_eq!(scope.visible_cell("other"), Some(cell));
+    let mut remaining = scope.drain_owned_cells().into_iter();
+    assert_eq!(remaining.next(), Some(cell));
+    assert_eq!(remaining.next(), None);
+}
+
 /// Rebinding an unset native name preserves its detachment until the next native snapshot.
 #[test]
 fn native_name_detachment_survives_rebinding() {
@@ -44,6 +62,63 @@ fn clean_native_snapshots_preserve_other_writes_and_observe_all_binding_changes(
     scope.unset("native");
     assert!(scope.entry("native").unwrap().flags().dirty);
     assert!(!scope.entry("native").unwrap().flags().is_visible());
+}
+
+/// Releases native copies while retaining the only lease of any eval-only reference.
+#[test]
+fn reloaded_native_locals_leave_eval_only_owners_live() {
+    let mut scope = ElephcEvalScope::new();
+    let shared = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    let mirror = RuntimeCellHandle::from_raw(16usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("native", shared, ScopeCellOwnership::Owned);
+    scope.set_from_aot("mirror", mirror, ScopeCellOwnership::Owned);
+    assert!(scope.set_reference("alias", "native", shared, ScopeCellOwnership::Borrowed).is_empty());
+
+    let retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.iter().collect::<Vec<_>>(), vec![mirror]);
+    assert!(scope.entry("native").is_none());
+    assert!(scope.entry("mirror").is_none());
+    assert_eq!(scope.unset_respecting_references("alias"), Some(shared));
+}
+
+/// Plain native snapshots retire in publication order and leave interpreted locals alone.
+#[test]
+fn reloaded_plain_snapshots_follow_generation_order() {
+    let mut scope = ElephcEvalScope::new();
+    let first = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    let second = RuntimeCellHandle::from_raw(16usize as *mut crate::value::RuntimeCell);
+    let local = RuntimeCellHandle::from_raw(24usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("z", first, ScopeCellOwnership::Owned);
+    scope.set_from_aot("a", second, ScopeCellOwnership::Owned);
+    scope.set("local", local, ScopeCellOwnership::Borrowed);
+
+    let retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.iter().collect::<Vec<_>>(), vec![first, second]);
+    assert!(scope.entry("z").is_none());
+    assert!(scope.entry("a").is_none());
+    assert_eq!(scope.visible_cell("local"), Some(local));
+}
+
+/// A retired native name stays invisible and reuses its key when imported again.
+#[test]
+fn reloaded_native_snapshot_reuses_the_hidden_key() {
+    let mut scope = ElephcEvalScope::new();
+    let cell = RuntimeCellHandle::from_raw(8usize as *mut crate::value::RuntimeCell);
+    scope.set_from_aot("native", cell, ScopeCellOwnership::Owned);
+    let key = scope.entries.get_key_value("native").unwrap().0.as_ptr();
+
+    let mut retired = scope.take_reloaded_native_snapshots();
+    assert_eq!(retired.pop(), Some(cell));
+    assert!(retired.is_empty());
+    assert!(scope.entry("native").is_none());
+    assert_eq!(scope.entries_iter().count(), 0);
+    assert!(scope.dirty_names().is_empty());
+    assert!(scope.take_reloaded_native_snapshots().is_empty());
+
+    assert!(scope.set_from_aot("native", cell, ScopeCellOwnership::Owned).is_none());
+    assert_eq!(scope.entries.get_key_value("native").unwrap().0.as_ptr(), key);
+    assert_eq!(scope.take_native_snapshot("native"), Some(cell));
+    assert!(scope.entry("native").is_none());
 }
 
 /// Verifies setting a variable records a visible dirty runtime-cell handle.
@@ -196,17 +271,17 @@ fn set_respecting_references_updates_alias_group() {
     let old_cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     let new_cell = RuntimeCellHandle::from_raw(2usize as *mut crate::value::RuntimeCell);
     scope.set("source", old_cell, ScopeCellOwnership::Owned);
-    scope.set_reference(
+    assert!(scope.set_reference(
         "alias",
         "source",
         RuntimeCellHandle::from_raw(std::ptr::null_mut()),
         ScopeCellOwnership::Owned,
-    );
+    ).is_empty());
 
     let replaced =
         scope.set_respecting_references("alias", new_cell, ScopeCellOwnership::Owned);
 
-    assert_eq!(replaced, vec![old_cell]);
+    assert_eq!(replaced.iter().collect::<Vec<_>>(), vec![old_cell]);
     assert_eq!(scope.visible_cell("source"), Some(new_cell));
     assert_eq!(scope.visible_cell("alias"), Some(new_cell));
     assert_eq!(
@@ -225,13 +300,15 @@ fn unset_respecting_references_transfers_owned_cell() {
     let mut scope = ElephcEvalScope::new();
     let cell = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     scope.set("source", cell, ScopeCellOwnership::Owned);
-    scope.set_reference(
+    assert!(scope.set_reference(
         "alias",
         "source",
         RuntimeCellHandle::from_raw(std::ptr::null_mut()),
         ScopeCellOwnership::Owned,
-    );
-    scope.set_respecting_references("alias", cell, ScopeCellOwnership::Owned);
+    ).is_empty());
+    assert!(scope
+        .set_respecting_references("alias", cell, ScopeCellOwnership::Owned)
+        .is_empty());
 
     let replaced = scope.unset_respecting_references("alias");
 
@@ -261,7 +338,9 @@ fn reference_mutation_preserves_alias_ownership() {
     let mut scope = ElephcEvalScope::new();
     let value = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
     scope.set("value", value, ScopeCellOwnership::Owned);
-    scope.set_reference("alias", "value", value, ScopeCellOwnership::Owned);
+    assert!(scope
+        .set_reference("alias", "value", value, ScopeCellOwnership::Owned)
+        .is_empty());
     let owned_before = ["value", "alias"].map(|name| scope.entry(name).unwrap().flags().ownership);
     scope.mark_all_clean();
     scope.mark_reference_changed("alias");
@@ -270,7 +349,10 @@ fn reference_mutation_preserves_alias_ownership() {
         assert!(entry.flags().dirty);
         assert_eq!(entry.flags().ownership, ownership);
     }
-    assert_eq!(scope.drain_owned_cells(), vec![value]);
+    assert_eq!(
+        scope.drain_owned_cells().iter().collect::<Vec<_>>(),
+        vec![value],
+    );
 }
 
 /// Verifies draining a scope returns only visible owned cells.
@@ -285,7 +367,7 @@ fn drain_owned_cells_returns_visible_owned_entries() {
 
     let drained = scope.drain_owned_cells();
 
-    assert_eq!(drained, vec![owned]);
+    assert_eq!(drained.iter().collect::<Vec<_>>(), vec![owned]);
     assert!(scope.entry("owned").is_none());
     assert!(scope.entry("borrowed").is_none());
 }

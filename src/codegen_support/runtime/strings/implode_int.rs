@@ -13,6 +13,8 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::values::packed_slots;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits runtime helper for PHP `implode()` with integer array elements.
 /// Dispatches to x86_64 variant; ARM64 uses the main implementation below.
@@ -35,31 +37,15 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #144");                                   // establish new frame pointer
     emitter.instruction("stp x1, x2, [sp, #0]");                                // preserve the glue pair for the shared-join fallback
     emitter.instruction("str x3, [sp, #16]");                                   // preserve the array pointer for the shared-join fallback
-    emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved destination and payload base
+    emitter.instruction("stp x19, x20, [sp, #64]");                             // save callee-saved destination and array owner
     emitter.instruction("stp x21, x22, [sp, #80]");                             // save callee-saved element count and index
     emitter.instruction("stp x23, x24, [sp, #96]");                             // save callee-saved glue pointer and length
     emitter.instruction("mov x23, x1");                                         // keep the glue pointer in a callee-saved register
     emitter.instruction("mov x24, x2");                                         // keep the glue length in a callee-saved register
-    emitter.instruction("add x20, x3, #24");                                    // address the packed integer payload base
-    emitter.instruction("ldr x21, [x3]");                                       // load the packed element count once
+    emitter.instruction("mov x20, x3");                                         // keep the packed array owner in a callee-saved register
+    packed_slots::emit_load_length(emitter, "x21", "x3");
     emitter.instruction("mov x22, xzr");                                        // start at the first element
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_concat_off");
-    emitter.instruction("ldr x10, [x9]");                                       // load the current concat-buffer offset
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x12", emitter.concat_capacity as i64);
-    emitter.instruction("subs x12, x12, x10");                                  // room left in the shared concat buffer
-    emitter.instruction("b.lo __rt_implode_int_fallback");                      // an over-full scratch join uses the growable body
-    emitter.instruction("cmp x24, #64");                                        // bound the separator length used in the capacity check
-    emitter.instruction("b.hi __rt_implode_int_fallback");                      // unusually long glue uses the growable body
-    emitter.instruction("add x13, x24, #20");                                   // worst-case bytes per element: glue plus an int64
-    emitter.instruction("mul x14, x21, x13");                                   // total worst-case output size
-    emitter.instruction("umulh x15, x21, x13");                                 // detect a size multiplication overflow
-    emitter.instruction("cbnz x15, __rt_implode_int_fallback");                 // an unrepresentable bound uses the growable body
-    emitter.instruction("cmp x14, x12");                                        // does the worst-case output fit the remaining capacity?
-    emitter.instruction("b.hi __rt_implode_int_fallback");                      // larger joins use the growable body
-    emitter.instruction("str x9, [sp, #32]");                                   // save the offset variable address for finalization
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x11", "_concat_buf");
-    emitter.instruction("add x19, x11, x10");                                   // compute the destination cursor
-    emitter.instruction("str x19, [sp, #24]");                                  // save the result start pointer
+    elephc_memoir::strings::implode_buffer::emit_open_integer_aarch64(emitter);
 
     // -- join each integer, keeping the whole loop state in registers --
     emitter.label("__rt_implode_int_loop");
@@ -83,7 +69,7 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.instruction("b __rt_implode_int_glue_copy");                        // copy the remaining separator bytes
 
     emitter.label("__rt_implode_int_elem");
-    emitter.instruction("ldr x0, [x20, x22, lsl #3]");                          // load the next packed integer element
+    packed_slots::emit_load_indexed_word(emitter, "x20", "x22", "x0", "x9");
     emitter.instruction("cmp x0, #100");                                        // do the common small values fit the direct formatter?
     emitter.instruction("b.hs __rt_implode_int_slow");                          // larger and negative values use the private itoa window
     emitter.instruction("cmp x0, #10");                                         // is the value a single decimal digit?
@@ -124,13 +110,10 @@ pub fn emit_implode_int(emitter: &mut Emitter) {
     emitter.label("__rt_implode_int_done");
     emitter.instruction("ldr x1, [sp, #24]");                                   // reload the result start pointer
     emitter.instruction("sub x2, x19, x1");                                     // result length = destination end - start
-    emitter.instruction("ldr x9, [sp, #32]");                                   // reload the offset variable address
-    emitter.instruction("ldr x10, [x9]");                                       // load the current concat-buffer offset
-    emitter.instruction("add x10, x10, x2");                                    // advance it by the joined string length
-    emitter.instruction("str x10, [x9]");                                       // publish the updated concat-buffer offset
+    concat_scratch::emit_publish_reservation(emitter);  // commit the actual bounded join result
     emitter.instruction("ldp x23, x24, [sp, #96]");                             // restore the glue pointer and length
     emitter.instruction("ldp x21, x22, [sp, #80]");                             // restore the element count and index
-    emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore the destination and payload base
+    emitter.instruction("ldp x19, x20, [sp, #64]");                             // restore the destination and array owner
     emitter.instruction("ldp x29, x30, [sp, #144]");                            // restore frame pointer and return address
     emitter.instruction("add sp, sp, #160");                                    // release the integer-implode frame
     emitter.instruction("ret");                                                 // return the joined string in x1/x2
@@ -163,26 +146,8 @@ fn emit_implode_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // preserve the glue string pointer across integer conversion and copy helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the glue string length across integer conversion and copy helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the indexed-array pointer across integer conversion and copy helper calls
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_concat_off");
-    emitter.instruction("mov r9, QWORD PTR [r8]");                              // load the current concat-buffer write offset before materializing the implode output start pointer
-    emitter.instruction("mov r11, QWORD PTR [rdx]");                            // load the element count for the capacity check
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // load the separator length for the capacity check
-    emitter.instruction("cmp rcx, 64");                                         // bound the separator length used in the capacity check
-    emitter.instruction("ja __rt_implode_int_fallback_x86");                    // unusually long glue uses the growable body
-    emitter.instruction("add rcx, 20");                                         // worst-case bytes per element: glue plus an int64
-    emitter.instruction("mov rax, r11");                                        // copy the element count for the bound multiplication
-    emitter.instruction("imul rax, rcx");                                       // total worst-case output size
-    emitter.instruction("jo __rt_implode_int_fallback_x86");                    // an unrepresentable bound uses the growable body
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "rcx", emitter.concat_capacity as i64);
-    emitter.instruction("sub rcx, r9");                                         // room left in the shared concat buffer
-    emitter.instruction("jb __rt_implode_int_fallback_x86");                    // an over-full scratch join uses the growable body
-    emitter.instruction("cmp rax, rcx");                                        // does the worst-case output fit the remaining capacity?
-    emitter.instruction("ja __rt_implode_int_fallback_x86");                    // larger joins use the growable body
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r10", "_concat_buf");
-    emitter.instruction("lea r10, [r10 + r9]");                                 // compute the current concat-buffer destination pointer for the integer implode output
-    emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // preserve the implode result start pointer so the final string result can reference the copied bytes
-    emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve the current concat-buffer destination cursor across glue emission and integer string copies
-    emitter.instruction("mov r11, QWORD PTR [rdx]");                            // load the indexed-array logical length once before entering the integer implode loop
+    elephc_memoir::strings::implode_buffer::emit_open_integer_x86_64(emitter);
+    elephc_memoir::values::packed_slots::emit_load_length(emitter, "r11", "rdx"); // load the indexed-array logical length once before entering the integer implode loop
     emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // preserve the indexed-array logical length for the loop termination check
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // initialize the indexed-array loop cursor to the first integer element
 
@@ -219,7 +184,7 @@ fn emit_implode_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_implode_int_elem");
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current indexed-array loop cursor before locating the next integer element slot
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the indexed-array pointer before addressing the current integer slot
-    emitter.instruction("mov rax, QWORD PTR [r10 + r11 * 8 + 24]");             // load the current indexed-array integer payload into the integer-to-string helper input register
+    elephc_memoir::values::packed_slots::emit_load_indexed_word(emitter, "r10", "r11", "rax", "r9");
     // -- small non-negative values format without the scratch-backed itoa helper --
     emitter.instruction("cmp rax, 100");                                        // do the common small values fit the direct formatter?
     emitter.instruction("jae __rt_implode_int_small_slow_x86");                 // larger and negative values keep the generic itoa path
@@ -277,10 +242,7 @@ fn emit_implode_int_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the implode result start pointer before computing the joined string length
     emitter.instruction("mov rdx, r10");                                        // copy the final concat-buffer destination cursor before subtracting the result start pointer
     emitter.instruction("sub rdx, rax");                                        // compute the joined string length as dest_end - dest_start
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_concat_off");
-    emitter.instruction("mov r9, QWORD PTR [r8]");                              // reload the current concat-buffer write offset after the integer-to-string helper scratch allocations
-    emitter.instruction("add r9, rdx");                                         // advance the concat-buffer write offset by the joined string length that this integer implode call produced
-    emitter.instruction("mov QWORD PTR [r8], r9");                              // persist the updated concat-buffer write offset after writing the integer implode output bytes
+    concat_scratch::emit_publish_reservation(emitter);  // commit the actual bounded join result
     emitter.instruction("add rsp, 112");                                        // release the integer-implode frame before returning the joined string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the joined string
     emitter.instruction("ret");                                                 // return the joined string in the standard x86_64 string result registers

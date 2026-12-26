@@ -21,18 +21,13 @@
 //! - `__rt_error_get_last` returns a fresh `Mixed` cell: boxed `null`, or a boxed
 //!   associative array with the keys `type`, `message`, `file` and `line` in PHP's order.
 
+use elephc_memoir::{ValueTag, values::mixed_boxing::{self, TagWidth}};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// The data symbols of the recorded error, every one an eight-byte word.
-pub(crate) const LAST_ERROR_WORDS: [&str; 6] = [
-    "_rt_last_error_type",
-    "_rt_last_error_message",
-    "_rt_last_error_message_len",
-    "_rt_last_error_file",
-    "_rt_last_error_file_len",
-    "_rt_last_error_line",
-];
+pub(crate) use elephc_memoir::persistent_text::LAST_ERROR_WORDS;
+use elephc_memoir::persistent_text::{copy_diagnostic, emit_clear};
 
 /// The array keys and the file name php-src reports when there is none.
 pub(crate) const LAST_ERROR_TEXTS: [(&str, &str); 5] = [
@@ -45,8 +40,6 @@ pub(crate) const LAST_ERROR_TEXTS: [(&str, &str); 5] = [
 
 const TAG_INT: i64 = 0;
 const TAG_STRING: i64 = 1;
-const TAG_HASH: i64 = 5;
-const TAG_NULL: i64 = 8;
 const HASH_VALUE_MIXED: i64 = 7;
 
 const R_TYPE: usize = 8;
@@ -61,8 +54,6 @@ const RECORD_FRAME: usize = 80;
 const G_HASH: usize = 8;
 const G_RESULT: usize = 16;
 const GET_FRAME: usize = 32;
-
-const CLEAR_FRAME: usize = 16;
 
 /// Emits `__rt_last_error_record`, `__rt_error_clear_last` and `__rt_error_get_last`.
 pub fn emit_last_error(emitter: &mut Emitter) {
@@ -82,10 +73,8 @@ fn emit_record(emitter: &mut Emitter) {
     emitter.comment("--- runtime: last_error record ---");
     emitter.label_global("__rt_last_error_record");
     abi::emit_frame_prologue(emitter, RECORD_FRAME);
-    let memcpy = emitter.target.extern_symbol("memcpy");
     let mut a = Asm::new(emitter, "__rt_last_error_record");
     let [t0, ..] = a.t;
-    let ret = a.ret;
     for (index, slot) in [R_TYPE, R_MESSAGE, R_MESSAGE_LEN, R_FILE, R_FILE_LEN, R_LINE].into_iter().enumerate() {
         let argument = a.arg(index);
         a.store(argument, slot);
@@ -105,45 +94,13 @@ fn emit_record(emitter: &mut Emitter) {
         (R_MESSAGE, R_MESSAGE_LEN, "_rt_last_error_message", "_rt_last_error_message_len"),
         (R_FILE, R_FILE_LEN, "_rt_last_error_file", "_rt_last_error_file_len"),
     ] {
-        a.note("-- keep an owned copy: the caller's bytes do not outlive the diagnostic --");
-        a.load(ret, length);
-        a.addi(ret, 1);
-        a.call("__rt_heap_alloc");
-        a.store(ret, R_COPY);
-        let (destination, from, count) = (a.arg(0), a.arg(1), a.arg(2));
-        a.mov(destination, ret);
-        a.load(from, source);
-        a.load(count, length);
-        a.call(&memcpy);
-        a.load(t0, R_COPY);
-        abi::emit_store_reg_to_symbol(a.e, t0, symbol, 0);
-        a.load(t0, length);
-        abi::emit_store_reg_to_symbol(a.e, t0, symbol_len, 0);
+        copy_diagnostic(&mut a, source, length, R_COPY, symbol, symbol_len);
     }
     a.load(t0, R_TYPE);
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_last_error_type", 0);
     a.load(t0, R_LINE);
     abi::emit_store_reg_to_symbol(a.e, t0, "_rt_last_error_line", 0);
     abi::emit_frame_restore(a.e, RECORD_FRAME);
-    abi::emit_return(a.e);
-}
-
-/// Emits `__rt_error_clear_last`, which frees the copies and forgets the error.
-fn emit_clear(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: error_clear_last ---");
-    emitter.label_global("__rt_error_clear_last");
-    abi::emit_frame_prologue(emitter, CLEAR_FRAME);
-    let mut a = Asm::new(emitter, "__rt_error_clear_last");
-    for symbol in ["_rt_last_error_message", "_rt_last_error_file"] {
-        let block = a.ret;
-        abi::emit_load_symbol_to_reg(a.e, block, symbol, 0);
-        a.call("__rt_heap_free_safe");
-    }
-    for symbol in LAST_ERROR_WORDS {
-        abi::emit_store_zero_to_symbol(a.e, symbol, 0);
-    }
-    abi::emit_frame_restore(a.e, CLEAR_FRAME);
     abi::emit_return(a.e);
 }
 
@@ -156,7 +113,7 @@ fn emit_get(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_error_get_last");
     let [t0, ..] = a.t;
     let ret = a.ret;
-    let [tag, low, high] = a.boxed;
+    let [_, low, high] = a.boxed;
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_last_error_type", 0);
     a.bri(Cond::Eq, t0, 0, "none");
 
@@ -173,8 +130,7 @@ fn emit_get(emitter: &mut Emitter) {
     a.note("-- box the hash; the box takes its own reference --");
     a.load(low, G_HASH);
     a.li(high, 0);
-    a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::ASSOC_ARRAY, TagWidth::Word64);
     a.store(ret, G_RESULT);
     a.load(ret, G_HASH);
     a.call("__rt_decref_hash");
@@ -184,8 +140,7 @@ fn emit_get(emitter: &mut Emitter) {
     a.label("none");
     a.li(low, 0);
     a.li(high, 0);
-    a.li(tag, TAG_NULL);
-    a.call("__rt_mixed_from_value");
+    mixed_boxing::emit_tagged(a.e, ValueTag::NULL, TagWidth::Word64);
     a.label("done");
     abi::emit_frame_restore(a.e, GET_FRAME);
     abi::emit_return(a.e);

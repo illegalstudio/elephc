@@ -30,6 +30,7 @@
 //!   `INF`/`-INF`/`NAN` spellings that `__rt_json_ftoa`'s caller normally handles.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Converts a double-precision float to a PHP-compatible byte string at `precision = 14`.
 ///
@@ -167,7 +168,7 @@ pub fn emit_ftoa(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x13");                                         // result pointer = start of the emitted text
     emitter.instruction("ldr x9, [sp, #56]");                                   // caller destination, or 0
     emitter.instruction("cbnz x9, __rt_ftoa_published");                        // __rt_ftoa_into never touches _concat_off
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the bytes when the result sits in the scratch (a spill slot leaves it alone)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the bytes when the result sits in the scratch (a spill slot leaves it alone)
     emitter.label("__rt_ftoa_published");
 
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -293,7 +294,7 @@ fn emit_ftoa_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
     emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // did the caller supply its own window?
     emitter.instruction("jne __rt_ftoa_published_x");                           // __rt_ftoa_into never touches _concat_off
-    emitter.instruction("call __rt_concat_publish");                            // advance _concat_off past the bytes when the result sits in the scratch (a spill slot leaves it alone)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the bytes when the result sits in the scratch (a spill slot leaves it alone)
     emitter.label("__rt_ftoa_published_x");
 
     emitter.instruction("add rsp, 64");                                         // release the local scratch area before returning
@@ -365,7 +366,7 @@ pub fn emit_ftoa_repr(emitter: &mut Emitter) {
     emitter.instruction("strb w13, [x11], #1");                                 // emit the second literal byte
     emitter.instruction("strb w14, [x11], #1");                                 // emit the third literal byte
     emitter.instruction("sub x2, x11, x1");                                     // result length = cursor - start
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past the literal when it sits in the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past the literal when it sits in the scratch
     emitter.instruction("mov x30, x15");                                        // restore the return address
     emitter.instruction("ret");                                                 // return pointer (x1) and length (x2)
 }
@@ -421,7 +422,7 @@ fn emit_ftoa_repr_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r8, 3");                                           // advance the write cursor past the literal
     emitter.instruction("mov rdx, r8");                                         // write cursor, one past the last byte
     emitter.instruction("sub rdx, rax");                                        // result length = cursor - start
-    emitter.instruction("jmp __rt_concat_publish");                             // advance _concat_off past the literal when it sits in the scratch, then return pointer (rax) and length (rdx)
+    concat_scratch::emit_tail_publish_reservation(emitter); // advance _concat_off past the literal when it sits in the scratch, then return pointer (rax) and length (rdx)
 }
 
 #[cfg(test)]

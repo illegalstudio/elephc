@@ -20,15 +20,26 @@ fn spilled_element_address_operands_preserve_the_array_base_on_every_target() {
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let target = Target::parse(name).unwrap();
         for element in [PhpType::Int, PhpType::Str] {
+            let scale = if element == PhpType::Str { 4 } else { 3 };
+            let expected_x86_address = if element == PhpType::Str {
+                "[r10 + rax + 24]"
+            } else {
+                "[r10 + 24 + r11 * 8]"
+            };
             let module = large_frame_element_address_module(target, element);
             let asm = generate_user_asm_from_ir_with_options(
                 &module, false, false, Instrumentation::Off, false, false, false,
                 Emit::Executable, &Default::default(), false, false, WebIsolation::Worker,
             ).unwrap_or_else(|error| panic!("{name}: {error:?}"));
             if target.arch == Arch::AArch64 {
+                let address = format!("add x0, x9, x10, lsl #{scale}");
                 let (prefix, _) = asm
-                    .split_once("add x0, x9, #24")
+                    .split_once("add x0, x0, #24")
                     .unwrap_or_else(|| panic!("{name}: missing element-slot address computation\n{asm}"));
+                assert!(
+                    prefix.trim_end().ends_with(&address),
+                    "{name}: preserve the Memoir slot-address scale\n{asm}"
+                );
                 let index = prefix
                     .rfind("ldr x10, [x9]")
                     .unwrap_or_else(|| panic!("{name}: index must require a large-frame load\n{asm}"));
@@ -38,7 +49,7 @@ fn spilled_element_address_operands_preserve_the_array_base_on_every_target() {
                 assert!(index < base, "{name}: array base was clobbered by the index load\n{asm}");
             } else {
                 assert!(
-                    asm.contains("[r10 + 24 + r11"),
+                    asm.contains(expected_x86_address),
                     "{name}: preserve x86_64 element addressing\n{asm}"
                 );
             }

@@ -253,7 +253,7 @@ pub(super) fn lower_static_callable_call(
     }
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
-            let sig = ctx.functions.get(&function_name).cloned();
+            let sig = call_signature(ctx, &function_name, false);
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -1222,7 +1222,23 @@ pub(super) fn call_signature(
         return builtin_call_signature(name);
     }
     if let Some(sig) = ctx.functions.get(name) {
-        return Some(sig.clone());
+        // An inferred array describes earlier callers. The body still accepts a boxed
+        // value, including scalar leaves reached by a recursive traversal. Unboxing a
+        // Mixed operand here would hand the callee a raw payload in place of its cell.
+        let mut call = sig.clone();
+        for (index, (param, ty)) in call.params.iter_mut().enumerate() {
+            if matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+                && !sig.declared_params.get(index).copied().unwrap_or(false)
+                && !sig.ref_params.get(index).copied().unwrap_or(false)
+                && sig.variadic.as_deref() != Some(param.as_str())
+                && !crate::ir_lower::function::preserve_untyped_eir_param_contract(
+                    name, index, param, ty, ctx.callable_param_sigs,
+                )
+            {
+                *ty = PhpType::Mixed;
+            }
+        }
+        return Some(call);
     }
     if let Some(sig) = ctx.extern_functions.get(name) {
         return Some(function_sig_from_extern_for_descriptor(sig));

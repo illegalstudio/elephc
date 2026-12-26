@@ -16,7 +16,8 @@
 //! - `__rt_highlight_colour(index)` borrows a directive's live text; `__rt_highlight_same(i, j)`
 //!   answers 1 when two directives hold equal text.
 
-use super::{link_guard, text_len, unlink_guard, STARTUP_TEXTS, TEXTS_STORE};
+use elephc_memoir::buffers::owned_bytes;
+use super::{text_len, STARTUP_TEXTS};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -102,6 +103,9 @@ fn emit_puts(emitter: &mut Emitter) {
 // `__rt_highlight_tag` frame slots.
 const TAG_KIND: usize = 8;
 const TAG_INDEX: usize = 16;
+/// The same owner is retired on ordinary return and on a throwing callback.
+const TAG_OWNER: owned_bytes::GuardedBlock = owned_bytes::GuardedBlock::new(TAG_GUARD, TAG_BLOCK);
+
 /// The heap block being written, or zero; the cleanup callback frees it.
 const TAG_BLOCK: usize = 24;
 const TAG_LENGTH: usize = 32;
@@ -123,9 +127,7 @@ fn emit_tag(emitter: &mut Emitter) {
     let (kind, index) = (a.arg(0), a.arg(1));
     a.store(kind, TAG_KIND);
     a.store(index, TAG_INDEX);
-    a.li(t0, 0);
-    a.store(t0, TAG_BLOCK);
-    link_guard(&mut a, TAG_GUARD, TAG_UNWIND);
+    TAG_OWNER.guard(&mut a, TAG_UNWIND);
     let argument = a.arg(0);
     a.load(argument, TAG_INDEX);
     a.call(COLOUR);
@@ -143,8 +145,7 @@ fn emit_tag(emitter: &mut Emitter) {
     a.add(ret, t0);
     a.addi(ret, text_len("_highlight_tag_end") as u32);
     a.store(ret, TAG_LENGTH);
-    a.call("__rt_heap_alloc");
-    a.store(ret, TAG_BLOCK);
+    TAG_OWNER.allocate(&mut a);
     a.li(t1, 0);
     a.load(t0, TAG_KIND);
     a.bri(Cond::Ne, t0, TAG_PRE, "span");
@@ -161,9 +162,7 @@ fn emit_tag(emitter: &mut Emitter) {
     a.load(length, TAG_LENGTH);
     a.load(pointer, TAG_BLOCK);
     a.call("__rt_stdout_write");
-    unlink_guard(&mut a, TAG_GUARD);
-    a.load(ret, TAG_BLOCK);
-    a.call("__rt_heap_free");
+    TAG_OWNER.release(&mut a);
     abi::emit_frame_restore(a.e, TAG_FRAME);
     abi::emit_return(a.e);
 }
@@ -175,13 +174,7 @@ fn emit_tag_unwind(emitter: &mut Emitter) {
     emitter.label_global(TAG_UNWIND);
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, TAG_UNWIND);
-    let [t0, ..] = a.t;
-    let ret = a.ret;
-    let frame = a.arg(0);
-    a.mov(t0, frame);
-    a.subi(t0, TAG_BLOCK as u32);
-    a.load_word(ret, t0, 0);
-    a.call("__rt_heap_free_safe");
+    TAG_OWNER.unwind(&mut a);
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
 }
@@ -194,20 +187,7 @@ fn emit_colour(emitter: &mut Emitter) {
     emitter.label_global(COLOUR);
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, COLOUR);
-    let [t0, t1, ..] = a.t;
-    let [pointer, length] = a.text;
-    let index = a.arg(0);
-    a.mov(t1, index);
-    a.shl(t1, 4);
-    a.symbol(t0, TEXTS_STORE);
-    a.add(t0, t1);
-    a.load_word(pointer, t0, 0);
-    a.bri(Cond::Ne, pointer, 0, "set");
-    a.symbol(t0, STARTUP_TEXTS);
-    a.add(t0, t1);
-    a.load_word(pointer, t0, 0);
-    a.label("set");
-    a.load_word(length, t0, 8);
+    elephc_memoir::persistent_text::load_highlight(&mut a, STARTUP_TEXTS);
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
 }

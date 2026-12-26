@@ -119,8 +119,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch(
         .extern_symbol("__elephc_eval_constant_fetch");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -166,8 +165,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch_or_glo
         .extern_symbol("__elephc_eval_constant_fetch");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     abi::emit_jump(ctx.emitter, &done_label);
     // -- native storage: the compiled define() ran and stored its value here --
@@ -176,7 +174,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch_or_glo
     let box_ty = ctx.raw_value_php_type(native)?;
     crate::codegen::lower_inst::globals_constants::box_loaded_value_as_mixed(
         ctx, native, &box_ty,
-    );
+    )?;
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -221,8 +219,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_class_constant_fetch(
         .extern_symbol("__elephc_eval_class_constant_fetch");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }
@@ -267,8 +264,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_static_property_get(
         .extern_symbol("__elephc_eval_static_property_get");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
+    EvalResultWords::emit_take_stack_cell(ctx.emitter, EVAL_RESULT_RECORD);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     store_if_result(ctx, inst)
 }

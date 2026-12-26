@@ -14,9 +14,9 @@
 //! - Both routines answer a fresh copy (`__rt_str_persist`) in the string result pair: the
 //!   current text, and for a set the text it replaced.
 
+use elephc_memoir::persistent_text;
 use super::output::COLOUR;
-use super::TEXTS_STORE;
-use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::runtime::portable::Asm;
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// `__rt_ini_highlight_get`'s symbol.
@@ -63,8 +63,7 @@ fn emit_set(emitter: &mut Emitter) {
     emitter.label_global(SET);
     abi::emit_frame_prologue(emitter, FRAME);
     let mut a = Asm::new(emitter, SET);
-    let [t0, t1, t2, t3, t4, t5] = a.t;
-    let ret = a.ret;
+    let t0 = a.t[0];
     for (index, slot) in [INDEX, VALUE, VALUE_LEN].into_iter().enumerate() {
         let argument = a.arg(index);
         a.store(argument, slot);
@@ -78,25 +77,7 @@ fn emit_set(emitter: &mut Emitter) {
     a.mov(t0, pointer);
     a.store(t0, PREVIOUS);
     a.store(length, PREVIOUS_LEN);
-    a.note("-- an owned copy of the new text, one byte longer so its pointer is never zero --");
-    a.load(ret, VALUE_LEN);
-    a.addi(ret, 1);
-    a.call("__rt_heap_alloc");
-    a.li(t1, 0);
-    a.load(t2, VALUE);
-    a.load(t3, VALUE_LEN);
-    a.append_bytes(ret, t1, t2, t3, [t4, t5]);
-    a.note("-- the row takes the copy; the text it held before is freed --");
-    a.load(t0, INDEX);
-    a.shl(t0, 4);
-    a.symbol(t1, TEXTS_STORE);
-    a.add(t1, t0);
-    a.load_word(t2, t1, 0);
-    a.store_word(ret, t1, 0);
-    a.load(t3, VALUE_LEN);
-    a.store_word(t3, t1, 8);
-    a.mov(ret, t2);
-    a.call("__rt_heap_free_safe");
+    persistent_text::replace_highlight(&mut a, INDEX, VALUE, VALUE_LEN);
     let [pointer, length] = a.text;
     a.load(length, PREVIOUS_LEN);
     a.load(pointer, PREVIOUS);
@@ -112,26 +93,7 @@ fn emit_release(emitter: &mut Emitter) {
     emitter.label_global(RELEASE);
     abi::emit_frame_prologue(emitter, 32);
     let mut a = Asm::new(emitter, RELEASE);
-    let [t0, t1, ..] = a.t;
-    let ret = a.ret;
-    a.li(t0, 0);
-    a.store(t0, 8);
-    a.label("next");
-    a.load(t0, 8);
-    a.bri(Cond::Hs, t0, crate::codegen_support::HIGHLIGHT_DIRECTIVES.len() as i64, "done");
-    a.shl(t0, 4);
-    a.symbol(t1, TEXTS_STORE);
-    a.add(t1, t0);
-    a.load_word(ret, t1, 0);
-    a.li(t0, 0);
-    a.store_word(t0, t1, 0);
-    a.store_word(t0, t1, 8);
-    a.call("__rt_heap_free_safe");
-    a.load(t0, 8);
-    a.addi(t0, 1);
-    a.store(t0, 8);
-    a.jmp("next");
-    a.label("done");
+    persistent_text::clear_highlights(&mut a, crate::codegen_support::HIGHLIGHT_DIRECTIVES.len());
     abi::emit_frame_restore(a.e, 32);
     abi::emit_return(a.e);
 }

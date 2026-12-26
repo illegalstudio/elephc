@@ -21,6 +21,7 @@
 
 use super::super::super::*;
 use super::super::*;
+use crate::stream_resources::EvalHashContext;
 
 /// First PHP profile that deprecates a non-int `seed` and a non-string `secret`.
 const OPTION_TYPE_DEPRECATION: u32 = 80_400;
@@ -198,18 +199,12 @@ pub(in crate::interpreter) fn eval_hash_spec_digest(
     data: &[u8],
 ) -> Result<Vec<u8>, EvalStatus> {
     let mut output = [0_u8; 64];
-    let len = unsafe {
-        // The handle is created, fed, digested and freed inside this block.
-        // `elephc_crypto_final` digests a clone and leaves the handle to its owner, so
-        // the free is this function's to make.
-        let handle = elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len());
-        if handle.is_null() {
-            return Err(EvalStatus::RuntimeFatal);
+    let len = {
+        let context = EvalHashContext::from_spec(spec).ok_or(EvalStatus::RuntimeFatal)?;
+        unsafe {
+            elephc_crypto::elephc_crypto_update(context.as_ptr(), data.as_ptr(), data.len());
+            elephc_crypto::elephc_crypto_final(context.as_ptr(), output.as_mut_ptr())
         }
-        elephc_crypto::elephc_crypto_update(handle, data.as_ptr(), data.len());
-        let len = elephc_crypto::elephc_crypto_final(handle, output.as_mut_ptr());
-        elephc_crypto::elephc_crypto_free(handle);
-        len
     };
     super::hash::eval_crypto_digest_bytes(len, &output)
 }
@@ -223,7 +218,7 @@ pub(in crate::interpreter) fn eval_hash_live_context(
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
     let id = super::hash_init::eval_hash_context_resource_id(hash_context, values)?;
-    if context.stream_resources().has_hash_context(id) {
+    if context.resource_context(id).stream_resources().has_hash_context(id) {
         return Ok(id);
     }
     eval_throw_type_error(
@@ -284,17 +279,12 @@ pub(in crate::interpreter) fn eval_hash_spec_digest_file(
     file: &mut std::fs::File,
 ) -> Result<(Vec<u8>, bool), EvalStatus> {
     let mut output = [0_u8; 64];
-    let (len, complete) = unsafe {
-        // Same ownership as `eval_hash_spec_digest`: created, fed, digested and freed here.
-        let handle = elephc_crypto::elephc_crypto_init_spec(spec.as_ptr(), spec.len());
-        if handle.is_null() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let complete = eval_hash_pump(file, |chunk| {
-            elephc_crypto::elephc_crypto_update(handle, chunk.as_ptr(), chunk.len());
+    let (len, complete) = {
+        let context = EvalHashContext::from_spec(spec).ok_or(EvalStatus::RuntimeFatal)?;
+        let complete = eval_hash_pump(file, |chunk| unsafe {
+            elephc_crypto::elephc_crypto_update(context.as_ptr(), chunk.as_ptr(), chunk.len());
         });
-        let len = elephc_crypto::elephc_crypto_final(handle, output.as_mut_ptr());
-        elephc_crypto::elephc_crypto_free(handle);
+        let len = unsafe { elephc_crypto::elephc_crypto_final(context.as_ptr(), output.as_mut_ptr()) };
         (len, complete)
     };
     let digest = super::hash::eval_crypto_digest_bytes(len, &output)?;
@@ -469,11 +459,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_extended(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_hash_extended_values_result(name, &evaluated_args, context, values)
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, context, _, values| {
+        eval_hash_extended_values_result(name, operands, context, values)
+    })
 }
 
 /// Dispatches an `ext/hash` call over already evaluated arguments.

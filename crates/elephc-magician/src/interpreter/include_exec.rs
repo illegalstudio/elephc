@@ -30,9 +30,9 @@ pub(super) fn eval_nested_eval(
         return Err(EvalStatus::RuntimeFatal);
     };
     let source = eval_owned_expr(code, context, scope, values)?;
-    let code = values.string_bytes(source);
-    let released = eval_release_value(context, values, source);
-    let code = code.and_then(|code| released.map(|()| code))?;
+    let code = with_consumed_eval_cell(source, context, values, |source, _, values| {
+        values.string_bytes(source)
+    })?;
     let program = parse_fragment_cached(&code).map_err(EvalParseError::status)?;
     context.push_eval_backtrace_boundary();
     let outcome = with_executable_cache_key(&code, || {
@@ -51,8 +51,10 @@ pub(super) fn eval_include_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let path = eval_expr(path, context, scope, values)?;
-    let path = eval_path_string(path, values)?;
+    let path = eval_owned_expr(path, context, scope, values)?;
+    let path = with_consumed_eval_cell(path, context, values, |path, _, values| {
+        eval_path_string(path, values)
+    })?;
     let resolved_path = eval_resolve_include_path(&path, context);
     let include_key = eval_include_key(&resolved_path);
     if once && context.has_included_file(&include_key) {

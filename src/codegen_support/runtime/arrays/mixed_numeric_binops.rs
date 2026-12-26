@@ -12,6 +12,7 @@
 //! - Only the fresh numeric result is owned; an input cell must never be returned,
 //!   retained, released or published through another callback or heap object.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::{
     abi,
@@ -57,22 +58,22 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag and value words
     emitter.instruction("str x0, [sp, #32]");                                   // save the right runtime value tag for numeric dispatch
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime value tag
-    emitter.instruction("cmp x9, #2");                                          // does the left operand hold a double payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT); // does the left operand hold a double payload?
     emitter.instruction("b.eq __rt_mixed_numeric_float_path");                  // any double payload makes the whole operation double-valued
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the right runtime value tag
-    emitter.instruction("cmp x9, #2");                                          // does the right operand hold a double payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT); // does the right operand hold a double payload?
     emitter.instruction("b.eq __rt_mixed_numeric_float_path");                  // any double payload makes the whole operation double-valued
 
     // -- a float-form numeric-string operand ("1.5") forces the float path --
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime value tag
-    emitter.instruction("cmp x9, #1");                                          // does the left operand hold a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // does the left operand hold a string payload?
     emitter.instruction("b.ne __rt_mixed_numeric_str_check_right");             // left is not a string: test the right operand instead
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed left string operand for classification
     emitter.instruction("bl __rt_mixed_str_operand_is_float");                  // classify the left string as int-form or float-form via PHP grammar
     emitter.instruction("cbnz x0, __rt_mixed_numeric_float_path");              // a float-form left string makes the whole operation double-valued
     emitter.label("__rt_mixed_numeric_str_check_right");
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the right runtime value tag
-    emitter.instruction("cmp x9, #1");                                          // does the right operand hold a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // does the right operand hold a string payload?
     emitter.instruction("b.ne __rt_mixed_numeric_int_path");                    // right is not a string: fall through to the integer path
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed right string operand for classification
     emitter.instruction("bl __rt_mixed_str_operand_is_float");                  // classify the right string as int-form or float-form via PHP grammar
@@ -110,10 +111,8 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("b.ne __rt_mixed_numeric_int_overflow");                // promote to double when signed multiplication overflowed
 
     emitter.label("__rt_mixed_numeric_box_int");
-    emitter.instruction("mov x1, x0");                                          // move the integer result into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // integer payloads do not use a high word
-    emitter.instruction("mov x0, #0");                                          // runtime tag 0 = integer
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_scalar(emitter, elephc_memoir::ValueTag::INT);
     emitter.instruction("b __rt_mixed_numeric_done");                           // restore the helper frame and return the boxed result
 
     emitter.label("__rt_mixed_numeric_int_overflow");
@@ -153,10 +152,8 @@ pub fn emit_mixed_numeric_binops(emitter: &mut Emitter) {
     emitter.instruction("fmul d0, d0, d1");                                     // compute the double multiplication result
 
     emitter.label("__rt_mixed_numeric_box_float");
-    emitter.instruction("fmov x1, d0");                                         // move the double bits into the Mixed helper payload register
-    emitter.instruction("mov x2, xzr");                                         // double payloads do not use a high word
-    emitter.instruction("mov x0, #2");                                          // runtime tag 2 = double
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_done");
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -210,20 +207,20 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer for unboxing
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag and value words
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the right runtime value tag for numeric dispatch
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 2");                         // does the left operand hold a double payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 32]", elephc_memoir::ValueTag::FLOAT); // does the left operand hold a double payload?
     emitter.instruction("je __rt_mixed_numeric_float_path_linux_x86_64");       // any double payload makes the whole operation double-valued
-    emitter.instruction("cmp QWORD PTR [rbp - 40], 2");                         // does the right operand hold a double payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 40]", elephc_memoir::ValueTag::FLOAT); // does the right operand hold a double payload?
     emitter.instruction("je __rt_mixed_numeric_float_path_linux_x86_64");       // any double payload makes the whole operation double-valued
 
     // -- a float-form numeric-string operand ("1.5") forces the float path --
-    emitter.instruction("cmp QWORD PTR [rbp - 32], 1");                         // does the left operand hold a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 32]", elephc_memoir::ValueTag::STRING); // does the left operand hold a string payload?
     emitter.instruction("jne __rt_mixed_numeric_str_check_right_x86_64");       // left is not a string: test the right operand instead
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed left string operand for classification
     emitter.instruction("call __rt_mixed_str_operand_is_float");                // classify the left string as int-form or float-form via PHP grammar
     emitter.instruction("test rax, rax");                                       // is the left string float-form?
     emitter.instruction("jne __rt_mixed_numeric_float_path_linux_x86_64");      // a float-form left string makes the whole operation double-valued
     emitter.label("__rt_mixed_numeric_str_check_right_x86_64");
-    emitter.instruction("cmp QWORD PTR [rbp - 40], 1");                         // does the right operand hold a string payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "QWORD PTR [rbp - 40]", elephc_memoir::ValueTag::STRING); // does the right operand hold a string payload?
     emitter.instruction("jne __rt_mixed_numeric_int_path_linux_x86_64");        // right is not a string: fall through to the integer path
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed right string operand for classification
     emitter.instruction("call __rt_mixed_str_operand_is_float");                // classify the right string as int-form or float-form via PHP grammar
@@ -265,8 +262,8 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_mixed_numeric_box_int_linux_x86_64");
     emitter.instruction("mov rdi, r10");                                        // move the integer result into the Mixed helper payload register
     emitter.instruction("xor rsi, rsi");                                        // integer payloads do not use a high word
-    emitter.instruction("mov rax, 0");                                          // runtime tag 0 = integer
-    emitter.instruction("call __rt_mixed_from_value");                          // box the integer result into a Mixed cell
+    // Box the integer result into a Mixed cell
+    mixed_boxing::emit_tagged(emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
     emitter.instruction("jmp __rt_mixed_numeric_done_linux_x86_64");            // restore the helper frame and return the boxed result
 
     emitter.label("__rt_mixed_numeric_int_overflow_linux_x86_64");
@@ -304,10 +301,8 @@ fn emit_mixed_numeric_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mulsd xmm0, xmm1");                                    // compute the double multiplication result
 
     emitter.label("__rt_mixed_numeric_box_float_linux_x86_64");
-    emitter.instruction("movq rdi, xmm0");                                      // move the double bits into the Mixed helper payload register
-    emitter.instruction("xor rsi, rsi");                                        // double payloads do not use a high word
-    emitter.instruction("mov rax, 2");                                          // runtime tag 2 = double
-    emitter.instruction("call __rt_mixed_from_value");                          // box the double result into a Mixed cell
+    // Box the double result into a Mixed cell
+    mixed_boxing::emit_float(emitter);
 
     emitter.label("__rt_mixed_numeric_done_linux_x86_64");
     emitter.instruction("add rsp, 80");                                         // release the helper stack frame
