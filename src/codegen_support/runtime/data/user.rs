@@ -371,6 +371,9 @@ pub(crate) fn emit_runtime_data_user(
         ("_reflection_exception_class_id", "ReflectionException"),
         // Emitted for `__rt_assert`, which raises a failing assertion's AssertionError.
         ("_assertion_error_class_id", "AssertionError"),
+        // Emitted for `__rt_dir`, which builds the object `dir()` returns with no EIR class
+        // reference to hang the id off.
+        ("_directory_class_id", "Directory"),
     ] {
         let class_id = all_class_id_by_name
             .get(class_name)

@@ -926,17 +926,31 @@ wrappers are documented in [Streams](streams.md).
 | `readdir()` | `readdir($dir_handle): string\|false` | Read the next entry name from a directory handle (including `.` and `..`); returns `false` once every entry has been read |
 | `closedir()` | `closedir($dir_handle): void` | Close a directory handle opened by `opendir()` |
 | `rewinddir()` | `rewinddir($dir_handle): void` | Rewind a directory handle back to its first entry |
+| `dir()` | `dir($directory, $context = null): Directory\|false` | Open a directory like `opendir()` and return a `Directory` object: its readonly `path` holds the path as given and `handle` the directory stream, and `read()`, `rewind()` and `close()` act like `readdir()`, `rewinddir()` and `closedir()` on that handle. A failed open warns `dir(<path>): Failed to open directory: <reason>` at the call's line and returns `false`; an empty path returns `false` without a warning, as in PHP. The reason is always the system's error message: the stream wrapper's own reasons that PHP gives (a failed or missing `dir_opendir()`, `php://`, an unknown scheme) are not reproduced yet ([#3229](https://github.com/illegalstudio/elephc/issues/3229)). `$directory` binds as a `string` by PHP's rules (a `Stringable` object converts), and `$context` must be a resource or `null`; an accepted context is not used, as for `opendir()`. A method called after the handle was closed (by `close()` or `closedir($d->handle)`) throws `TypeError`, and one called on a `Directory` made without `dir()` throws `Error`. `Directory` is final and cannot be built with `new`, cloned or serialized, as in PHP |
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
+`dir()` reads a directory through an object:
+
+```php
+<?php
+$listing = dir("/etc");
+if ($listing !== false) {
+    while (($entry = $listing->read()) !== false) {
+        echo $listing->path, "/", $entry, "\n";
+    }
+    $listing->close();
+}
+```
+
 ### Null bytes in paths and commands
 
 A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
 
-- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
+- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `dir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
 - **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
 - **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
 

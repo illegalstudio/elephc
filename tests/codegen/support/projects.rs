@@ -56,8 +56,7 @@ fn generate_project_asm(
     )
     .expect("EIR backend codegen failed for project fixture");
     let mut runtime_features = ir_module.required_runtime_features;
-    runtime_features.handler_state |= generated_user_asm.handler_state;
-    runtime_features.object_clone |= generated_user_asm.object_clone;
+    generated_user_asm.add_runtime_features(&mut runtime_features);
     let user_asm = generated_user_asm.asm;
     let runtime_asm =
         elephc::codegen::generate_runtime_with_features(heap_size, target(), runtime_features);
