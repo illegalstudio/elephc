@@ -112,6 +112,97 @@ pub(super) fn eval_sync_globals(ctx: &FunctionContext<'_>) -> Vec<EvalSyncGlobal
     globals
 }
 
+/// Tells whether the interpreter can use a program global's compiled storage directly.
+/// Typed `--web` request storage holds raw payloads and is still copied in and out.
+fn eval_global_is_bound(global: &EvalSyncGlobal) -> bool {
+    matches!(global.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+}
+
+/// Keeps the program globals that need copying around each interpreted fragment.
+pub(super) fn copied_eval_globals(globals: Vec<EvalSyncGlobal>) -> Vec<EvalSyncGlobal> {
+    globals.into_iter().filter(|global| !eval_global_is_bound(global)).collect()
+}
+
+/// Points the eval global scope at the storage compiled code uses for boxed program globals.
+///
+/// Compiled code called by the fragment, or between two fragments, then shares every global with
+/// interpreted code instead of racing a copy that is written back afterwards. A top-level frame
+/// keeps the names its own locals supply out of the table.
+pub(super) fn bind_eval_native_globals(ctx: &mut FunctionContext<'_>, globals: &[EvalSyncGlobal]) {
+    emit_native_globals_binding(ctx, globals, EVAL_GLOBAL_SCOPE_HANDLE_OFFSET);
+}
+
+/// Gives a compiled literal fragment the same direct access through its activation scope, and
+/// returns whether that binding must end with the fragment.
+///
+/// Without the interpreter nothing else can observe a copy, so the globals keep being copied. The
+/// top-level activation scope is the global scope. A function's own scope only borrows the names
+/// its fragments see as globals: declared aliases and superglobals.
+pub(super) fn bind_eval_literal_globals(ctx: &mut FunctionContext<'_>, globals: &[EvalSyncGlobal]) -> bool {
+    if !ctx.module.required_runtime_features.eval_bridge { return false; }
+    if ctx.is_main {
+        emit_native_globals_binding(ctx, globals, EVAL_SCOPE_HANDLE_OFFSET);
+        return false;
+    }
+    let aliases = eval_global_aliases(ctx);
+    let visible: Vec<_> = globals.iter().filter(|global| {
+        crate::superglobals::is_superglobal(&global.name)
+            || aliases.iter().any(|alias| alias.name == global.name)
+    }).cloned().collect();
+    emit_native_globals_binding(ctx, &visible, EVAL_SCOPE_HANDLE_OFFSET)
+}
+
+/// Ends a function scope's temporary access to program globals, so that a later local variable
+/// with the name of an unset alias gets an entry of its own.
+pub(super) fn unbind_eval_literal_globals(ctx: &mut FunctionContext<'_>) {
+    ctx.emitter.comment("-- unbind compiled program globals from the activation scope --");
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), 0);
+    emit_native_globals_bind_call(ctx, EVAL_SCOPE_HANDLE_OFFSET);
+}
+
+/// Emits the static table of the bindable globals and binds it to the scope handle stored at
+/// `scope_offset`. Returns false when there was nothing to bind.
+fn emit_native_globals_binding(
+    ctx: &mut FunctionContext<'_>,
+    globals: &[EvalSyncGlobal],
+    scope_offset: usize,
+) -> bool {
+    let mut words = Vec::new();
+    for global in globals {
+        if !eval_global_is_bound(global) || main_eval_local_supplies_global(ctx, &global.name) {
+            continue;
+        }
+        let (name, name_len) = ctx.data.add_string(global.name.as_bytes());
+        let value = ir_global_symbol(&global.name);
+        // The second word belongs to the persistent reference protocol of the compiled store.
+        ctx.data.add_comm(value.clone(), 16);
+        let written = ir_global_written_symbol(&global.name);
+        ctx.data.add_comm(written.clone(), 8);
+        words.extend([
+            DataWord::Symbol(name), DataWord::U64(name_len as u64),
+            DataWord::Symbol(value), DataWord::Symbol(written),
+        ]);
+    }
+    if words.is_empty() { return false; }
+    let count = (words.len() / 4) as i64;
+    let table = ctx.data.add_words(words);
+    ctx.emitter.comment("-- bind compiled program globals into the eval global scope --");
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &table);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), count);
+    emit_native_globals_bind_call(ctx, scope_offset);
+    true
+}
+
+/// Calls the bridge binding entry point with its table and count arguments already loaded.
+fn emit_native_globals_bind_call(ctx: &mut FunctionContext<'_>, scope_offset: usize) {
+    let scope_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, scope_arg, scope_offset);
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_bind_native_globals_v1");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
 /// Keeps only eval-sync globals whose PHP name appears in `names`.
 pub(super) fn filter_eval_sync_globals_by_name(
     globals: Vec<EvalSyncGlobal>,
@@ -149,6 +240,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
         .module
         .functions
         .iter()
+        .chain(ctx.module.class_methods.iter())
         .chain(ctx.module.closures.iter())
     {
         for inst in &function.instructions {
@@ -158,7 +250,10 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             // Only real global storage instructions make a name a program
             // global; eval scope ops reference names through the same data
             // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
+            let defines_only = matches!(inst.op, Op::MarkGlobalWritten | Op::ClearGlobalWritten);
+            if !defines_only
+                && !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal)
+            {
                 continue;
             }
             if !is_typed_superglobal {
@@ -168,6 +263,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
                 // written as scalars and read back as Mixed after a barrier.
                 return Some(PhpType::Mixed);
             }
+            if defines_only { continue; }
             let candidate = global_instruction_value_type(function, inst)?;
             let candidate = candidate.codegen_repr();
             if !eval_sync_global_type_supported(&candidate) {
@@ -404,7 +500,8 @@ pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &Eval
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
-    abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
+    let referenced = super::super::super::globals_constants::global_may_hold_reference(ctx, &global.name, &ty);
+    super::super::super::globals_constants::load_global_value(ctx, &symbol, &ty, referenced);
 }
 
 /// Retains existing Mixed cells or boxes raw values before transferring ownership to eval.

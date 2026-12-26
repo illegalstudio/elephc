@@ -202,10 +202,14 @@ pub(in crate::interpreter) fn eval_array_push_unshift_declared_call(
     if args.len() < 2 || !eval_call_args_are_plain_positional(args) {
         return Err(EvalStatus::RuntimeFatal);
     }
-    let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(&args[0], context, scope, values)?;
+    let (mut array, mut target) = super::mutation::eval_array_mutation_lvalue_arg(&args[0], context, scope, values)?;
     let mut inserted = Vec::with_capacity(args.len() - 1);
     for arg in &args[1..] {
         inserted.push(eval_expr(arg.value(), context, scope, values)?);
+    }
+    // The array is passed by reference, so it is the variable's value after the other arguments.
+    if matches!(args[0].value(), EvalExpr::LoadVar(_)) {
+        (array, target) = super::mutation::eval_array_mutation_lvalue_arg(&args[0], context, scope, values)?;
     }
 
     let replacement = eval_array_push_unshift_replacement(name, array, &inserted, values)?;

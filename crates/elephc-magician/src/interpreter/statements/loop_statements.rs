@@ -49,7 +49,34 @@ pub(in crate::interpreter) fn execute_switch_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let subject = eval_expr(expr, context, scope, values)?;
+    // PHP compares a plain variable's current value with each case and keeps no copy of it; any
+    // other subject is evaluated once and lives until the switch ends.
+    if matches!(expr, EvalExpr::LoadVar(_)) {
+        let start = switch_start_index(cases, context, scope, values, |context, scope, values| {
+            eval_owned_expr(expr, context, scope, values)
+        })?;
+        return execute_switch_bodies(cases, start, context, scope, values);
+    }
+    let subject = eval_owned_expr(expr, context, scope, values)?;
+    let result = switch_start_index(cases, context, scope, values, |_, _, values| values.retain(subject))
+        .and_then(|start| execute_switch_bodies(cases, start, context, scope, values));
+    let released = eval_release_value(context, values, subject);
+    match (result, released) {
+        (Ok(control), Ok(())) => Ok(control),
+        (Err(status), _) | (Ok(_), Err(status)) => Err(status),
+    }
+}
+
+/// Returns the first case that loosely equals the subject, else the default case.
+/// `subject` supplies an owned cell to compare after each case expression has run.
+fn switch_start_index<V: RuntimeValueOps>(
+    cases: &[EvalSwitchCase],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    mut subject: impl FnMut(&mut ElephcEvalContext, &mut ElephcEvalScope, &mut V)
+        -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<Option<usize>, EvalStatus> {
     let mut default_index = None;
     let mut matched_index = None;
     for (index, case) in cases.iter().enumerate() {
@@ -59,16 +86,31 @@ pub(in crate::interpreter) fn execute_switch_stmt(
             }
             continue;
         };
-        let condition = eval_expr(condition, context, scope, values)?;
-        let matches = values.compare(EvalBinOp::LooseEq, subject, condition)?;
-        if values.truthy(matches)? {
+        let mut equal = false;
+        with_eval_void_operands(&[condition], context, scope, values, |args, context, scope, values| {
+            let subject = subject(context, scope, values)?;
+            let compared = eval_comparison_condition(EvalBinOp::LooseEq, subject, args[0], values);
+            let released = eval_release_value(context, values, subject);
+            equal = compared?;
+            released
+        })?;
+        if equal {
             matched_index = Some(index);
             break;
         }
     }
-    let Some(start_index) = matched_index.or(default_index) else {
-        return Ok(EvalControl::None);
-    };
+    Ok(matched_index.or(default_index))
+}
+
+/// Runs the selected case and the ones it falls through to.
+fn execute_switch_bodies(
+    cases: &[EvalSwitchCase],
+    start: Option<usize>,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalControl, EvalStatus> {
+    let Some(start_index) = start else { return Ok(EvalControl::None); };
     for case in &cases[start_index..] {
         match execute_statements(&case.body, context, scope, values)? {
             EvalControl::None => {}

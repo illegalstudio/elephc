@@ -57,8 +57,14 @@ pub(in crate::interpreter) fn eval_builtin_unset(
                 eval_property_unset_result(object, property, context, values)?;
             }
             EvalExpr::DynamicPropertyGet { object, property } => {
+                let early = if matches!(object.as_ref(), EvalExpr::LoadVar(_)) {
+                    Some(eval_dynamic_member_name(property, context, scope, values)?)
+                } else { None };
                 let object = eval_expr(object, context, scope, values)?;
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
+                let property = match early {
+                    Some(name) => name,
+                    None => eval_dynamic_member_name(property, context, scope, values)?,
+                };
                 eval_property_unset_result(object, &property, context, values)?;
             }
             _ => return Err(EvalStatus::RuntimeFatal),

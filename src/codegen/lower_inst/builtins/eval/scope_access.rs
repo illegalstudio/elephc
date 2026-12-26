@@ -23,6 +23,8 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_scope_get(
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
+    // A variable in a PHP reference set reads as its value, not as the shared wrapper.
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
     store_if_result(ctx, inst)
 }
 

@@ -193,7 +193,9 @@ catchReloadedEval($source);
     let (reload, finish) = reload.split_once("finish guarded eval scope writeback")
         .expect("guarded scope completion");
     assert!(reload.contains("publish eval local replacement"), "{target}: {reload}");
-    assert!(reload.contains("publish eval global replacement"), "{target}: {reload}");
+    // The fragment wrote `$marker` straight into compiled storage, so nothing is left to publish.
+    assert!(asm.contains("bind compiled program globals into the eval global scope"), "{target}");
+    assert!(!reload.contains("publish eval global replacement"), "{target}: {reload}");
     assert!(reload.contains("__rt_cleanup_invoke"), "{target}: {reload}");
     let throw = finish.find("__rt_throw_current").expect("delayed native throw");
     let restored = if target == "linux-x86_64" { "add rsp, 208" } else { "add sp, sp, #208" };

@@ -218,6 +218,7 @@ unset($source);
 }
 
 /// Immediate array indexing releases temporary containers while keeping extracted payloads alive.
+/// As in PHP, a plain variable is fetched after its index, so the last read sees the new array.
 #[test]
 fn test_core_eval_array_read_releases_temporary_container_and_index() {
     let out = compile_and_run_with_heap_debug(r#"<?php
@@ -225,12 +226,12 @@ function evalArrayReadOwners(string $source): void { eval($source); }
 $source = 'echo strlen(["key" => str_repeat("x", 48)]["key"]), ":";
 echo gc_status()["protected"] ? "protected" : "ready", "|";
 $items = [10, 20];
-echo $items[eval("\$items = []; return 1;")], "|"; // ' . $argc;
+echo $items[eval("\$items = [30, 40]; return 1;")], "|"; // ' . $argc;
 for ($i = 0; $i < 3; $i++) { evalArrayReadOwners($source); }
 unset($source);
 "#);
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "48:ready|20|".repeat(3), "{}", out.stderr);
+    assert_eq!(out.stdout, "48:ready|40|".repeat(3), "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 

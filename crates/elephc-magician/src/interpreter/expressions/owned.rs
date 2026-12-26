@@ -63,6 +63,29 @@ pub(super) fn with_owned_receiver<V: RuntimeValueOps>(
     }
 }
 
+/// Resolves a runtime property name with its receiver in PHP's order: a plain variable is
+/// fetched after the name, so it is the value left by any code the name expression ran.
+pub(super) fn with_owned_dynamic_receiver<V: RuntimeValueOps>(
+    object: &EvalExpr,
+    property: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    read: impl FnOnce(RuntimeCellHandle, &str, &mut ElephcEvalContext, &mut V)
+        -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let early = if matches!(object, EvalExpr::LoadVar(_)) {
+        Some(eval_dynamic_member_name(property, context, scope, values)?)
+    } else { None };
+    with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
+        let property = match early {
+            Some(name) => name,
+            None => eval_dynamic_member_name(property, context, scope, values)?,
+        };
+        read(object, &property, context, values)
+    })
+}
+
 /// Copies a variable's value and preserves array side metadata.
 pub(in crate::interpreter) fn copy_scope_value(
     value: RuntimeCellHandle,

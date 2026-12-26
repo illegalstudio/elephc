@@ -62,6 +62,66 @@ fn eval_superglobal_scope(
         .filter(|global| *global != scope as *const ElephcEvalScope as *mut ElephcEvalScope)
 }
 
+/// Runs one call and holds every compiled global its arguments read until the call has finished.
+///
+/// Builtins evaluate later arguments, callbacks and string conversions while they still borrow
+/// earlier ones. Compiled code reached that way can replace such a global, which releases its
+/// cell at once, so `borrow_scope_cell` leases it here. PHP's own argument copies live as long.
+/// Only argument values are leased: `without_call_leases` excludes what is read to compute them.
+pub(in crate::interpreter) fn with_call_leases<V: RuntimeValueOps>(
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    call: impl FnOnce(&mut ElephcEvalContext, &mut ElephcEvalScope, &mut V)
+        -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let outer = scope.replace_call_leases(Some(Vec::new()));
+    let result = call(context, scope, values);
+    let leases = scope.replace_call_leases(outer).unwrap_or_default();
+    if leases.is_empty() { return result; }
+    finish_eval_argument_values(result, leases, context, values)
+}
+
+/// Evaluates something that owns what it reads, so its reads need no lease until the call ends.
+pub(in crate::interpreter) fn without_call_leases<T>(
+    scope: &mut ElephcEvalScope,
+    evaluate: impl FnOnce(&mut ElephcEvalScope) -> T,
+) -> T {
+    let leases = scope.replace_call_leases(None);
+    let result = evaluate(scope);
+    scope.replace_call_leases(leases);
+    result
+}
+
+/// Returns a borrowed variable cell, leased by the current call when compiled code can free it.
+pub(in crate::interpreter) fn borrow_scope_cell(
+    context: &ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    name: &str,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Some(cell) = visible_scope_cell(context, scope, name) else { return Ok(None); };
+    if scope.call_leases().is_some() && names_native_global(context, scope, name) {
+        let lease = values.retain(cell)?;
+        if let Some(leases) = scope.call_leases() { leases.push(lease); }
+    }
+    Ok(Some(cell))
+}
+
+/// Tells whether a name reads compiled program-global storage, directly or through an alias.
+fn names_native_global(context: &ElephcEvalContext, scope: &ElephcEvalScope, name: &str) -> bool {
+    let Some(global_name) = eval_global_target(context, scope, name) else {
+        return scope.is_native_global(name);
+    };
+    match context.global_scope_ptr() {
+        Some(global) if !std::ptr::eq(global, scope) => {
+            // SAFETY: the context only publishes a global scope while its owner is alive.
+            unsafe { global.as_ref() }.is_some_and(|global| global.is_native_global(global_name))
+        }
+        _ => scope.is_native_global(global_name),
+    }
+}
+
 /// Returns the eval-visible entry for a variable, following `global` aliases.
 pub(in crate::interpreter) fn scope_entry(
     context: &ElephcEvalContext,
@@ -266,6 +326,9 @@ pub(in crate::interpreter) fn set_reference_alias(
         scope.mark_global_alias_to(target.to_string(), source.to_string());
         return Ok(Vec::new());
     }
+    if target != source && (scope.is_native_global(target) || scope.is_native_global(source)) {
+        return bind_native_global_reference(context, scope, target, source, values);
+    }
     let (cell, ownership) = scope_entry(context, scope, source)
         .filter(|entry| entry.flags().is_visible())
         .map_or_else(
@@ -274,6 +337,23 @@ pub(in crate::interpreter) fn set_reference_alias(
         )?;
     if values.is_reference(cell)? { context.bind_local_reference_types(cell, &types); }
     Ok(scope.set_reference(target.to_string(), source.to_string(), cell, ownership))
+}
+
+/// Aliases two names of a scope when compiled code owns the storage of at least one of them.
+///
+/// The scope's own alias groups share one lease that only this crate moves around, so the binding
+/// goes through a persistent reference cell both names own. Compiled stores follow such a cell.
+fn bind_native_global_reference(
+    context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope, target: &str, source: &str,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
+    let reference = eval_persistent_variable_reference(source, context, scope, values)?
+        .ok_or(EvalStatus::UnsupportedConstruct)?;
+    let reference = values.retain(reference)?;
+    // Leave the target's previous reference set before joining the new one.
+    let mut replaced: Vec<_> = scope.unset_respecting_references(target).into_iter().collect();
+    replaced.extend(scope.set(target, reference, ScopeCellOwnership::Owned));
+    Ok(replaced)
 }
 
 /// Unsets a variable, removing only the local alias when the name is a `global` alias.

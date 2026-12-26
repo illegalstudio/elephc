@@ -296,6 +296,25 @@ pub(in crate::interpreter) fn with_eval_operands<V: RuntimeValueOps>(
     finish_eval_argument_values(result, operands, context, values)
 }
 
+/// Owns an array and its index while an element is read, in PHP's order: a plain variable is
+/// fetched after the index, so it is the value left by any code the index expression ran.
+pub(in crate::interpreter) fn with_eval_element_operands<V: RuntimeValueOps>(
+    array: &EvalExpr,
+    index: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(RuntimeCellHandle, RuntimeCellHandle, &mut ElephcEvalContext, &mut V)
+        -> Result<RuntimeCellHandle, EvalStatus>,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if matches!(array, EvalExpr::LoadVar(_)) {
+        return with_eval_operands(&[index, array], context, scope, values,
+            |args, context, _, values| consume(args[1], args[0], context, values));
+    }
+    with_eval_operands(&[array, index], context, scope, values,
+        |args, context, _, values| consume(args[0], args[1], context, values))
+}
+
 /// Keeps operands alive through a statement and releases every lease on success or failure.
 pub(in crate::interpreter) fn with_eval_void_operands<V: RuntimeValueOps>(
     args: &[&EvalExpr],

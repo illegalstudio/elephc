@@ -105,7 +105,7 @@ pub struct DataSection {
     float_dedup: HashMap<u64, String>,
     word_dedup: HashMap<Vec<DataWord>, String>,
     word_index: HashMap<String, usize>,
-    comm_dedup: HashMap<String, String>,
+    comm_dedup: HashMap<String, usize>,
     static_locals: Vec<StaticLocalRecord>,
     static_local_dedup: HashMap<String, usize>,
     extern_callback_slots: Vec<String>,
@@ -230,14 +230,17 @@ impl DataSection {
         label.to_owned()
     }
 
-    /// Looks up `label` in the common-symbol deduplication map; if found, returns the existing label.
-    /// Otherwise inserts `label` into `comm_entries` with the given `size` and returns `label` unchanged.
+    /// Declares common storage for `label`, once, and returns `label` unchanged.
+    /// Users of one symbol can need different amounts of it (a plain global load reads one word,
+    /// a reference-following store also clears the second), so the largest request wins.
     pub fn add_comm(&mut self, label: String, size: usize) -> String {
-        if let Some(existing) = self.comm_dedup.get(&label) {
-            return existing.clone();
+        if let Some(index) = self.comm_dedup.get(&label) {
+            let declared = &mut self.comm_entries[*index].1;
+            *declared = size.max(*declared);
+            return label;
         }
 
-        self.comm_dedup.insert(label.clone(), label.clone());
+        self.comm_dedup.insert(label.clone(), self.comm_entries.len());
         self.comm_entries.push((label.clone(), size));
         label
     }
@@ -393,6 +396,20 @@ mod tests {
 
         assert!(asm.contains(r#".ascii "a\000b""#));
         assert!(!asm.contains(r#"\x00b"#));
+    }
+
+    /// Verifies that users of one common symbol get the largest size any of them asked for.
+    #[test]
+    fn test_common_symbol_keeps_largest_requested_size() {
+        let mut data = DataSection::new();
+        for size in [8, 16, 8] {
+            data.add_comm("_shared".to_string(), size);
+        }
+
+        let asm = data.emit(linux(Arch::X86_64));
+
+        assert_eq!(asm.matches(".comm _shared").count(), 1);
+        assert!(asm.contains(".comm _shared, 16"));
     }
 
     /// Verifies that symbol word records emit quad symbols.

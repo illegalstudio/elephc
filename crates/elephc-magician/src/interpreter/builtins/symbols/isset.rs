@@ -89,8 +89,14 @@ pub(in crate::interpreter) fn eval_isset_arg(
         });
     }
     if let EvalExpr::DynamicPropertyGet { object, property } = arg {
+        let early_name = if matches!(object.as_ref(), EvalExpr::LoadVar(_)) {
+            Some(eval_dynamic_member_name(property, context, scope, values)?)
+        } else { None };
         return with_eval_probe_operand(object, context, scope, values, |object, context, scope, values| {
-            let property = eval_dynamic_member_name(property, context, scope, values)?;
+            let property = match early_name {
+                Some(name) => name,
+                None => eval_dynamic_member_name(property, context, scope, values)?,
+            };
             eval_property_isset_result(object, &property, context, values)
         });
     }
@@ -135,10 +141,13 @@ pub(in crate::interpreter) fn eval_isset_arg(
     }
     if let EvalExpr::ArrayGet { array, index } = arg {
         let mut exists = false;
-        with_eval_void_operands(&[array.as_ref(), index.as_ref()], context, scope, values,
+        // A plain variable is fetched after its index, as in an ordinary read.
+        let late = matches!(array.as_ref(), EvalExpr::LoadVar(_));
+        let operands = if late { [index.as_ref(), array.as_ref()] } else { [array.as_ref(), index.as_ref()] };
+        with_eval_void_operands(&operands, context, scope, values,
             |args, context, _, values| {
-                let array = args[0].borrowed();
-                let index = args[1].borrowed();
+                let array = args[usize::from(late)].borrowed();
+                let index = args[usize::from(!late)].borrowed();
                 if values.type_tag(array)? == EVAL_TAG_OBJECT {
                     exists = eval_array_access_isset_result(array, index, context, values)?;
                 } else {

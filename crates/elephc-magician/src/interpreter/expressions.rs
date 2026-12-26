@@ -76,20 +76,40 @@ fn eval_null_coalesce_value(
             })
         }
         EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                if !eval_property_isset_result(object, &property, context, values)? {
+            with_owned_dynamic_receiver(object, property, context, scope, values, |object, property, context, values| {
+                if !eval_property_isset_result(object, property, context, values)? {
                     return values.null();
                 }
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
+                eval_property_get_with_result_ownership(object, property, context, values, true)
             })
         }
         _ => eval_expr_with_result_ownership(expr, context, scope, values, own_result),
     }
 }
 
-/// Preserves expression evaluation order while optionally owning the selected result.
+/// Evaluates an expression, leasing for the current call only its result and not its operands.
 fn eval_expr_with_result_ownership(
+    expr: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+    own_result: bool,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if matches!(expr, EvalExpr::LoadVar(_)) || scope.call_leases().is_none() {
+        return eval_unleased_expr(expr, context, scope, values, own_result);
+    }
+    let result = without_call_leases(scope, |scope| {
+        eval_unleased_expr(expr, context, scope, values, own_result)
+    })?;
+    if result.is_borrowed() {
+        let lease = values.retain(result)?;
+        if let Some(leases) = scope.call_leases() { leases.push(lease); }
+    }
+    Ok(result)
+}
+
+/// Preserves expression evaluation order while optionally owning the selected result.
+fn eval_unleased_expr(
     expr: &EvalExpr,
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
@@ -115,8 +135,8 @@ fn eval_expr_with_result_ownership(
             }
         }
         EvalExpr::ArrayGet { array, index } => {
-            with_eval_operands(&[array, index], context, scope, values, |args, context, _, values| {
-                let result = eval_array_get_result(args[0], args[1], context, values)?;
+            with_eval_element_operands(array, index, context, scope, values, |array, index, context, values| {
+                let result = eval_array_get_result(array, index, context, values)?;
                 if result.is_borrowed() { values.retain(result) } else { Ok(result) }
             })
         }
@@ -170,9 +190,8 @@ fn eval_expr_with_result_ownership(
             })
         }
         EvalExpr::DynamicPropertyGet { object, property } => {
-            with_owned_receiver(object, context, scope, values, |object, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_get_with_result_ownership(object, &property, context, values, true)
+            with_owned_dynamic_receiver(object, property, context, scope, values, |object, property, context, values| {
+                eval_property_get_with_result_ownership(object, property, context, values, true)
             })
         }
         EvalExpr::DynamicStaticMethodCall {
@@ -237,7 +256,9 @@ fn eval_expr_with_result_ownership(
             eval_instanceof_expr(value, target, context, scope, values)
         }
         EvalExpr::LoadVar(name) => {
-            if let Some(value) = visible_scope_cell(context, scope, name) {
+            let value = if own_result { visible_scope_cell(context, scope, name) }
+                else { borrow_scope_cell(context, scope, name, values)? };
+            if let Some(value) = value {
                 if own_result { copy_scope_value(value, context, values) } else { Ok(value) }
             } else {
                 values.warning(&format!("Warning: Undefined variable ${name}\n"))?;
@@ -375,7 +396,7 @@ fn eval_expr_with_result_ownership(
         }),
         EvalExpr::NullCoalesce { value, default } => {
             let value = if let EvalExpr::LoadVar(name) = value.as_ref() {
-                match visible_scope_cell(context, scope, name) {
+                match borrow_scope_cell(context, scope, name, values)? {
                     Some(value) if own_result => copy_scope_value(value, context, values)?,
                     Some(value) => value,
                     None => values.null()?,

@@ -42,7 +42,14 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     ensure_eval_global_scope(ctx)?;
     let sync_locals = eval_sync_locals(ctx);
     let sync_globals = eval_sync_globals(ctx);
+    bind_eval_native_globals(ctx, &sync_globals);
+    if !ctx.is_main && !eval_global_aliases(ctx).is_empty() {
+        // A literal fragment that threw left its borrowed names bound to this activation.
+        unbind_eval_literal_globals(ctx);
+    }
     prepare_dynamic_eval_scope_access_mask(ctx, &sync_locals, &sync_globals)?;
+    // Boxed globals are read and written in place; only typed `--web` request storage is copied.
+    let sync_globals = copied_eval_globals(sync_globals);
     let catalog = prepare_eval_scope_flush(ctx)?;
     let global_aliases = eval_global_aliases(ctx);
     flush_dynamic_eval_scope_locals(ctx, &sync_locals)?;
@@ -157,6 +164,12 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     flush_names.extend(write_names.iter().cloned());
     let sync_locals = eval_sync_locals(ctx);
     let sync_globals = eval_sync_globals(ctx);
+    let unbind = bind_eval_literal_globals(ctx, &sync_globals);
+    let sync_globals = if ctx.module.required_runtime_features.eval_bridge {
+        copied_eval_globals(sync_globals)
+    } else {
+        sync_globals
+    };
     let flush_locals = filter_eval_sync_locals_by_name(sync_locals.clone(), &flush_names);
     let flush_globals = filter_eval_sync_globals_by_name(sync_globals.clone(), &flush_names);
     let reload_locals = filter_eval_sync_locals_by_name(sync_locals, &write_names);
@@ -174,6 +187,7 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     );
     reload_eval_scope_locals(ctx, &reload_locals, None)?;
     reload_eval_globals_from_local_scope(ctx, &reload_globals)?;
+    if unbind { unbind_eval_literal_globals(ctx); }
     callable_guards::unguard_saved_owner(ctx.emitter, EVAL_RESULT_GUARD_OFFSET);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_GUARDED_STACK_BYTES);

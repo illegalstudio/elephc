@@ -31,16 +31,9 @@ pub(super) fn execute_property_stmt(
             property,
             source,
         } => {
-            let object = eval_expr(object, context, scope, values)?;
-            let property = eval_dynamic_member_name(property, context, scope, values)?;
-            eval_property_reference_bind_result(
-                object,
-                &property,
-                source,
-                context,
-                scope,
-                values,
-            )?;
+            with_dynamic_property_receiver(object, property, context, scope, values, |object, property, context, scope, values| {
+                eval_property_reference_bind_result(object, property, source, context, scope, values)
+            })?;
             Ok(EvalControl::None)
         }
         EvalStmt::DynamicPropertySet {
@@ -379,9 +372,8 @@ pub(super) fn execute_property_stmt(
             Ok(EvalControl::None)
         }
         EvalStmt::UnsetDynamicProperty { object, property } => {
-            with_eval_void_operands(&[object], context, scope, values, |args, context, scope, values| {
-                let property = eval_dynamic_member_name(property, context, scope, values)?;
-                eval_property_unset_result(args[0], &property, context, values)
+            with_dynamic_property_receiver(object, property, context, scope, values, |object, property, context, _, values| {
+                eval_property_unset_result(object, property, context, values)
             })?;
             Ok(EvalControl::None)
         }
@@ -413,4 +405,27 @@ pub(super) fn execute_property_stmt(
         }
         _ => unreachable!("property dispatcher received a non-property statement"),
     }
+}
+
+/// Owns a receiver and resolves its runtime property name in PHP's order: a plain variable is
+/// fetched after the name, so it is the value left by any code the name expression ran.
+fn with_dynamic_property_receiver<V: RuntimeValueOps>(
+    object: &EvalExpr,
+    property: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut V,
+    consume: impl FnOnce(RuntimeCellHandle, &str, &mut ElephcEvalContext, &mut ElephcEvalScope, &mut V)
+        -> Result<(), EvalStatus>,
+) -> Result<(), EvalStatus> {
+    let early = if matches!(object, EvalExpr::LoadVar(_)) {
+        Some(eval_dynamic_member_name(property, context, scope, values)?)
+    } else { None };
+    with_eval_void_operands(&[object], context, scope, values, |args, context, scope, values| {
+        let property = match early {
+            Some(name) => name,
+            None => eval_dynamic_member_name(property, context, scope, values)?,
+        };
+        consume(args[0], &property, context, scope, values)
+    })
 }

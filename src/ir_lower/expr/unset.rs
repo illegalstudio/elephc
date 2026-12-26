@@ -271,6 +271,7 @@ fn lower_unset_array_access_from_key(
                 if ctx.in_main {
                     ctx.unset_local(name, null, Some(expr.span));
                 } else {
+                    ctx.clear_global_written(name, Some(expr.span));
                     ctx.store_program_global(name, null, Some(expr.span));
                     ctx.clear_global_written(name, Some(expr.span));
                 }
