@@ -2,7 +2,7 @@
 //! Verifies property-receiver ownership cleanup with EIR optimization enabled and disabled.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_core optimizer::property_receiver_ownership`.
+//! - `cargo test --test codegen_tests optimizer::property_receiver_ownership`.
 //!
 //! Key details:
 //! - A concrete object loaded from a Mixed frame slot carries an owned unbox retain
@@ -37,6 +37,7 @@ fn run_property_receiver_fixture(source: &str, ir_opt: bool) -> (String, String)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
+    let _ = fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

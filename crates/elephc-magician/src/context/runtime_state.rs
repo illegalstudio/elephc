@@ -14,22 +14,6 @@ use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
 
 impl ElephcEvalContext {
-    /// Returns whether an earlier complex fragment requires full scope synchronization.
-    pub(crate) const fn eval_scope_sync_requires_full(&self) -> bool {
-        self.scope_sync_requires_full
-    }
-
-    /// Permanently selects full scope synchronization for this activation context.
-    pub(crate) fn require_full_eval_scope_sync(&mut self) {
-        self.scope_sync_requires_full = true;
-    }
-
-    /// Requires full escape validation once foreign callable metadata is possible.
-    /// Draining cell pins or replacing a handler never clears this capability.
-    pub(crate) fn needs_pcntl_escape_scan(&self) -> bool {
-        self.may_have_foreign_pcntl_callables
-    }
-
     /// Pins one foreign callable cell and the context metadata needed to invoke it.
     pub(crate) fn retain_pcntl_foreign_callable(
         &mut self,
@@ -44,7 +28,6 @@ impl ElephcEvalContext {
         let retained = values.retain(callback)?;
         self.pcntl_foreign_callables
             .insert(identity, (retained, owner));
-        self.may_have_foreign_pcntl_callables = true;
         Ok(())
     }
 
@@ -70,7 +53,6 @@ impl ElephcEvalContext {
         let retained = values.retain(target)?;
         self.pcntl_foreign_callables
             .insert(target_identity, (retained, owner));
-        self.may_have_foreign_pcntl_callables = true;
         Ok(())
     }
 
@@ -104,28 +86,6 @@ impl ElephcEvalContext {
     pub fn has_closure(&self, name: &str) -> bool {
         self.closures.contains_key(name)
     }
-
-    /// Detaches persistent value owners before native releases can reenter the context.
-    pub(crate) fn take_persistent_cell_owners(&mut self) -> Vec<RuntimeCellHandle> {
-        self.static_locals.drain().map(|(_, cell)| cell)
-            .chain(self.static_properties.drain().map(|(_, cell)| cell))
-            .chain(self.class_constants.drain().map(|(_, cell)| cell))
-            .chain(self.instance_defaults.drain().map(|(_, cell)| cell))
-            .collect()
-    }
-
-    /// Prevents nested ABI owner releases from freeing a context during destructor callbacks.
-    pub(crate) fn begin_teardown(&mut self) -> bool {
-        if self.teardown_active || self.has_abi_owners() { return false; }
-        self.teardown_active = true;
-        true
-    }
-
-    /// Ends the callback-sensitive release pass before final context reclamation.
-    pub(crate) fn end_teardown(&mut self) { self.teardown_active = false; }
-
-    /// Reports whether a native release callback is still using this context.
-    pub(crate) fn teardown_active(&self) -> bool { self.teardown_active }
 
     /// Returns a stored static local cell for an eval-declared function.
     pub fn static_local(&self, function_name: &str, name: &str) -> Option<RuntimeCellHandle> {
@@ -196,28 +156,6 @@ impl ElephcEvalContext {
             .get(&(normalize_class_name(class_name), name.to_string()))
             .copied()
             .map(RuntimeCellHandle::borrowed)
-    }
-
-    /// Returns the instance default `class_name` evaluated for property storage `name` when it
-    /// was initialized.
-    pub fn instance_default_cell(&self, class_name: &str, name: &str) -> Option<RuntimeCellHandle> {
-        self.instance_defaults
-            .get(&(normalize_class_name(class_name), name.to_string()))
-            .copied()
-            .map(RuntimeCellHandle::borrowed)
-    }
-
-    /// Stores one evaluated instance default and returns any replaced distinct cell.
-    pub fn set_instance_default_cell(
-        &mut self,
-        class_name: &str,
-        name: impl Into<String>,
-        cell: RuntimeCellHandle,
-    ) -> Option<RuntimeCellHandle> {
-        let previous = self
-            .instance_defaults
-            .insert((normalize_class_name(class_name), name.into()), cell);
-        previous.filter(|previous| *previous != cell)
     }
 
     /// Stores one eval class constant cell and returns any replaced distinct cell.
@@ -535,13 +473,6 @@ impl ElephcEvalContext {
         self.clone_reinitialized_properties.contains_key(&identity)
     }
 
-    /// Checks a readonly clone allowance without consuming it before visibility validation.
-    pub(crate) fn clone_property_can_be_reinitialized(&self, identity: u64, property: &str) -> bool {
-        self.clone_reinitialized_properties
-            .get(&identity)
-            .is_some_and(|properties| !properties.contains(property))
-    }
-
     /// Consumes one property's single readonly rewrite allowance in the active phase.
     pub(crate) fn consume_clone_reinitialization(
         &mut self,
@@ -823,45 +754,5 @@ impl ElephcEvalContext {
             return String::new();
         }
         format!("{}({}) : eval()'d code", self.call_file, self.call_line)
-    }
-}
-
-#[cfg(test)]
-mod persistent_owner_tests {
-    use super::*;
-
-    /// Every map entry owns a lease, including equal handles stored in different maps.
-    #[test]
-    fn persistent_cell_drain_preserves_each_map_lease() {
-        let mut context = ElephcEvalContext::new();
-        let first = RuntimeCellHandle::from_raw(1usize as *mut crate::value::RuntimeCell);
-        let second = RuntimeCellHandle::from_raw(2usize as *mut crate::value::RuntimeCell);
-        context.set_static_local("function", "local", first);
-        context.set_static_property("Owner", "value", first);
-        context.set_class_constant_cell("Owner", "TOKEN", second);
-        let cells = context.take_persistent_cell_owners();
-        assert_eq!(cells.iter().filter(|cell| **cell == first).count(), 2);
-        assert_eq!(cells.iter().filter(|cell| **cell == second).count(), 1);
-        assert!(context.static_local("function", "local").is_none());
-        assert!(context.static_property("Owner", "value").is_none());
-        assert!(context.class_constant_cell("Owner", "TOKEN").is_none());
-        assert!(context.take_persistent_cell_owners().is_empty());
-        context.set_static_property("Owner", "replacement", second);
-        assert_eq!(context.take_persistent_cell_owners(), vec![second]);
-    }
-
-    /// Destructor callbacks cannot recursively claim a context already undergoing teardown.
-    #[test]
-    fn persistent_context_teardown_survives_nested_abi_owners() {
-        let mut context = ElephcEvalContext::new();
-        assert!(!context.begin_teardown());
-        assert!(context.release_abi_owner());
-        assert!(context.begin_teardown());
-        assert!(!context.begin_teardown());
-        context.retain_abi_owner().unwrap();
-        assert!(context.release_abi_owner());
-        assert!(context.teardown_active());
-        context.end_teardown();
-        assert!(context.begin_teardown());
     }
 }

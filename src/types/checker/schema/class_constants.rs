@@ -87,10 +87,6 @@ fn validate_constant_declaration(
     };
     let value = constant_value(checker, owner, &constant.name)
         .unwrap_or_else(|| constant.value.clone());
-    // PHP reports a self-referencing constant where it is read, so its declaration is valid.
-    if checker.initializer_is_circular(owner, &value) {
-        return;
-    }
     let previous_class = checker.current_class.replace(owner.to_string());
     let actual = checker.infer_type(&value, &TypeEnv::default());
     checker.current_class = previous_class;
@@ -328,7 +324,7 @@ fn constant_value(
 
 /// Returns whether `expected` accepts every value represented by `actual` without coercion.
 /// `allow_int_to_float` is enabled only for initializer values, never for variance checks.
-pub(super) fn strict_type_accepts(
+fn strict_type_accepts(
     checker: &Checker,
     expected: &PhpType,
     actual: &PhpType,

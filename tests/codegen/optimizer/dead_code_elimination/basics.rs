@@ -40,6 +40,8 @@ echo 7;
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a bare `eval(...)` expression statement is retained because it can
@@ -76,6 +78,8 @@ echo $x;
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a duplicated match arm (same value 1 => "a", 1 => "shadowed") produces
@@ -117,6 +121,8 @@ echo "!";
         &[],
     );
     assert_eq!(out, "a!");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a single live `else` branch is inverted to a plain block when the `if`
@@ -167,4 +173,6 @@ echo 7;
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }

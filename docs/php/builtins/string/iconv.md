@@ -1,6 +1,8 @@
 ---
 title: "iconv()"
 description: "Converts a string from one character encoding to another."
+sidebar:
+  order: 811
 ---
 
 ## iconv()
@@ -20,9 +22,8 @@ Converts a string from one character encoding to another.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/iconv.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/iconv.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

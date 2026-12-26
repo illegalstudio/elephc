@@ -16,16 +16,6 @@ expect_builtin_arity_error!(
     "strlen() takes exactly 1 argument"
 );
 
-/// Verifies `strlen` still rejects a non-coercible argument (an array) after scalar arguments
-/// were made acceptable; PHP throws a `TypeError` for this case at run time.
-#[test]
-fn test_error_strlen_rejects_array_argument() {
-    expect_error(
-        "<?php strlen([]);",
-        "strlen(): Argument #1 ($string) must be of type string, array given",
-    );
-}
-
 // Tests intval() arity error when called with no arguments. The optional second parameter
 // (`$base`) is now accepted, so the derived phrasing is a range rather than an exact count.
 expect_builtin_arity_error!(
@@ -229,13 +219,6 @@ expect_builtin_arity_error!(
     "str_split() takes 1 or 2 arguments"
 );
 
-// Tests addcslashes() arity error when called without its character list.
-expect_builtin_arity_error!(
-    test_error_addcslashes_wrong_args,
-    "<?php addcslashes(\"abc\");",
-    "addcslashes() takes exactly 2 arguments"
-);
-
 // Tests addslashes() arity error when called with no arguments.
 expect_builtin_arity_error!(
     test_error_addslashes_wrong_args,
@@ -290,7 +273,7 @@ expect_builtin_arity_error!(
 expect_builtin_arity_error!(
     test_error_html_entity_decode_wrong_args,
     "<?php html_entity_decode();",
-    "html_entity_decode() takes 1 to 3 arguments"
+    "html_entity_decode() takes exactly 1 argument"
 );
 
 // Tests urldecode() arity error when called with no arguments.
@@ -427,47 +410,3 @@ expect_builtin_arity_error!(
     "<?php $m = strlen(\"ab\"); count_chars(\"ab\", $m);",
     "count_chars() mode argument must be an integer literal in AOT mode"
 );
-
-// Tests that a named argument reaches the same refusal, numbered by the parameter it names.
-expect_builtin_arity_error!(
-    test_error_named_array_argument_at_a_string_parameter,
-    "<?php echo htmlentities(string: [1, 2]);",
-    "htmlentities(): Argument #1 ($string) must be of type string, array given"
-);
-
-// Tests that a bare `array` parameter is refused at a string parameter like a literal is: its
-// layout is unknown until run time, and neither layout is a string.
-expect_builtin_arity_error!(
-    test_error_bare_array_parameter_at_a_string_parameter,
-    "<?php function up(array $a): string { return strtoupper($a); } echo up([\"x\"]);",
-    "strtoupper(): Argument #1 ($string) must be of type string, array given"
-);
-
-/// Verifies `html_entity_decode()` refuses a doctype whose entity table is not implemented.
-#[test]
-fn test_error_html_entity_decode_html5_doctype() {
-    expect_error(
-        "<?php echo html_entity_decode(\"&quot;x&quot;\", ENT_HTML5);",
-        "html_entity_decode() currently supports only the HTML 4.01 doctype flags \
-         (ENT_HTML401); HTML5/XML/XHTML entity tables are not implemented",
-    );
-}
-
-/// Verifies the XML/XHTML doctypes are refused for the same reason.
-#[test]
-fn test_error_html_entity_decode_xml_doctype() {
-    expect_error(
-        "<?php echo html_entity_decode(\"&quot;x&quot;\", ENT_XML1);",
-        "html_entity_decode() currently supports only the HTML 4.01 doctype flags \
-         (ENT_HTML401); HTML5/XML/XHTML entity tables are not implemented",
-    );
-}
-
-/// Verifies a non-UTF-8 encoding is refused rather than decoded with the wrong byte mapping.
-#[test]
-fn test_error_html_entity_decode_non_utf8_encoding() {
-    expect_error(
-        "<?php echo html_entity_decode(\"&quot;x&quot;\", ENT_QUOTES, \"ISO-8859-1\");",
-        "html_entity_decode() currently supports only the UTF-8 encoding",
-    );
-}

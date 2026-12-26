@@ -1,6 +1,8 @@
 ---
 title: "preg_split() - internals"
 description: "Compiler internals for preg_split(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 765
 ---
 
 ## `preg_split()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for preg_split(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/preg_split.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/preg_split.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -24,7 +26,7 @@ description: "Compiler internals for preg_split(): lowering path, type checks, a
 - **Validation**: `checker_hook`
 - **Result type source**: `shared`
 - **Result ownership**: `fresh`
-- **Effects**: `static (17 declared effects)`
+- **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
@@ -37,7 +39,7 @@ description: "Compiler internals for preg_split(): lowering path, type checks, a
 ## Signature summary
 
 ```php
-function preg_split(string $pattern, string $subject, int $limit = -1, int $flags = 0): array|false
+function preg_split(string $pattern, string $subject, int $limit = -1, int $flags = 0): array
 ```
 
 ## What the type checker enforces

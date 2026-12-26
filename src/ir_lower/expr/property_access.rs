@@ -9,87 +9,6 @@
 
 use super::*;
 
-pub(super) mod native_xml_reads;
-mod runtime_hooks;
-mod reference_arguments;
-pub(crate) use reference_arguments::lower_runtime_reference_argument;
-mod write_dimensions;
-pub(crate) use write_dimensions::{lower_native_dimension_write_select, may_have_native_xml_dimensions};
-pub(crate) use write_dimensions::lower_native_dimension_incdec_select_from_values;
-pub(super) mod write_select;
-pub(crate) use write_select::lower_property_write_receiver;
-pub(crate) use write_select::lower_property_reference_receiver;
-pub(crate) use write_select::defer_native_property_write_receiver;
-pub(super) use write_select::lower_property_write_prelude;
-
-/// Borrows guarded XML storage, narrowing opaque object metadata while preserving boxed unions.
-pub(crate) fn borrow_native_xml_property_receiver(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span,
-) -> LoweredValue {
-    let object_type = ctx.builder.value_php_type(object.value);
-    let ty = if object_type.codegen_repr() == PhpType::Mixed {
-        PhpType::Mixed
-    } else if is_opaque_property_object(ctx, &object_type) {
-        PhpType::Object("SimpleXMLElement".into())
-    } else {
-        object_type
-    };
-    let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,
-        Op::Borrow.default_effects(), Some(span));
-    ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
-    receiver
-}
-
-/// Tests whether a boxed receiver may require the native XML property protocol.
-pub(super) fn needs_native_xml_property_dispatch(
-    ctx: &LoweringContext<'_, '_>, object: &Expr, property: &str,
-) -> bool {
-    !property.starts_with("__elephc_") && ctx.classes.contains_key("SimpleXMLElement")
-        && {
-            let ty = super::array_cast_source::array_cast_source_type_for_ir(ctx, object);
-            matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-                || is_opaque_property_object(ctx, &ty)
-        }
-}
-
-/// Recognizes raw object storage whose class and properties are resolved at runtime.
-pub(super) fn is_opaque_property_object(ctx: &LoweringContext<'_, '_>, ty: &PhpType) -> bool {
-    matches!(ty.codegen_repr(), PhpType::Object(class)
-        if class.is_empty() || ctx.interfaces.contains_key(&class))
-}
-
-/// Uses the existing Mixed property ladders for bare-object and interface storage.
-fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
-    let ty = ctx.builder.value_php_type(object.value);
-    if is_opaque_property_object(ctx, &ty) { ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span)) }
-    else { object }
-}
-
-/// Performs a native-aware isset probe after receiver evaluation.
-pub(super) fn lower_boxed_xml_property_isset(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, expr: &Expr,
-) -> LoweredValue { native_xml_reads::isset(ctx, object, property, expr) }
-
-/// Removes a boxed native XML property or an ordinary runtime object property.
-pub(super) fn lower_boxed_xml_property_unset(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, expr: &Expr,
-) { native_xml_reads::unset(ctx, object, property, expr); }
-
-/// Removes a native XML property selected by an already evaluated runtime name.
-pub(super) fn lower_boxed_xml_dynamic_property_unset(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue, expr: &Expr,
-) { native_xml_reads::dynamic_unset(ctx, object, property, expr); }
-
-/// Resolves a native property method from a lowered receiver's precise class.
-pub(super) fn native_property_method_for_value(
-    ctx: &LoweringContext<'_, '_>, value: ValueId, property: &str,
-    operation: elephc_builtin_contract::ObjectProperty,
-) -> Option<&'static str> {
-    let ty = ctx.builder.value_php_type(value);
-    let (class, _) = singular_object_class(&ty)?;
-    crate::types::builtin_classes::native_property_method(class, property, operation, ctx.classes)
-}
-
 /// Lowers an object property read.
 pub(super) fn lower_property_get(
     ctx: &mut LoweringContext<'_, '_>,
@@ -115,248 +34,27 @@ pub(crate) fn lower_ref_assign_property(
     let ExprKind::PropertyAccess { object, property } = &source.kind else {
         return;
     };
-    // Call-boundary rewrites re-read the receiver to write the property back. A plain
-    // variable (or `$this`) stays addressable for the alias lifetime; any other receiver is
-    // lowered once and not recorded, because re-evaluating it would not name the same object.
-    let stable_object = matches!(object.kind, ExprKind::Variable(_) | ExprKind::This)
-        .then(|| (**object).clone());
-    let this_payload = closure_this_property_payload(ctx, object, property);
     let object = lower_expr(ctx, object);
-    if this_payload.is_some() {
-        bind_property_reference_cell(
-            ctx, target, object, property, source, span, stable_object.as_ref(), this_payload,
-        );
-        return;
-    }
-    // SimpleXML properties are views into the document tree, not shared reference cells.
-    // PHP seeds the new reference with the (auto-vivified) child view, so writes through
-    // `$ref` replace only that independent cell and leave the XML tree untouched.
-    if reference_targets_native_xml_property(ctx, object.value, property) {
-        lower_native_xml_property_reference(
-            ctx, target, object, property, source, span, stable_object.as_ref(),
-        );
-        return;
-    }
-    bind_property_reference_cell(
-        ctx, target, object, property, source, span, stable_object.as_ref(), None,
-    );
-}
-
-/// Returns the concrete cell payload of `$this->property` inside a closure, if it has one.
-///
-/// A closure's `$this` arrives boxed because `Closure::bind` can replace it, but the checker
-/// types the alias from the enclosing class, so that class decides the payload.
-fn closure_this_property_payload(
-    ctx: &LoweringContext<'_, '_>, object: &Expr, property: &str,
-) -> Option<PhpType> {
-    if !matches!(object.kind, ExprKind::This)
-        || !ctx.has_local_slot("this")
-        || ctx.local_type("this").codegen_repr() != PhpType::Mixed
-    {
-        return None;
-    }
-    property_access_expr_type_for_ir(ctx, object, property)
-        .filter(|ty| ty.codegen_repr() != PhpType::Mixed)
-}
-
-/// Returns the payload an alias of a boxed receiver's `$property` cell must be read with.
-///
-/// The cell holds its class's own representation, so typing the alias `Mixed` because the
-/// RECEIVER is boxed would store a box pointer into, say, a string cell. A nullable receiver
-/// still names its class. Otherwise the classes that keep the property in a reference cell
-/// decide together, and `Mixed` is the answer when they disagree: the checked load then raises
-/// for the classes whose cell is not boxed.
-fn boxed_receiver_property_payload(
-    ctx: &LoweringContext<'_, '_>, object: crate::ir::ValueId, property: &str,
-) -> PhpType {
-    let cell_payload = |class: &str| {
-        let info = ctx.classes.get(class)?;
-        let index = scoped_property_index(ctx, class, property)?;
-        info.property_slot_is_reference(index, property)
-            .then(|| normalize_value_php_type(info.properties[index].1.codegen_repr()))
-    };
-    if let Some((class, _)) = singular_object_class(&ctx.builder.value_php_type(object)) {
-        if let Some(payload) = cell_payload(class.trim_start_matches('\\')) {
-            return payload;
-        }
-    }
-    let mut payloads = ctx.classes.keys().filter_map(|class| cell_payload(class));
-    let Some(first) = payloads.next() else { return PhpType::Mixed; };
-    // Exact agreement: two object classes share a layout, but the alias must not claim either.
-    if payloads.all(|payload| payload == first) {
-        first
-    } else {
-        PhpType::Mixed
-    }
-}
-
-/// Returns whether a property reference must follow the native XML selection protocol.
-///
-/// A concrete SimpleXML receiver is decided statically. An erased or opaque receiver is
-/// decided at run time by `lower_native_xml_property_reference`: ordinary objects keep the
-/// shared property cell, while XML views take an independent value cell.
-fn reference_targets_native_xml_property(
-    ctx: &LoweringContext<'_, '_>, object: crate::ir::ValueId, property: &str,
-) -> bool {
-    if property.starts_with("__elephc_") || !ctx.classes.contains_key("SimpleXMLElement") {
-        return false;
-    }
-    let ty = ctx.builder.value_php_type(object).codegen_repr();
-    if matches!(ty, PhpType::Mixed | PhpType::Union(_)) || is_opaque_property_object(ctx, &ty) {
-        return true;
-    }
-    singular_object_class(&ty).is_some_and(|(class, _)|
-        crate::types::builtin_classes::native_property_method(
-            class, property, elephc_builtin_contract::ObjectProperty::ReferenceSelect, ctx.classes,
-        ).is_some())
-}
-
-/// Binds the target to the XML reference selection or to the ordinary shared property cell.
-fn lower_native_xml_property_reference(
-    ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
-    property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
-) {
-    let method = elephc_builtin_contract::lookup_class("SimpleXMLElement")
-        .and_then(|class| class.operators)
-        .and_then(|operators| operators.property_method(
-            elephc_builtin_contract::ObjectProperty::ReferenceSelect))
-        .expect("native XML reference adapter is catalogued");
-    let name = Expr::new(ExprKind::StringLiteral(property.into()), source.span);
-    if native_property_method_for_value(
-        ctx, object.value, property, elephc_builtin_contract::ObjectProperty::ReferenceSelect,
-    ).is_some() {
-        let value = lower_method_call_with_receiver_direct(
-            ctx, object, method, &[name], Op::MethodCall, source,
-        );
-        bind_independent_property_reference(ctx, target, value, span);
-        return;
-    }
-    // -- erased receiver: keep ordinary objects on their shared cell and give XML a value cell --
-    let (object, owner) = root_owned_call_operand(ctx, object, span);
-    let class = ctx.intern_class_name("SimpleXMLElement");
-    let condition = ctx.emit_value(Op::InstanceOf, vec![object.value],
-        Some(Immediate::Data(class)), PhpType::Bool,
-        Op::InstanceOf.default_effects(), Some(span));
-    let initial = ctx.initialized_slots_snapshot();
-    let native = ctx.builder.create_named_block("xml.property_reference", Vec::new());
-    let regular = ctx.builder.create_named_block("xml.property_reference.fallback", Vec::new());
-    let merge = ctx.builder.create_named_block("xml.property_reference.merge", Vec::new());
-    ctx.builder.terminate(Terminator::CondBr {
-        cond: condition.value,
-        then_target: native,
-        then_args: Vec::new(),
-        else_target: regular,
-        else_args: Vec::new(),
-    });
-    ctx.builder.position_at_end(native);
-    let receiver = borrow_native_xml_property_receiver(ctx, object, span);
-    let value = lower_method_call_with_receiver_direct(
-        ctx, receiver, method, &[name], Op::MethodCall, source,
-    );
-    bind_independent_property_reference(ctx, target, value, span);
-    branch_to(ctx, merge);
-    let native_initialized = ctx.initialized_slots_snapshot();
-    ctx.builder.position_at_end(regular);
-    ctx.restore_initialized_slots(initial.clone());
-    bind_property_reference_cell(ctx, target, object, property, source, span, stable_object, None);
-    branch_to(ctx, merge);
-    let regular_initialized = ctx.initialized_slots_snapshot();
-    ctx.builder.position_at_end(merge);
-    ctx.restore_initialized_slots(merge_initialized_slots_for_expr(
-        &initial, native_initialized, true, regular_initialized, true,
-    ));
-    if let Some(owner) = owner { retire_owned_call_operand(ctx, owner, span); }
-}
-
-/// Seeds an independent managed reference cell with the selected XML view.
-fn bind_independent_property_reference(
-    ctx: &mut LoweringContext<'_, '_>, target: &str, value: LoweredValue, span: Span,
-) {
-    store_value_into_temp(ctx, target, PhpType::Mixed, value, span);
-    ctx.promote_local_ref_cell(target, Some(span));
-}
-
-/// Binds the target to the object's shared reference-property cell.
-///
-/// A boxed receiver's load checks the runtime class, so one that stores another layout raises
-/// instead of being misread. `this_payload` is the payload a closure's `$this` settles.
-fn bind_property_reference_cell(
-    ctx: &mut LoweringContext<'_, '_>, target: &str, object: LoweredValue,
-    property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
-    this_payload: Option<PhpType>,
-) {
-    let boxed_receiver = matches!(
-        ctx.builder.value_php_type(object.value).codegen_repr(),
-        PhpType::Mixed | PhpType::Union(_)
-    );
-    let (op, pointer_type, value_type) = if boxed_receiver {
-        let payload = this_payload
-            .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
-        (Op::LoadPropRefCellChecked, payload.clone(), payload)
-    } else {
-        (
-            Op::LoadPropRefCell,
-            PhpType::Pointer(None),
-            property_get_result_type(ctx, object.value, property, Op::PropGet, source),
-        )
-    };
+    let value_type = property_get_result_type(ctx, object.value, property, Op::PropGet, source);
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
-        PhpType::Object(class) => {
-            let index = scoped_property_index(ctx, &class, property);
-            ctx.classes.get(class.as_str()).is_some_and(|info|
-                index.is_some_and(|index| info.property_slot_owns_reference(index)))
-        }
+        PhpType::Object(class) => ctx.classes.get(class.as_str())
+            .is_some_and(|info| info.owned_reference_properties.contains(property)),
         _ => false,
     };
     let data = ctx.intern_string(property);
     let cell_ptr = ctx.emit_value(
-        op,
+        Op::LoadPropRefCell,
         vec![object.value],
         Some(Immediate::Data(data)),
-        pointer_type,
-        op.default_effects(),
+        PhpType::Pointer(None),
+        Op::LoadPropRefCell.default_effects(),
         Some(span),
     );
-    // A later write-back re-reads this alias source for a *borrowed* property cell. Snapshot a
-    // stable receiver now so a subsequent `$object = ...` cannot redirect the write to a
-    // different object's property. An owned cell is written directly through the alias, so it
-    // needs no receiver snapshot and must not keep an extra owning local across `eval()`.
-    let alias_object = if owns_cell {
-        None
-    } else {
-        stable_object.map(|_| {
-            let ty = ctx.builder.value_php_type(object.value).clone();
-            let temp = ctx.declare_synthetic_php_local(ty.clone());
-            store_value_into_temp(
-                ctx,
-                &temp,
-                ty,
-                LoweredValue { value: object.value, ir_type: object.ir_type },
-                span,
-            );
-            temp
-        })
-    };
     if owns_cell {
         ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
         release_owning_receiver_temporary(ctx, object, span);
     } else {
         ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
-    }
-    if let Some(alias_object) = alias_object {
-        ctx.property_ref_alias_sources.insert(
-            target.to_string(),
-            Expr::new(
-                ExprKind::PropertyAccess {
-                    object: Box::new(Expr::new(
-                        ExprKind::Variable(alias_object),
-                        source.span,
-                    )),
-                    property: property.to_string(),
-                },
-                source.span,
-            ),
-        );
     }
 }
 
@@ -386,30 +84,6 @@ pub(crate) fn lower_ref_assign_static_property(
         Some(span),
     );
     ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
-}
-
-/// Lowers `$local = &$GLOBALS['name']`: binds the local to the program global's reference
-/// cell.
-///
-/// The cell is the same storage `global $name` uses, so writes through either name observe
-/// each other. An absent global gets the symbol's zero-initialized cell; the first write through
-/// the alias creates PHP's global value.
-pub(crate) fn lower_ref_assign_program_global(
-    ctx: &mut LoweringContext<'_, '_>,
-    target: &str,
-    name: &str,
-    span: Span,
-) {
-    let data = ctx.intern_global_name(name);
-    let cell = ctx.emit_value(
-        Op::LoadGlobalRefCell,
-        Vec::new(),
-        Some(Immediate::GlobalName(data)),
-        PhpType::Pointer(None),
-        Op::LoadGlobalRefCell.default_effects(),
-        Some(span),
-    );
-    ctx.bind_local_ref_cell_ptr(target, cell, PhpType::Mixed, Some(span));
 }
 
 /// Lowers `$target = &call()`: binds `$target` to the reference cell returned by a
@@ -467,50 +141,13 @@ pub(crate) fn lower_ref_assign_call(
         ctx.promote_local_ref_cell(target, Some(span));
         return;
     }
-    // Publish the new alias before the old payload's last release can throw. The extra old
-    // owner delays that destructor without changing the existing rebinding/owner primitives.
-    let previous_owner = super::reference_returns::root_previous_reference_binding(ctx, target, span);
+    // Publishing the alias retains the cell in the target's own owner, so the staging lease can
+    // retire. The record is detached first, exactly as `retire_owned_call_operand` does for a
+    // value root: `release_ref_cell_owner` clears the slot before releasing, so a throwing
+    // payload destructor cannot be retried by a later walk of the chain.
     ctx.alias_local_ref_cell(target, &staged, Some(span));
-    if let Some(previous_owner) = previous_owner {
-        super::reference_returns::retire_previous_reference_binding(ctx, previous_owner, span);
-    }
-    // The target now owns the returned cell, including when old-payload retirement threw.
     unregister_owned_call_operand(ctx, owner, span);
     ctx.release_ref_cell_owner(&staged, Some(span));
-    // `function &grab(&$x) { return $x; }` transfers the parameter's storage. When that
-    // parameter was an object property, the call lowered through a hidden temp, so the
-    // returned cell aliases the temp rather than the property. Rebind the target to the
-    // property place itself so later writes through `$target` reach `$obj->prop`.
-    if let Some(property) = aliased_property_argument(ctx, source) {
-        lower_ref_assign_property(ctx, target, &property, span);
-    }
-}
-
-/// Returns a property argument whose by-reference storage the callee provably returns.
-fn aliased_property_argument(
-    ctx: &LoweringContext<'_, '_>,
-    source: &Expr,
-) -> Option<Expr> {
-    let ExprKind::FunctionCall { name, args } = &source.kind else {
-        return None;
-    };
-    let signature = ctx.functions.get(name.as_str())?;
-    if !signature.by_ref_return {
-        return None;
-    }
-    let alias = ctx.return_alias_summaries.function(name.as_str())?;
-    for (index, arg) in args.iter().enumerate() {
-        let place = match &arg.kind {
-            ExprKind::NamedArg { value, .. } => value.as_ref(),
-            _ => arg,
-        };
-        if matches!(place.kind, ExprKind::PropertyAccess { .. })
-            && alias.proven_aliases_parameter(index)
-        {
-            return Some(place.clone());
-        }
-    }
-    None
 }
 
 /// Lowers `$target =& $arr[idx]` using the ownership represented by the container.
@@ -528,15 +165,6 @@ pub(crate) fn lower_ref_assign_array_elem(
     let ExprKind::ArrayAccess { array, index } = &source.kind else {
         return;
     };
-    if instance_object_class_for_ir(ctx, array)
-        .is_some_and(|class| class.eq_ignore_ascii_case("WeakMap"))
-    {
-        let call = Expr::new(ExprKind::MethodCall {
-            object: array.clone(), method: "__elephc_reference".into(), args: vec![(**index).clone()],
-        }, source.span);
-        lower_ref_assign_call(ctx, target, &call, span);
-        return;
-    }
     let prepared_array = prepare_addressable_ref_array_receiver(ctx, array);
     let array = prepared_array.as_ref().unwrap_or(array);
     crate::ir_lower::stmt::promote_by_ref_foreach_source(ctx, array, true);
@@ -603,7 +231,6 @@ pub(crate) fn prepare_scoped_addressable_ref_array_receiver(
     Some((receiver, aliases))
 }
 
-/// Creates reference-bound aliases for nested array receivers, preserving COW and optional call-scoped leases.
 fn prepare_addressable_ref_array_receiver_impl(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
@@ -709,65 +336,16 @@ pub(crate) fn lower_owned_ref_assign_array_elem(
 }
 
 
-/// Materializes a missing XML property for an indirect write while preserving existing selections.
-pub(crate) fn lower_native_xml_property_write_fetch(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, expr: &Expr,
-) -> LoweredValue {
-    let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
-    // Both callers already selected the native XML protocol by type or runtime guard.
-    // Preserve its boxed receiver ABI without planning unrelated ordinary magic calls.
-    lower_method_call_with_receiver_direct(ctx, object, "__elephc_property_write_fetch", &[name], Op::MethodCall, expr)
-}
-
 /// Lowers a named property read once the receiver is already evaluated.
-pub(crate) fn lower_property_get_from_value(
+pub(super) fn lower_property_get_from_value(
     ctx: &mut LoweringContext<'_, '_>,
     object: LoweredValue,
     property: &str,
     op: Op,
     expr: &Expr,
 ) -> LoweredValue {
-    if let Some(value) = super::reflection_current_statics::lower(ctx, object, property, op, expr) {
-        return value;
-    }
-    let object = refine_member_receiver(ctx, object, expr);
-    let object = box_opaque_property_receiver(ctx, object, expr.span);
-    let ty = ctx.builder.value_php_type(object.value);
-    if matches!(op, Op::PropGet | Op::NullsafePropGet)
-        && !property.starts_with("__elephc_")
-        && matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-        && ctx.classes.contains_key("SimpleXMLElement")
-    {
-        return native_xml_reads::lower(ctx, object, property, op, expr);
-    }
-    lower_property_get_without_native_dispatch(ctx, object, property, op, expr)
-}
-
-/// Lowers one property read after optional native-object dispatch has been selected.
-fn lower_property_get_without_native_dispatch(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, op: Op, expr: &Expr,
-) -> LoweredValue {
-    if let Some(value) = runtime_hooks::lower(ctx, object, property, op, expr) { return value; }
-    lower_property_get_without_runtime_hooks(ctx, object, property, op, expr)
-}
-
-/// Reads a concrete getter or physical property after boxed getter candidates are exhausted.
-fn lower_property_get_without_runtime_hooks(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, op: Op, expr: &Expr,
-) -> LoweredValue {
     if op == Op::NullsafePropGet && value_is_definitely_null(ctx, object.value) {
         return lower_boxed_null(ctx, expr);
-    }
-    let object_type = ctx.builder.value_php_type(object.value);
-    let native_getter = singular_object_class(&object_type).and_then(|(class, _)| {
-        crate::types::builtin_classes::native_property_method(class, property,
-            elephc_builtin_contract::ObjectProperty::Get, ctx.classes)
-    });
-    if let Some(method) = native_getter.filter(|_| matches!(op, Op::PropGet | Op::NullsafePropGet)) {
-        // XML child selection creates a fresh wrapper. Keep that ownership visible as a call.
-        let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
-        let call = if op == Op::NullsafePropGet { Op::NullsafeMethodCall } else { Op::MethodCall };
-        return lower_method_call_with_receiver(ctx, object, method, &[name], call, expr);
     }
     // Route a read of a get-hooked property to its synthetic accessor, except inside that property's
     // own accessor, where `$this->prop` must read the raw backing slot to avoid infinite recursion.
@@ -784,26 +362,17 @@ fn lower_property_get_without_runtime_hooks(
         };
         return lower_method_call_with_receiver(ctx, object, &accessor, &[], call_op, expr);
     }
-    // A nullable base-class result already uses boxed storage. Preserve that storage while
-    // selecting properties from the runtime subclass, including fields absent on the base.
-    if object_type.codegen_repr() == PhpType::Mixed
-        && singular_object_class(&object_type).is_some_and(|(class, _)| {
-        ctx.classes.get(class).is_some_and(|info| {
-            !info.properties.iter().any(|(name, _)| name == property)
-                && !info.methods.contains_key("__get")
-        })
-    }) {
-        let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None, PhpType::Mixed,
-            Op::Borrow.default_effects(), Some(expr.span));
-        ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
-        let result = lower_property_get_without_native_dispatch(ctx, receiver, property, op, expr);
-        return stabilize_borrowed_result_and_release_receiver(ctx, object, result, expr.span);
-    }
+    // A bare `object` receiver has no static class, so the read dispatches at run time:
+    // box it as Mixed and let codegen use the dynamic property path.
+    let object = if matches!(op, Op::PropGet | Op::NullsafePropGet)
+        && matches!(ctx.builder.value_php_type(object.value).codegen_repr(), PhpType::Object(ref name) if name.is_empty())
+    {
+        crate::ir_lower::expr::method_calls::box_receiver_as_mixed(ctx, object, expr)
+    } else {
+        object
+    };
     let data = ctx.intern_string(property);
     let result_type = property_get_result_type(ctx, object.value, property, op, expr);
-    let reads_extern_cstr = op == Op::PropGet
-        && result_type == PhpType::Str
-        && extern_receiver_class(ctx, &ctx.builder.value_php_type(object.value)).is_some();
     let result = ctx.emit_value(
         op,
         vec![object.value],
@@ -812,18 +381,6 @@ fn lower_property_get_without_runtime_hooks(
         op.default_effects(),
         Some(expr.span),
     );
-    if reads_extern_cstr {
-        // A C `char*` field reads as a borrowed view of C memory the program may free or
-        // rewrite at any time, so the value PHP keeps is an owned copy taken right here.
-        return ctx.emit_owned_value(
-            Op::StrPersist,
-            vec![result.value],
-            None,
-            PhpType::Str,
-            Op::StrPersist.default_effects(),
-            Some(expr.span),
-        );
-    }
     stabilize_borrowed_result_and_release_receiver(ctx, object, result, expr.span)
 }
 
@@ -889,19 +446,7 @@ fn property_result_type(
         if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
             return PhpType::Mixed;
         }
-        if let Some(class_name) = extern_receiver_class(ctx, &object_ty) {
-            // A C struct field reads as whatever its declared C type widens to: `int` for every
-            // integer width, `float` for both float widths.
-            let Some(field) = ctx
-                .extern_classes
-                .get(&class_name)
-                .and_then(|info| info.fields.iter().find(|field| field.name == property))
-            else {
-                return fallback_expr_type(expr);
-            };
-            return normalize_value_php_type(field.php_type.clone());
-        }
-        if let Some(class_name) = packed_receiver_class(ctx, &object_ty) {
+        if let PhpType::Packed(class_name) = object_ty.codegen_repr() {
             let normalized = class_name.trim_start_matches('\\');
             let Some(class_info) = ctx.packed_classes.get(normalized) else {
                 return fallback_expr_type(expr);
@@ -924,12 +469,6 @@ fn property_result_type(
         };
     }
     let Some(class_info) = ctx.classes.get(normalized) else {
-        // An interface has no properties, so a read the checker accepted on one went through a
-        // narrowing (`if ($answer instanceof Shape)`). Codegen dispatches it on the runtime
-        // class, which hands back a boxed result, as for an untyped receiver.
-        if ctx.interfaces.contains_key(normalized) {
-            return PhpType::Mixed;
-        }
         return fallback_expr_type(expr);
     };
     if let Some(property_ty) = runtime_property_type_override(ctx, normalized, property) {
@@ -954,21 +493,6 @@ fn property_result_type(
         };
     }
     let Some((_, (_, property_ty))) = class_info.visible_property(property) else {
-        if normalized.eq_ignore_ascii_case("FFI\\CData") && property == "cdata" {
-            // php-src returns the scalar payload for a scalar CData and a CData view for
-            // aggregate/pointer storage; the prelude's `__get` selects between them.
-            return PhpType::Mixed;
-        }
-        // A stored dynamic entry wins over `__get()` and keeps the type it was assigned. The
-        // hash answers an undeclared name exactly like the attribute's or clone override's does,
-        // so all of them reserve the same boxed `mixed` result rather than the accessor's type.
-        if class_info.dynamic_property_hash_is_name_addressable() {
-            return if nullable {
-                nullable_result_type(PhpType::Mixed)
-            } else {
-                PhpType::Mixed
-            };
-        }
         if let Some(magic_ty) = magic_get_result_type(ctx, normalized) {
             return if nullable {
                 nullable_result_type(magic_ty)
@@ -976,10 +500,9 @@ fn property_result_type(
                 magic_ty
             };
         }
-        // No slot, accessor or hash answers the name on the static class, so the checker
-        // narrowed the receiver to a subclass that declares it, and codegen reads it from the
-        // runtime class into a boxed result.
-        if class_info.properties.iter().all(|(name, _)| name != property) {
+        // The clone-override hash answers an undeclared name exactly like the attribute's does,
+        // so both reserve the same boxed `mixed` result rather than a declared slot type.
+        if class_info.dynamic_property_hash_is_name_addressable() {
             return if nullable {
                 nullable_result_type(PhpType::Mixed)
             } else {
@@ -994,47 +517,6 @@ fn property_result_type(
     } else {
         property_ty
     }
-}
-
-/// Returns the packed class a property receiver addresses, or `None` for any other receiver.
-///
-/// A packed record is reached either as a `packed` value (a buffer element or a nested record
-/// field, both of which are the record's address) or through a `ptr<T>` typed pointer whose
-/// target is a packed class. Both carry the same raw address, so field reads and writes use the
-/// packed layout for either.
-pub(crate) fn packed_receiver_class(
-    ctx: &LoweringContext<'_, '_>,
-    object_ty: &PhpType,
-) -> Option<String> {
-    match object_ty.codegen_repr() {
-        PhpType::Packed(class_name) => Some(class_name),
-        PhpType::Pointer(Some(class_name))
-            if ctx
-                .packed_classes
-                .contains_key(class_name.trim_start_matches('\\')) =>
-        {
-            Some(class_name)
-        }
-        _ => None,
-    }
-}
-
-/// Returns the extern class a `ptr<T>` receiver addresses, or `None` for any other receiver.
-///
-/// The sibling of `packed_receiver_class` for C structs declared with `extern class`: the
-/// receiver is the struct's raw address, and each field is read and written at its natural C
-/// offset with its declared width.
-pub(crate) fn extern_receiver_class(
-    ctx: &LoweringContext<'_, '_>,
-    object_ty: &PhpType,
-) -> Option<String> {
-    let PhpType::Pointer(Some(class_name)) = object_ty.codegen_repr() else {
-        return None;
-    };
-    let normalized = class_name.trim_start_matches('\\');
-    ctx.extern_classes
-        .contains_key(normalized)
-        .then(|| normalized.to_string())
 }
 
 /// Returns whether a container read can carry PHP null in a statically non-null pointer type.
@@ -1093,6 +575,152 @@ pub(super) fn class_declares_hook_accessor(
         .is_some_and(|info| info.methods.contains_key(&key))
 }
 
+/// Returns true when reading `property` on `object` can hit PHP's
+/// "must not be accessed before initialization" fatal.
+///
+/// A property is uninitialized while it is DECLARED WITH A TYPE and has no default:
+/// `public ?P $p;` and `public string $s;` both start uninitialized, and PHP fatals on a plain
+/// read of either. A default makes the slot live before the constructor body runs, and an
+/// untyped property is plain null, so neither can ever be in that state — which is what keeps
+/// this gate off the overwhelmingly common shapes.
+///
+/// A reachable `unset()` also widens an untyped fixed slot to boxed `Mixed` storage. Its high
+/// word carries the same marker, but a later value read warns and answers null instead of raising
+/// the typed-property error.
+pub(super) fn property_can_be_uninitialized(
+    ctx: &LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> bool {
+    let object_ty = ctx.builder.value_php_type(object);
+    let Some((class_name, nullable)) = singular_object_class(&object_ty) else {
+        return false;
+    };
+    // `Op::PropInitialized` reads a slot, so it needs an object pointer. A concrete `C`
+    // receiver already is one; a `?C` one represents as a boxed `Mixed` and the backend
+    // unboxes it, answering FALSE for a null receiver — which is the answer `??` wants there
+    // anyway, since `null->p ?? "d"` is the default. Every other boxed shape (plain `Mixed`, a
+    // union carrying a scalar arm or two classes) has no single slot to probe and is turned
+    // away here, keeping the ordinary read it had before.
+    if !nullable && !matches!(object_ty.codegen_repr(), PhpType::Object(_)) {
+        return false;
+    }
+    // A get-HOOKED property has no slot to probe: its value comes from the synthetic accessor
+    // that `lower_property_get_from_value` routes to, and the backing slot behind it is
+    // legitimately uninitialized. Probing it answers "not initialized" and sends `??` to its
+    // default, so `$p?->full ?? "(none)"` on a real object answered `(none)` instead of running
+    // the hook. Inside the accessor itself `$this->full` IS the raw slot, which is the one place
+    // the probe applies — the same exception the read makes.
+    if class_declares_hook_accessor(ctx, object, &property_hook_get_method(property))
+        && !ctx.in_own_property_accessor(property)
+    {
+        return false;
+    }
+    let Some(info) = ctx.classes.get(class_name) else {
+        return false;
+    };
+    let Some((index, (_, property_ty))) = info.visible_property(property) else {
+        return false;
+    };
+    // Whether the slot was DECLARED with a type — asked of the schema, not inferred from the
+    // stored `PhpType`. Both questions agree on `?string`, which represents as `Mixed` and is
+    // still declared, and on an untyped `public $x;`, which is plain null from the start and
+    // must stay on the ordinary path. They disagree on `public mixed $x;`: it IS declared and
+    // starts uninitialized, but its type is literally `Mixed`, so a test on the representation
+    // read it as untyped and `$o->x ?? "d"` raised where PHP answers the default.
+    //
+    // A DEFAULT does not exclude the property. It used to: a defaulted slot is live from
+    // construction, so it looked as though it could never be uninitialized. `unset($o->x)`
+    // returns a typed property to the uninitialized state whatever its default, and the
+    // ordinary read then raises where PHP's `??` answers the default. The runtime probe
+    // settles both cases, so the gate asks only whether the property is TYPED.
+    info.property_slot_is_declared(index, property)
+        || (!info.property_slot_is_reference(index, property)
+            && property_ty.codegen_repr() == PhpType::Mixed)
+}
+
+/// Reads `property` the way `isset()` does: yields null instead of raising when the slot is
+/// still uninitialized.
+///
+/// `??` must not fatal on `$o->p` — PHP answers the default — but the ordinary read does. The
+/// initialized-aware read already exists for `isset()`, which produces a BOOLEAN; this is its
+/// value-producing twin, and it is entered only for the properties
+/// `property_can_be_uninitialized` admits, so every other read keeps its exact slot type.
+pub(super) fn lower_initialized_property_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    expr: &Expr,
+) -> LoweredValue {
+    let temp_name = ctx.declare_hidden_temp(PhpType::Mixed);
+    let uninitialized_block = ctx
+        .builder
+        .create_named_block("coalesce.property.uninitialized", Vec::new());
+    let read_block = ctx
+        .builder
+        .create_named_block("coalesce.property.read", Vec::new());
+    let merge = ctx
+        .builder
+        .create_named_block("coalesce.property.merge", Vec::new());
+    let data = ctx.intern_string(property);
+    let initialized = ctx.emit_value(
+        Op::PropInitialized,
+        vec![object.value],
+        Some(Immediate::Data(data)),
+        PhpType::Bool,
+        Op::PropInitialized.default_effects(),
+        Some(expr.span),
+    );
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: initialized.value,
+        then_target: read_block,
+        then_args: Vec::new(),
+        else_target: uninitialized_block,
+        else_args: Vec::new(),
+    });
+
+    ctx.builder.position_at_end(uninitialized_block);
+    // This path never reads the property, so nothing downstream consumes the receiver — an
+    // OWNING one has to be released here. The read path below hands it to
+    // `lower_property_get_from_value`, which disposes of it the way an ordinary read does.
+    // `mk()->p ?? "none"` leaked one object per call without this.
+    //
+    // Only an OWNING one: a plain `$c` receiver is BORROWED from its slot, and releasing it
+    // hands back a reference this expression never took. `$c->p ??= 42` through a `?C`
+    // parameter died with "Attempt to assign property on null" — the release freed the boxed
+    // receiver, and the write that followed read the freed cell. `guard_initialized_chain_property`
+    // gates its own cleanup block the same way.
+    if ctx.value_is_owning_temporary(object) {
+        crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
+    }
+    let null_value = lower_boxed_null(ctx, expr);
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, null_value, expr.span);
+    branch_to(ctx, merge);
+
+    ctx.builder.position_at_end(read_block);
+    let read_value = lower_property_get_from_value(ctx, object, property, Op::PropGet, expr);
+    // Both arms store into one Mixed temporary, so a slot that is not already boxed has to be.
+    let read_value = if matches!(
+        ctx.builder.value_php_type(read_value.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_)
+    ) {
+        read_value
+    } else {
+        ctx.emit_value(
+            Op::MixedBox,
+            vec![read_value.value],
+            None,
+            PhpType::Mixed,
+            Op::MixedBox.default_effects(),
+            Some(expr.span),
+        )
+    };
+    store_value_into_temp(ctx, &temp_name, PhpType::Mixed, read_value, expr.span);
+    branch_to(ctx, merge);
+
+    ctx.builder.position_at_end(merge);
+    take_owned_temp(ctx, &temp_name, expr.span)
+}
 
 /// Returns true when reading `property` on `receiver` can hit PHP's "must not be accessed
 /// before initialization" fatal for a STATIC slot.
@@ -1147,10 +775,7 @@ pub(super) fn lower_initialized_static_property_value(
     property: &str,
     expr: &Expr,
 ) -> LoweredValue {
-    if let Some(error) = crate::ir_lower::property_default_errors::for_receiver(ctx, receiver, expr.span) {
-        return error;
-    }
-    let temp_name = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let temp_name = ctx.declare_hidden_temp(PhpType::Mixed);
     let uninitialized_block = ctx
         .builder
         .create_named_block("coalesce.static_property.uninitialized", Vec::new());
@@ -1210,7 +835,7 @@ pub(super) fn lower_initialized_static_property_value(
 
 /// Returns the class name and nullability if `php_type` is a single object type (optionally
 /// nullable). Heterogeneous unions and non-object types return `None`.
-pub(crate) fn singular_object_class(php_type: &PhpType) -> Option<(&str, bool)> {
+pub(super) fn singular_object_class(php_type: &PhpType) -> Option<(&str, bool)> {
     match php_type {
         PhpType::Object(name) => Some((name.as_str(), false)),
         PhpType::Union(members) => {
@@ -1251,7 +876,7 @@ pub(super) fn runtime_property_type_override(
 }
 
 /// Returns true when a class is or extends the target class.
-pub(crate) fn class_extends_class(
+pub(super) fn class_extends_class(
     ctx: &LoweringContext<'_, '_>,
     class_name: &str,
     target_class: &str,
@@ -1278,7 +903,7 @@ pub(crate) fn class_extends_class(
 /// codegen boxed and was refused outright. Casting here keeps one string-name contract for the
 /// get, set and unset ladders, and leaves an already-`Str` name untouched so its producer stays
 /// visible to the owned-temporary cleanup.
-pub(crate) fn coerce_runtime_property_name(
+pub(super) fn coerce_runtime_property_name(
     ctx: &mut LoweringContext<'_, '_>,
     property: LoweredValue,
     span: Span,
@@ -1311,83 +936,7 @@ pub(super) fn lower_dynamic_property_fetch(
     mode: PropertyFetchMode,
     expr: &Expr,
 ) -> LoweredValue {
-    // A runtime name on CData reads a C field through the prelude's place view; the generic
-    // dynamic ladder treats CData as an object with no declared slot and answers null.
-    if mode == PropertyFetchMode::Read
-        && !matches!(property.kind, ExprKind::StringLiteral(_))
-        && matches!(
-            super::array_cast_source::array_cast_source_type_for_ir(ctx, object).codegen_repr(),
-            PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
-        )
-    {
-        let rewrite = Expr::new(
-            ExprKind::StaticMethodCall {
-                receiver: crate::parser::ast::StaticReceiver::Named(crate::names::Name::unqualified("FFI")),
-                method: "__elephc_read_field".to_string(),
-                args: vec![object.clone(), property.clone()],
-            },
-            expr.span,
-        );
-        return lower_expr(ctx, &rewrite);
-    }
-    if matches!(object.kind, ExprKind::Variable(_))
-        && !matches!(property.kind, ExprKind::StringLiteral(_))
-    {
-        let mut known_native = match &object.kind {
-            ExprKind::Variable(name) => {
-                let ty = ctx.local_type(name);
-                singular_object_class(&ty).is_some_and(|(class, nullable)| !nullable
-                    && crate::types::builtin_classes::has_native_dimensions(class, ctx.classes))
-            }
-            _ => false,
-        };
-        // PHP fetches a variable receiver after the property expression has evaluated.
-        let name = super::super::scoped_writes::property_name(ctx, property, expr.span)
-            .unwrap_or_else(|| { let name = lower_expr(ctx, property); coerce_runtime_property_name(ctx, name, expr.span) });
-        let object = lower_member_receiver(ctx, object, expr);
-        let ty = ctx.builder.value_php_type(object.value);
-        // A runtime name on an FFI context still reads a C global through the bridge.
-        if matches!(
-            ctx.builder.value_php_type(object.value).codegen_repr(),
-            PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
-        ) {
-            let method = ctx.intern_string("__elephc_global_cdata");
-            return ctx.emit_value(
-                Op::MethodCall,
-                vec![object.value, name.value],
-                Some(Immediate::Data(method)),
-                PhpType::Mixed,
-                Op::MethodCall.default_effects(),
-                Some(expr.span),
-            );
-        }
-        known_native |= singular_object_class(&ty).is_some_and(|(class, nullable)| !nullable
-            && crate::types::builtin_classes::has_native_dimensions(class, ctx.classes));
-        let result_type = dynamic_property_fetch_result_type(ctx, object.value, property, mode, expr);
-        return lower_dynamic_property_fetch_from_operands(
-            ctx, object, name, result_type, mode, known_native, expr,
-        );
-    }
-    let object = if mode.is_read() {
-        lower_expr(ctx, object)
-    } else {
-        lower_subscript_receiver_silently(ctx, object)
-    };
-    if matches!(
-        ctx.builder.value_php_type(object.value).codegen_repr(),
-        PhpType::Object(class) if class.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
-    ) {
-        let property_value = lower_expr(ctx, property);
-        let method = ctx.intern_string("__elephc_global_cdata");
-        return ctx.emit_value(
-            Op::MethodCall,
-            vec![object.value, property_value.value],
-            Some(Immediate::Data(method)),
-            PhpType::Mixed,
-            Op::MethodCall.default_effects(),
-            Some(expr.span),
-        );
-    }
+    let object = lower_expr(ctx, object);
     lower_dynamic_property_fetch_from_value(ctx, object, property, mode, expr)
 }
 
@@ -1409,109 +958,17 @@ pub(super) fn lower_dynamic_property_fetch_from_value(
     mode: PropertyFetchMode,
     expr: &Expr,
 ) -> LoweredValue {
-    let object = refine_member_receiver(ctx, object, expr);
-    // A literal name on a C struct receiver is the named field read (`$r->{'y'}` is `$r->y`): it
-    // keeps the width-aware load and the owned copy of a `char*` field the named read takes. That
-    // holds in probe mode too: the checker only admits declared fields, which always exist, so
-    // `isset($r->{'y'})`, `empty(...)` and `?? ...` read the field exactly like their named forms.
-    if let ExprKind::StringLiteral(name) = &property.kind {
-        if extern_receiver_class(ctx, &ctx.builder.value_php_type(object.value)).is_some() {
-            return lower_property_get_from_value(ctx, object, name, Op::PropGet, expr);
-        }
-    }
-    let result_type = dynamic_property_fetch_result_type(ctx, object.value, property, mode, expr);
-    let property = super::super::scoped_writes::property_name(ctx, property, expr.span)
-        .unwrap_or_else(|| { let property = lower_expr(ctx, property); coerce_runtime_property_name(ctx, property, expr.span) });
-    lower_dynamic_property_fetch_from_operands(
-        ctx, object, property, result_type, mode, false, expr,
-    )
-}
-
-/// Preserves typed buffer handles while allowing silent property probes to return null.
-pub(super) fn dynamic_property_fetch_result_type(
-    ctx: &LoweringContext<'_, '_>, object: ValueId, property: &Expr,
-    mode: PropertyFetchMode, expr: &Expr,
-) -> PhpType {
-    let result_type = dynamic_property_get_result_type(ctx, object, property, expr);
-    // A silent fetch can answer null for a typed slot that has not been initialized. Buffer
-    // handles keep their element type and use the raw missing-value sentinel, like buffer
-    // element probes: boxing a buffer loses the descriptor's element layout at a later merge.
-    if mode.is_read() || matches!(result_type, PhpType::Buffer(_)) {
-        result_type
-    } else {
-        nullable_result_type(result_type)
-    }
-}
-
-/// Fetches a property with an already evaluated name, sharing ordinary getter and ownership rules.
-///
-/// `known_native` records a non-null native class fact from the source variable when its global
-/// storage is physically boxed and the lowered value can no longer carry that fact itself.
-pub(crate) fn lower_dynamic_property_fetch_from_operands(
-    ctx: &mut LoweringContext<'_, '_>,
-    object: LoweredValue,
-    property: LoweredValue,
-    result_type: PhpType,
-    mode: PropertyFetchMode,
-    known_native: bool,
-    expr: &Expr,
-) -> LoweredValue {
-    lower_dynamic_property_fetch_or_select(ctx, object, property, result_type, mode, known_native, false, expr)
-}
-
-/// Shares dynamic receiver dispatch while distinguishing non-materializing write selections.
-pub(super) fn lower_dynamic_property_fetch_or_select(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,
-    result_type: PhpType, mode: PropertyFetchMode, known_native: bool, write_select: bool, expr: &Expr,
-) -> LoweredValue {
-    let object = box_opaque_property_receiver(ctx, object, expr.span);
-    let ty = ctx.builder.value_php_type(object.value);
-    let may_be_native = matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-        || singular_object_class(&ty).is_some_and(|(class, _)|
-            crate::types::builtin_classes::has_native_dimensions(class, ctx.classes));
-    if ctx.classes.contains_key("SimpleXMLElement") && may_be_native {
-        return native_xml_reads::dynamic(ctx, object, property, mode, known_native,
-            write_select.then_some(elephc_builtin_contract::ObjectProperty::WriteSelect), expr);
-    }
-    lower_dynamic_property_fetch_without_native(ctx, object, property, result_type, mode, expr)
-}
-
-/// Emits the existing runtime-name property operation after native XML dispatch is excluded.
-fn lower_dynamic_property_fetch_without_native(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,
-    result_type: PhpType, mode: PropertyFetchMode, expr: &Expr,
-) -> LoweredValue {
-    if mode == PropertyFetchMode::Read {
-        if let Some(value) = runtime_hooks::lower_dynamic(ctx, object, property, expr) { return value; }
-    }
-    lower_dynamic_property_fetch_without_runtime_hooks(ctx, object, property, result_type, mode, expr)
-}
-
-/// Emits the physical runtime-name read after ordinary getter dispatch has been exhausted.
-fn lower_dynamic_property_fetch_without_runtime_hooks(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,
-    result_type: PhpType, mode: PropertyFetchMode, expr: &Expr,
-) -> LoweredValue {
-    if !mode.is_read() && scalar_property_probe_receiver(ctx, object.value) {
-        crate::ir_lower::ownership::release_if_owned(ctx, property, Some(expr.span));
-        release_owning_receiver_temporary(ctx, object, expr.span);
-        return lower_null(ctx, expr);
-    }
+    let result_type = dynamic_property_get_result_type(ctx, object.value, property, expr);
+    let property = lower_expr(ctx, property);
+    let property = coerce_runtime_property_name(ctx, property, expr.span);
     let result = ctx.emit_value(
         Op::DynamicPropGet,
         vec![object.value, property.value],
         Some(Immediate::PropertyFetchMode(mode)),
         result_type,
-        Op::DynamicPropGet.default_effects() | if mode == PropertyFetchMode::QuietRead {
-            crate::ir::Effects::WRITES_HEAP | crate::ir::Effects::ALLOC_HEAP | crate::ir::Effects::REFCOUNT_OP
-        } else { crate::ir::Effects::PURE },
+        Op::DynamicPropGet.default_effects(),
         Some(expr.span),
     );
-    // A name computed for this read (`$o->{(string) $mixed}`) is a temporary the
-    // lookup only reads; the result borrows from the object, never from it.
-    if ctx.value_is_owning_temporary(property) {
-        crate::ir_lower::ownership::release_if_owned(ctx, property, Some(expr.span));
-    }
     stabilize_borrowed_result_and_release_receiver(ctx, object, result, expr.span)
 }
 
@@ -1528,72 +985,8 @@ pub(super) fn lower_property_probe_from_value(
     property: &str,
     expr: &Expr,
 ) -> LoweredValue {
-    let object = refine_member_receiver(ctx, object, expr);
-    let object = box_opaque_property_receiver(ctx, object, expr.span);
-    if let Some(method) = native_property_method_for_value(ctx, object.value, property,
-        elephc_builtin_contract::ObjectProperty::Probe)
-    {
-        let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
-        if value_is_nullable(ctx, object.value) || value_may_carry_container_miss(ctx, object.value) {
-            return lower_nullsafe_method_call_from_receiver(ctx, object, method, &[name], expr);
-        }
-        return lower_method_call_with_receiver(ctx, object, method, &[name], Op::MethodCall, expr);
-    }
-    if !property.starts_with("__elephc_") && ctx.classes.contains_key("SimpleXMLElement")
-        && matches!(ctx.builder.value_php_type(object.value).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-    { return native_xml_reads::probe(ctx, object, property, expr); }
-    lower_property_probe_without_native(ctx, object, property, PropertyFetchMode::Probe, expr)
-}
-
-/// Probes ordinary property storage without re-entering a native XML presence branch.
-fn lower_property_probe_without_native(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str,
-    mode: PropertyFetchMode, expr: &Expr,
-) -> LoweredValue {
-    // Runtime-name probes must suppress typed uninitialized reads just like coalesce.
-    // In particular, isset() on the C|false receiver after a rejected readonly fallback
-    // must answer false rather than take DynamicPropGet's ordinary typed-slot guard.
-    if property_can_be_uninitialized(ctx, object.value, property)
-        || union_hook_probe_class(ctx, object.value, property).is_some() {
-        return lower_initialized_property_value(ctx, object, property, expr);
-    }
     let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
-    let result_type = dynamic_property_get_result_type(ctx, object.value, &name, expr);
-    let name = lower_expr(ctx, &name);
-    lower_dynamic_property_fetch_without_native(ctx, object, name, result_type, mode, expr)
-}
-
-/// Like `lower_property_probe_from_value`, for `empty()`: a receiver with `__get` but no
-/// `__isset` reports the name absent without calling `__get` (`PropertyFetchMode::Empty`).
-pub(super) fn lower_property_empty_probe_from_value(
-    ctx: &mut LoweringContext<'_, '_>,
-    object: LoweredValue,
-    property: &str,
-    expr: &Expr,
-) -> LoweredValue {
-    if property_can_be_uninitialized(ctx, object.value, property)
-        || union_hook_probe_class(ctx, object.value, property).is_some() {
-        return lower_initialized_property_value(ctx, object, property, expr);
-    }
-    let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
-    lower_dynamic_property_fetch_from_value(ctx, object, &name, PropertyFetchMode::Empty, expr)
-}
-
-/// Like `lower_property_probe_from_value`, for `isset()`: only the answer's nullness is used,
-/// so a receiver answering through magic is asked `__isset` alone (`PropertyFetchMode::Isset`).
-pub(super) fn lower_property_isset_probe_from_value(
-    ctx: &mut LoweringContext<'_, '_>,
-    object: LoweredValue,
-    property: &str,
-    expr: &Expr,
-) -> LoweredValue {
-    // As for `??`: a typed slot that may still be uninitialized is probed, never read.
-    if property_can_be_uninitialized(ctx, object.value, property)
-        || union_hook_probe_class(ctx, object.value, property).is_some() {
-        return lower_initialized_property_value(ctx, object, property, expr);
-    }
-    let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
-    lower_dynamic_property_fetch_from_value(ctx, object, &name, PropertyFetchMode::Isset, expr)
+    lower_dynamic_property_fetch_from_value(ctx, object, &name, PropertyFetchMode::Probe, expr)
 }
 
 /// Returns whether `$object->name` must be probed through the runtime-name form.
@@ -1606,11 +999,8 @@ pub(super) fn property_probe_needs_runtime_name_form(
     ctx: &LoweringContext<'_, '_>,
     object: &Expr,
 ) -> bool {
-    if let Some((class_name, _)) = isset_object_expr_class(ctx, object) {
-        // Interfaces and other non-concrete declarations do not identify the runtime class.
-        // Their implementations can supply `__isset`, so probing through a statically named
-        // slot would skip PHP's magic-property precedence and eagerly invoke `__get` instead.
-        return !ctx.classes.contains_key(&class_name);
+    if isset_object_expr_class(ctx, object).is_some() {
+        return false;
     }
     property_probe_needs_runtime_name_form_for_type(&expr_receiver_type_for_probe(ctx, object))
 }
@@ -1620,20 +1010,11 @@ pub(super) fn property_probe_needs_runtime_name_form(
 /// A nullable or union receiver that still resolves to one object class keeps the ordinary named
 /// read: its declared slot is known and the checker has already ruled on the name.
 pub(super) fn property_probe_needs_runtime_name_form_for_type(receiver_ty: &PhpType) -> bool {
-    matches!(receiver_ty.codegen_repr(), PhpType::Object(ref name) if normalized_class_name(name).is_none())
-        || (singular_object_class(receiver_ty).is_none()
-            && matches!(
+    singular_object_class(receiver_ty).is_none()
+        && matches!(
             receiver_ty.codegen_repr(),
-            PhpType::Mixed | PhpType::Union(_) | PhpType::Int | PhpType::Float | PhpType::Bool
-                | PhpType::Str | PhpType::Void | PhpType::Never | PhpType::TaggedScalar
-        ))
-}
-
-/// Scalar quiet property probes miss without interpreting raw words as object pointers.
-fn scalar_property_probe_receiver(ctx: &LoweringContext<'_, '_>, value: ValueId) -> bool {
-    matches!(ctx.builder.value_php_type(value).codegen_repr(),
-        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::Void
-            | PhpType::Never | PhpType::TaggedScalar)
+            PhpType::Mixed | PhpType::Union(_)
+        )
 }
 
 /// Returns the lowering-visible PHP type of a probe receiver expression.
@@ -1785,23 +1166,9 @@ pub(super) fn normalize_union_members(members: Vec<PhpType>) -> Option<PhpType> 
 
 /// Lowers a static property read.
 pub(super) fn lower_static_property_get(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, property: &str, expr: &Expr) -> LoweredValue {
-    if let Some(error) = crate::ir_lower::property_default_errors::for_receiver(ctx, receiver, expr.span) {
-        return error;
-    }
     let name = format!("{}::{}", receiver_name(receiver), property);
     let data = ctx.intern_string(&name);
     let result_type = static_property_result_type(ctx, receiver, property, expr);
-    // Unknown classes with an eval context take the retained eval getter ABI.
-    // Ordinary native static slots lend their storage instead.
-    let retained_eval_read = static_receiver_class_name(ctx, receiver)
-        .is_some_and(|class| !ctx.classes.contains_key(class.as_str()))
-        && ctx.builder.function().locals.iter().any(|local| local.kind == crate::ir::LocalKind::EvalContext);
-    if retained_eval_read {
-        return ctx.emit_owned_value(
-            Op::LoadStaticProperty, Vec::new(), Some(Immediate::Data(data)), result_type,
-            Op::LoadStaticProperty.default_effects(), Some(expr.span),
-        );
-    }
     ctx.emit_value(
         Op::LoadStaticProperty,
         Vec::new(),
@@ -1832,32 +1199,5 @@ pub(crate) fn static_property_result_type(
     else {
         return PhpType::Mixed;
     };
-    // Preserve a nullable concrete class for fixed-slot property writes. Interface unions keep
-    // their boxed runtime dispatch: an instanceof guard can expose another interface's method,
-    // which the original declared interface does not own (Store::name, for example).
-    let result_type = if singular_object_class(property_ty).is_some_and(|(name, nullable)| {
-        nullable && ctx.classes.contains_key(name.trim_start_matches('\\'))
-    }) {
-        property_ty.clone()
-    } else {
-        crate::types::eir_value_php_type(property_ty)
-    };
-    normalize_value_php_type(result_type)
-}
-
-/// Returns the slot type of a static property that holds one raw word: a `buffer<T>` handle,
-/// a `ptr` or `ptr<T>` address, or a `?ptr<T>` word where null is address 0.
-///
-/// Merge temps and literal element stamps are predicted before the read is lowered, and the
-/// syntactic fallback types every static read `int`, which cast a buffer handle or pointer
-/// into an integer slot (a ternary of two static buffers then indexed an `int`). Other static
-/// reads answer `None` and keep the typing their callers already had.
-pub(crate) fn static_property_word_type(
-    ctx: &LoweringContext<'_, '_>,
-    receiver: &StaticReceiver,
-    property: &str,
-    expr: &Expr,
-) -> Option<PhpType> {
-    let loaded = static_property_result_type(ctx, receiver, property, expr);
-    matches!(loaded.codegen_repr(), PhpType::Buffer(_) | PhpType::Pointer(_)).then_some(loaded)
+    normalize_value_php_type(property_ty.codegen_repr())
 }

@@ -120,17 +120,6 @@ fn execute_program_catches_throwable_inside_eval() {
     assert_eq!(values.type_tag(caught), Ok(EVAL_TAG_OBJECT));
     assert_eq!(values.get(result), FakeValue::Int(42));
 }
-/// Catch-all matching rejects native control objects outside the Throwable hierarchy.
-#[test]
-fn execute_program_catch_throwable_requires_runtime_interface() {
-    let context = ElephcEvalContext::new();
-    let mut values = FakeOps::default();
-    let control = values.alloc(FakeValue::Object(Vec::new()));
-    values.object_classes.insert(control.as_ptr() as usize, "KnownClass".into());
-    assert!(!catch_types_match_thrown(control, &["Throwable".into()], &context, &mut values).unwrap());
-    values.release(control).unwrap();
-}
-
 /// Verifies eval `catch (Throwable)` can handle a throw without binding a variable.
 #[test]
 fn execute_program_catches_throwable_without_variable_inside_eval() {
@@ -176,13 +165,9 @@ fn execute_program_catches_specific_exception_inside_eval() {
     assert_eq!(values.type_tag(caught), Ok(EVAL_TAG_OBJECT));
     assert_eq!(values.get(result), FakeValue::Int(42));
 }
-/// Verifies an object that only implements an eval-declared interface cannot be thrown.
-///
-/// PHP raises `Error` instead, which the interface's catch clause does not match. Catching an
-/// eval-declared interface on a real `Exception` subclass is covered end to end by
-/// `codegen::eval_fragment_constructs`, because the fake runtime cannot construct one.
+/// Verifies eval `catch` clauses can match eval-declared interfaces.
 #[test]
-fn execute_program_refuses_to_throw_an_interface_object_that_is_not_throwable() {
+fn execute_program_catches_eval_declared_interface_inside_eval() {
     let program = parse_fragment(
         br#"interface EvalCatchable {
     function value();
@@ -193,9 +178,7 @@ class EvalThrownBox implements EvalCatchable {
 try {
     throw new EvalThrownBox();
 } catch (EvalCatchable $caught) {
-    return "interface";
-} catch (Error $error) {
-    return $error->getMessage();
+    return $caught->value();
 }"#,
     )
     .expect("parse eval fragment");
@@ -203,12 +186,12 @@ try {
     let mut values = FakeOps::default();
 
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    let caught = scope
+        .visible_cell("caught")
+        .expect("scope should contain catch variable");
 
-    assert!(scope.visible_cell("caught").is_none());
-    assert_eq!(
-        values.get(result),
-        FakeValue::String("Cannot throw objects that do not implement Throwable".to_string()),
-    );
+    assert_eq!(values.type_tag(caught), Ok(EVAL_TAG_OBJECT));
+    assert_eq!(values.get(result), FakeValue::Int(42));
 }
 /// Verifies eval catch clauses keep source order and skip non-matching types.
 #[test]

@@ -4,7 +4,7 @@
 //! discarded by a jump — and never leaked, never skipped.
 //!
 //! Called from:
-//! - `cargo test --test integration finally_pending_exception_tests::` through Rust's test harness.
+//! - `cargo test --test finally_pending_exception_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - The two places an exception is pending while `finally` code runs are the `finally` after no
@@ -14,13 +14,14 @@
 //!   is `--heap-debug` and must end clean.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -30,7 +31,7 @@ fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
         id
     ));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -75,9 +76,8 @@ function boom(string $m) { throw new X($m); }
 fn assert_program(label: &str, body: &str, expected: &str) {
     let dir = make_test_dir(&format!("finally_pending_{label}"));
     fs::write(dir.join("main.php"), format!("<?php\n{PRELUDE}{body}")).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg("--heap-debug")
         .arg(dir.join("main.php"))

@@ -1,14 +1,16 @@
 ---
 title: "timezone_abbreviations_list() - internals"
 description: "Compiler internals for timezone_abbreviations_list(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 244
 ---
 
 ## `timezone_abbreviations_list()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/date.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/date.rs)
-- **Lowering**: [`src/tz_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs) (`timezone_abbreviations_list`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/tz_prelude.rs`:73](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs#L73) (`timezone_abbreviations_list`)
 - **Function symbol**: `timezone_abbreviations_list()`
 
 

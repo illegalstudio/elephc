@@ -1,6 +1,8 @@
 ---
 title: "curl_unescape()"
 description: "Decodes the given URL-encoded string."
+sidebar:
+  order: 726
 ---
 
 ## curl_unescape()
@@ -19,9 +21,8 @@ Decodes the given URL-encoded string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected curl prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/curl/curl_unescape.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/curl/curl_unescape.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

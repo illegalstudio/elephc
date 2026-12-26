@@ -1,14 +1,16 @@
 ---
 title: "mysqli_connect() - internals"
 description: "Compiler internals for mysqli_connect(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 105
 ---
 
 ## `mysqli_connect()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_connect`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:69](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L69) (`mysqli_connect`)
 - **Function symbol**: `mysqli_connect()`
 
 

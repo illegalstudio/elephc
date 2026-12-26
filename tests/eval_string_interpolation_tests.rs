@@ -18,7 +18,7 @@
 //! silently removed interpolation from every transitively included file too.
 //!
 //! Called from:
-//! - `cargo test --test integration eval_string_interpolation_tests::` through Rust's test harness.
+//! - `cargo test --test eval_string_interpolation_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - EVERY expected string here was captured from reference PHP 8.5.6 with
@@ -52,11 +52,13 @@ const EVAL_WITHOUT_REGEX_REMINDER: &str =
 const DYN_HELPER: &str = "function dyn(string $s): string { return substr('x' . $s, 1); }";
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -96,9 +98,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     let output = cmd.output().expect("failed to spawn elephc");
@@ -160,6 +160,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     assert_eq!(run_binary_in(&dir, &bin), expected);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies interpolation of every scalar type a runtime-interpreted fragment can hold.
@@ -271,6 +272,7 @@ echo "\n";
     );
     let bin = compile(&dir, &source, "elephc_interp_include");
     assert_eq!(run_binary_in(&dir, &bin), "included:[W]|W|AK|\n");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the AOT and interpreted `eval()` paths produce identical output for ONE
@@ -324,4 +326,5 @@ echo "after\n";
         stderr.contains("Parse error: eval() fragment is invalid"),
         "expected an eval parse-error refusal, got stderr:\n{stderr}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }

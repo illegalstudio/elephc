@@ -11,60 +11,44 @@
 
 use std::ffi::{c_char, CStr};
 
-use crate::forwarded::TrustedProxies;
 use crate::handler_broker::BrokerMode;
 use crate::isolated_worker::WorkerConfig as IsolatedWorkerConfig;
-use crate::listener::ListenAddr;
 use crate::worker::WorkerConfig;
 
 use super::IsolationMode;
 
 /// `--help` text for the produced `--web` binary.
 const WORKER_HELP: &str = "\
-Usage: <binary> --listen HOST:PORT | unix:/PATH [options]
+Usage: <binary> --listen HOST:PORT [options]
 
 A standalone prefork HTTP server compiled with worker isolation.
 
 Options:
-  --listen HOST:PORT | unix:/PATH
-                         Address to bind (required), e.g. 127.0.0.1:8080
-                         or unix:/run/elephc/app.sock
-  --trusted-proxy LIST   Comma-separated IPs/CIDRs (or 'unix') allowed to send
-                         Forwarded / X-Forwarded-* headers; repeatable
+  --listen HOST:PORT     Address to bind (required), e.g. 127.0.0.1:8080
   --workers N            Number of prefork worker processes (default: CPU count)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
-  --max-file-uploads N   Max non-empty file parts per multipart request, php's
-                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --max-requests N       Drain and recycle after N completed requests; 0 = never (default: 0)
   --access-log           Log one line per request to stderr
   --max-execution-time N Kill and respawn a worker when its handler runs > N seconds; 0 = no limit
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
-  --apm                  Count every request per route (status, latency) for
-                         `elephc monitor --apm`; needs a --with-monitoring build
   --help                 Show this help and exit
   --version              Show the server version and exit";
 
 /// `--help` text for binaries compiled with pool or request isolation.
 const ISOLATED_HELP: &str = "\
-Usage: <binary> --listen HOST:PORT | unix:/PATH [options]
+Usage: <binary> --listen HOST:PORT [options]
 
 A standalone prefork HTTP server compiled with isolated handlers.
 
 Options:
-  --listen HOST:PORT | unix:/PATH
-                         Address to bind (required), e.g. 127.0.0.1:8080
-                         or unix:/run/elephc/app.sock
-  --trusted-proxy LIST   Comma-separated IPs/CIDRs (or 'unix') allowed to send
-                         Forwarded / X-Forwarded-* headers; repeatable
+  --listen HOST:PORT     Address to bind (required), e.g. 127.0.0.1:8080
   --workers N            Number of prefork web workers (default: CPU count)
   --handler-concurrency N
                          Handler processes per worker (default: 1)
   --max-handler-requests N
                          Pool requests before replacing one handler (default: 1000; pool only; 0 = never)
   --max-body-size BYTES  Max request body in bytes; 0 = unlimited (default: 8388608)
-  --max-file-uploads N   Max non-empty file parts per multipart request, php's
-                         max_file_uploads; 0 = accept none (default: 20)
   --body-read-timeout N  Max seconds to receive a request body; 0 = unlimited (default: 30)
   --response-write-timeout N
                          Max seconds a response may wait on client backpressure; 0 = unlimited (default: 30)
@@ -72,8 +56,6 @@ Options:
   --access-log           Log one line per request to stderr
   --max-execution-time N Kill only the timed-out handler process; 0 = no limit
   --gzip                 Compress responses when the client sends Accept-Encoding: gzip
-  --apm                  Count every request per route (status, latency) for
-                         `elephc monitor --apm`; needs a --with-monitoring build
   --help                 Show this help and exit
   --version              Show the server version and exit";
 
@@ -86,9 +68,7 @@ const DEFAULT_RESPONSE_WRITE_SECS: u64 = 30;
 
 /// Parsed server configuration from the binary's own argv.
 pub(super) struct ServerArgs {
-    pub(super) listen: ListenAddr,
-    /// Peers allowed to supply Forwarded / X-Forwarded-* headers.
-    trusted_proxies: TrustedProxies,
+    pub(super) listen: String,
     pub(super) workers: usize,
     /// Handler processes supervised by each isolated web worker.
     handler_concurrency: usize,
@@ -96,8 +76,6 @@ pub(super) struct ServerArgs {
     max_handler_requests: usize,
     /// Max request body in bytes; `0` means unlimited.
     max_body: usize,
-    /// Non-empty file parts accepted per multipart request (php's `max_file_uploads`).
-    pub(super) max_file_uploads: usize,
     /// Body receive deadline in seconds; `0` means unlimited.
     body_read_secs: u64,
     /// Response backpressure deadline in seconds; `0` means unlimited.
@@ -110,8 +88,6 @@ pub(super) struct ServerArgs {
     max_exec_secs: u32,
     /// gzip the response when the client accepts it.
     gzip: bool,
-    /// Count every request per route for `elephc monitor --apm`.
-    pub(super) apm: bool,
 }
 
 impl ServerArgs {
@@ -124,7 +100,6 @@ impl ServerArgs {
             max_exec_secs: self.max_exec_secs,
             gzip: self.gzip,
             body_read_secs: self.body_read_secs,
-            trusted_proxies: self.trusted_proxies.clone(),
         }
     }
 
@@ -141,7 +116,6 @@ impl ServerArgs {
             handler_mode: mode,
             handler_concurrency: self.handler_concurrency,
             max_handler_requests: self.max_handler_requests,
-            trusted_proxies: self.trusted_proxies.clone(),
         }
     }
 }
@@ -216,44 +190,23 @@ pub(super) fn parse_args(
         return ParsedArgs::Exit(2);
     }
 
-    let mut listen: Option<ListenAddr> = None;
-    let mut trusted_proxy_values: Vec<String> = Vec::new();
+    let mut listen: Option<String> = None;
     let mut workers: usize = default_workers();
     let mut handler_concurrency: usize = 1;
     let mut max_handler_requests: usize = 1000;
     let mut max_body: usize = DEFAULT_MAX_BODY;
-    let mut max_file_uploads: usize = crate::uploads::DEFAULT_MAX_FILE_UPLOADS;
     let mut body_read_secs = DEFAULT_BODY_READ_SECS;
     let mut response_write_secs = DEFAULT_RESPONSE_WRITE_SECS;
     let mut max_requests: usize = 0;
     let mut access_log = false;
     let mut max_exec_secs: u32 = 0;
     let mut gzip = false;
-    let mut apm = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
             "--listen" => {
                 i += 1;
-                let Some(value) = args.get(i) else {
-                    eprintln!("error: --listen requires HOST:PORT or unix:/PATH");
-                    return ParsedArgs::Exit(2);
-                };
-                match ListenAddr::parse(value) {
-                    Ok(address) => listen = Some(address),
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return ParsedArgs::Exit(2);
-                    }
-                }
-            }
-            "--trusted-proxy" => {
-                i += 1;
-                let Some(value) = args.get(i) else {
-                    eprintln!("error: --trusted-proxy requires an IP, CIDR, or 'unix'");
-                    return ParsedArgs::Exit(2);
-                };
-                trusted_proxy_values.push(value.clone());
+                listen = args.get(i).cloned();
             }
             "--workers" => {
                 i += 1;
@@ -282,13 +235,6 @@ pub(super) fn parse_args(
                     .get(i)
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(max_body);
-            }
-            "--max-file-uploads" => {
-                i += 1;
-                max_file_uploads = args
-                    .get(i)
-                    .and_then(|value| value.parse().ok())
-                    .unwrap_or(max_file_uploads);
             }
             "--body-read-timeout" => {
                 i += 1;
@@ -320,41 +266,27 @@ pub(super) fn parse_args(
             }
             "--access-log" => access_log = true,
             "--gzip" => gzip = true,
-            "--apm" => apm = true,
             _ => {}
         }
         i += 1;
     }
 
-    let trusted_proxies = match TrustedProxies::parse_values(&trusted_proxy_values) {
-        Ok(trusted) => trusted,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ParsedArgs::Exit(2);
-        }
-    };
-
     match listen {
         Some(listen) => ParsedArgs::Run(ServerArgs {
             listen,
-            trusted_proxies,
             workers: workers.max(1),
             handler_concurrency: handler_concurrency.max(1),
             max_handler_requests,
             max_body,
-            max_file_uploads,
             body_read_secs,
             response_write_secs,
             max_requests,
             access_log,
             max_exec_secs,
             gzip,
-            apm,
         }),
         None => {
-            eprintln!(
-                "error: --web binary requires --listen HOST:PORT or unix:/PATH (try --help)"
-            );
+            eprintln!("error: --web binary requires --listen host:port (try --help)");
             ParsedArgs::Exit(2)
         }
     }
@@ -380,25 +312,6 @@ mod tests {
             .collect::<Vec<_>>();
         let pointers = owned.iter().map(|arg| arg.as_ptr()).collect::<Vec<_>>();
         parse_args(pointers.len() as i32, pointers.as_ptr(), isolation)
-    }
-
-    /// `--apm` is an explicit, off-by-default switch accepted by every model.
-    #[test]
-    fn apm_is_off_unless_asked_for() {
-        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
-            let ParsedArgs::Run(plain) =
-                parse_test_args_for(&["app", "--listen", "127.0.0.1:0"], isolation)
-            else {
-                panic!("a valid listen address must produce runnable server arguments");
-            };
-            assert!(!plain.apm, "transaction counting must never default on");
-            let ParsedArgs::Run(asked) =
-                parse_test_args_for(&["app", "--listen", "127.0.0.1:0", "--apm"], isolation)
-            else {
-                panic!("--apm must be accepted by {isolation:?}");
-            };
-            assert!(asked.apm);
-        }
     }
 
     /// Verifies the shipped configuration bounds stalled isolated response writers.
@@ -501,128 +414,5 @@ mod tests {
             panic!("an explicit 0 must parse");
         };
         assert_eq!(args.worker_config().body_read_secs, 0);
-    }
-
-    /// Parses `--listen 127.0.0.1:0` plus `extra` flags and returns the runnable arguments.
-    fn run_args(extra: &[&str], isolation: IsolationMode) -> ServerArgs {
-        let mut argv = vec!["app", "--listen", "127.0.0.1:0"];
-        argv.extend_from_slice(extra);
-        match parse_test_args_for(&argv, isolation) {
-            ParsedArgs::Run(args) => args,
-            _ => panic!("{extra:?} must produce runnable server arguments"),
-        }
-    }
-
-    /// `--max-file-uploads` defaults to php's 20, takes an explicit count, accepts zero (no
-    /// upload accepted) in every isolation model, and keeps the default for a value that is
-    /// not a count, like the sibling numeric flags.
-    #[test]
-    fn max_file_uploads_flag_parses_default_value_zero_and_invalid() {
-        for isolation in [IsolationMode::Worker, IsolationMode::Pool, IsolationMode::Request] {
-            assert_eq!(run_args(&[], isolation).max_file_uploads, 20, "{isolation:?} default");
-            assert_eq!(
-                run_args(&["--max-file-uploads", "5"], isolation).max_file_uploads,
-                5,
-                "{isolation:?} explicit value"
-            );
-            assert_eq!(
-                run_args(&["--max-file-uploads", "0"], isolation).max_file_uploads,
-                0,
-                "{isolation:?} zero accepts none"
-            );
-            for invalid in ["many", "-3", "1.5", ""] {
-                assert_eq!(
-                    run_args(&["--max-file-uploads", invalid], isolation).max_file_uploads,
-                    20,
-                    "{isolation:?} invalid value {invalid:?} keeps the default"
-                );
-            }
-        }
-        assert_eq!(
-            crate::uploads::DEFAULT_MAX_FILE_UPLOADS,
-            20,
-            "the help text and docs promise php's default"
-        );
-    }
-
-    /// The flag is listed in both scoped help texts with its default.
-    #[test]
-    fn max_file_uploads_flag_is_in_every_help_text() {
-        for help in [WORKER_HELP, ISOLATED_HELP] {
-            assert!(help.contains("--max-file-uploads N"), "{help}");
-            assert!(help.contains("(default: 20)"), "{help}");
-        }
-    }
-
-    /// Verifies the runtime accepts the Unix-socket form and threads it to the server.
-    #[test]
-    fn listen_accepts_unix_socket_path() {
-        let parsed = parse_test_args_for(
-            &["app", "--listen", "unix:/tmp/elephc-test.sock"],
-            IsolationMode::Worker,
-        );
-        let ParsedArgs::Run(args) = parsed else {
-            panic!("a valid Unix socket path must produce runnable server arguments");
-        };
-        assert_eq!(
-            args.listen,
-            ListenAddr::Unix(std::path::PathBuf::from("/tmp/elephc-test.sock"))
-        );
-    }
-
-    /// Verifies malformed Unix paths are usage errors, not panics or worker crashes.
-    #[test]
-    fn listen_rejects_empty_and_oversized_unix_paths() {
-        assert!(matches!(
-            parse_test_args_for(&["app", "--listen", "unix:"], IsolationMode::Worker),
-            ParsedArgs::Exit(2)
-        ));
-        let long = format!("unix:/{}", "x".repeat(101));
-        assert!(matches!(
-            parse_test_args_for(&["app", "--listen", &long], IsolationMode::Worker),
-            ParsedArgs::Exit(2)
-        ));
-    }
-
-    /// Verifies a missing `--listen` value is a usage error.
-    #[test]
-    fn listen_requires_a_value() {
-        assert!(matches!(
-            parse_test_args_for(&["app", "--listen"], IsolationMode::Worker),
-            ParsedArgs::Exit(2)
-        ));
-    }
-
-    /// Verifies the trusted-proxy allowlist accepts IPv4/IPv6/CIDR/`unix` and
-    /// rejects malformed or missing values as usage errors.
-    #[test]
-    fn trusted_proxy_flag_parses_and_rejects_malformed_values() {
-        assert!(matches!(
-            parse_test_args_for(
-                &[
-                    "app",
-                    "--listen",
-                    "127.0.0.1:0",
-                    "--trusted-proxy",
-                    "127.0.0.1/32,10.0.0.0/8,2001:db8::/32,unix",
-                ],
-                IsolationMode::Worker,
-            ),
-            ParsedArgs::Run(_)
-        ));
-        assert!(matches!(
-            parse_test_args_for(
-                &["app", "--listen", "127.0.0.1:0", "--trusted-proxy", "not-an-ip"],
-                IsolationMode::Worker,
-            ),
-            ParsedArgs::Exit(2)
-        ));
-        assert!(matches!(
-            parse_test_args_for(
-                &["app", "--listen", "127.0.0.1:0", "--trusted-proxy"],
-                IsolationMode::Worker,
-            ),
-            ParsedArgs::Exit(2)
-        ));
     }
 }

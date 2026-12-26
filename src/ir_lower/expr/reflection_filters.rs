@@ -104,19 +104,13 @@ pub(super) fn reflection_class_property_names_for_filter(
     filter: Option<i64>,
 ) -> Option<Vec<String>> {
     let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
-    let contract = elephc_builtin_contract::lookup_class(class_name);
     Some(
         class_info
             .properties
             .iter()
             .chain(class_info.static_properties.iter())
             .map(|(name, _)| name)
-            .filter(|name| {
-                (!name.starts_with("__elephc_")
-                    || !crate::uri_prelude::is_internal_uri_class(class_name))
-                    && contract.is_none_or(|class| !class.property_is_hidden(name))
-                    && reflection_property_matches_filter(class_info, name, filter)
-            })
+            .filter(|name| reflection_property_matches_filter(class_info, name, filter))
             .cloned()
             .collect(),
     )
@@ -129,75 +123,13 @@ pub(super) fn reflection_class_method_names_for_filter(
     filter: Option<i64>,
 ) -> Option<Vec<String>> {
     let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
-    let contract = elephc_builtin_contract::lookup_class(class_name);
-    // A reviewed internal surface reports php-src's declaration order, not the hash order the
-    // synthetic prelude happens to use. GMP is the first class with such a contract.
-    if let Some(visible) = contract.and_then(|class| class.php_visible_methods) {
-        return Some(
-            visible
-                .iter()
-                .filter(|name| {
-                    let key = php_symbol_key(name);
-                    class_info.methods.contains_key(&key)
-                        || class_info.static_methods.contains_key(&key)
-                })
-                .filter(|name| reflection_method_matches_filter(class_info, name, filter))
-                .map(|name| (*name).to_string())
-                .collect(),
-        );
-    }
     let mut names = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    // Zend's function-table order first (own methods, the parent's table, trait methods),
-    // then anything the declarations did not cover.
-    let ordered = crate::types::method_order::zend_method_table_order(
-        class_name.trim_start_matches('\\'),
-        ctx.classes,
-        &|class| {
-            crate::types::method_order::trait_imported_method_keys(
-                class,
-                ctx.declared_trait_methods,
-                &|method: &crate::ir::TraitMethodInfo| method.span,
-            )
-        },
-    );
-    let ordered: Vec<String> = ordered
-        .into_iter()
-        .filter_map(|key| {
-            class_info
-                .methods
-                .keys()
-                .chain(class_info.static_methods.keys())
-                .find(|name| php_symbol_key(name) == key)
-                .cloned()
-        })
-        .collect();
-    for name in ordered.iter().chain(
-        class_info
-            .methods
-            .keys()
-            .chain(class_info.static_methods.keys()),
-    ) {
-        // Compiler-owned helpers are not part of the PHP surface, and php-src's internal URI
-        // classes hide their native destructor and clone handler from reflection.
-        let uri_internal = crate::uri_prelude::is_internal_uri_class(class_name);
-        if uri_internal
-            && (name.starts_with("__elephc_")
-                || matches!(php_symbol_key(name).as_str(), "__destruct" | "__clone"))
-        {
-            continue;
-        }
-        // Builtin implementation methods a subclass inherits stay hidden (mysqli's `__destruct`).
-        let declaring = class_info
-            .method_declaring_classes
-            .get(name)
-            .or_else(|| class_info.static_method_declaring_classes.get(name));
-        if declaring.is_some_and(|owner| {
-            elephc_builtin_contract::lookup_class(owner)
-                .is_some_and(|class| !class.method_is_php_visible(name))
-        }) {
-            continue;
-        }
+    for name in class_info
+        .methods
+        .keys()
+        .chain(class_info.static_methods.keys())
+    {
         if seen.insert(php_symbol_key(name))
             && reflection_method_matches_filter(class_info, name, filter)
         {
@@ -453,8 +385,7 @@ pub(super) fn reflection_property_filter_modifier_bits(
     match set_visibility {
         Some(Visibility::Private) => modifiers |= 32 | 4096,
         Some(Visibility::Protected) => modifiers |= 2048,
-        Some(Visibility::Public) => {}
-        None => {
+        Some(Visibility::Public) | None => {
             if is_readonly && visibility == &Visibility::Public {
                 modifiers |= 2048;
             }

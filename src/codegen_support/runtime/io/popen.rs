@@ -11,16 +11,15 @@
 //! - The `FILE*` is recorded in the `_popen_files` table keyed by descriptor
 //!   so `pclose()` can hand it back to libc `pclose`.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// popen: open a process pipe and return its descriptor.
 /// Input:  AArch64 x1/x2 = command string, x3/x4 = mode string
 ///         x86_64  rdi/rsi = command string, rdx/rcx = mode string
 /// Output: the pipe descriptor, or -1 on failure
-pub fn emit_popen(emitter: &mut Emitter, web: bool) {
+pub fn emit_popen(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_popen_linux_x86_64(emitter, web);
+        emit_popen_linux_x86_64(emitter);
         return;
     }
 
@@ -60,7 +59,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     // -- popen(command, mode) --
     emitter.instruction("ldr x0, [sp, #16]");                                   // command C-string argument
     emitter.instruction("add x1, sp, #32");                                     // mode C-string argument
-    emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
+    emitter.bl_c("popen");
     emitter.instruction("cbz x0, __rt_popen_fail");                             // a NULL FILE* means popen failed
     emitter.instruction("str x0, [sp, #24]");                                   // save the FILE* across the fileno call
 
@@ -69,13 +68,13 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov w9, w0");                                          // x9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "x9", "x10");
+    abi::emit_symbol_address(emitter, "x10", "_popen_files");
     emitter.instruction("ldr x11, [sp, #24]");                                  // reload the FILE*
-    emitter.instruction("str x11, [x10]");                                      // _popen_files[fd] = FILE*
+    emitter.instruction("str x11, [x10, x9, lsl #3]");                          // _popen_files[fd] = FILE*
     emitter.instruction("mov x0, x9");                                          // return the pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
-    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
+    emitter.instruction("ret");                                                 // return the descriptor
 
     emitter.label("__rt_popen_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 reports a popen failure
@@ -85,7 +84,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
 }
 
 /// Emits the Linux x86_64 stream runtime helper for popen.
-fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
+fn emit_popen_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: popen ---");
     emitter.label_global("__rt_popen");
@@ -124,7 +123,7 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     // -- popen(command, mode) --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // command C-string argument
     emitter.instruction("lea rsi, [rbp - 40]");                                 // mode C-string argument
-    emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" });
+    emitter.bl_c("popen");
     emitter.instruction("test rax, rax");                                       // a NULL FILE* means popen failed
     emitter.instruction("jz __rt_popen_fail_x86");                              // bail out on a popen failure
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the FILE* across the fileno call
@@ -135,14 +134,13 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov r9d, eax");                                        // r9 = the pipe descriptor
 
     // -- record the FILE* in the fd->FILE* table for pclose() --
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::PopenFiles, "r9", "r10");
+    abi::emit_symbol_address(emitter, "r10", "_popen_files");                   // base of the fd->FILE* table
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // reload the FILE*
-    emitter.instruction("mov QWORD PTR [r10], r11");                            // _popen_files[fd] = FILE*
+    emitter.instruction("mov QWORD PTR [r10 + r9 * 8], r11");                   // _popen_files[fd] = FILE*
     emitter.instruction("mov rax, r9");                                         // return the pipe descriptor
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
-    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
+    emitter.instruction("ret");                                                 // return the descriptor
 
     emitter.label("__rt_popen_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 reports a popen failure

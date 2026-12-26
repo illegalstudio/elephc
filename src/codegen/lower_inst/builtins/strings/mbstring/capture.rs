@@ -63,11 +63,7 @@ fn live_local(ctx: &FunctionContext<'_>, slot: LocalSlotId, visiting: &mut HashS
         && inst.immediate == Some(Immediate::LocalSlot(slot))) { return false; }
     let mut backed = false;
     for inst in &ctx.function.instructions {
-        let (first, second) = match inst.immediate {
-            Some(Immediate::LocalSlotPair { first, second })
-            | Some(Immediate::PropertyRefCell { first, second, .. }) => (first, second),
-            _ => continue,
-        };
+        let Some(Immediate::LocalSlotPair { first, second }) = inst.immediate else { continue; };
         if first != slot { continue; }
         match inst.op {
             Op::PromoteLocalRefCell => {
@@ -116,11 +112,7 @@ fn managed_local(ctx: &FunctionContext<'_>, slot: LocalSlotId, visiting: &mut Ha
         if inst.op == Op::BindRefCellPtr && inst.immediate == Some(Immediate::LocalSlot(slot)) {
             return false;
         }
-        let (first, second) = match inst.immediate {
-            Some(Immediate::LocalSlotPair { first, second })
-            | Some(Immediate::PropertyRefCell { first, second, .. }) => (first, second),
-            _ => continue,
-        };
+        let Some(Immediate::LocalSlotPair { first, second }) = inst.immediate else { continue; };
         if first != slot { continue; }
         match inst.op {
             Op::PromoteLocalRefCell => {

@@ -1,7 +1,7 @@
 <?php
-// Trial division compares the square of each possible divisor with the candidate.
+// Sieve-style prime checker using all language features
 
-function is_prime(int $n): bool {
+function is_prime($n) {
     if ($n <= 1) {
         return false;
     }

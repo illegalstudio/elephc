@@ -20,7 +20,6 @@ fn test_effect_analysis_tracks_pure_iife_expr_calls() {
             callee: Box::new(Expr::new(
                 ExprKind::Closure {
                     params: Vec::new(),
-                    param_attributes: Vec::new(),
                     variadic: None,
                     variadic_by_ref: false,
                     variadic_type: None,
@@ -82,7 +81,6 @@ fn test_program_function_effects_merge_callable_aliases_across_if_paths() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "relay".to_string(),
-            type_params: Vec::new(),
             params: vec![("flag".to_string(), None, None, false)],
             param_attributes: Vec::new(),
             variadic: None,
@@ -153,7 +151,6 @@ fn test_program_function_effects_merge_callable_aliases_across_try_paths() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "relay".to_string(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -177,7 +174,6 @@ fn test_program_function_effects_merge_callable_aliases_across_try_paths() {
                             Span::dummy(),
                         )],
                         catches: vec![crate::parser::ast::CatchClause {
-                            exception_type_args: Vec::new(),
                             exception_types: vec![Name::from("Exception")],
                             variable: Some("e".to_string()),
                             body: vec![Stmt::new(
@@ -223,15 +219,14 @@ fn test_program_function_effects_merge_callable_aliases_across_try_paths() {
     );
 }
 
-/// Pure callable aliases do not hide the loose switch comparison warning boundary.
-/// The cases merge the same strlen target, while the switch can invoke a handler,
-/// mutate globals, or throw before the callable is reached.
+/// Verifies that callable aliases assigned in switch cases and the default arm are merged.
+/// `switch ($flag) { case 1: $g = strlen; case 2: ...; default: $g = strlen }` assigns
+/// the same callable target in multiple arms; the merged effect must reflect `strlen` reachability.
 #[test]
 fn test_program_function_effects_merge_callable_aliases_across_switch_paths() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "relay".to_string(),
-            type_params: Vec::new(),
             params: vec![("flag".to_string(), None, None, false)],
             param_attributes: Vec::new(),
             variadic: None,
@@ -298,11 +293,6 @@ fn test_program_function_effects_merge_callable_aliases_across_switch_paths() {
 
     assert_eq!(
         function_effects.get("relay"),
-        Some(
-            &Effect::PURE
-                .with_side_effects()
-                .with_may_throw()
-                .with_writes_globals()
-        )
+        Some(&Effect::PURE.with_side_effects())
     );
 }

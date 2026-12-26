@@ -1,14 +1,16 @@
 ---
 title: "_elephc_img_output() - internals"
 description: "Compiler internals for _elephc_img_output(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1168
 ---
 
 ## `_elephc_img_output()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_elephc_img_output`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:3544](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L3544) (`_elephc_img_output`)
 - **Function symbol**: `_elephc_img_output()`
 
 

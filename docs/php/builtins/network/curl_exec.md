@@ -1,6 +1,8 @@
 ---
 title: "curl_exec()"
 description: "Performs a cURL session."
+sidebar:
+  order: 700
 ---
 
 ## curl_exec()
@@ -18,9 +20,8 @@ Performs a cURL session.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected curl prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/curl/curl_exec.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/curl/curl_exec.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

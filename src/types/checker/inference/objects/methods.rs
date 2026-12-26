@@ -8,8 +8,6 @@
 //! Key details:
 //! - Object inference depends on flattened class metadata, visibility, inheritance, and declared property types.
 
-use std::collections::{HashMap, HashSet};
-
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, ExprKind, StaticReceiver, TypeExpr};
@@ -19,130 +17,132 @@ use super::super::super::Checker;
 use super::super::syntactic::wider_type_syntactic;
 
 impl Checker {
-    /// Returns `ArrayIterator` for `getIterator()` on an `ArrayObject` whose subtree can only
-    /// return an `ArrayIterator`.
+    /// php defers an INTERNAL class's argument-count and parameter-Type errors to run time.
     ///
-    /// PHP declares `ArrayObject::getIterator(): Iterator`, and so does the synthesized method,
-    /// so a subclass may override it with that signature. The built-in body only ever returns
-    /// the configured iterator class, which is `ArrayIterator` or a subclass, so a caller may
-    /// rely on that: `$o->getIterator()->label()` then resolves through `ArrayIterator`'s
-    /// descendants and dispatches on the runtime class. Every class below the receiver's must
-    /// still use the built-in body or an override declared to return an `ArrayIterator`-family
-    /// class (covariant, as releases before the `Iterator` declaration required), since any
-    /// other override may return any `Iterator`; eval-declared subclasses are outside that
-    /// closed-world scan. A declared return already in that family is kept, being narrower.
-    fn array_object_iterator_return(
+    /// Returns `Some(return_type)` when the checker has recorded a runtime throw for this call
+    /// (arity or a statically-decidable param mismatch) or when an argument needs a coercive
+    /// runtime conversion (int into string, ...), in which case the caller must skip the
+    /// compile-time call check entirely. Returns `None` when the normal path should proceed.
+    /// Only spread-free positional calls take this path.
+    pub(crate) fn internal_method_call_defer(
         &mut self,
-        class_name: &str,
-        method: &str,
-        declared: &PhpType,
+        declaring_name: &str,
+        method_key: &str, // lower-cased lookup key; `method_display` is used in messages
+        method_display: &str,
+        sig: &FunctionSig,
+        args: &[Expr],
+        expr: &Expr,
+        env: &TypeEnv,
+        return_type: PhpType,
     ) -> Option<PhpType> {
-        if php_symbol_key(method) != "getiterator" {
+        if args
+            .iter()
+            .any(|arg| matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }))
+        {
             return None;
         }
-        if let PhpType::Object(name) = declared {
-            if self.is_array_iterator_family(name) {
-                return None;
+        let variadic = sig.variadic.is_some();
+        let regular = if variadic {
+            sig.params.len().saturating_sub(1)
+        } else {
+            sig.params.len()
+        };
+        let required = sig
+            .defaults
+            .iter()
+            .take(regular)
+            .filter(|default| default.is_none())
+            .count();
+        let given = args.len();
+        let arity_mismatch = if variadic {
+            given < required
+        } else {
+            given < required || given > sig.params.len()
+        };
+        if arity_mismatch {
+            let argument = |count: usize| if count == 1 { "argument" } else { "arguments" };
+            let message = if variadic {
+                format!(
+                    "{}::{}() expects at least {} {}, {} given",
+                    declaring_name, method_display, required, argument(required), given
+                )
+            } else if given < required {
+                let wording = if sig.params.len() == required { "exactly" } else { "at least" };
+                format!(
+                    "{}::{}() expects {} {} {}, {} given",
+                    declaring_name, method_display, wording, required, argument(required), given
+                )
+            } else if sig.params.len() == required {
+                format!(
+                    "{}::{}() expects exactly {} {}, {} given",
+                    declaring_name, method_display, sig.params.len(), argument(sig.params.len()), given
+                )
+            } else {
+                format!(
+                    "{}::{}() expects at most {} {}, {} given",
+                    declaring_name, method_display, sig.params.len(), argument(sig.params.len()), given
+                )
+            };
+            crate::types::checker::record_throw_access_site(
+                &mut self.throw_access_sites,
+                expr.span,
+                crate::types::ThrowAccessInfo {
+                    span: expr.span,
+                    kind: crate::types::ThrowAccessKind::ArgumentCount { message },
+                },
+            );
+            return Some(return_type);
+        }
+        let mut coercion_needed = false;
+        for (i, arg) in args.iter().enumerate() {
+            if i >= regular {
+                break;
+            }
+            let Some((param_name, expected)) =
+                sig.params.get(i).map(|(name, ty)| (name.as_str(), ty.clone()))
+            else {
+                break;
+            };
+            let actual = self.infer_type(arg, env).ok()?;
+            if !Self::types_compatible(&expected, &actual) && !self.type_accepts(&expected, &actual)
+            {
+                coercion_needed = true;
+            }
+            if self.internal_param_type_mismatch(&expected, &actual, arg) {
+                let message = format!(
+                    "{}::{}(): Argument #{} (${}) must be of type {}, {} given",
+                    declaring_name,
+                    method_display,
+                    i + 1,
+                    param_name,
+                    Self::php_error_type_name(&expected),
+                    Self::php_error_type_name(&actual),
+                );
+                crate::types::checker::record_throw_access_site(
+                    &mut self.throw_access_sites,
+                    expr.span,
+                    crate::types::ThrowAccessInfo {
+                        span: expr.span,
+                        kind: crate::types::ThrowAccessKind::ParamType { message },
+                    },
+                );
+                return Some(return_type);
             }
         }
-        let class_name = class_name.trim_start_matches('\\');
-        let subtree = self.class_and_descendants(class_name);
-        let all_array_iterators = !subtree.is_empty()
-            && subtree.iter().all(|name| {
-                self.classes.get(name).is_some_and(|info| self.get_iterator_returns_array_iterator(info))
-            });
-        all_array_iterators.then(|| PhpType::Object("ArrayIterator".to_string()))
-    }
-
-    /// Returns true when the class's `getIterator()` is the built-in `ArrayObject` body or an
-    /// override whose declared return type is `ArrayIterator` or a subclass.
-    fn get_iterator_returns_array_iterator(&self, info: &crate::types::ClassInfo) -> bool {
-        let builtin = info
-            .method_impl_classes
-            .get("getiterator")
-            .is_some_and(|owner| owner.trim_start_matches('\\') == "ArrayObject");
-        builtin
-            || info.methods.get("getiterator").is_some_and(|sig| {
-                sig.declared_return
-                    && matches!(&sig.return_type, PhpType::Object(name) if self.is_array_iterator_family(name))
-            })
-    }
-
-    /// Returns true for `ArrayIterator` and its subclasses.
-    fn is_array_iterator_family(&self, class_name: &str) -> bool {
-        let mut current = Some(class_name.trim_start_matches('\\').to_string());
-        for _ in 0..=self.classes.len() {
-            let Some(name) = current else { return false };
-            if php_symbol_key(&name) == "arrayiterator" {
-                return true;
-            }
-            current = self.classes.get(&name).and_then(|info| info.parent.clone());
+        if coercion_needed {
+            return Some(return_type);
         }
-        false
+        None
     }
-
-    /// Returns the resource-or-false shape of the inherited `ZipArchive` stream getters.
-    ///
-    /// The prelude implements `getStream*` in PHP over `fopen()`, but a method with no
-    /// declared return type infers the codegen representation (`int|false`) and loses
-    /// the stream resource kind that `feof()`/`fread()` require. PHP has no `resource`
-    /// return type syntax to spell this, so the built-in class contract lives here.
-    ///
-    /// Applying it to a subclass override would be wrong: the parent declares no return
-    /// type, so a subclass may legally narrow `getStream()` to `string` or another type.
-    /// The special case therefore requires the selected method's declaring class to be
-    /// `ZipArchive` itself; an inherited method still reports `ZipArchive` as its owner.
-    fn zip_stream_method_return(&self, class_name: &str, method: &str) -> Option<PhpType> {
-        let class_name = class_name.trim_start_matches('\\');
-        let method_key = php_symbol_key(method);
-        if !matches!(method_key.as_str(), "getstream" | "getstreamname" | "getstreamindex") {
-            return None;
-        }
-        if !self.class_is_or_extends_zip_archive(class_name) {
-            return None;
-        }
-        let declaring_class = self
-            .classes
-            .get(class_name)
-            .and_then(|info| info.method_declaring_classes.get(&method_key))
-            .map(String::as_str)
-            .unwrap_or(class_name);
-        if declaring_class != "ZipArchive" {
-            return None;
-        }
-        Some(PhpType::Union(vec![PhpType::stream_resource(), PhpType::False]))
-    }
-
-    /// Returns whether a class is `ZipArchive` or one of its declared subclasses.
-    ///
-    /// The stream-getter return-shape contract has to cover subclasses too: an inherited
-    /// `getStream*` on `class MyZip extends ZipArchive` would otherwise infer the codegen
-    /// representation (`int|false`) and make `fread()`/`feof()` on it a type error.
-    fn class_is_or_extends_zip_archive(&self, class_name: &str) -> bool {
-        let mut current = Some(class_name);
-        let mut depth = 0usize;
-        while let Some(name) = current {
-            if name == "ZipArchive" {
-                return true;
-            }
-            if depth >= 64 {
-                return false;
-            }
-            current = self.classes.get(name).and_then(|info| info.parent.as_deref());
-            depth += 1;
-        }
-        false
-    }
-
     /// Infers the type of a method call expression (`$obj->method(...)`).
     ///
-    /// Dispatches to `infer_method_call_on_class_type` for concrete `Object`
-    /// types, `infer_method_call_on_interface_type` for interface types, and
-    /// handles nullable union receivers. A `Mixed` or bare `object` receiver
-    /// dispatches at runtime over the classes that declare the method, so its
-    /// result is the union of those candidates' return types (see
-    /// `mixed_receiver_method_return_type`). Other unhandled receiver types
-    /// fall back to `PhpType::Int`.
+    /// Dispatches to `infer_method_call_on_class_type` for `Object` types,
+    /// `infer_method_call_on_interface_type` for interface types, and
+    /// handles nullable union receivers. A `Mixed` receiver dispatches at
+    /// runtime over the classes that declare the method, so its result is the
+    /// union of those candidates' return types (see
+    /// `mixed_receiver_method_return_type`). Other unhandled receiver types fall
+    /// back to `PhpType::Int`.
     pub(crate) fn infer_method_call_type(
         &mut self,
         object: &Expr,
@@ -152,66 +152,24 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let obj_ty = self.infer_type(object, env)?;
-        let class = match &obj_ty {
-            PhpType::Object(name) if !name.is_empty() => Some(name.clone()),
-            PhpType::Union(_) => self.union_single_object_class(&obj_ty),
-            _ => None,
-        };
-        let description = class.map(|class| format!("Method {class}::{method}"))
-            .unwrap_or_else(|| "Method call".to_string());
-        self.require_valid_unresolved_call_argument_order(args, &description)?;
-        self.record_member_receiver_type(expr.span, &obj_ty);
         if let PhpType::Object(class_name) = &obj_ty {
-            // `$ffi->new()/type()/cast()` dispatch through `FFI::__call`, which is declared
-            // `mixed`; the FFI-specific helpers still have statically known result types.
-            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI") {
-                if let Some(return_ty) = ffi_instance_helper_return(method) {
-                    return Ok(return_ty);
+            // PHP's bare `object` type: the concrete class is unknown statically, so the
+            // call dispatches at run time and the result is `Mixed`.
+            if class_name.is_empty() {
+                self.record_unresolved_callee_argument_aliases(args);
+                for arg in args {
+                    self.infer_type(arg, env)?;
                 }
-            }
-            // php-src's CData object has no PHP methods at all: every method call raises
-            // `Error: Object of type FFI\CData does not support method calls` when it
-            // executes, so the call type is left open and EIR lowering emits the throw.
-            // The prelude's internal dispatch is checked under the Internal source mode and
-            // stays exempt.
-            let ffi_cdata = class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData");
-            if ffi_cdata
-                && crate::strict_php::current_source_mode() != crate::source::SourceMode::Internal
-            {
                 return Ok(PhpType::Mixed);
             }
-            if !class_name.is_empty() {
-                if let Some(stream_type) = self.zip_stream_method_return(class_name, method) {
-                    self.infer_method_call_on_class_type(class_name, method, args, expr, env)?;
-                    return Ok(stream_type);
-                }
-                if self.interfaces.contains_key(class_name) {
-                    return self
-                        .infer_method_call_on_interface_type(class_name, method, args, expr, env);
-                }
-                // A direct call on one concrete class may name a missing method: PHP raises
-                // `Error: Call to undefined method ...` only when that call executes. The
-                // closed-world scan in `infer_method_call_on_class_type` accepts the call when
-                // a descendant provides the method or `__call`, and keeps the diagnostic for a
-                // final class with no extension point.
-                let previous = self.allow_undefined_method_calls;
-                self.allow_undefined_method_calls = true;
-                let result =
-                    self.infer_method_call_on_class_type(class_name, method, args, expr, env);
-                self.allow_undefined_method_calls = previous;
-                let return_ty = result?;
-                if let Some(iterator_ty) =
-                    self.array_object_iterator_return(class_name, method, &return_ty)
-                {
-                    return Ok(iterator_ty);
-                }
-                return Ok(self
-                    .tracked_reflection_class_method_return_type(object, method)
-                    .unwrap_or(return_ty));
+            if self.interfaces.contains_key(class_name) {
+                return self
+                    .infer_method_call_on_interface_type(class_name, method, args, expr, env);
             }
-            // An empty class name is the `object` type hint: fall through to the generic
-            // mixed-receiver handling below so it keeps the candidate union instead of the
-            // historical `Int` fallback, which coerced boxed results to `0`.
+            let return_ty = self.infer_method_call_on_class_type(class_name, method, args, expr, env)?;
+            return Ok(self
+                .tracked_reflection_class_method_return_type(object, method)
+                .unwrap_or(return_ty));
         }
         // Method calls on a union object type are allowed when the union has a
         // single object class. `?Foo` / `Foo|null` faults on a null receiver as in
@@ -235,25 +193,8 @@ impl Checker {
                         env,
                     );
                 }
-                if let Some(stream_type) = self.zip_stream_method_return(&class_name, method) {
+                let return_ty =
                     self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
-                    return Ok(stream_type);
-                }
-                // `?ArrayIterator` (a nullable `getIterator()` result) may name a method only its
-                // configured iterator subclass declares, as on the non-nullable receiver path.
-                let previous = self.allow_undefined_method_calls;
-                if self.is_array_iterator_family(&class_name) {
-                    self.allow_undefined_method_calls = true;
-                }
-                let result =
-                    self.infer_method_call_on_class_type(&class_name, method, args, expr, env);
-                self.allow_undefined_method_calls = previous;
-                let return_ty = result?;
-                if let Some(iterator_ty) =
-                    self.array_object_iterator_return(&class_name, method, &return_ty)
-                {
-                    return Ok(iterator_ty);
-                }
                 return Ok(self
                     .tracked_reflection_class_method_return_type(object, method)
                     .unwrap_or(return_ty));
@@ -283,17 +224,7 @@ impl Checker {
         // `$this` and returns a new closure; `call` binds `$this` and invokes the
         // closure in one step, returning its result. `$scope` is accepted and
         // ignored (visibility is resolved at compile time).
-        // A declared `callable` may hold an invokable object with its own `bindTo()` / `call()`,
-        // so those methods are dispatched at run time and their result is untyped.
-        if obj_ty == PhpType::DeclaredCallable
-            && matches!(php_symbol_key(method).as_str(), "bindto" | "call")
-        {
-            for arg in args {
-                self.infer_type(arg, env)?;
-            }
-            return Ok(PhpType::Mixed);
-        }
-        if obj_ty.is_callable_like() {
+        if matches!(obj_ty, PhpType::Callable) {
             match php_symbol_key(method).as_str() {
                 "bindto" => {
                     for arg in args {
@@ -301,9 +232,9 @@ impl Checker {
                     }
                     return Ok(PhpType::Callable);
                 }
-                "call" | "__invoke" => {
-                    // `call` and `__invoke` invoke the receiver closure, whose
-                    // signature is not resolvable here, so the arguments are conservatively
+                "call" => {
+                    // `call` INVOKES the receiver closure with `$args[1..]`, and the receiver's
+                    // signature is not resolvable here — the arguments are conservatively
                     // reference-aliased. (`bindTo` above only rebinds `$this`; it invokes
                     // nothing, so its arguments are ordinary by-value reads.)
                     self.record_unresolved_callee_argument_aliases(args);
@@ -315,8 +246,8 @@ impl Checker {
                 _ => {}
             }
         }
-        // A method call on a `mixed` or bare `object` receiver dispatches on the
-        // runtime class id over exactly the classes that declare the method (see
+        // A method call on a `mixed` receiver dispatches on the runtime class id
+        // over exactly the classes that declare the method (see
         // `mixed_method_candidates` / `lower_mixed_method_call` and the
         // Mixed-receiver method emission in `ir_lower::program`). The static
         // result is therefore the union of those candidates' return types. When
@@ -328,9 +259,7 @@ impl Checker {
         // `function f($x) { return $x->name(); }` rendered the returned string as
         // `0`. With no declaring class the runtime would fatal, so `mixed` is the
         // safe static result.
-        if matches!(&obj_ty, PhpType::Mixed)
-            || matches!(&obj_ty, PhpType::Object(class) if class.is_empty())
-        {
+        if matches!(obj_ty, PhpType::Mixed) {
             // A Reflection owner is one of those candidates, so the `getAttributes()` flag guard
             // applies here as well — without this the call answers with exact-name matches only,
             // which is the silent subset the guard exists to prevent.
@@ -362,22 +291,9 @@ impl Checker {
     /// when no class declares the method at all.
     fn mixed_receiver_method_return_type(&self, method: &str, arg_count: usize) -> Option<PhpType> {
         let method_key = php_symbol_key(method);
-        if method_key == "__invoke" { return Some(PhpType::Mixed); }
-        // A constructor parameter with no type hint is `mixed`, yet `$ffi->new()` must keep
-        // the FFI helper result so a property initialized from it stays CData-typed. The
-        // FFI class exists only in programs that use ext/ffi, and these names are its
-        // documented instance helpers.
-        if self.classes.contains_key("FFI") {
-            if let Some(ty) = ffi_instance_helper_return(method) {
-                return Some(ty);
-            }
-        }
         let mut arity_matched: Vec<PhpType> = Vec::new();
         let mut any_matched: Vec<PhpType> = Vec::new();
         for class_info in self.classes.values() {
-            if !class_info.methods.contains_key(&method_key) && class_info.methods.contains_key("__call") {
-                return Some(PhpType::Mixed);
-            }
             let Some(sig) = class_info.methods.get(&method_key) else {
                 continue;
             };
@@ -431,42 +347,16 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        self.require_valid_unresolved_call_argument_order(args, "Nullsafe method call")?;
         let obj_ty = self.infer_type(object, env)?;
-        self.record_member_receiver_type(expr.span, &obj_ty);
         let Some((class_name, nullable)) =
             self.nullsafe_object_receiver(&obj_ty, expr, "method call")?
         else {
             return Ok(PhpType::Void);
         };
-        if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
-            && crate::strict_php::current_source_mode() != crate::source::SourceMode::Internal
-        {
-            let return_ty = if nullable {
-                self.normalize_union_type(vec![PhpType::Mixed, PhpType::Void])
-            } else {
-                PhpType::Mixed
-            };
-            return Ok(return_ty);
-        }
         let return_ty = if self.interfaces.contains_key(&class_name) {
             self.infer_method_call_on_interface_type(&class_name, method, args, expr, env)?
-        } else if let Some(stream_type) = self.zip_stream_method_return(&class_name, method) {
-            self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?;
-            stream_type
         } else {
-            // As on the other receiver paths, an `ArrayIterator` (a `getIterator()` result) may
-            // name a method only its configured iterator subclass declares.
-            let previous = self.allow_undefined_method_calls;
-            if self.is_array_iterator_family(&class_name) {
-                self.allow_undefined_method_calls = true;
-            }
-            let result =
-                self.infer_method_call_on_class_type(&class_name, method, args, expr, env);
-            self.allow_undefined_method_calls = previous;
-            let declared = result?;
-            self.array_object_iterator_return(&class_name, method, &declared)
-                .unwrap_or(declared)
+            self.infer_method_call_on_class_type(&class_name, method, args, expr, env)?
         };
         if nullable {
             Ok(self.normalize_union_type(vec![return_ty, PhpType::Void]))
@@ -489,7 +379,6 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        self.require_valid_unresolved_call_argument_order(args, "Dynamic method call")?;
         let obj_ty = self.infer_type(object, env)?;
         let Some((_class_name, _nullable)) =
             self.nullsafe_object_receiver(&obj_ty, expr, "method call")?
@@ -520,94 +409,29 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let method_key = php_symbol_key(method);
-        let sig = self
+        let Some(sig) = self
             .interfaces
             .get(interface_name)
             .and_then(|interface_info| interface_info.methods.get(&method_key))
             .cloned()
-            .ok_or_else(|| {
-                CompileError::new(
-                    expr.span,
-                    &format!("Undefined method: {}::{}", interface_name, method),
-                )
-            })?;
-        // The interface governs shared calls; enum-specific extensions are allowed when
-        // any concrete signature accepts them. The selected runtime branch owns binding.
-        let mut implementations: Vec<_> = self.classes.iter()
-            .filter(|(_, info)| info.interfaces.iter().any(|name| name == interface_name))
-            .map(|(name, info)| (name.clone(), info.methods.get(&method_key).cloned()))
-            .collect();
-        implementations.sort_by(|left, right| left.0.cmp(&right.0));
-        if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
-            && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
-        {
-            // Runtime enum unpacks can retain named tail keys, even when the
-            // interface also has ordinary class implementations. Recheck enum
-            // bodies against boxed collectors without changing source element hints.
-            for (name, _) in &implementations {
-                if self.enums.contains_key(name) {
-                    self.promote_descriptor_variadic_container_for_method(name, &method_key, false);
-                }
+        else {
+            // php dispatches method calls on an interface-typed receiver to the concrete
+            // class at run time, so an interface method the schema does not declare is not
+            // an error here — the result is just not statically known.
+            self.record_unresolved_callee_argument_aliases(args);
+            for arg in args {
+                self.infer_type(arg, env)?;
             }
-        }
-        if !implementations.is_empty()
-            && implementations.iter().all(|(name, _)| self.enums.contains_key(name))
-        {
-            let shared = self.check_user_declared_call(
-                &sig, args, expr.span, env,
-                &format!("Method {interface_name}::{method}"), interface_name,
-            );
-            if let Err(shared_error) = shared {
-                let mut accepted = false;
-                let mut missing = false;
-                let mut runtime_shortage = false;
-                let mut satisfiable_error = None;
-                for (name, implementation) in implementations {
-                    let Some(implementation) = implementation else {
-                        // Schema validation already recorded the missing contract. Continue
-                        // collecting diagnostics without turning that error into a panic.
-                        missing = true;
-                        continue;
-                    };
-                    // Final enum dispatch diagnoses omissions in the selected branch,
-                    // including named slots and defaults before a later required parameter.
-                    let binding = crate::types::call_args::required_argument_binding_signature(&implementation);
-                    let (shortage, satisfiable) = match crate::types::call_args::plan_call_args(
-                        &binding, args, expr.span, false, true,
-                    ) {
-                        Ok(plan) => {
-                            let shortage = plan.statically_missing_positionals(&implementation).is_some();
-                            (shortage, !shortage)
-                        }
-                        Err(crate::types::call_args::CallArgPlanError::MissingRequired { .. }) => (true, false),
-                        Err(_) => (false, false),
-                    };
-                    runtime_shortage |= shortage;
-                    match self.check_user_declared_call(
-                        &implementation, args, expr.span, env,
-                        &format!("Method {name}::{method}"), &name,
-                    ) {
-                        Ok(_) => { accepted = true; break; }
-                        Err(error) if satisfiable && satisfiable_error.is_none() => {
-                            satisfiable_error = Some(error);
-                        }
-                        Err(_) => {}
-                    }
-                }
-                if !accepted && !missing {
-                    if let Some(error) = satisfiable_error { return Err(error); }
-                    if !runtime_shortage { return Err(shared_error); }
-                    // Deferring binding must not skip validation of the caller's source
-                    // expressions when a missing slot made every signature check stop early.
-                    for arg in args { self.infer_type(arg, env)?; }
-                }
-            }
-        } else {
-            self.check_user_declared_call(
-                &sig, args, expr.span, env,
-                &format!("Method {}::{}", interface_name, method), interface_name,
-            )?;
-        }
+            return Ok(PhpType::Mixed);
+        };
+        self.check_user_declared_call(
+            &sig,
+            args,
+            expr.span,
+            env,
+            &format!("Method {}::{}", interface_name, method),
+            interface_name,
+        )?;
         let late_static_return = self.instance_method_late_static_return(interface_name, &method_key);
         match late_static_return {
             Some(return_type) => self.resolve_late_static_return_type_hint(
@@ -685,16 +509,7 @@ impl Checker {
         env: &TypeEnv,
         allow_by_ref_spread: bool,
     ) -> Result<PhpType, CompileError> {
-        self.require_valid_unresolved_call_argument_order(args, &format!("Method {class_name}::{method}"))?;
         let method_key = php_symbol_key(method);
-        if self.enums.contains_key(class_name)
-            && args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
-            && crate::types::call_args::expand_planned_positional_spreads(args).is_none()
-        {
-            // Concrete and nullsafe enum calls share the selected runtime binder.
-            // Its boxed collector must also be the layout the method body reads.
-            self.promote_descriptor_variadic_container_for_method(class_name, &method_key, false);
-        }
         self.reject_unsupported_reflection_attribute_filter_flags(
             Some(class_name),
             &method_key,
@@ -710,14 +525,10 @@ impl Checker {
         let mut normalized_args = args.to_vec();
         let mut magic_return_ty = None;
         let mut magic_original_args = None;
-        if let Some(class_info) = self.classes.get(class_name) {
-            let static_method_call = !class_info.methods.contains_key(&method_key)
-                && class_info.static_methods.contains_key(&method_key);
-            if let Some(sig) = class_info
-                .methods
-                .get(&method_key)
-                .or_else(|| class_info.static_methods.get(&method_key))
-            {
+        // Cloned so the internal-method param check below can call infer_type (&mut self)
+        // without holding the self.classes borrow.
+        if let Some(class_info) = self.classes.get(class_name).cloned() {
+            if let Some(sig) = class_info.methods.get(&method_key).cloned() {
                 if let Some(reason) = sig.deprecation.clone() {
                     let message = if reason.is_empty() {
                         format!("Call to deprecated method: {}::{}()", class_name, method)
@@ -730,34 +541,10 @@ impl Checker {
                     self.warnings
                         .push(crate::errors::CompileWarning::new(expr.span, &message));
                 }
-                let uri_destructor = method_key == "__destruct"
-                    && crate::uri_prelude::is_internal_uri_class(class_name);
-                if uri_destructor {
-                    // php-src's internal URI classes own a native handle and do not expose a
-                    // callable `__destruct`; a direct call reports the ordinary undefined-method
-                    // Error. Our prelude still declares one so automatic cleanup runs.
-                    let scope = self.current_loop_storage_scope.clone();
-                    crate::types::checker::record_throw_access_site(
-                        &mut self.throw_access_sites,
-                        &scope,
-                        expr.span,
-                        crate::types::ThrowAccessInfo {
-                            span: expr.span,
-                            kind: crate::types::ThrowAccessKind::UndefinedMethod {
-                                class_name: class_name.to_string(),
-                                method: method.to_string(),
-                            },
-                        },
-                    );
-                } else if let Some(visibility) = class_info
-                    .method_visibilities
-                    .get(&method_key)
-                    .or_else(|| class_info.static_method_visibilities.get(&method_key))
-                {
+                if let Some(visibility) = class_info.method_visibilities.get(&method_key) {
                     let declaring_class = class_info
                         .method_declaring_classes
                         .get(&method_key)
-                        .or_else(|| class_info.static_method_declaring_classes.get(&method_key))
                         .map(String::as_str)
                         .unwrap_or(class_name);
                     if !self.can_access_member(declaring_class, visibility)
@@ -768,10 +555,8 @@ impl Checker {
                         // compile-time rejection. Record the throw site so EIR lowering
                         // emits the throw sequence, and continue with the declared return
                         // type so later passes stay type-consistent.
-                        let scope = self.current_loop_storage_scope.clone();
                         crate::types::checker::record_throw_access_site(
                             &mut self.throw_access_sites,
-                            &scope,
                             expr.span,
                             crate::types::ThrowAccessInfo {
                                 span: expr.span,
@@ -796,11 +581,39 @@ impl Checker {
                     }
                 }
                 let declared_flags =
-                    Self::declared_method_param_flags(class_info, &method_key, false);
+                    Self::declared_method_param_flags(&class_info, &method_key, false);
                 let mut effective_sig =
-                    Self::callable_sig_for_declared_params(sig, &declared_flags);
+                    Self::callable_sig_for_declared_params(&sig, &declared_flags);
                 if method_key == "__call" {
                     Self::relax_magic_call_validation_sig(&mut effective_sig);
+                }
+                // php defers an INTERNAL class's argument-count and parameter-Type errors
+                // to run time; the check keys off the class DECLARING the method, so an
+                // inherited internal method reached through a user subclass defers as well.
+                let method_declaring = class_info
+                    .method_declaring_classes
+                    .get(method_key.as_str())
+                    .map(String::as_str);
+                let internal_method = method_declaring
+                    .map(|declaring| !self.class_is_user_declared(declaring))
+                    .unwrap_or_else(|| !self.class_is_user_declared(class_name));
+                if internal_method {
+                    let declaring_name = method_declaring.unwrap_or(class_name);
+                    let deferred = self.internal_method_call_defer(
+                        declaring_name,
+                        &method_key,
+                        method,
+                        &effective_sig,
+                        args,
+                        expr,
+                        env,
+                        late_static_return_type
+                            .clone()
+                            .unwrap_or_else(|| sig.return_type.clone()),
+                    );
+                    if let Some(ty) = deferred {
+                        return Ok(ty);
+                    }
                 }
                 normalized_args = self.normalize_method_call_args_with_options(
                     &effective_sig,
@@ -810,29 +623,30 @@ impl Checker {
                     env,
                     allow_by_ref_spread,
                 )?;
-                // PHP runs the implementation the receiver's runtime class selects.
-                self.check_late_bound_method_call(
-                    &effective_sig,
-                    args,
-                    expr.span,
-                    env,
-                    &format!("Method {}::{}", class_name, method),
-                    class_name,
-                    &method_key,
-                    allow_by_ref_spread,
-                )?;
-                // `$object->staticMethod()` is the static surface called through an object:
-                // its return type comes from the static signature, not the instance table.
-                if static_method_call {
-                    return Ok(late_static_return_type
-                        .clone()
-                        .unwrap_or_else(|| effective_sig.return_type.clone()));
+                if allow_by_ref_spread {
+                    self.check_user_declared_call_allowing_by_ref_spread(
+                        &effective_sig,
+                        args,
+                        expr.span,
+                        env,
+                        &format!("Method {}::{}", class_name, method),
+                        class_name,
+                    )?;
+                } else {
+                    self.check_user_declared_call(
+                        &effective_sig,
+                        args,
+                        expr.span,
+                        env,
+                        &format!("Method {}::{}", class_name, method),
+                        class_name,
+                    )?;
                 }
             } else if let Some(sig) = class_info.methods.get("__call") {
                 let magic_args = Self::magic_call_args(method, args, expr.span);
-                let declared_flags = Self::declared_method_param_flags(class_info, "__call", false);
+                let declared_flags = Self::declared_method_param_flags(&class_info, "__call", false);
                 let mut effective_sig =
-                    Self::callable_sig_for_declared_params(sig, &declared_flags);
+                    Self::callable_sig_for_declared_params(&sig, &declared_flags);
                 Self::relax_magic_call_validation_sig(&mut effective_sig);
                 normalized_args = self.normalize_method_call_args_with_options(
                     &effective_sig,
@@ -863,45 +677,42 @@ impl Checker {
                 }
                 magic_return_ty = Some(effective_sig.return_type.clone());
                 magic_original_args = Some(args.to_vec());
-            } else if let Some(return_ty) =
-                self.infer_generic_method_call(class_name, method, args, expr, env)?
-            {
-                // A generic method has no signature, so every lookup above has already missed.
-                // It is resolved here, one round before its instantiation exists.
-                return Ok(return_ty);
-            } else {
-                // Internal classes keep the diagnostic, except the `ArrayIterator` family:
-                // its synthesized bodies use ordinary dispatch, and `getIterator()` hands it out
-                // for subclasses that add methods (`$o->getIterator()->label()`).
-                if self.allow_undefined_method_calls
-                    && (!self.classes.get(class_name).is_some_and(|info| info.is_internal)
-                        || self.is_array_iterator_family(class_name))
-                {
-                    let descendants = self.class_and_descendants(class_name);
-                    let method_override = descendants.iter().any(|descendant| {
-                        self.classes.get(descendant).is_some_and(|info| {
-                            info.methods.contains_key(&method_key)
-                        })
-                    });
-                    let descendant_call = descendants.iter().any(|descendant| {
-                        self.classes.get(descendant).is_some_and(|info| {
-                            info.methods.contains_key("__call")
-                        })
-                    });
-                    if method_override || descendant_call {
-                        // Lowering boxes the receiver and dispatches on its runtime class id.
-                        // A concrete descendant override is the candidate shape it emits; a
-                        // descendant `__call` is synthesized at the same boundary.
-                        return Ok(PhpType::Mixed);
-                    }
-                    // A non-final class can be extended by code the closed-world scan did not
-                    // see; PHP accepts the uncalled body and raises at run time if it executes.
-                    // A final class has no such extension point, so keep the compile-time
-                    // diagnostic that rejects unsupported final testing helpers.
-                    if self.classes.get(class_name).is_some_and(|info| !info.is_final) {
-                        return Ok(PhpType::Mixed);
-                    }
+            } else if let Some(static_sig) = class_info.static_methods.get(&method_key).cloned() {
+                // php allows calling a static method through an instance (`$obj->static()`),
+                // so fall back to the static signature instead of erroring.
+                let declared_flags =
+                    Self::declared_method_param_flags(&class_info, &method_key, true);
+                let effective_sig =
+                    Self::callable_sig_for_declared_params(&static_sig, &declared_flags);
+                normalized_args = self.normalize_method_call_args_with_options(
+                    &effective_sig,
+                    args,
+                    expr.span,
+                    &format!("Method {}::{}", class_name, method),
+                    env,
+                    allow_by_ref_spread,
+                )?;
+                if allow_by_ref_spread {
+                    self.check_user_declared_call_allowing_by_ref_spread(
+                        &effective_sig,
+                        args,
+                        expr.span,
+                        env,
+                        &format!("Method {}::{}", class_name, method),
+                        class_name,
+                    )?;
+                } else {
+                    self.check_user_declared_call(
+                        &effective_sig,
+                        args,
+                        expr.span,
+                        env,
+                        &format!("Method {}::{}", class_name, method),
+                        class_name,
+                    )?;
                 }
+                return Ok(effective_sig.return_type);
+            } else {
                 return Err(CompileError::new(
                     expr.span,
                     &format!("Undefined method: {}::{}", class_name, method),
@@ -927,6 +738,21 @@ impl Checker {
                 self.infer_type(arg, env)?
             });
         }
+        // An `ArrayObject::exchangeArray()` argument REPLACES the backing store, and the
+        // synthetic keyed-write body later writes `$store->{$name} = $value` on it. The write
+        // lowers through the mixed ladder, which dispatches on the RUNTIME class, so the
+        // replacement object's class must reserve its dynamic-property hash exactly like a
+        // construction site does.
+        if method_key == "exchangearray"
+            && super::constructors::is_object_backing_storage_class(class_name)
+        {
+            if let Some(backing_ty) = arg_types.first() {
+                crate::types::checker::scope_dynamic_storage::record_scope_dynamic_runtime_name_receiver_mutation(
+                    self,
+                    backing_ty,
+                );
+            }
+        }
 
         let impl_class_name = self
             .classes
@@ -937,7 +763,7 @@ impl Checker {
         let declared_flags = self
             .classes
             .get(&impl_class_name)
-            .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
+            .map(|class_info| Self::declared_method_param_flags(&class_info, &method_key, false))
             .unwrap_or_default();
         if let Some(class_info) = self.classes.get_mut(&impl_class_name) {
             if let Some(sig) = class_info.methods.get_mut(&method_key) {
@@ -953,7 +779,7 @@ impl Checker {
                             &impl_class_name,
                             &method_key,
                         )
-                        && Self::sharpens_to_call_site_array(sig, i)
+                        && Self::is_generic_array_hint(&sig.params[i].1)
                         && matches!(arg_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
                     {
                         // Sharpen a declared generic `array` parameter to the call-site array
@@ -967,7 +793,7 @@ impl Checker {
                         && !self.interface_method_boxed_params.contains(&(
                             format!("{}::{}", impl_class_name, method_key), i,
                         ))
-                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never)
+                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never | PhpType::Callable)
                     {
                         let key = (format!("{}::{}", impl_class_name, method_key), i);
                         let seen = self.param_specialization_seen.contains(&key);
@@ -1012,7 +838,7 @@ impl Checker {
                     }
                     if let Some((_, PhpType::Array(existing_elem_ty))) = sig.params.last_mut() {
                         **existing_elem_ty =
-                            widen_method_variadic_element(existing_elem_ty.as_ref(), &elem_ty);
+                            wider_type_syntactic(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
                 return Ok(late_static_return_type
@@ -1021,48 +847,6 @@ impl Checker {
             }
         }
         Ok(PhpType::Int)
-    }
-
-    /// Returns `ancestor` (when it is a registered class) and every registered class below it.
-    ///
-    /// The same set the parent-chain walk `class is ancestor or one of its subclasses` selects
-    /// over the whole table, found from the children index instead: a cycle in the parent
-    /// links is cut by the visited set, exactly where the walk's hop limit cut it.
-    pub(crate) fn class_and_descendants(&mut self, ancestor: &str) -> Vec<String> {
-        let class_count = self.classes.len();
-        if self
-            .class_children_index
-            .as_ref()
-            .is_none_or(|(built_for, _)| *built_for != class_count)
-        {
-            let mut children: HashMap<String, Vec<String>> = HashMap::new();
-            for (name, info) in &self.classes {
-                if let Some(parent) = &info.parent {
-                    children.entry(parent.clone()).or_default().push(name.clone());
-                }
-            }
-            self.class_children_index = Some((class_count, children));
-        }
-        let children = &self
-            .class_children_index
-            .as_ref()
-            .expect("children index built above")
-            .1;
-        let mut found = Vec::new();
-        let mut visited: HashSet<&str> = HashSet::new();
-        let mut stack: Vec<&str> = vec![ancestor];
-        while let Some(name) = stack.pop() {
-            if !visited.insert(name) {
-                continue;
-            }
-            if self.classes.contains_key(name) {
-                found.push(name.to_string());
-            }
-            if let Some(direct) = children.get(name) {
-                stack.extend(direct.iter().map(String::as_str));
-            }
-        }
-        found
     }
 
     /// Returns preserved late-static return syntax for an instance method.
@@ -1291,45 +1075,10 @@ impl Checker {
         env: &TypeEnv,
         allow_by_ref_spread: bool,
     ) -> Result<PhpType, CompileError> {
-        let named_class = match receiver.written_class_receiver() {
-            StaticReceiver::Named(name) => Some(name.as_str().to_string()),
-            StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.clone(),
-            StaticReceiver::Parent => self.current_class.as_ref().and_then(|name|
-                self.classes.get(name).and_then(|class| class.parent.clone())),
-            StaticReceiver::Generic(_) | StaticReceiver::Dynamic(_) => None,
-        };
-        let description = named_class.map(|class| format!("Static method {class}::{method}"))
-            .unwrap_or_else(|| "Static method call".to_string());
-        self.require_valid_unresolved_call_argument_order(args, &description)?;
-        // `Box::of(5)` on a generic class, BEFORE the receiver is resolved against the class
-        // table: a template is stripped from the program, so the table has no entry for it and
-        // the ordinary path reports it as an undefined class.
-        if let StaticReceiver::Named(class_name) = receiver {
-            if let Some(inferred) =
-                self.infer_generic_static_call(class_name.as_str(), method, args, expr, env)?
-            {
-                return Ok(inferred);
-            }
-        }
         let parent_call = matches!(receiver, StaticReceiver::Parent);
         let self_call = matches!(receiver, StaticReceiver::Self_);
-        // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-        // it, and this pass can run on a generic function's template body — which is
-        // walked and then stripped, never instantiated.
-        let receiver = &receiver.written_class_receiver();
         let resolved_class_name = match receiver {
-            // A generic receiver is instantiated into an ordinary named one before type checking;
-            // a template has no class to reach through.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
             StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
-            StaticReceiver::Dynamic(_) => {
-                return Err(CompileError::new(
-                    expr.span,
-                    "Dynamic class access is not supported for a static method",
-                ));
-            }
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             })?,
@@ -1355,13 +1104,6 @@ impl Checker {
         // `Closure::bind($closure, $newThis [, $scope])` is the static form of
         // `$closure->bindTo(...)`: it returns a new closure with `$this` rebound.
         // `$scope` is accepted and ignored (closed-world visibility).
-        if class_name.trim_start_matches('\\') == "Closure"
-            && (method == crate::parser::ast::DYNAMIC_CALLABLE_FACTORY
-                || php_symbol_key(method) == "fromcallable")
-        {
-            let sig = crate::types::signatures::closure_factory_signature();
-            return self.check_known_callable_call(&sig, args, expr.span, env, "Closure::fromCallable");
-        }
         if class_name.trim_start_matches('\\') == "Closure" && php_symbol_key(method) == "bind" {
             for arg in args {
                 self.infer_type(arg, env)?;
@@ -1369,13 +1111,6 @@ impl Checker {
             return Ok(PhpType::Callable);
         }
         if let Some(enum_info) = self.enums.get(class_name).cloned() {
-            let has_signature = self.classes.get(class_name)
-                .is_some_and(|info| info.static_methods.contains_key(&php_symbol_key(method)));
-            if !has_signature {
-                if let Some(return_ty) = self.infer_generic_method_call(class_name, method, args, expr, env)? {
-                    return Ok(return_ty);
-                }
-            }
             return self
                 .check_enum_static_call(&enum_info, class_name, method, args, env, expr.span);
         }
@@ -1413,7 +1148,7 @@ impl Checker {
         let normalized_args: Vec<Expr>;
         let mut magic_return_ty = None;
         let mut magic_original_args = None;
-        if let Some(class_info) = self.classes.get(class_name) {
+        if let Some(class_info) = self.classes.get(class_name).cloned() {
             if let Some(sig) = class_info.static_methods.get(&method_key) {
                 if let Some(reason) = sig.deprecation.clone() {
                     let message = if reason.is_empty() {
@@ -1452,11 +1187,33 @@ impl Checker {
                     }
                 }
                 let declared_flags =
-                    Self::declared_method_param_flags(class_info, &method_key, true);
+                    Self::declared_method_param_flags(&class_info, &method_key, true);
                 let mut effective_sig =
-                    Self::callable_sig_for_declared_params(sig, &declared_flags);
+                    Self::callable_sig_for_declared_params(&sig, &declared_flags);
                 if method_key == "__callstatic" {
                     Self::relax_magic_call_validation_sig(&mut effective_sig);
+                }
+                // Static calls on internal classes defer arity/param errors to run time too.
+                let static_declaring = class_info
+                    .static_method_declaring_classes
+                    .get(&method_key)
+                    .map(String::as_str);
+                if static_declaring
+                    .map(|declaring| !self.class_is_user_declared(declaring))
+                    .unwrap_or_else(|| !self.class_is_user_declared(class_name))
+                {
+                    if let Some(ty) = self.internal_method_call_defer(
+                        static_declaring.unwrap_or(class_name),
+                        &method_key,
+                        method,
+                        &effective_sig,
+                        args,
+                        expr,
+                        env,
+                        effective_sig.return_type.clone(),
+                    ) {
+                        return Ok(ty);
+                    }
                 }
                 normalized_args = self.normalize_method_call_args_with_options(
                     &effective_sig,
@@ -1466,28 +1223,7 @@ impl Checker {
                     env,
                     allow_by_ref_spread,
                 )?;
-                if class_name == "WeakReference" && method_key == "create" {
-                    if let Some(argument) = normalized_args.first() {
-                        let actual = self.infer_type(argument, env)?;
-                        if !matches!(actual, PhpType::Object(_) | PhpType::Callable | PhpType::Mixed) {
-                            return Err(CompileError::new(argument.span,
-                                "WeakReference::create() argument must be an object"));
-                        }
-                    }
-                }
-                if matches!(receiver, StaticReceiver::Static) {
-                    // `static::m()` runs the implementation the called class selects.
-                    self.check_late_bound_method_call(
-                        &effective_sig,
-                        args,
-                        expr.span,
-                        env,
-                        &format!("Static method {}::{}", class_name, method),
-                        class_name,
-                        &method_key,
-                        allow_by_ref_spread,
-                    )?;
-                } else if allow_by_ref_spread {
+                if allow_by_ref_spread {
                     self.check_user_declared_call_allowing_by_ref_spread(
                         &effective_sig,
                         args,
@@ -1542,8 +1278,31 @@ impl Checker {
                     }
                 }
                 let declared_flags =
-                    Self::declared_method_param_flags(class_info, &method_key, false);
-                let effective_sig = Self::callable_sig_for_declared_params(sig, &declared_flags);
+                    Self::declared_method_param_flags(&class_info, &method_key, false);
+                let effective_sig = Self::callable_sig_for_declared_params(&sig, &declared_flags);
+                // `parent::__construct(...)` on an internal parent defers arity/param errors
+                // to run time exactly like a direct internal call.
+                let parent_declaring = class_info
+                    .method_declaring_classes
+                    .get(&method_key)
+                    .map(String::as_str);
+                if parent_declaring
+                    .map(|declaring| !self.class_is_user_declared(declaring))
+                    .unwrap_or_else(|| !self.class_is_user_declared(class_name))
+                {
+                    if let Some(ty) = self.internal_method_call_defer(
+                        parent_declaring.unwrap_or(class_name),
+                        &method_key,
+                        method,
+                        &effective_sig,
+                        args,
+                        expr,
+                        env,
+                        effective_sig.return_type.clone(),
+                    ) {
+                        return Ok(ty);
+                    }
+                }
                 normalized_args = self.normalize_method_call_args_with_options(
                     &effective_sig,
                     args,
@@ -1587,6 +1346,22 @@ impl Checker {
                     )?;
                 }
             } else if class_info.methods.contains_key(&method_key) {
+                // PHP forwards `ParentClass::instanceMethod()` to `$this` when called from a
+                // subclass method (php's scoped instance call); accept it like `parent::`.
+                let scoped_parent = matches!(receiver, StaticReceiver::Named(_))
+                    && self
+                        .current_class
+                        .as_ref()
+                        .and_then(|current| {
+                            self.classes
+                                .get(current)
+                                .and_then(|info| info.parent.clone())
+                        })
+                        .as_deref()
+                        == Some(class_name);
+                if scoped_parent {
+                    return self.infer_method_call_on_class_type(class_name, method, args, expr, env);
+                }
                 return Err(CompileError::new(
                     expr.span,
                     &format!(
@@ -1597,9 +1372,9 @@ impl Checker {
             } else if let Some(sig) = class_info.static_methods.get("__callstatic") {
                 let magic_args = Self::magic_call_args(method, args, expr.span);
                 let declared_flags =
-                    Self::declared_method_param_flags(class_info, "__callstatic", true);
+                    Self::declared_method_param_flags(&class_info, "__callstatic", true);
                 let mut effective_sig =
-                    Self::callable_sig_for_declared_params(sig, &declared_flags);
+                    Self::callable_sig_for_declared_params(&sig, &declared_flags);
                 Self::relax_magic_call_validation_sig(&mut effective_sig);
                 normalized_args = self.normalize_method_call_args_with_options(
                     &effective_sig,
@@ -1631,16 +1406,6 @@ impl Checker {
                 magic_return_ty = Some(effective_sig.return_type.clone());
                 magic_original_args = Some(args.to_vec());
             } else {
-                // A generic method called STATICALLY (`C::id(42)`). The generic-class attempt at
-                // the top of this function answers for `Box<int>::of()`, where the CLASS carries
-                // the type parameters; a method's own parameters are a different template, and it
-                // is not in the class table either — so like the instance form, every ordinary
-                // lookup has already missed by the time this runs.
-                if let Some(inferred) =
-                    self.infer_generic_method_call(class_name, method, args, expr, env)?
-                {
-                    return Ok(inferred);
-                }
                 return Err(CompileError::new(
                     expr.span,
                     &format!("Undefined method: {}::{}", class_name, method),
@@ -1677,26 +1442,12 @@ impl Checker {
             return Ok(return_ty);
         }
         let mut arg_types = Vec::new();
-        let static_ref_params = self
-            .classes
-            .get(class_name)
-            .and_then(|info| info.static_methods.get(&method_key))
-            .map(|method_sig| method_sig.ref_params.clone())
-            .unwrap_or_default();
-        for (index, arg) in normalized_args.iter().enumerate() {
-            // A never-declared variable bound by reference is created by the call. Pre-inferring
-            // it here raised `Undefined variable` even though the callee writes it.
-            let undefined_by_ref = static_ref_params.get(index).copied().unwrap_or(false)
-                && matches!(&arg.kind, ExprKind::Variable(name) if !env.contains_key(name));
-            if undefined_by_ref {
-                arg_types.push(PhpType::Mixed);
+        for arg in &normalized_args {
+            arg_types.push(if allow_by_ref_spread {
+                self.infer_descriptor_call_arg_type(arg, env)?
             } else {
-                arg_types.push(if allow_by_ref_spread {
-                    self.infer_descriptor_call_arg_type(arg, env)?
-                } else {
-                    self.infer_type(arg, env)?
-                });
-            }
+                self.infer_type(arg, env)?
+            });
         }
 
         let direct_impl_class_name = if parent_call || self_call {
@@ -1711,7 +1462,7 @@ impl Checker {
         let static_declared_flags = self
             .classes
             .get(class_name)
-            .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, true))
+            .map(|class_info| Self::declared_method_param_flags(&class_info, &method_key, true))
             .unwrap_or_default();
         if let Some(class_info) = self.classes.get_mut(class_name) {
             if let Some(sig) = class_info.static_methods.get_mut(&method_key) {
@@ -1723,7 +1474,7 @@ impl Checker {
                 for (i, arg_ty) in arg_types.iter().enumerate() {
                     if i < regular_param_count
                         && static_declared_flags.get(i).copied().unwrap_or(false)
-                        && Self::sharpens_to_call_site_array(sig, i)
+                        && Self::is_generic_array_hint(&sig.params[i].1)
                         && matches!(arg_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
                     {
                         // Sharpen a declared generic `array` parameter to the call-site array
@@ -1734,7 +1485,7 @@ impl Checker {
                     }
                     if i < regular_param_count
                         && !static_declared_flags.get(i).copied().unwrap_or(false)
-                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never)
+                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never | PhpType::Callable)
                     {
                         let key = (format!("static:{}::{}", class_name, method), i);
                         let seen = self.param_specialization_seen.contains(&key);
@@ -1779,7 +1530,7 @@ impl Checker {
                     }
                     if let Some((_, PhpType::Array(existing_elem_ty))) = sig.params.last_mut() {
                         **existing_elem_ty =
-                            widen_method_variadic_element(existing_elem_ty.as_ref(), &elem_ty);
+                            wider_type_syntactic(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
                 return Ok(late_static_static_return_type
@@ -1791,7 +1542,7 @@ impl Checker {
             let instance_declared_flags = self
                 .classes
                 .get(&direct_impl_class_name)
-                .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
+                .map(|class_info| Self::declared_method_param_flags(&class_info, &method_key, false))
                 .unwrap_or_default();
             if let Some(sig) = self
                 .classes
@@ -1806,7 +1557,7 @@ impl Checker {
                 for (i, arg_ty) in arg_types.iter().enumerate() {
                     if i < regular_param_count
                         && instance_declared_flags.get(i).copied().unwrap_or(false)
-                        && Self::sharpens_to_call_site_array(sig, i)
+                        && Self::is_generic_array_hint(&sig.params[i].1)
                         && matches!(arg_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
                     {
                         // Sharpen a declared generic `array` parameter to the call-site array
@@ -1817,7 +1568,7 @@ impl Checker {
                     }
                     if i < regular_param_count
                         && !instance_declared_flags.get(i).copied().unwrap_or(false)
-                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never)
+                        && !matches!(*arg_ty, PhpType::Void | PhpType::Never | PhpType::Callable)
                     {
                         let key = (format!("{}::{}", direct_impl_class_name, method), i);
                         let seen = self.param_specialization_seen.contains(&key);
@@ -1844,7 +1595,7 @@ impl Checker {
                     }
                     if let Some((_, PhpType::Array(existing_elem_ty))) = sig.params.last_mut() {
                         **existing_elem_ty =
-                            widen_method_variadic_element(existing_elem_ty.as_ref(), &elem_ty);
+                            wider_type_syntactic(existing_elem_ty.as_ref(), &elem_ty);
                     }
                 }
                 return Ok(late_static_instance_return_type
@@ -1895,50 +1646,44 @@ impl Checker {
     }
 
     /// Allows the mysqli prelude's internal static factories to stay private
-    /// (they are not part of PHP's mysqli surface): see
-    /// [`Self::is_mysqli_prelude_friend_call`] for the rule.
+    /// (they are not part of PHP's mysqli surface): the buffered-result drain
+    /// factory is invoked by the connection's query/multi_query paths and by
+    /// `mysqli_stmt::get_result`, the prepared-statement factory by
+    /// `mysqli::prepare`, and the unprepared-statement factory by
+    /// `mysqli::stmt_init`.
     fn can_access_mysqli_prelude_internal_factory(&self, class_name: &str, method: &str) -> bool {
-        self.is_mysqli_prelude_friend_call(class_name, &php_symbol_key(method))
+        let drain_factory = class_name == "mysqli_result"
+            && php_symbol_key(method) == "__elephcfromdrain"
+            && matches!(self.current_class.as_deref(), Some("mysqli" | "mysqli_stmt"));
+        let prepare_factory = class_name == "mysqli_stmt"
+            && php_symbol_key(method) == "__elephcfromprepare"
+            && self.current_class.as_deref() == Some("mysqli");
+        let init_factory = class_name == "mysqli_stmt"
+            && php_symbol_key(method) == "__elephcinit"
+            && self.current_class.as_deref() == Some("mysqli");
+        drain_factory || prepare_factory || init_factory
     }
 
-    /// Allows tightly-scoped private helper calls within the mysqli prelude: see
-    /// [`Self::is_mysqli_prelude_friend_call`] for the rule.
+    /// Allows tightly-scoped private helper calls within the mysqli prelude:
+    /// `mysqli_stmt::requireLinkNotBusy` (the two-step prepare/execute
+    /// commands-out-of-sync guard) reads the connection's private
+    /// pending-result probe, and the procedural `mysqli_stmt_bind_param`
+    /// alias — a compiler-owned free function, identified via
+    /// `current_function` — reaches the statement's private bind-values
+    /// helper (its by-ref variadic tail cannot be spread-forwarded into
+    /// `bind_param`). Neither helper is part of PHP's mysqli surface.
     fn can_access_mysqli_prelude_internal_method(&self, class_name: &str, method_key: &str) -> bool {
-        self.is_mysqli_prelude_friend_call(class_name, method_key)
-    }
-
-    /// The mysqli prelude's friend channel: a private `__elephc*` helper of one of
-    /// the mysqli classes may be called from another mysqli class (the
-    /// connection, result, statement, warning, and exception cooperate through
-    /// such helpers — factories, pending-result probes, statistics, error
-    /// copies) or from a `mysqli_*` procedural alias (whose by-ref variadic tail
-    /// cannot be spread-forwarded into the public method). The `__elephc` prefix
-    /// keeps every ordinary private member, and PHP's whole visible surface,
-    /// under the normal visibility rules.
-    fn is_mysqli_prelude_friend_call(&self, class_name: &str, method_key: &str) -> bool {
-        const MYSQLI_CLASSES: [&str; 6] = [
-            "mysqli",
-            "mysqli_stmt",
-            "mysqli_result",
-            "mysqli_warning",
-            "mysqli_sql_exception",
-            "mysqli_driver",
-        ];
-        let is_mysqli_class = |name: &str| {
-            MYSQLI_CLASSES
-                .iter()
-                .any(|candidate| php_symbol_key(name) == *candidate)
-        };
-        if !method_key.starts_with("__elephc") || !is_mysqli_class(class_name) {
-            return false;
-        }
-        let from_mysqli_class = self.current_class.as_deref().is_some_and(is_mysqli_class);
-        let from_procedural_alias = self.current_class.is_none()
+        let pending_probe = class_name == "mysqli"
+            && method_key == "__elephchaspendingresults"
+            && self.current_class.as_deref() == Some("mysqli_stmt")
+            && self.current_method.as_deref() == Some("requirelinknotbusy");
+        let bind_values = class_name == "mysqli_stmt"
+            && method_key == "__elephcbindparamvalues"
             && self
                 .current_function
                 .as_deref()
-                .is_some_and(|name| php_symbol_key(name).starts_with("mysqli_"));
-        from_mysqli_class || from_procedural_alias
+                .is_some_and(|name| php_symbol_key(name) == "mysqli_stmt_bind_param");
+        pending_probe || bind_values
     }
 }
 
@@ -1975,24 +1720,6 @@ fn method_variadic_tail_needs_iterable(
     })
 }
 
-/// Joins a call site's argument type into a method's untyped variadic element type.
-///
-/// MONOTONE: the stored element only ever widens. `wider_type_syntactic` follows PHP's coercion
-/// order, in which `Str` absorbs every other arm, so on its own it turned a `mixed` element back
-/// into `string` whenever a string argument arrived. `mixed` is exactly what a first-class
-/// callable or callable array promotes the collector to (the descriptor container,
-/// `crate::types::signatures::descriptor_variadic_container`), so the method pass promoted it,
-/// the top-level re-check of a string call site narrowed it again, and the outer fixpoint
-/// alternated between the two until its pass budget ran out (Laravel's
-/// `Illuminate\Http\Request::is(...$patterns)`: thousands of rounds). A `mixed` element holds any
-/// argument already, so it stays.
-fn widen_method_variadic_element(existing: &PhpType, incoming: &PhpType) -> PhpType {
-    if *existing == PhpType::Mixed {
-        return PhpType::Mixed;
-    }
-    wider_type_syntactic(existing, incoming)
-}
-
 /// Returns whether a method signature stores its variadic slot by reference.
 fn method_variadic_param_is_by_ref(sig: &FunctionSig) -> bool {
     let Some(variadic_name) = sig.variadic.as_ref() else {
@@ -2018,23 +1745,5 @@ fn spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
             crate::types::checker::infer_expr_type_syntactic(expr),
             PhpType::AssocArray { .. } | PhpType::Iterable
         ),
-    }
-}
-
-/// Returns the statically known result type of an `ext/ffi` instance helper.
-///
-/// The instance forms dispatch through `FFI::__call`, whose declared return is `mixed`, but
-/// php-src's own helpers have fixed PHP-visible results; inferring them keeps later lowering
-/// (iteration, method dispatch, `iterator_to_array`) on the FFI-specific path.
-fn ffi_instance_helper_return(method: &str) -> Option<PhpType> {
-    match crate::names::php_symbol_key(method).as_str() {
-        "new" | "cast" | "addr" => Some(PhpType::Object("FFI\\CData".to_string())),
-        "type" | "arraytype" | "typeof" => Some(PhpType::Object("FFI\\CType".to_string())),
-        "cdef" | "load" | "scope" => Some(PhpType::Object("FFI".to_string())),
-        "string" => Some(PhpType::Str),
-        "isnull" => Some(PhpType::Bool),
-        "sizeof" | "alignof" | "memcmp" => Some(PhpType::Int),
-        "memcpy" | "memset" | "free" => Some(PhpType::Void),
-        _ => None,
     }
 }

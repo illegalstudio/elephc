@@ -1,6 +1,8 @@
 ---
 title: "date_add()"
 description: "Adds an interval to a DateTime, modifying it in place."
+sidebar:
+  order: 190
 ---
 
 ## date_add()
@@ -19,9 +21,8 @@ Adds an interval to a DateTime, modifying it in place.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

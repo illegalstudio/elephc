@@ -1,12 +1,14 @@
 ---
 title: "flock()"
 description: "Portable advisory file locking."
+sidebar:
+  order: 320
 ---
 
 ## flock()
 
 ```php
-function flock(resource $stream, int $operation, bool &$would_block = null): bool
+function flock(resource $stream, int $operation, bool $would_block = null): bool
 ```
 
 Portable advisory file locking.
@@ -20,9 +22,8 @@ Portable advisory file locking.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/flock.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/flock.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -6,7 +6,7 @@
 //! the unfiltered surface).
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_ini_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_ini_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an isolated
@@ -38,23 +38,18 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 const OPCACHE_DIRECTIVE_COUNT: usize = 54;
 
 /// Shared Core and mbstring rows join the existing opcache rows in unfiltered enumeration.
-/// `memory_limit`, `include_path` and `max_execution_time` are the three dynamic Core rows,
-/// added by the shared `ini_get_all()` wrapper, and the six assertion directives
-/// (`zend.assertions` and the five `assert.*` of `standard`) and the five `highlight.*`
-/// directives of Core join them.
 const ALL_DIRECTIVE_COUNT: usize = OPCACHE_DIRECTIVE_COUNT
     + elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.len()
-    + elephc_builtin_contract::mbstring_abi::ini::catalog::DIRECTIVES.len()
-    + 3
-    + 6
-    + 5;
+    + elephc_builtin_contract::mbstring_abi::ini::catalog::DIRECTIVES.len();
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -76,7 +71,7 @@ fn compile(dir: &Path, source: &str, stem: &str) -> PathBuf {
 
 /// Compiles `source` with the supplied `--ini KEY=VALUE` overrides, returning the executable
 /// path together with the compiler's STDERR — which is where the OPcache quantity diagnostics
-/// land (`elephc::entry::emit_ini_override_warnings`).
+/// land (`crate::main::emit_ini_override_warnings`).
 fn compile_with_ini(
     dir: &Path,
     source: &str,
@@ -86,10 +81,8 @@ fn compile_with_ini(
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     managed_pcre2::configure_host_managed_pcre2(&mut cmd, dir);
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     for (key, value) in ini {
         cmd.arg("--ini").arg(format!("{key}={value}"));
@@ -251,10 +244,6 @@ fn default_details_returns_entry_arrays() {
 /// `opcache_get_configuration()['directives']`, which uses registration order. The walk
 /// compares each key against its predecessor with `strcmp` and also pins the first/last key,
 /// so a re-ordering of the rendered key list fails here.
-///
-/// `zend.assertions` is the last modeled directive, as in php: `z` sorts after every other
-/// entry. It replaced `open_basedir` as the tail when the assertion directives joined the
-/// registry.
 #[test]
 fn keys_are_sorted_ascending() {
     let dir = make_test_dir("opcache_ini_sorted");
@@ -275,7 +264,7 @@ fn keys_are_sorted_ascending() {
     let bin = compile(&dir, src, "app");
     let (out, _) = run_binary(&bin);
     assert_eq!(
-        out, "SORTED\narg_separator.input\nzend.assertions\n",
+        out, "SORTED\narg_separator.input\nopcache.validate_timestamps\n",
         "ini_get_all keys must be sorted ascending"
     );
 }
@@ -314,8 +303,7 @@ fn extension_filter_matches_verbatim_lowercase() {
 /// A KNOWN module that registers no INI directives yields an EMPTY ARRAY, not `false`
 /// (verified on reference PHP 8.5.6 for spl/json/ctype/reflection). Only a module that is not
 /// in the registry at all produces the warning + `false`. This is the distinction
-/// `__elephc_ini_module_known` exists to draw. `standard` is known too and lists the five
-/// `assert.*` directives elephc models (php lists them among its own).
+/// `__elephc_ini_module_known` exists to draw.
 #[test]
 fn known_module_without_directives_returns_empty_array() {
     let dir = make_test_dir("opcache_ini_known");
@@ -330,7 +318,7 @@ fn known_module_without_directives_returns_empty_array() {
     let (out, err) = run_binary(&bin);
     assert_eq!(
         out,
-        "json=0\nspl=0\nctype=0\nreflection=0\nstandard=5\nno_such_module=false\n",
+        "json=0\nspl=0\nctype=0\nreflection=0\nstandard=0\nno_such_module=false\n",
         "known-but-empty modules yield [], an unknown module yields false"
     );
     assert!(
@@ -974,9 +962,8 @@ fn jit_prof_threshold_is_an_int_in_the_82_profile() {
     ] {
         let php = dir.join(format!("prof{}.php", version.replace('.', "")));
         fs::write(&php, &probe).unwrap();
-        let output = Command::new(elephc_bin()).arg("build")
+        let output = Command::new(elephc_bin())
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
-            .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
             .current_dir(&dir)
             .arg("--php-version")
             .arg(version)
@@ -985,7 +972,7 @@ fn jit_prof_threshold_is_an_int_in_the_82_profile() {
             .expect("failed to spawn elephc");
         assert!(
             output.status.success(),
-            "elephc build --php-version {version} failed:\n{}",
+            "elephc --php-version {version} failed:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
         let bin = dir.join(format!("prof{}", version.replace('.', "")));
@@ -1000,9 +987,8 @@ fn jit_prof_threshold_is_an_int_in_the_82_profile() {
     {
         let php = dir.join(format!("proft{index}.php"));
         fs::write(&php, &probe).unwrap();
-        let output = Command::new(elephc_bin()).arg("build")
+        let output = Command::new(elephc_bin())
             .env("XDG_CACHE_HOME", dir.join("cache-root"))
-            .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
             .current_dir(&dir)
             .arg("--php-version")
             .arg("8.2")

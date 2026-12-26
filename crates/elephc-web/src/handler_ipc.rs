@@ -27,16 +27,13 @@ const MAX_HEADER_COUNT: usize = 1024;
 /// Maximum response chunk written atomically by a handler child.
 pub(crate) const MAX_RESPONSE_CHUNK_BYTES: usize = 64 * 1024;
 /// Protocol marker that rejects accidental or stale request-channel payloads.
-/// Bumped when the request frame gained `request_scheme` and `https`.
-const REQUEST_MAGIC: &[u8; 8] = b"ELEWEB02";
+const REQUEST_MAGIC: &[u8; 8] = b"ELEWEB01";
 /// Response frame containing status and headers.
 const RESPONSE_START: u8 = 1;
 /// Response frame containing one bounded body chunk.
 const RESPONSE_CHUNK: u8 = 2;
 /// Response frame marking successful handler completion.
 const RESPONSE_END: u8 = 3;
-/// Response frame asking the worker to send what it holds now (PHP `flush()`).
-const RESPONSE_FLUSH: u8 = 4;
 
 /// Owned HTTP request snapshot transferred to the single-threaded broker.
 pub(crate) struct HandlerRequest {
@@ -51,8 +48,6 @@ pub(crate) struct HandlerRequest {
     pub(crate) server_addr: String,
     pub(crate) server_port: u16,
     pub(crate) protocol: String,
-    pub(crate) request_scheme: String,
-    pub(crate) https: bool,
 }
 
 /// Status and headers committed by the handler before its first body chunk.
@@ -65,8 +60,6 @@ pub(crate) struct ResponseStart {
 pub(crate) enum ResponseFrame {
     Start(ResponseStart),
     Chunk(Vec<u8>),
-    /// `flush()` after the start: send the head (and any held body bytes) without waiting.
-    Flush,
     End,
 }
 
@@ -128,7 +121,6 @@ fn validate_request(request: &HandlerRequest) -> io::Result<()> {
         request.remote_addr.as_bytes(),
         request.server_addr.as_bytes(),
         request.protocol.as_bytes(),
-        request.request_scheme.as_bytes(),
     ] {
         account_bytes(&mut metadata, value.len(), MAX_REQUEST_METADATA_BYTES)?;
     }
@@ -175,15 +167,13 @@ pub(crate) async fn write_request_async(
         request.remote_addr.as_bytes(),
         request.server_addr.as_bytes(),
         request.protocol.as_bytes(),
-        request.request_scheme.as_bytes(),
     ] {
         let len = u32::try_from(value.len()).map_err(|_| invalid_data("request metadata is too large"))?;
         writer.write_all(&len.to_be_bytes()).await?;
         writer.write_all(value).await?;
     }
     writer.write_all(&request.remote_port.to_be_bytes()).await?;
-    writer.write_all(&request.server_port.to_be_bytes()).await?;
-    writer.write_all(&[u8::from(request.https)]).await
+    writer.write_all(&request.server_port.to_be_bytes()).await
 }
 
 /// Reads and validates one complete request snapshot in the broker process.
@@ -226,13 +216,10 @@ pub(crate) fn read_request(reader: &mut impl Read) -> io::Result<HandlerRequest>
     let remote_addr = wire_string(read_bytes(reader, &mut metadata, MAX_REQUEST_METADATA_BYTES)?);
     let server_addr = wire_string(read_bytes(reader, &mut metadata, MAX_REQUEST_METADATA_BYTES)?);
     let protocol = wire_string(read_bytes(reader, &mut metadata, MAX_REQUEST_METADATA_BYTES)?);
-    let request_scheme = wire_string(read_bytes(reader, &mut metadata, MAX_REQUEST_METADATA_BYTES)?);
     let mut remote_port = [0u8; 2];
     let mut server_port = [0u8; 2];
     reader.read_exact(&mut remote_port)?;
     reader.read_exact(&mut server_port)?;
-    let mut https = [0u8; 1];
-    reader.read_exact(&mut https)?;
     Ok(HandlerRequest {
         method,
         uri,
@@ -245,8 +232,6 @@ pub(crate) fn read_request(reader: &mut impl Read) -> io::Result<HandlerRequest>
         server_addr,
         server_port: u16::from_be_bytes(server_port),
         protocol,
-        request_scheme,
-        https: https[0] != 0,
     })
 }
 
@@ -298,11 +283,6 @@ pub(crate) unsafe fn write_response_chunks(fd: RawFd, mut body: &[u8]) -> bool {
         body = rest;
     }
     true
-}
-
-/// Writes the frame that asks the worker to send the committed head and held bytes now.
-pub(crate) unsafe fn write_response_flush(fd: RawFd) -> bool {
-    write_all_fd(fd, &[RESPONSE_FLUSH])
 }
 
 /// Writes the successful end-of-response frame.
@@ -359,7 +339,6 @@ pub(crate) async fn read_response_frame(
             Ok(ResponseFrame::Chunk(bytes))
         }
         RESPONSE_END => Ok(ResponseFrame::End),
-        RESPONSE_FLUSH => Ok(ResponseFrame::Flush),
         _ => Err(invalid_data("unknown broker response frame")),
     }
 }
@@ -375,24 +354,4 @@ async fn read_bytes_async(
     let mut bytes = vec![0; len];
     reader.read_exact(&mut bytes).await?;
     Ok(bytes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::io::Cursor;
-
-    /// Rejects a request frame carrying the pre-scheme protocol marker.
-    #[test]
-    fn rejects_the_previous_request_marker() {
-        let error = match read_request(&mut Cursor::new(b"ELEWEB01".to_vec())) {
-            Ok(_) => panic!("the previous request marker must be rejected"),
-            Err(error) => error,
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(
-            error.to_string().contains("invalid broker request marker"),
-            "{error}"
-        );
-    }
 }

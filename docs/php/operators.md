@@ -15,16 +15,7 @@ sidebar:
 | `/` | `$a / $b` | Division (always returns float). A zero divisor raises a catchable `DivisionByZeroError` ("Division by zero"). |
 | `%` | `$a % $b` | Modulo. A zero divisor raises a catchable `DivisionByZeroError` ("Modulo by zero"); `PHP_INT_MIN % -1` is `0`. |
 | `**` | `$a ** $b` | Exponentiation (right-associative). Int-preserving like PHP: two `int` operands with a non-negative exponent give an `int` while the result fits (`2 ** 3` is `int(8)`), and promote to `double` at the multiplication that overflows (`2 ** 63`). A negative exponent or a `float` operand always gives a `float`. |
-| `-$x` | `-$x` | Unary negation. Like PHP's `0 - $x`: negating `PHP_INT_MIN` gives the `float` `2^63`. |
-
-### Internal decimal objects
-
-[`BcMath\Number`](bcmath.md#immutable-number-objects) provides exact decimal
-arithmetic and value comparisons through typed internal class handlers. The
-operator forms use the corresponding method's automatic scale. Compound
-assignments and `++`/`--` replace immutable objects, and strict equality retains
-object identity. Ordinary userland classes cannot define arithmetic operator
-magic methods.
+| `-$x` | `-$x` | Unary negation |
 
 ### Numeric strings in arithmetic
 
@@ -57,66 +48,10 @@ operand is a constant string (`"hi" + 1` is a compile error). See
 runtime-value case.
 
 This coercion is scoped to the arithmetic operators above. Unary negation (`-"5"`) and the
-bitwise operators with one string and one number (`"6" << 1`, `"6" & 3`) still require a numeric
-or integer operand and reject `string` at compile time. `&`, `|` and `^` on two strings, and `~`
-on one, apply byte by byte as in PHP ([Bitwise](#bitwise)).
-
-### Relational comparison between two strings
-
-`<`, `<=`, `>` and `>=` accept **two string operands** and follow PHP's own ordering rule:
-when *both* sides are numeric strings they compare numerically, otherwise they compare
-byte-wise. That is not the same as `strcmp()`, which is always lexicographic:
-
-```php
-var_dump("10" > "9");        // true  — both numeric, so 10 > 9
-var_dump("10" < "9a");       // true  — "9a" is not numeric, so bytes: "1" < "9"
-var_dump("1e2" == "100");    // true  — exponent notation counts as numeric
-var_dump("1.5" <= "1.50");   // true  — numerically equal
-var_dump("0x1A" < "26");     // true  — hex is NOT numeric, so bytes: "0" < "2"
-
-$c = "5";
-if ($c >= '0' && $c <= '9') { echo "digit\n"; }   // the character-range idiom
-```
-
-`<`, `<=`, `>`, `>=` and `<=>` also accept a string beside a `mixed` value, in either operand
-position. They use PHP's runtime comparison rules for the mixed value's actual type. A single
-`is_string($left)` guard therefore allows `$left <=> $right` while `$right` remains `mixed`.
-
-Mixing a string with a *concrete number* (`$s < 1`) is still rejected at compile time. Use a
-`mixed` operand when runtime comparison with a number is required. See
+bitwise operators (`"6" << 1`, `&`, `|`, `^`) still require a numeric or integer operand and
+reject `string` at compile time, and relational comparison (`< > <= >= <=>`) does **not** widen
+to string operands either — see
 [Known incompatibilities with PHP](types.md#known-incompatibilities-with-php).
-
-Two **integer** strings compare exactly, as `int`, not by rounding both through a `float`
-first. That is what makes a difference past 2^53 survive, and it applies to `==` as well:
-
-```php
-var_dump("9007199254740993" > "9007199254740992");    // true  — both round to the same float
-var_dump("9007199254740993" == "9007199254740992");   // false
-```
-
-Integer text too large for `int` follows PHP's own fallbacks rather than the float value.
-Two sides that overflowed the same way and round to the same float compare **by bytes**, and
-an in-range integer against an overflowed one is ordered by the overflow's sign alone:
-
-```php
-var_dump("99999999999999999999" > "100000000000000000000");   // true  — byte order decides
-var_dump("9223372036854775807" == "9223372036854775808");     // false — the right side overflowed
-```
-
-PHP stops reading the integer part after 20 significant digits and records the overflow
-there, before it reaches a `.` or an exponent. A float spelling with a 20-digit integer part
-therefore overflows like the plain integer, while 19 digits stay an ordinary float:
-
-```php
-var_dump("99999999999999999999.0" > "100000000000000000000.0");  // true:  byte order decides
-var_dump("10000000000000000000" == "10000000000000000000e0");    // false: byte order decides
-var_dump("9999999999999999999.5" == "9999999999999999999.4");    // true:  equal floats
-```
-
-Numeric classification uses the full PHP byte length, including embedded NUL bytes.
-`is_numeric("2\0")` is `false`, and `"2\0" > "10"` uses byte ordering and is `true`,
-matching PHP. Boxed `mixed` strings use the same numeric-string and byte-order rules
-for loose equality as statically typed strings.
 
 ## Comparison
 
@@ -171,8 +106,7 @@ var_dump(["a" => null] == ["b" => null]);               // false — different k
 **Objects.** Two objects are loosely equal when they are the same instance, or
 when they share a class and every property compares loosely. `===` keeps meaning
 instance identity. Enum cases are singletons, so they compare by identity in both
-forms, and a case is never loosely equal to a number: a case backed by `1`
-compared with `== 1` is `false`, without the object conversion warning.
+forms.
 
 ```php
 <?php
@@ -185,11 +119,10 @@ $b->x = 2;
 var_dump($a == $b);   // false
 ```
 
-Like PHP, `==` over a cyclic object graph throws `Error: Nesting level too deep -
-recursive dependency?`, and a `==` or `===` that nests deeper than the native
-stack allows throws `Error: Maximum call stack size reached during comparison`.
-Both are ordinary catchable errors. Arrays nested a few thousand levels deep
-compare normally.
+Known divergence: PHP raises `Fatal error: Nesting level too deep - recursive
+dependency?` when `==` meets a cyclic array/object graph. elephc's comparison
+walker stops at a fixed nesting depth and reports "not equal" instead of failing,
+so a cyclic comparison terminates normally rather than aborting the program.
 
 `===` and `!==` perform PHP-compatible deep structural comparison for indexed,
 associative, nested, and heterogeneous arrays. Keys, values, value types, and
@@ -200,10 +133,10 @@ a different order are therefore not strictly equal.
 
 | Operator | Example | Notes |
 |---|---|---|
-| `&` | `$a & $b` | Bitwise AND. On two strings, byte by byte over the shorter one's length. |
-| `\|` | `$a \| $b` | Bitwise OR. On two strings, byte by byte over the longer one's length, the shorter padded with NUL bytes. |
-| `^` | `$a ^ $b` | Bitwise XOR. On two strings, byte by byte over the shorter one's length. |
-| `~` | `~$a` | Bitwise NOT. On a string, every byte flipped. |
+| `&` | `$a & $b` | Bitwise AND |
+| `\|` | `$a \| $b` | Bitwise OR |
+| `^` | `$a ^ $b` | Bitwise XOR |
+| `~` | `~$a` | Bitwise NOT |
 | `<<` | `$a << $b` | Left shift. A shift count of 64 or more yields `0`; a negative count raises a catchable `ArithmeticError` ("Bit shift by negative number"). |
 | `>>` | `$a >> $b` | Arithmetic right shift. A shift count of 64 or more yields `0` for a non-negative value and `-1` for a negative one; a negative count raises a catchable `ArithmeticError`. |
 
@@ -427,12 +360,8 @@ echo $b[ix()]++;   // prints "ix 10" — one call, not two
 echo $b[0];        // 11
 ```
 
-`int`, `float`, `bool`, and `null` values all increment like PHP. A `bool` local is left
-unchanged with PHP 8's `Warning: Increment on type bool has no effect, this will change in
-the next major version of PHP`, as `--` on `null` is, and so is a `bool` array element. Two
-gaps remain: a `bool` held in a `mixed` local still steps like an `int` (`true++` gives `2`),
-and a `bool` property keeps its value without the warning. Floats add or subtract exactly
-`1.0` and stay floats:
+`int`, `float`, `bool`, and `null` values all increment like PHP. Floats add or
+subtract exactly `1.0` and stay floats:
 
 ```php
 $f = 1.5;

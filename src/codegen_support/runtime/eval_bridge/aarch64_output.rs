@@ -77,9 +77,6 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("str x0, [x9]");                                        // store the (inert) implicit-flush flag
     emitter.instruction("ret");                                                 // return to Rust
 
-    label_c_global(emitter, "__elephc_eval_flush");
-    emitter.instruction("b __rt_flush");                                        // run the compiled flush(), which returns straight to Rust
-
     label_c_global(emitter, "__elephc_eval_ob_start_ex");
     emitter.instruction("cbz x0, __elephc_eval_ob_start_ex_default");           // a zero has-handler flag selects the default handler
     crate::codegen::abi::emit_symbol_address(emitter, "x0", "__rt_ob_eval_trampoline"); // eval handlers invoke through the installed magician hook
@@ -251,37 +248,6 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
     emitter.instruction("mov x1, x0");                                          // move warning pointer into the runtime diagnostic buffer register
     emitter.instruction("b __rt_diag_warning");                                 // emit or suppress one eval runtime warning
 
-    // `__elephc_eval_warning_at(ptr, len, line)`: the tokenizer prelude reports the line inside
-    // the SCANNED source, so this publishes it for the diagnostic and restores the interpreter's
-    // line afterwards.
-    label_c_global(emitter, "__elephc_eval_warning_at");
-    emitter.instruction("sub sp, sp, #64");                                     // reserve the saved line/file/return-address slots
-    emitter.instruction("str x30, [sp, #32]");                                  // preserve the Rust caller's return address across the diagnostic
-    emitter.instruction("str x2, [sp, #8]");                                    // keep the requested warning line
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_line", 0);
-    emitter.instruction("str x9, [sp, #0]");                                    // remember the interpreter's line across the handler
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file", 0);
-    emitter.instruction("str x9, [sp, #16]");                                   // remember the interpreter's file pointer
-    abi::emit_load_symbol_to_reg(emitter, "x9", "_php_diagnostic_file_len", 0);
-    emitter.instruction("str x9, [sp, #24]");                                   // remember the interpreter's file length
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload the requested warning line
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_php_diagnostic_line", 0);
-    emitter.instruction("mov x9, xzr");                                         // clear the file pointer: token_get_all names no file
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file", 0);
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file_len", 0);
-    emitter.instruction("mov x2, x1");                                          // move warning length into the runtime diagnostic length register
-    emitter.instruction("mov x1, x0");                                          // move warning pointer into the runtime diagnostic buffer register
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress one eval runtime warning
-    emitter.instruction("ldr x10, [sp, #0]");                                   // recover the interpreter's line
-    abi::emit_store_reg_to_symbol(emitter, "x10", "_php_diagnostic_line", 0);
-    emitter.instruction("ldr x9, [sp, #16]");                                   // recover the interpreter's file pointer
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file", 0);
-    emitter.instruction("ldr x9, [sp, #24]");                                   // recover the interpreter's file length
-    abi::emit_store_reg_to_symbol(emitter, "x9", "_php_diagnostic_file_len", 0);
-    emitter.instruction("ldr x30, [sp, #32]");                                  // recover the Rust caller's return address
-    emitter.instruction("add sp, sp, #64");                                     // drop the saved slots
-    emitter.instruction("ret");                                                 // return to the Rust interpreter
-
     label_c_global(emitter, "__elephc_eval_fatal");
     emitter.instruction("mov x2, x1");                                          // move fatal length into the stderr write-length register
     emitter.instruction("mov x1, x0");                                          // move fatal pointer into the stderr write-buffer register
@@ -291,23 +257,11 @@ pub(super) fn emit_aarch64_output(emitter: &mut Emitter) {
 
     label_c_global(emitter, "__elephc_eval_set_pcntl_dispatching");
     abi::emit_symbol_address(emitter, "x9", "__rt_pcntl_dispatching");
-    // -- paired eval entry/exit preserves a guard already owned by an AOT dispatch --
-    emitter.instruction("ldr x10, [x9]");                                       // retain the enclosing AOT or eval dispatch level
-    emitter.instruction("cbz x0, __elephc_eval_pcntl_dispatch_leave");          // inactive releases only the eval-owned level
-    emitter.instruction("add x10, x10, #1");                                    // acquire one eval dispatch level
-    emitter.instruction("b __elephc_eval_pcntl_dispatch_store");                // share publication with the paired release
-    emitter.label("__elephc_eval_pcntl_dispatch_leave");
-    emitter.instruction("cbz x10, __elephc_eval_pcntl_dispatch_done");          // tolerate a defensive release without underflow
-    emitter.instruction("sub x10, x10, #1");                                    // keep any enclosing AOT dispatch level active
-    emitter.label("__elephc_eval_pcntl_dispatch_store");
-    emitter.instruction("str x10, [x9]");                                       // publish the combined Fiber and reentrancy guard
-    emitter.label("__elephc_eval_pcntl_dispatch_done");
+    emitter.instruction("str x0, [x9]");                                        // publish Magician handler execution to the Fiber guard
     emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_warning_raw");
     emitter.instruction("mov x2, x1");                                          // adapt the already-filtered warning length to the writer ABI
     emitter.instruction("mov x1, x0");                                          // adapt the already-filtered warning pointer to the writer ABI
     emitter.instruction("b __rt_diag_write");                                   // do not redispatch trigger_error default output
-    label_c_global(emitter, "__elephc_eval_record_last_error");
-    emitter.instruction("b __rt_last_error_record");                            // record eval's default-path error with the same six C arguments
 
 }

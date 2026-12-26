@@ -5,53 +5,10 @@
 //! - `crate::ir_lower::tests`.
 //!
 //! Key details:
-//! - Callable fixtures declare `Closure`, which keeps the descriptor ABI these tests pin; a
-//!   declared `callable` keeps the PHP value it receives instead (`PhpType::DeclaredCallable`).
 //! - Array access result metadata must come from the lowered array value, not
 //!   from syntactic fallback inference that lacks local type facts.
 
 use crate::ir::print_module;
-
-/// Released nested-append property probes are independently acquired or boxed owned results.
-#[test]
-fn nested_property_append_probe_ownership_on_all_targets() {
-    use crate::ir::{Op, ValueDef};
-    let source = r#"<?php
-class Box { public array $items = [[1]]; }
-$box = new Box(); $box->items[0][] = 2; echo $box->items[0][1]; unset($box);
-class ObjectBox {
-    public ArrayObject $items;
-    public function __construct() { $this->items = new ArrayObject([[1]]); }
-}
-$object = new ObjectBox(); $object->items[0][] = 2;
-echo json_encode($object->items[0]); unset($object);
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = super::lower_source_at_for_target(source,
-            std::path::Path::new("main.php"), std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap());
-        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
-        let mut probes = 0;
-        for release in main.instructions.iter().filter(|inst| inst.op == Op::Release) {
-            let value = main.value(release.operands[0]).unwrap();
-            let ValueDef::Instruction { inst, .. } = value.def else { continue; };
-            let origin = main.instruction(inst).unwrap();
-            if origin.op == Op::PropGet {
-                probes += 1;
-                assert!(!value.ownership.may_require_release()
-                    || matches!(value.php_type.codegen_repr(), crate::types::PhpType::Mixed),
-                    "{target}: raw property release without a retained box\n{}", print_module(&module));
-            } else if origin.op == Op::Acquire {
-                let parent = main.value(origin.operands[0]).unwrap();
-                if let ValueDef::Instruction { inst, .. } = parent.def {
-                    if main.instruction(inst).unwrap().op == Op::PropGet { probes += 1; }
-                }
-            }
-        }
-        assert!(probes > 0, "{target}: expected retained property probes\n{}", print_module(&module));
-        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
-    }
-}
 
 /// A dynamic callable may widen an object local without making its array property unwritable.
 #[test]
@@ -393,7 +350,7 @@ echo implode(",", $values);
         );
         let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         for helper in ["__rt_array_cell_ensure_unique", "__rt_array_to_mixed", "__rt_array_ensure_unique",
-            "__rt_mixed_sort_require_scalars", "__rt_sort_mixed"]
+            "__rt_mixed_sort_require_scalars", "__rt_php_compare_slots", "__rt_php_compare_slots_desc"]
         {
             assert!(asm.contains(helper), "{target}: {helper}");
         }
@@ -478,7 +435,7 @@ fn indexed_array_word_writes_preserve_semantic_tags_on_every_target() {
     let source = r#"<?php
 function appendFloatMetadata(float $value): array { $items = []; $items[] = $value; return $items; }
 function appendBoolMetadata(bool $value): array { $items = []; $items[] = $value; return $items; }
-function appendCallableMetadata(Closure $value): array { $items = []; $items[] = $value; return $items; }
+function appendCallableMetadata(callable $value): array { $items = []; $items[] = $value; return $items; }
 function setFloatMetadata(float $value): array { $items = []; $items[0] = $value; return $items; }
 function metadataIdentity(int $value): int { return $value; }
 echo count(appendFloatMetadata($argc / 2.0));
@@ -656,20 +613,11 @@ echo count($items);
         );
         let function = module.functions.iter().find(|f| f.name == "removeComputedArrayOffset").unwrap();
         let remove = function.instructions.iter().position(|inst| inst.op == Op::OffsetUnset).unwrap();
-        // Other owners (notably the array receiver) can be pushed after the key expression, so
-        // select the concrete-string owner that is actually retired after the removal.
         let (push, slot) = function.instructions[..remove].iter().enumerate().rev().find_map(|(index, inst)| {
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None };
-            if inst.op != Op::PushCallOperandOwner
-                || function.locals[slot.as_raw() as usize].php_type != PhpType::Str
-            {
-                return None;
-            }
-            let retired = function.instructions[remove + 1..].iter().any(|after| {
-                after.op == Op::PopCallOperandOwner
-                    && after.immediate == Some(Immediate::LocalSlot(slot))
-            });
-            retired.then_some((index, slot))
+            (inst.op == Op::PushCallOperandOwner
+                && function.locals[slot.as_raw() as usize].php_type == PhpType::Str)
+                .then_some((index, slot))
         }).expect("computed key needs a scoped concrete-string root");
         let pop = function.instructions[remove + 1..].iter().position(|inst| {
             inst.op == Op::PopCallOperandOwner
@@ -721,7 +669,7 @@ fn php_array_map_uses_boxed_traversal_on_every_target() {
     use std::path::Path;
 
     let source = r#"<?php
-function mapPhpArray(array $items, Closure $callback): array { return array_map($callback, $items); }
+function mapPhpArray(array $items, callable $callback): array { return array_map($callback, $items); }
 function directMapPhpArray(array $items): array { return array_map(fn(mixed $value): mixed => $value, $items); }
 function labelPhpArrayValue(mixed $value): string { return "v:" . $value; }
 echo count(mapPhpArray([$argc], labelPhpArrayValue(...)));
@@ -786,7 +734,7 @@ fn php_array_merge_callable_unpacks_backend_operands_on_every_target() {
     use std::path::Path;
 
     let source = r#"<?php
-function mergeDescriptor(Closure $callback, array $left, array $right): mixed {
+function mergeDescriptor(callable $callback, array $left, array $right): mixed {
     return $callback($left, $right);
 }
 $callback = array_merge(...);
@@ -1056,7 +1004,7 @@ fn boxed_usort_publishes_private_arrays_on_every_target() {
     let source = r#"<?php
 class TargetSortBag { public array $items = ['b' => 2, 'a' => 1]; }
 function targetBoxedSort(array &$items): void { usort($items, fn(int $a, int $b): int => $a <=> $b); }
-function dynamicBoxedSort(Closure $sort, array &$items): void {
+function dynamicBoxedSort(callable $sort, array &$items): void {
     $sort($items, fn(int $a, int $b): int => $a <=> $b);
 }
 $bag = new TargetSortBag();
@@ -1254,8 +1202,7 @@ echo count($owner->items), count(PhpArrayWrites::$shared);
         let module = super::lower_source_at_for_target(
             source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let instructions = module.class_methods.iter()
-            .filter(|function| function.name == "PhpArrayWrites::write")
+        let instructions = module.functions.iter().chain(&module.class_methods)
             .flat_map(|function| &function.instructions)
             .collect::<Vec<_>>();
         let fetches = instructions.iter().filter(|inst| inst.op == Op::PropGetForWrite)
@@ -1322,7 +1269,7 @@ fn class_method_inventory_does_not_expand_one_push_per_name() {
         let module = super::lower_source_at_for_target(
             &source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
         );
-        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+        let main = module.functions.iter().find(|function| function.name == "main").unwrap();
         assert!(!main.instructions.iter().any(|inst| inst.op == Op::ArrayPush), "{name}");
         assert_eq!(main.instructions.iter().filter(|inst| matches!(
             inst.immediate,
@@ -1429,8 +1376,7 @@ if ($argc > 1) { $a = 0; $b[0] = "x"; } else { $a = "ciao"; }
 echo $a, "|", $b[0];
 "#,
     );
-    let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
-    let text = crate::ir::print_function(main);
+    let text = print_module(&module);
     assert_eq!(
         text.matches("php=mixed own=maybe_owned = load_local slot[2]")
             .count(),
@@ -1508,85 +1454,5 @@ echo count($hashLeft), count($arrayLeft);
         }
         crate::codegen::generate_user_asm_from_ir(&module, false, false)
             .unwrap_or_else(|error| panic!("{target}: {error:?}"));
-    }
-}
-
-/// Rebinding an element that already holds a reference writes the hash entry in place.
-///
-/// PHP replaces the element binding instead of writing through its old cell, so lowering must
-/// promote the source local and emit the entry-set runtime call, never a remove-and-reinsert.
-#[test]
-fn array_element_reference_rebinding_binds_the_entry_in_place() {
-    use crate::ir::{Immediate, Op, RuntimeCallTarget};
-    let source = r#"<?php
-$x = 1;
-$y = 2;
-$a = [&$y];
-$a[0] = &$x;
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = super::lower_source_at_for_target(
-            source,
-            std::path::Path::new("main.php"),
-            std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap(),
-        );
-        let main = module.functions.iter().find(|function| function.flags.is_main).expect("main");
-        assert!(
-            main.instructions.iter().any(|inst| inst.op == Op::LoadLocalRefCellPtr),
-            "{target}: missing managed source cell load\n{}",
-            print_module(&module)
-        );
-        assert!(
-            main.instructions.iter().any(|inst| inst.op == Op::RuntimeCall
-                && inst.immediate
-                    == Some(Immediate::RuntimeCall(RuntimeCallTarget::HashEntrySetReference))),
-            "{target}: missing in-place entry bind\n{}",
-            print_module(&module)
-        );
-        assert!(
-            !main.instructions.iter().any(|inst| inst.op == Op::HashUnset),
-            "{target}: rebinding must not remove the key\n{}",
-            print_module(&module)
-        );
-    }
-}
-
-/// A spread of a copied reference-entry hash reads its values as the variadic's scalar.
-///
-/// The copy holds boxed entries while the variadic is `int ...`, so lowering asks
-/// `array_values()` for an `array<int>` and every target's backend converts each boxed entry
-/// through `__rt_mixed_cast_int` instead of copying the cell address.
-#[test]
-fn reference_entry_hash_spread_converts_boxed_values_on_every_target() {
-    use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
-    use crate::types::PhpType;
-    let source = r#"<?php
-function typed(int ...$values) { return count($values); }
-$x = 5;
-$b = [2 => 30, 0 => 10, 1 => 20];
-$b[0] =& $x;
-$c = $b;
-echo typed(...$c);
-"#;
-    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = super::lower_source_at_for_target(
-            source,
-            std::path::Path::new("main.php"),
-            std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap(),
-        );
-        let main = module.functions.iter().find(|function| function.flags.is_main).expect("main");
-        let converted = main.instructions.iter().any(|inst| {
-            inst.op == Op::RuntimeCall
-                && inst.immediate
-                    == Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(RuntimeFnId::ArrayValues)))
-                && inst.result_php_type == PhpType::Array(Box::new(PhpType::Int))
-        });
-        assert!(converted, "{target}: missing int values copy\n{}", print_module(&module));
-        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
-            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
-        assert!(asm.contains("avals_assoc_boxed_entry"), "{target}: no tag-aware append");
-        assert!(asm.contains("__rt_mixed_cast_int"), "{target}: no int conversion");
     }
 }

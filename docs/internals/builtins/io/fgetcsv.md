@@ -1,6 +1,8 @@
 ---
 title: "fgetcsv() - internals"
 description: "Compiler internals for fgetcsv(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 315
 ---
 
 ## `fgetcsv()` - internals
@@ -8,18 +10,19 @@ description: "Compiler internals for fgetcsv(): lowering path, type checks, and 
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/fgetcsv.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/fgetcsv.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
 ### Lowering notes
 
-- Uses the `eir_graph` strategy from the single-source builtin descriptor.
-- Emits backend-neutral EIR primitives or a small EIR graph through `BuiltinLoweringContext`.
+- Uses the `runtime_call` strategy from the single-source builtin descriptor.
+- Emits the typed EIR target `runtime.fgetcsv` through `BuiltinLoweringContext`.
+- The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch.
 
 ## Semantic descriptor
 
-- **Target strategy**: `eir_graph`
+- **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
 - **Result ownership**: `fresh`
@@ -30,7 +33,8 @@ description: "Compiler internals for fgetcsv(): lowering path, type checks, and 
 
 ## EIR and runtime boundary
 
-- **Typed EIR target**: descriptor-emitted EIR primitives or graph; no opaque builtin call remains.
+- **Typed EIR target**: `runtime.fgetcsv`
+- **Backend boundary**: `src/codegen/lower_inst/runtime_calls.rs` resolves the typed target without PHP-name dispatch.
 
 ## Signature summary
 

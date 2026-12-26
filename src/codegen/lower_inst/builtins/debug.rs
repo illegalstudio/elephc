@@ -8,9 +8,6 @@
 //!
 //! Key details:
 //! - Output must match PHP-compatible text for the supported concrete types.
-//! - A string payload whose pointer is the missing-entry sentinel dumps as `NULL`.
-//!   A real empty string, including one produced by `(string)` of that sentinel,
-//!   still dumps as `string(0) ""`.
 //! - Mixed dispatch follows the runtime tag/payload contract from `__rt_mixed_unbox`.
 //! - `var_dump` emits only the top-level `array(N) {` / `}` frame here; the body
 //!   (and every nested container) comes from `codegen_support::runtime::io::
@@ -52,123 +49,101 @@ use super::{expect_operand, store_if_result};
 ///   `lower_print_r_runtime_flag`.
 pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if inst.operands.is_empty() || inst.operands.len() > 2 {
-        return Err(CodegenIrError::unsupported("print_r() takes 1 or 2 arguments"));
+        return Err(CodegenIrError::unsupported(
+            "print_r() takes 1 or 2 arguments",
+        ));
     }
     let value = expect_operand(inst, 0)?;
     match inst.result_php_type.codegen_repr() {
-        PhpType::Str | PhpType::Bool => {
-            let ty = save_print_r_operand(ctx, value)?;
-            begin_print_r_capture(ctx);
-            reload_print_r_operand(ctx, &ty);
+        PhpType::Str => {
+            ctx.emitter.blank();
+            ctx.emitter.comment("print_r(value, true) — return mode");
+            // -- reset the capture offset and enable buffer mode --
+            let zero_reg = abi::int_result_reg(ctx.emitter);
+            abi::emit_load_int_immediate(ctx.emitter, zero_reg, 0);
+            abi::emit_store_reg_to_symbol(ctx.emitter, zero_reg, "_print_r_off", 0);
+            abi::emit_load_int_immediate(ctx.emitter, zero_reg, 1);
+            abi::emit_store_reg_to_symbol(ctx.emitter, zero_reg, "_print_r_mode", 0);
+            // -- load the value into result regs and render it into the buffer --
+            let ty = loaded_php_semantic_type(ctx, value)?;
             emit_print_r_loaded_value(ctx, &ty)?;
+            // -- finalize the captured bytes into an owned heap string --
             abi::emit_call_label(ctx.emitter, "__rt_pr_finish");
-            abi::emit_pop_call_operand_owner(ctx.emitter);
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
-            if inst.result_php_type.codegen_repr() == PhpType::Bool {
-                echo_owned_print_r_capture(ctx);
-                let result = abi::int_result_reg(ctx.emitter);
-                abi::emit_load_int_immediate(ctx.emitter, result, 1);
-            }
+            // -- result is in the platform string result regs (x1/x2 or rax/rdx) --
+            store_if_result(ctx, inst)
+        }
+        PhpType::Bool => {
+            ctx.emitter.blank();
+            ctx.emitter.comment("print_r()");
+            let ty = loaded_php_semantic_type(ctx, value)?;
+            emit_print_r_loaded_value(ctx, &ty)?;
+            // PHP `print_r` echo mode always returns true, regardless of the bytes
+            // written. The rendering above leaves the syscall/byte-count in the
+            // integer result register, so materialize a literal 1 before storing.
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
             store_if_result(ctx, inst)
         }
         _ => lower_print_r_runtime_flag(ctx, inst, value),
     }
 }
 
-/// Saves the complete operand before capture cleanup can clobber caller-saved SSA registers.
-fn save_print_r_operand(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<PhpType> {
-    let ty = loaded_php_semantic_type(ctx, value)?;
-    if matches!(ty, PhpType::Void | PhpType::Never) {
-        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    } else {
-        abi::emit_push_result_value(ctx.emitter, &ty);
-    }
-    Ok(ty)
-}
-
-/// Reloads the saved operand beneath the 48-byte capture cleanup record.
-fn reload_print_r_operand(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
-    match ty.codegen_repr() {
-        PhpType::Void | PhpType::Never => (),
-        PhpType::Str => {
-            let (pointer, length) = abi::string_result_regs(ctx.emitter);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, 48);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, length, 56);
-        }
-        PhpType::Float => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, abi::float_result_reg(ctx.emitter), 48);
-        }
-        PhpType::TaggedScalar => {
-            abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 48);
-            let tag = crate::codegen_support::sentinels::tagged_scalar_tag_reg(ctx.emitter);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, tag, 56);
-        }
-        _ => abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 48),
-    }
-}
-
-/// Publishes the raw capture owner before rendering can invoke PHP debug hooks.
-fn begin_print_r_capture(ctx: &mut FunctionContext<'_>) {
-    let address = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, address, "_print_r_ptr");
-    abi::emit_push_call_operand_owner(ctx.emitter, address, false);
-    abi::emit_symbol_address(ctx.emitter, address, "__rt_cleanup_print_r_capture");
-    abi::emit_store_to_sp(ctx.emitter, address, 8);
-    abi::emit_call_label(ctx.emitter, "__rt_pr_abort");
-    let result = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
-    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_print_r_mode", 0);
-}
-
-/// Writes the completed string once, retaining an unwind owner across output-buffer callbacks.
-fn echo_owned_print_r_capture(ctx: &mut FunctionContext<'_>) {
-    let (pointer, length) = abi::string_result_regs(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    abi::emit_store_to_sp(ctx.emitter, pointer, 0);
-    abi::emit_store_to_sp(ctx.emitter, length, 8);
-    let address = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_temporary_stack_address(ctx.emitter, address, 0);
-    abi::emit_push_call_operand_owner(ctx.emitter, address, false);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 48);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 56);
-    abi::emit_call_label(ctx.emitter, "__rt_stdout_write");
-    abi::emit_pop_call_operand_owner(ctx.emitter);
-    let result = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-}
-
-/// Captures both runtime flag modes before returning a string or echoing and boxing true.
+/// Lowers `print_r(value, $flag)` when the `$return` flag is only known at runtime.
+///
+/// The flag (0/1) is stored into `_print_r_mode` before rendering, so the shared
+/// write indirection (`__rt_pr_write` / `__rt_stdout_write`) routes every rendered
+/// byte to stdout (echo mode) or the capture buffer (return mode) on its own. A
+/// final branch on the stored mode boxes the result as `Mixed`: the finalized
+/// capture string (tag 1) in return mode, or PHP's `true` (tag 3) in echo mode —
+/// the call's static result type is `Mixed` because the value shape depends on the
+/// runtime flag. A missing flag operand (first-class-callable wrappers lower the
+/// one-argument form with a `Mixed` result type) defaults to echo mode, matching
+/// PHP's `$return = false`. `__rt_pr_finish` resets the mode and offset; the echo
+/// branch leaves them untouched (the stored flag was zero).
+///
+/// OWNERSHIP: the capture string from `__rt_pr_finish` is owned solely by this lowering.
+/// `__rt_mixed_from_value` copies it into the box instead of adopting it, and the EIR
+/// `release` for the call site frees the Mixed cell rather than the intermediate, so the
+/// return-mode branch frees the capture string itself once the box holds its own copy.
 fn lower_print_r_runtime_flag(
-    ctx: &mut FunctionContext<'_>, inst: &Instruction, value: ValueId,
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: ValueId,
 ) -> Result<()> {
-    let result = abi::int_result_reg(ctx.emitter);
+    ctx.emitter.blank();
+    ctx.emitter.comment("print_r(value, $flag) — runtime-selected mode");
+    // -- reset the capture offset, then store the flag as the capture mode --
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_print_r_off", 0);
     match inst.operands.get(1).copied() {
         Some(flag) => {
-            let flag_ty = ctx.load_value_to_reg(flag, result)?;
+            let flag_ty = ctx.load_value_to_reg(flag, result_reg)?;
             if !matches!(flag_ty.codegen_repr(), PhpType::Bool | PhpType::Int) {
-                return Err(CodegenIrError::unsupported(format!("print_r $return flag for PHP type {:?}", flag_ty)));
+                return Err(CodegenIrError::unsupported(format!(
+                    "print_r $return flag for PHP type {:?}",
+                    flag_ty
+                )));
             }
         }
-        None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+        None => abi::emit_load_int_immediate(ctx.emitter, result_reg, 0),
     }
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    abi::emit_store_to_sp(ctx.emitter, result, 0);
-    let ty = save_print_r_operand(ctx, value)?;
-    begin_print_r_capture(ctx);
-    reload_print_r_operand(ctx, &ty);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_print_r_mode", 0);
+    // -- render the value; the write indirection consults the mode per write --
+    let ty = loaded_php_semantic_type(ctx, value)?;
     emit_print_r_loaded_value(ctx, &ty)?;
-    abi::emit_call_label(ctx.emitter, "__rt_pr_finish");
-    abi::emit_pop_call_operand_owner(ctx.emitter);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    let flag = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, flag, 0);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    // -- branch on the stored mode: finalize the capture or materialize `true` --
     let echo_label = ctx.next_label("print_r_runtime_echo");
     let done_label = ctx.next_label("print_r_runtime_done");
-    emit_compare_reg_zero(ctx, flag);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_print_r_mode", 0);
+    emit_compare_reg_zero(ctx, result_reg);
     emit_branch_if_eq(ctx, &echo_label);
+    abi::emit_call_label(ctx.emitter, "__rt_pr_finish");
+    // `__rt_pr_finish` hands back a freshly allocated heap string, and the string arm of
+    // `__rt_mixed_from_value` persists (copies) that payload into the box's own storage rather
+    // than adopting it. The capture string therefore has exactly one owner — this lowering — and
+    // nothing downstream can free it, because the EIR `release` for this call site targets the
+    // Mixed cell, not the intermediate. Free it here, once the box owns its copy, or every
+    // runtime-flag `print_r($v, $flag)` leaks one block per call.
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("str x1, [sp, #-16]!");                     // spill the capture string pointer across the boxing call
@@ -196,7 +171,6 @@ fn lower_print_r_runtime_flag(
     }
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&echo_label);
-    echo_owned_print_r_capture(ctx);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, #1");                              // PHP echo mode always returns true
@@ -256,164 +230,6 @@ pub(crate) fn lower_var_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
         }?;
     }
     store_if_result(ctx, inst)
-}
-
-/// Lowers `debug_zval_dump(value, ...values)`: PHP 8.5's var_dump-like dump with each
-/// string, array, object and resource's reference count.
-///
-/// Integers, floats, booleans and null carry no count, so they reuse the inline var_dump
-/// emitters. Every other operand goes through `__rt_var_dump_value`, the renderer nested
-/// values reach too, with `_vd_zval` set so its string line, container and object headers
-/// and resource line add the annotations (`crate::codegen_support::runtime::io::debug_zval`).
-/// The counts are elephc's own heap owner counts, which can differ from PHP's.
-pub(crate) fn lower_debug_zval_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.operands.is_empty() {
-        return Err(CodegenIrError::unsupported(
-            "debug_zval_dump() requires at least 1 argument",
-        ));
-    }
-    for (index, operand) in inst.operands.iter().enumerate() {
-        ctx.emitter.blank();
-        ctx.emitter.comment(&format!("debug_zval_dump() argument {}", index + 1));
-        let ty = loaded_php_semantic_type(ctx, *operand)?;
-        match &ty {
-            PhpType::Int => emit_var_dump_int(ctx)?,
-            PhpType::TaggedScalar => emit_var_dump_tagged_scalar(ctx)?,
-            PhpType::Float => emit_var_dump_float(ctx)?,
-            PhpType::Bool => emit_var_dump_bool(ctx)?,
-            PhpType::Void | PhpType::Never => emit_var_dump_null(ctx),
-            PhpType::Str => emit_debug_zval_string(ctx),
-            PhpType::Array(_) => emit_debug_zval_container(ctx, Some(4)),
-            PhpType::AssocArray { .. } => emit_debug_zval_container(ctx, Some(5)),
-            PhpType::Iterable => emit_debug_zval_container(ctx, None),
-            PhpType::Object(_) => emit_debug_zval_container(ctx, Some(6)),
-            PhpType::Callable => emit_debug_zval_render(ctx, 10),
-            PhpType::Mixed | PhpType::Union(_) => emit_debug_zval_render(ctx, 7),
-            PhpType::Resource(_) => emit_debug_zval_render(ctx, 9),
-            other => {
-                return Err(CodegenIrError::unsupported(format!(
-                    "debug_zval_dump for PHP type {:?}",
-                    other
-                )))
-            }
-        }
-    }
-    store_if_result(ctx, inst)
-}
-
-/// Renders a string through the shared renderer, or `NULL` for the in-band
-/// missing-string marker a missed typed array read leaves.
-fn emit_debug_zval_string(ctx: &mut FunctionContext<'_>) {
-    let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
-    let scratch = abi::secondary_scratch_reg(ctx.emitter);
-    let null_label = ctx.next_label("debug_zval_null_string");
-    let done_label = ctx.next_label("debug_zval_string_done");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
-    ctx.emitter
-        .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
-    abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #1");                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rsi, rax");                            // string pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 1");                              // runtime value tag 1 = string
-        }
-    }
-    emit_debug_zval_call(ctx);
-    ctx.emit_branch(&done_label);
-    ctx.emitter.label(&null_label);
-    emit_var_dump_null(ctx);
-    ctx.emitter.label(&done_label);
-}
-
-/// Renders an array, hash or object pointer, or `NULL` for a null container.
-///
-/// `tag` is the renderer tag; `None` (an `iterable`) picks 4 or 5 from the block's heap kind.
-fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
-    let null_label = ctx.next_label("debug_zval_null_container");
-    let done_label = ctx.next_label("debug_zval_container_done");
-    crate::codegen::sentinels::emit_branch_if_null_container(
-        ctx.emitter,
-        result_reg,
-        scratch_reg,
-        &null_label,
-    );
-    match (ctx.emitter.target.arch, tag) {
-        (Arch::AArch64, Some(tag)) => {
-            ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
-            ctx.emitter.instruction(&format!("mov x0, #{}", tag));              // runtime value tag of this container
-        }
-        (Arch::AArch64, None) => {
-            ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("ldrb w9, [x0, #-8]");                      // heap kind: 2 indexed array, 3 hash
-            ctx.emitter.instruction("cmp w9, #3");                              // is the iterable a hash?
-            ctx.emitter.instruction("mov x9, #4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov x10, #5");                             // runtime value tag 5 = hash
-            ctx.emitter.instruction("csel x0, x10, x9, eq");                    // pick the walker the block's layout needs
-        }
-        (Arch::X86_64, Some(tag)) => {
-            ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
-            ctx.emitter.instruction(&format!("mov edi, {}", tag));              // runtime value tag of this container
-        }
-        (Arch::X86_64, None) => {
-            ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov ecx, 5");                              // runtime value tag 5 = hash
-            ctx.emitter.instruction("cmp BYTE PTR [rax - 8], 3");               // heap kind: 2 indexed array, 3 hash
-            ctx.emitter.instruction("cmove edi, ecx");                          // pick the walker the block's layout needs
-        }
-    }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("mov x2, #0"),                 // containers carry no high payload word
-        Arch::X86_64 => ctx.emitter.instruction("xor edx, edx"),                // containers carry no high payload word
-    }
-    emit_debug_zval_call(ctx);
-    ctx.emit_branch(&done_label);
-    ctx.emitter.label(&null_label);
-    emit_var_dump_null(ctx);
-    ctx.emitter.label(&done_label);
-}
-
-/// Renders the one-word value in the int result register (a callable descriptor, a
-/// boxed Mixed cell or a resource payload) with the given renderer tag.
-fn emit_debug_zval_render(ctx: &mut FunctionContext<'_>, tag: u8) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // value word → the renderer's low payload word
-            ctx.emitter.instruction("mov x2, #0");                              // no high payload word (resource subtype 0 = stream)
-            ctx.emitter.instruction(&format!("mov x0, #{}", tag));              // runtime value tag of this operand
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rsi, rax");                            // value word → the renderer's low payload word
-            ctx.emitter.instruction("xor edx, edx");                            // no high payload word (resource subtype 0 = stream)
-            ctx.emitter.instruction(&format!("mov edi, {}", tag));              // runtime value tag of this operand
-        }
-    }
-    emit_debug_zval_call(ctx);
-}
-
-/// Calls `__rt_var_dump_value` at column 0 with debug_zval_dump()'s annotations on.
-///
-/// Entry state: the renderer's tag/low/high arguments are loaded. The caller's `_vd_zval`
-/// is put back afterwards: 0 at top level, so a later var_dump() prints plain output, and
-/// the enclosing dump's mode when this call runs inside user code that a dump reached.
-fn emit_debug_zval_call(ctx: &mut FunctionContext<'_>) {
-    let scratch = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x9",
-        Arch::X86_64 => "r10",
-    };
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_vd_indent", 0);
-    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_vd_zval", 0);
-    abi::emit_push_reg(ctx.emitter, scratch);
-    abi::emit_load_int_immediate(ctx.emitter, scratch, 1);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
-    abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
-    abi::emit_pop_reg(ctx.emitter, scratch);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
 }
 
 /// Loads a value and returns the PHP type needed for user-visible debug output.
@@ -720,18 +536,8 @@ fn emit_var_dump_float(ctx: &mut FunctionContext<'_>) -> Result<()> {
 }
 
 /// Emits `var_dump` output for a string payload in the string result register pair.
-///
-/// The missing-entry sentinel is a string-shaped null. It dumps as `NULL`. Any
-/// other pointer, including the canonical empty string, dumps as a string.
 fn emit_var_dump_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    let scratch = abi::secondary_scratch_reg(ctx.emitter);
-    let null_label = ctx.next_label("var_dump_null_string");
-    let done_label = ctx.next_label("var_dump_string_done");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
-    ctx.emitter
-        .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
-    abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
     emit_write_literal(ctx, b"string(");
     match ctx.emitter.target.arch {
@@ -748,10 +554,6 @@ fn emit_var_dump_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
     emit_write_current_string(ctx);
     emit_write_literal(ctx, b"\"\n");
-    abi::emit_jump(ctx.emitter, &done_label);
-    ctx.emitter.label(&null_label);
-    emit_var_dump_null(ctx);
-    ctx.emitter.label(&done_label);
     Ok(())
 }
 
@@ -953,21 +755,8 @@ fn var_dump_array_walker(ty: &PhpType) -> Option<&'static str> {
 /// walkers restore the indent themselves around every nested container, but a
 /// preceding dump that aborted mid-walk would otherwise leak its indent into
 /// this one.
-///
-/// A zero pointer or the in-band null-container sentinel from a missed object read
-/// (issue #2278) dumps as `NULL`: the checker keeps the element's `Object` type, so
-/// without this guard the sentinel reached the renderer as a live instance.
 fn emit_var_dump_dynamic_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
-    let null_label = ctx.next_label("var_dump_object_null");
-    let done_label = ctx.next_label("var_dump_object_done");
-    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
-    crate::codegen::sentinels::emit_branch_if_null_container(
-        ctx.emitter,
-        result_reg,
-        scratch_reg,
-        &null_label,
-    );
     abi::emit_push_reg(ctx.emitter, result_reg);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
     abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, "_vd_indent", 0);
@@ -985,10 +774,6 @@ fn emit_var_dump_dynamic_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
-    ctx.emit_branch(&done_label);
-    ctx.emitter.label(&null_label);
-    emit_var_dump_null(ctx);
-    ctx.emitter.label(&done_label);
     Ok(())
 }
 

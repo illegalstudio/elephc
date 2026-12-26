@@ -1,6 +1,8 @@
 ---
 title: "exif_imagetype()"
 description: "Identifies an image file's type, or false when it is not an image."
+sidebar:
+  order: 447
 ---
 
 ## exif_imagetype()
@@ -18,9 +20,8 @@ Identifies an image file's type, or false when it is not an image.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

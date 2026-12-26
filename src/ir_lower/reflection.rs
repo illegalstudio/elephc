@@ -52,13 +52,10 @@ const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
 /// `ReflectionEnum::getBackingType()` has no such path; its row lowers the type classes, but the
 /// object that getter returns is unusable for a separate reason — it crashes even when nothing
 /// stringifies it — so no test can exercise that row until that is fixed.
-///
-/// A class builder answers with a `ReflectionEnum` when the class is an enum (php's class
-/// factory does the same), so the class getters list it too.
 const MATERIALIZED_REFLECTION_SLOTS: &[(&str, &str, &[&str])] = &[
     ("getdeclaringfunction", "__declaring_function", &["ReflectionFunction", "ReflectionMethod"]),
-    ("getdeclaringclass", "__declaring_class", &["ReflectionClass", "ReflectionEnum"]),
-    ("getclass", "__class", &["ReflectionClass", "ReflectionEnum"]),
+    ("getdeclaringclass", "__declaring_class", &["ReflectionClass"]),
+    ("getclass", "__class", &["ReflectionClass"]),
     ("getparentclass", "__parent_class", &["ReflectionClass"]),
     ("getinterfaces", "__interfaces", &["ReflectionClass"]),
     ("gettraits", "__traits", &["ReflectionClass"]),
@@ -139,21 +136,14 @@ fn lower_builtin_reflection_property_init_thunk(
     );
 }
 
-/// Collects Reflection class owners reachable from lowered values and calls, plus whatever
-/// the module's bridge-run eval fragments can name: every class for a fragment whose source
-/// is only known at runtime, exactly the named ones for literal fragments.
+/// Collects Reflection class owners reachable from lowered values and calls.
 fn referenced_builtin_reflection_classes(module: &Module) -> BTreeSet<String> {
     let mut classes = BTreeSet::new();
     if module.required_runtime_features.eval_bridge {
-        let demand = super::program::eval_demand(module);
         for class_name in BUILTIN_REFLECTION_CLASS_NAMES {
-            if demand.names_class(class_name) {
-                insert_builtin_reflection_class(module, class_name, &mut classes);
-            }
+            insert_builtin_reflection_class(module, class_name, &mut classes);
         }
-        if demand.is_everything() {
-            return classes;
-        }
+        return classes;
     }
 
     for function in all_lowered_functions(module) {
@@ -174,7 +164,7 @@ fn referenced_builtin_reflection_classes(module: &Module) -> BTreeSet<String> {
 
         for inst in &function.instructions {
             match inst.op {
-                Op::ObjectNew => {
+                Op::ObjectNew | Op::ObjectNewReserved => {
                     if let Some(class_name) = class_data_name(module, inst) {
                         insert_builtin_reflection_class(module, class_name, &mut classes);
                     }
@@ -271,12 +261,11 @@ fn collect_builtin_reflection_class_from_type(
         | PhpType::Void
         | PhpType::Never
         | PhpType::Iterable
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Callable
         | PhpType::Packed(_)
         | PhpType::Pointer(None)
         | PhpType::Resource(_)
-        | PhpType::Narrow(_)
         | PhpType::TaggedScalar => {}
     }
 }
@@ -287,7 +276,7 @@ fn insert_builtin_reflection_class(
     class_name: &str,
     classes: &mut BTreeSet<String>,
 ) {
-    let Some(canonical) = builtin_reflection_ancestor(module, class_name) else {
+    let Some(canonical) = canonical_builtin_reflection_class_name(class_name) else {
         return;
     };
     if !module.class_infos.contains_key(canonical) || !classes.insert(canonical.to_string()) {
@@ -306,18 +295,6 @@ fn insert_builtin_reflection_class(
     for dependency in dependencies {
         insert_builtin_reflection_class(module, &dependency, classes);
     }
-}
-
-/// Resolves a builtin Reflection class directly or through a user subclass's parent chain.
-fn builtin_reflection_ancestor(module: &Module, class_name: &str) -> Option<&'static str> {
-    let mut current = class_name.trim_start_matches('\\');
-    for _ in 0..=module.class_infos.len() {
-        if let Some(canonical) = canonical_builtin_reflection_class_name(current) {
-            return Some(canonical);
-        }
-        current = module.class_infos.get(current)?.parent.as_deref()?;
-    }
-    None
 }
 
 /// Adds the Reflection classes codegen can hand back through a getter the program names.
@@ -445,37 +422,18 @@ fn lower_builtin_reflection_class_methods(
         } else {
             &method.body
         };
-        let prologue = super::reflection_deprecations::ReflectionPrologue::for_method(class_name, &method_key);
-        // `getArguments()` and `newInstance()` evaluate the attribute's arguments on every
-        // call, so a deprecated constant among them reports each time (see
-        // `crate::codegen_support::reflection::attr_arg_expr` for the lines).
-        let evaluates_arguments = class_name == "ReflectionAttribute"
-            && matches!(method_key.as_str(), "getarguments" | "newinstance");
-        let mut lower = || super::reflection_deprecations::with_prologue(prologue, || {
-            function::lower_class_method(
-                class_name,
-                &method.name,
-                method.is_static,
-                &method.params,
-                method.return_type.as_ref(),
-                body,
-                module,
-                check_result,
-                constants,
-                fiber_return_sigs,
-            )
-        });
-        if evaluates_arguments {
-            let frame = super::initializer_evaluation::InitializerFrame::top(
-                true,
-                super::initializer_evaluation::LineSource::Caller,
-                None,
-                None,
-            );
-            super::initializer_evaluation::with_frame(frame, lower);
-        } else {
-            lower();
-        }
+        function::lower_class_method(
+            class_name,
+            &method.name,
+            method.is_static,
+            &method.params,
+            method.return_type.as_ref(),
+            body,
+            module,
+            check_result,
+            constants,
+            fiber_return_sigs,
+        );
     }
     for method in module.class_methods.iter_mut().skip(before) {
         method.flags.is_synthetic = true;

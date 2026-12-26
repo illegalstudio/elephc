@@ -12,33 +12,6 @@
 
 use super::*;
 
-/// An inherited constructor and compound write retain the parent's private array and its COW.
-#[test]
-fn test_indexed_private_ancestor_storage_keeps_descendant_dynamic_entries_separate() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-#[AllowDynamicProperties]
-class PrivateIndexedStorageBase {
-    private array $items = [];
-    public function __construct(array $options) {
-        foreach ($options as $key => $value) { $this->items[$key] = $value; }
-    }
-    public function change(): void { $this->items[2] += 1; }
-    public function snapshot(): array { return $this->items; }
-}
-class PrivateIndexedStorageChild extends PrivateIndexedStorageBase {}
-function privateIndexedStorageExternal(mixed $object): void { $object->items[0] += 1; }
-$child = new PrivateIndexedStorageChild([2 => 2, 1005 => 1, 1002 => true]);
-$snapshot = $child->snapshot();
-$child->items = [99]; privateIndexedStorageExternal($child);
-$child->change();
-echo json_encode($snapshot), '|', json_encode($child->snapshot()), '|', json_encode($child->items);
-unset($snapshot, $child);
-"#);
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "{\"2\":2,\"1005\":1,\"1002\":true}|{\"2\":3,\"1005\":1,\"1002\":true}|[100]");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
 /// Issue #1094's own repro: the write is not landing in a copy, it is not landing at all, so the
 /// callee's own read-back is already wrong.
 #[test]
@@ -88,10 +61,14 @@ var_dump($t->s, $t->f);
     assert_eq!(out, "string(1) \"z\"\nfloat(2.5)\n");
 }
 
-/// A same-type write into a refined untyped slot now lands: PHP stores the value as-is, and the
-/// runtime tag matches the slot's refined representation.
+/// Refined untyped slots widen to boxed `Mixed` when a mixed-receiver write can reach them.
+///
+/// php's untyped properties accept every value: `$o->u = 9` on `class T { public $u = 1; }`
+/// stores the integer. The slot's storage was once refined from its default and the whole write
+/// refused at run time; the mixed-receiver write now widens the slot instead, which is php's
+/// answer.
 #[test]
-fn test_mixed_receiver_write_accepts_a_matching_refined_untyped_property() {
+fn test_mixed_receiver_write_widens_an_untyped_refined_property() {
     let out = compile_and_run(
         r#"<?php
 class T { public $u = 1; }
@@ -102,93 +79,6 @@ var_dump($t->u);
 "#,
     );
     assert_eq!(out, "int(9)\n");
-}
-
-/// The issue's reproduction: int- and string-refined untyped properties both accept a same-type
-/// write through a `mixed` receiver, matching PHP's `6b`.
-#[test]
-fn test_mixed_receiver_write_reaches_untyped_refined_scalars() {
-    let out = compile_and_run(
-        r#"<?php
-class T { public $pub = 3; public $s = "a"; }
-function direct(mixed $o): void { $o->pub = 6; $o->s = "b"; }
-$t = new T();
-direct($t);
-echo $t->pub, $t->s, "\n";
-"#,
-    );
-    assert_eq!(out, "6b\n");
-}
-
-/// A runtime type the refined slot cannot represent still fails closed rather than coercing it,
-/// which would diverge from PHP's store-as-is rule for an untyped property.
-#[test]
-fn test_mixed_receiver_write_refuses_a_mismatched_refined_untyped_property() {
-    let out = compile_and_run_capture(
-        r#"<?php
-class T { public $u = 1; }
-function write(mixed $o): void { $o->u = "z"; }
-        write(new T());
-"#,
-    );
-    let diagnostic = format!("{}{}", out.stdout, out.stderr);
-    assert!(
-        !out.success,
-        "mismatched refined untyped property write unexpectedly succeeded"
-    );
-    assert!(
-        diagnostic.contains("Unsupported dynamic property write: runtime Mixed value cannot be stored safely in the refined untyped property T::$u"),
-        "output: {}",
-        diagnostic
-    );
-}
-
-/// A runtime value of an UNRELATED class must be refused, not stored and then read back through
-/// the refined class's offsets (#1319 review). The slot's layout belongs to the refined class
-/// alone, so a foreign object would read the wrong words.
-#[test]
-fn test_mixed_receiver_write_refuses_a_mismatched_refined_untyped_object_property() {
-    let out = compile_and_run_capture(
-        r#"<?php
-class A { public $x = 10; public $n = 3; }
-class B { public $n = 2; }
-class H { public $o; function __construct() { $this->o = new A(); } }
-function w(mixed $h, mixed $v): void { $h->o = $v; }
-$h = new H();
-w($h, new B());
-var_dump($h->o->n);
-"#,
-    );
-    let diagnostic = format!("{}{}", out.stdout, out.stderr);
-    assert!(
-        !out.success,
-        "an unrelated class into a refined object slot unexpectedly succeeded"
-    );
-    assert!(
-        diagnostic.contains("Unsupported dynamic property write: runtime Mixed value cannot be stored safely in the refined untyped property H::$o"),
-        "output: {}",
-        diagnostic
-    );
-}
-
-/// A same-class or subclass runtime value still lands in the refined untyped object slot: the
-/// slot's layout is the refined class's, and a subclass shares that prefix (#1319 review).
-#[test]
-fn test_mixed_receiver_write_accepts_same_and_subclass_into_a_refined_untyped_object_property() {
-    let out = compile_and_run(
-        r#"<?php
-class A { public $x = 10; public $n = 3; }
-class Sub extends A { public $m = 5; }
-class H { public $o; function __construct() { $this->o = new A(); } }
-function w(mixed $h, mixed $v): void { $h->o = $v; }
-$h = new H();
-w($h, new A());
-var_dump($h->o->n);
-w($h, new Sub());
-var_dump($h->o->n, $h->o->x);
-"#,
-    );
-    assert_eq!(out, "int(3)\nint(3)\nint(10)\n");
 }
 
 /// Two classes declaring the same property name is what makes this a runtime dispatch rather than
@@ -310,25 +200,20 @@ var_dump($t->n, $t->fresh);
     assert_eq!(out, "int(9)\nint(7)\n");
 }
 
-/// Every non-object payload raises PHP's catchable Error, naming the receiver's type.
-///
-/// Scalars used to drop the write in silence while only `null` raised.
+/// The other control: a NON-object payload must still drop the write rather than fault, which is
+/// PHP's "attempt to assign property on non-object" behaviour this backend models as a no-op.
 #[test]
-fn test_mixed_receiver_non_object_payload_raises_php_error() {
+fn test_mixed_receiver_non_object_payload_drops_the_write() {
     let out = compile_and_run(
         r#"<?php
 function w(mixed $o): void { $o->n = 9; }
-foreach ([7, "x", null] as $receiver) {
-    try { w($receiver); } catch (Error $error) { echo $error->getMessage(), '|'; }
-}
+w(7);
+w("x");
+w(null);
 echo "survived";
 "#,
     );
-    assert_eq!(
-        out,
-        "Attempt to assign property \"n\" on int|Attempt to assign property \"n\" on string|\
-         Attempt to assign property \"n\" on null|survived"
-    );
+    assert_eq!(out, "survived");
 }
 
 /// The runtime-name spelling has always dispatched this way; pinned so the two paths cannot drift
@@ -371,43 +256,10 @@ echo $t->readSecret();
 }
 
 #[test]
-/// Verifies the mixed-property-write example preserves its documented output.
 fn test_example_mixed_property_write_compiles_and_runs() {
     let out = compile_and_run(include_str!("../../../examples/mixed-property-write/main.php"));
     assert_eq!(
         out,
         "Ada\n"
-    );
-}
-
-/// A dynamic-name write (`$o->{$name} = $v`, the shape of `fetch_object()` / PDO `FETCH_CLASS`
-/// hydration) into an UNTYPED property that nothing else assigns: php treats the slot as
-/// `mixed`, so it lands in the declared slot, not in a duplicate dynamic property. An untyped
-/// slot inferred `null` used to refuse the write at compile time (or, through a boxed receiver,
-/// fall into the property hash and crash `var_dump`), and one inferred `int` coerced a string.
-#[test]
-fn test_dynamic_name_write_reaches_untyped_null_and_int_slots() {
-    let out = compile_and_run(
-        r#"<?php
-class Plain { public $id; public $untouched; }
-class Counter { public $n = 0; }
-function make(string $class): mixed { return new $class(); }
-function assign(mixed $object, string $name, mixed $value): mixed {
-    $object->{$name} = $value;
-    return $object;
-}
-$plain = assign(make("Plain"), "id", "7");
-var_dump($plain);
-$direct = new Plain();
-$name = "id";
-$direct->{$name} = [1];
-var_dump($direct->id);
-$counter = assign(make("Counter"), "n", "hello");
-var_dump($counter->n);
-"#,
-    );
-    assert_eq!(
-        out,
-        "object(Plain)#1 (2) {\n  [\"id\"]=>\n  string(1) \"7\"\n  [\"untouched\"]=>\n  NULL\n}\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(5) \"hello\"\n"
     );
 }

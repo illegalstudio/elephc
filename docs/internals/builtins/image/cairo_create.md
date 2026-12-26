@@ -1,14 +1,16 @@
 ---
 title: "cairo_create() - internals"
 description: "Compiler internals for cairo_create(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 402
 ---
 
 ## `cairo_create()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_create`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13354](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13354) (`cairo_create`)
 - **Function symbol**: `cairo_create()`
 
 

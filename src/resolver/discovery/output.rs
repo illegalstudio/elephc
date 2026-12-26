@@ -74,8 +74,6 @@ pub(in crate::resolver) struct DiscoveryEntry {
     declaration_state: ResolveState,
     include_chain: Vec<PathBuf>,
     pub(in crate::resolver) repeatable: bool,
-    /// Records this file's own once guard, independently of an enclosing once include.
-    explicitly_once: bool,
     pub(in crate::resolver) exclusive_group: Option<String>,
     pub(in crate::resolver) exclusive_branch: Option<usize>,
 }
@@ -118,22 +116,14 @@ impl DiscoveryOutput {
             declaration_state,
             include_chain,
             repeatable,
-            explicitly_once: !repeatable,
             exclusive_group: None,
             exclusive_branch: None,
         });
     }
 
-    /// Merges declarations in order, sharing each explicit once file across nested outputs.
+    /// Appends all entries from another output in discovery order.
     pub(super) fn extend(&mut self, other: DiscoveryOutput) {
-        for entry in other.entries {
-            // An enclosing once guard only limits repetition of its own body: a plain child
-            // include can still redeclare an earlier file and must retain that diagnosis.
-            if entry.explicitly_once && self.contains_canonical(&entry.canonical) {
-                continue;
-            }
-            self.entries.push(entry);
-        }
+        self.entries.extend(other.entries);
     }
 
     /// Returns true if any entry in this output has the given canonical path.
@@ -190,7 +180,6 @@ impl DiscoveryOutput {
                     (entry.clone(), 0)
                 });
                 branch_entry.0.repeatable |= entry.repeatable;
-                branch_entry.0.explicitly_once &= entry.explicitly_once;
                 branch_entry.1 += 1;
             }
 
@@ -201,7 +190,6 @@ impl DiscoveryOutput {
                     (entry.clone(), 0)
                 });
                 merged_entry.0.repeatable |= entry.repeatable;
-                merged_entry.0.explicitly_once &= entry.explicitly_once;
                 merged_entry.1 = merged_entry.1.max(count);
             }
         }
@@ -226,17 +214,13 @@ impl DiscoveryOutput {
         let (groups, function_variants) =
             function_variants::rewrite_include_loaded_function_variants(&mut self.entries);
         let mut declarations = groups;
-        let mut anonymous_classes = HashSet::new();
         declarations.extend(self.entries
             .into_iter()
             .map(|entry| {
                 Stmt::new(
                     StmtKind::NamespaceBlock {
                         name: None,
-                        body: without_repeated_anonymous_classes(
-                            entry.declarations,
-                            &mut anonymous_classes,
-                        ),
+                        body: entry.declarations,
                     },
                     entry.span,
                 )
@@ -271,36 +255,4 @@ impl DiscoveryOutput {
         }
         Ok(())
     }
-}
-
-/// Drops each anonymous class `seen` already holds, recording the others.
-///
-/// A file an ordinary `require` loads twice contributes one entry per load, and both declare its
-/// anonymous classes under the same name (the name is derived from the file and the class's
-/// position in it). PHP accepts the repeat, so the class is declared once and both bodies
-/// construct it; a repeated named class still reaches the checker as a duplicate.
-fn without_repeated_anonymous_classes(stmts: Vec<Stmt>, seen: &mut HashSet<String>) -> Vec<Stmt> {
-    stmts
-        .into_iter()
-        .filter_map(|stmt| {
-            let span = stmt.span;
-            match stmt.kind {
-                StmtKind::ClassDecl { ref name, .. } if crate::parser::is_anonymous_class_name(name) => {
-                    seen.insert(name.clone()).then_some(stmt)
-                }
-                StmtKind::NamespaceBlock { name, body } => Some(Stmt::new(
-                    StmtKind::NamespaceBlock {
-                        name,
-                        body: without_repeated_anonymous_classes(body, seen),
-                    },
-                    span,
-                )),
-                StmtKind::Synthetic(body) => Some(Stmt::new(
-                    StmtKind::Synthetic(without_repeated_anonymous_classes(body, seen)),
-                    span,
-                )),
-                _ => Some(stmt),
-            }
-        })
-        .collect()
 }

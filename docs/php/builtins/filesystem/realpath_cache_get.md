@@ -1,6 +1,8 @@
 ---
 title: "realpath_cache_get()"
 description: "Returns realpath cache entries."
+sidebar:
+  order: 296
 ---
 
 ## realpath_cache_get()
@@ -17,9 +19,8 @@ Returns realpath cache entries.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/realpath_cache_get.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/realpath_cache_get.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

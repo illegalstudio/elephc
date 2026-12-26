@@ -1,14 +1,16 @@
 ---
 title: "session_destroy() - internals"
 description: "Compiler internals for session_destroy(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 986
 ---
 
 ## `session_destroy()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/session.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/session.rs)
-- **Lowering**: [`src/web_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs) (`session_destroy`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/web_prelude/build.rs`:2956](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs#L2956) (`session_destroy`)
 - **Function symbol**: `session_destroy()`
 
 

@@ -223,8 +223,6 @@ fn visit_stmt(stmt: &Stmt, st: &mut State) {
         // Statements that don't carry expressions or sub-bodies for yield checks.
         StmtKind::Break(_)
         | StmtKind::Continue(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::RefAssign { .. }
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -247,12 +245,6 @@ fn visit_stmt(stmt: &Stmt, st: &mut State) {
 /// incremented for that closure's body, preserving the outer value on exit.
 fn visit_expr(expr: &Expr, st: &mut State) {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                visit_expr(value, st);
-            }
-        },
-        ExprKind::Reference(inner) => visit_expr(inner, st),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -308,7 +300,6 @@ fn visit_expr(expr: &Expr, st: &mut State) {
         ExprKind::FunctionCall { args, .. }
         | ExprKind::ClosureCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::NewScopedObject { args, .. }
         | ExprKind::StaticMethodCall { args, .. } => {
             for a in args {

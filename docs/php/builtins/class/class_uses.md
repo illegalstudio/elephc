@@ -1,6 +1,8 @@
 ---
 title: "class_uses()"
 description: "Returns the traits used by the given class."
+sidebar:
+  order: 81
 ---
 
 ## class_uses()
@@ -19,9 +21,8 @@ Returns the traits used by the given class.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/symbols/class_uses.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/symbols/class_uses.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

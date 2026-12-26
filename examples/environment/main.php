@@ -12,13 +12,8 @@ var_dump(getenv("ELEPHC_DEMO"));
 putenv("ELEPHC_LOCAL=1");
 var_dump(getenv("ELEPHC_LOCAL", true));
 
-// A snapshot includes changes made by putenv() before the call.
-function environmentSnapshot(): array
-{
-    return getenv();
-}
-
-$env = environmentSnapshot();
+// getenv() with no argument answers the whole environment as an array.
+$env = getenv();
 echo "PATH is set: " . (isset($env["PATH"]) ? "yes" : "no") . "\n";
 echo "putenv value visible: " . $env["ELEPHC_LOCAL"] . "\n";
 

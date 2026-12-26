@@ -1,7 +1,7 @@
 //! Purpose:
 //! Emits the hash-entry reference-cell helpers that back PHP reference sets stored in
 //! associative-array entries: `__rt_hash_entry_make_reference`, `__rt_hash_entry_deref`,
-//! `__rt_hash_iter_next_value`, `__rt_hash_iter_resync` and `__rt_hash_iter_resync_successor`.
+//! `__rt_hash_iter_next_value` and `__rt_hash_iter_resync`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::arrays`.
@@ -13,13 +13,9 @@
 //! - `__rt_hash_entry_deref` is the borrowed value view of that layout and never allocates.
 //! - `__rt_hash_iter_resync` re-derives an insertion-order cursor after the table was
 //!   reallocated by growth or copy-on-write, using the last yielded key as the anchor.
-//! - `__rt_hash_iter_resync_successor` resumes from the entry AFTER a named key, which is how a
-//!   by-reference walk that already yielded the tail reaches an element appended afterwards.
 
-use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::sentinels::REFERENCE_CELL_HEAP_KIND;
 
 /// Runtime value tag marking a slot whose payload word is a managed reference cell.
 const REFERENCE_CELL_VALUE_TAG: i64 = 11;
@@ -30,19 +26,16 @@ const REFERENCE_CELL_PAYLOAD_TAG: i64 = 7;
 /// Key high word marking "this walk has no successor entry to resume from".
 ///
 /// A live key uses -1 for an integer key and a non-negative length for a string key, so -2 can
-/// never collide with one. `IterNext` stores it for a done cursor and for a positive cursor whose
-/// successor has no following entry. A post-last cursor instead stores the TAIL key it just
-/// yielded, so the walk can resume from that key's live successor.
+/// never collide with one. `IterNext` stores it whenever the cursor it just produced is the
+/// post-last or done sentinel.
 pub(super) const NO_SUCCESSOR_KEY_MARKER: i64 = -2;
 
 /// Emits every hash-entry reference helper for the current target.
 pub fn emit_hash_entry_reference(emitter: &mut Emitter) {
     emit_make_reference(emitter);
-    emit_bind_reference(emitter);
     emit_entry_deref(emitter);
     emit_iter_next_value(emitter);
     emit_iter_resync(emitter);
-    emit_iter_resync_successor(emitter);
 }
 
 /// Emits `__rt_hash_entry_make_reference`, which promotes a boxed Mixed hash entry into a
@@ -63,13 +56,6 @@ pub fn emit_hash_entry_reference(emitter: &mut Emitter) {
 /// entry payload, so the net refcount change is zero. The helper is idempotent: an entry that
 /// already carries tag 11 returns its existing cell untouched, which is what keeps a repeated
 /// by-reference foreach from restamping a live reference entry.
-///
-/// A by-reference variadic's elements are invoker markers (a box tagged
-/// `INVOKER_ARG_REF_CELL_TAG` that points at the caller's storage without owning it). Wrapping
-/// such a box in a fresh cell bound the loop variable to a private copy, so `foreach ($xs as &$x)`
-/// never wrote back to the caller (#2511). When the marker points at a managed cell holding a
-/// boxed Mixed, which is how a caller local reaches a by-reference variadic, the entry shares
-/// that cell instead and the marker box is released.
 ///
 /// Input: argument 0 = address of `entry.value_lo` (the by-reference foreach value address).
 /// Output: integer result register = managed reference-cell pointer.
@@ -101,10 +87,6 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_boxed");
             emitter.instruction("ldr x9, [x0]");                                // load the boxed Mixed cell this entry owns
             emitter.instruction("cbz x9, __rt_hash_entry_make_reference_separated"); // an absent payload has nothing to separate
-            emitter.instruction("ldr x10, [x9]");                               // read the boxed Mixed runtime tag
-            emitter.instruction(&format!("cmp x10, #{INVOKER_ARG_REF_CELL_TAG}")); // does the box alias a by-reference variadic caller's cell?
-            emitter.instruction("b.eq __rt_hash_entry_make_reference_marker");  // join the caller's reference set instead of a private copy
-            emitter.label("__rt_hash_entry_make_reference_unshared_check");
             emitter.instruction("ldr w10, [x9, #-12]");                         // read the cell refcount from the uniform heap header
             emitter.instruction("cmp w10, #1");                                 // is this zval shared with another array's bucket?
             emitter.instruction("b.ls __rt_hash_entry_make_reference_separated"); // a sole owner can join the reference set in place
@@ -141,38 +123,6 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_existing");
             emitter.instruction("ldr x0, [x0]");                                // return the reference cell the entry already owns
             emitter.instruction("ret");                                         // idempotent promotion keeps the existing reference set intact
-            emitter.label("__rt_hash_entry_make_reference_marker");
-            emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save frame pointer and return address across the probes
-            emitter.instruction("mov x29, sp");                                 // establish the marker frame
-            emitter.instruction("str x0, [sp, #16]");                           // save the mutable entry value address
-            emitter.instruction("ldr x0, [x9, #8]");                            // load the caller storage address the marker aliases
-            emitter.instruction("str x0, [sp, #24]");                           // save it across the heap-kind probe
-            emitter.instruction("bl __rt_heap_kind");                           // only a managed cell can be shared by this entry
-            emitter.instruction(&format!("cmp x0, #{REFERENCE_CELL_HEAP_KIND}")); // is the caller storage an owned reference cell?
-            emitter.instruction("b.ne __rt_hash_entry_make_reference_marker_raw"); // other storage keeps the private-copy promotion
-            emitter.instruction("ldr x1, [sp, #24]");                           // reload the caller's reference cell
-            emitter.instruction("ldr x9, [x1, #-8]");                           // read the cell's payload descriptor from its header
-            emitter.instruction("ubfx x9, x9, #8, #7");                         // discard heap kind and collector flags
-            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_PAYLOAD_TAG}")); // does the cell own a boxed Mixed value like a hash reference entry?
-            emitter.instruction("b.ne __rt_hash_entry_make_reference_marker_raw"); // a concretely typed cell cannot back a hash entry
-            emitter.instruction("mov x0, x1");                                  // retain the caller's cell for this entry
-            emitter.instruction("bl __rt_incref");                              // the entry joins the caller's reference set
-            emitter.instruction("ldr x9, [sp, #16]");                           // reload the entry value address
-            emitter.instruction("ldr x0, [x9]");                                // load the marker box the entry gives up
-            emitter.instruction("bl __rt_decref_mixed");                        // markers own no payload, so only the box is released
-            emitter.instruction("ldr x9, [sp, #16]");                           // reload the entry value address
-            emitter.instruction("ldr x0, [sp, #24]");                           // reload the caller's cell as the result
-            emitter.instruction("str x0, [x9]");                                // publish the shared cell as the entry payload
-            emitter.instruction("str xzr, [x9, #8]");                           // reference entries carry no high payload word
-            emitter.instruction(&format!("mov x10, #{REFERENCE_CELL_VALUE_TAG}")); // runtime value tag 11 = managed reference cell
-            emitter.instruction("str x10, [x9, #16]");                          // stamp the entry as a PHP reference set member
-            emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
-            emitter.instruction("ret");                                         // return the caller's cell, now shared with the entry
-            emitter.label("__rt_hash_entry_make_reference_marker_raw");
-            emitter.instruction("ldr x0, [sp, #16]");                           // restore the entry value address
-            emitter.instruction("ldp x29, x30, [sp], #32");                     // restore frame pointer and return address
-            emitter.instruction("ldr x9, [x0]");                                // reload the marker box
-            emitter.instruction("b __rt_hash_entry_make_reference_unshared_check"); // fall back to the ordinary promotion
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_VALUE_TAG}")); // is this entry already part of a PHP reference set?
@@ -198,9 +148,6 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.instruction("mov r10, QWORD PTR [rdi]");                    // load the boxed Mixed cell this entry owns
             emitter.instruction("test r10, r10");                               // an absent payload has nothing to separate
             emitter.instruction("jz __rt_hash_entry_make_reference_separated"); // fall through to the ordinary promotion
-            emitter.instruction(&format!("cmp QWORD PTR [r10], {INVOKER_ARG_REF_CELL_TAG}")); // does the box alias a by-reference variadic caller's cell?
-            emitter.instruction("je __rt_hash_entry_make_reference_marker");    // join the caller's reference set instead of a private copy
-            emitter.label("__rt_hash_entry_make_reference_unshared_check");
             emitter.instruction("mov r11d, DWORD PTR [r10 - 12]");              // read the cell refcount from the uniform heap header
             emitter.instruction("cmp r11d, 1");                                 // is this zval shared with another array's bucket?
             emitter.instruction("jbe __rt_hash_entry_make_reference_separated"); // a sole owner can join the reference set in place
@@ -240,125 +187,6 @@ fn emit_make_reference(emitter: &mut Emitter) {
             emitter.label("__rt_hash_entry_make_reference_existing");
             emitter.instruction("mov rax, QWORD PTR [rdi]");                    // return the reference cell the entry already owns
             emitter.instruction("ret");                                         // idempotent promotion keeps the existing reference set intact
-            emitter.label("__rt_hash_entry_make_reference_marker");
-            emitter.instruction("push rbp");                                    // preserve the caller frame pointer across the probes
-            emitter.instruction("mov rbp, rsp");                                // establish the marker frame
-            emitter.instruction("sub rsp, 16");                                 // reserve slots for the entry address and the caller cell
-            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the mutable entry value address
-            emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                // load the caller storage address the marker aliases
-            emitter.instruction("mov QWORD PTR [rbp - 16], rax");               // save it across the heap-kind probe
-            emitter.instruction("call __rt_heap_kind");                         // only a managed cell can be shared by this entry
-            emitter.instruction(&format!("cmp rax, {REFERENCE_CELL_HEAP_KIND}")); // is the caller storage an owned reference cell?
-            emitter.instruction("jne __rt_hash_entry_make_reference_marker_raw"); // other storage keeps the private-copy promotion
-            emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // reload the caller's reference cell
-            emitter.instruction("mov r10, QWORD PTR [rax - 8]");                // read the cell's payload descriptor from its header
-            emitter.instruction("shr r10, 8");                                  // move the payload descriptor to the low bits
-            emitter.instruction("and r10d, 0x7f");                              // discard heap kind and collector flags
-            emitter.instruction(&format!("cmp r10, {REFERENCE_CELL_PAYLOAD_TAG}")); // does the cell own a boxed Mixed value like a hash reference entry?
-            emitter.instruction("jne __rt_hash_entry_make_reference_marker_raw"); // a concretely typed cell cannot back a hash entry
-            emitter.instruction("call __rt_incref");                            // the entry joins the caller's reference set
-            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the entry value address
-            emitter.instruction("mov rax, QWORD PTR [r10]");                    // load the marker box the entry gives up
-            emitter.instruction("call __rt_decref_mixed");                      // markers own no payload, so only the box is released
-            emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // reload the entry value address
-            emitter.instruction("mov rax, QWORD PTR [rbp - 16]");               // reload the caller's cell as the result
-            emitter.instruction("mov QWORD PTR [r10], rax");                    // publish the shared cell as the entry payload
-            emitter.instruction("mov QWORD PTR [r10 + 8], 0");                  // reference entries carry no high payload word
-            emitter.instruction(&format!("mov QWORD PTR [r10 + 16], {REFERENCE_CELL_VALUE_TAG}")); // stamp the entry as a PHP reference set member
-            emitter.instruction("add rsp, 16");                                 // release the marker slots
-            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
-            emitter.instruction("ret");                                         // return the caller's cell, now shared with the entry
-            emitter.label("__rt_hash_entry_make_reference_marker_raw");
-            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // restore the entry value address
-            emitter.instruction("add rsp, 16");                                 // release the marker slots
-            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
-            emitter.instruction("mov r10, QWORD PTR [rdi]");                    // reload the marker box
-            emitter.instruction("jmp __rt_hash_entry_make_reference_unshared_check"); // fall back to the ordinary promotion
-        }
-    }
-}
-
-/// Emits `__rt_hash_entry_bind_reference`, which points an existing reference entry at one
-/// already-live managed reference cell.
-///
-/// The caller has just inserted the source value and may address its value word. A
-/// non-reference entry is promoted first (allocating and then discarding its fresh cell), so
-/// this helper only has to swap the payload cell and transfer the reference counts. Every
-/// `[&$x]` element after the first therefore shares `$x`'s cell instead of rebinding `$x` to a
-/// private copy, which is what keeps earlier elements observing later writes.
-///
-/// Input: argument 0 = address of `entry.value_lo`, argument 1 = borrowed reference cell.
-fn emit_bind_reference(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: hash_entry_bind_reference ---");
-    emitter.label_global("__rt_hash_entry_bind_reference");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("ldr x9, [x0, #16]"));                 // read the entry runtime value tag
-            emitter.instruction(&format!("cmp x9, #{REFERENCE_CELL_VALUE_TAG}")); // is the entry already a reference marker?
-            emitter.instruction("b.eq __rt_hash_entry_bind_reference_bound");   // a promoted entry is ready for the swap
-            emitter.instruction("stp x29, x30, [sp, #-32]!");                   // save the frame across the promotion call
-            emitter.instruction("mov x29, sp");                                 // establish the promotion frame
-            emitter.instruction("str x0, [sp, #16]");                           // save the entry value address
-            emitter.instruction("str x1, [sp, #24]");                           // save the cell that must replace the promoted one
-            emitter.instruction("bl __rt_hash_entry_make_reference");           // allocate the entry's temporary reference cell
-            emitter.instruction("ldr x0, [sp, #16]");                           // reload the entry value address
-            emitter.instruction("ldr x1, [sp, #24]");                           // reload the caller's live cell
-            emitter.instruction("ldp x29, x30, [sp], #32");                     // release the promotion frame
-            emitter.label("__rt_hash_entry_bind_reference_bound");
-            emitter.instruction("ldr x2, [x0]");                                // read the cell the entry currently owns
-            emitter.instruction("cmp x2, x1");                                  // is the entry already bound to this cell?
-            emitter.instruction("b.eq __rt_hash_entry_bind_reference_done");    // the idempotent path changes no reference counts
-            emitter.instruction("stp x29, x30, [sp, #-48]!");                   // save the frame across the reference-count transfer
-            emitter.instruction("mov x29, sp");                                 // establish the transfer frame
-            emitter.instruction("str x0, [sp, #16]");                           // save the entry value address
-            emitter.instruction("str x1, [sp, #24]");                           // save the replacement cell
-            emitter.instruction("str x2, [sp, #32]");                           // save the cell the entry is giving up
-            emitter.instruction("mov x0, x1");                                  // retain the replacement cell for the entry
-            emitter.instruction("bl __rt_incref");                              // the entry takes its own reference
-            emitter.instruction("ldr x0, [sp, #32]");                           // load the old cell
-            emitter.instruction("bl __rt_reference_cell_release");              // release the entry's share of the old cell
-            emitter.instruction("ldr x0, [sp, #16]");                           // reload the entry value address
-            emitter.instruction("ldr x1, [sp, #24]");                           // reload the replacement cell
-            emitter.instruction("str x1, [x0]");                                // publish the shared cell as the entry payload
-            emitter.instruction("ldp x29, x30, [sp], #48");                     // release the transfer frame
-            emitter.label("__rt_hash_entry_bind_reference_done");
-            emitter.instruction("ret");                                         // return without a value
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp QWORD PTR [rdi + 16], {REFERENCE_CELL_VALUE_TAG}")); // is the entry already a reference marker?
-            emitter.instruction("je __rt_hash_entry_bind_reference_bound_x");   // a promoted entry is ready for the swap
-            emitter.instruction("push rbp");                                    // save the frame across the promotion call
-            emitter.instruction("mov rbp, rsp");                                // establish the promotion frame
-            emitter.instruction("sub rsp, 16");                                 // reserve slots for the entry address and cell
-            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the entry value address
-            emitter.instruction("mov QWORD PTR [rbp - 16], rsi");               // save the cell that must replace the promoted one
-            emitter.instruction("call __rt_hash_entry_make_reference");         // allocate the entry's temporary reference cell
-            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // reload the entry value address
-            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // reload the caller's live cell
-            emitter.instruction("add rsp, 16");                                 // release the promotion slots
-            emitter.instruction("pop rbp");                                     // restore the caller frame
-            emitter.label("__rt_hash_entry_bind_reference_bound_x");
-            emitter.instruction("mov rax, QWORD PTR [rdi]");                    // read the cell the entry currently owns
-            emitter.instruction("cmp rax, rsi");                                // is the entry already bound to this cell?
-            emitter.instruction("je __rt_hash_entry_bind_reference_done_x");    // the idempotent path changes no reference counts
-            emitter.instruction("push rbp");                                    // save the frame across the reference-count transfer
-            emitter.instruction("mov rbp, rsp");                                // establish the transfer frame
-            emitter.instruction("sub rsp, 32");                                 // reserve slots for both cells and the entry
-            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // save the entry value address
-            emitter.instruction("mov QWORD PTR [rbp - 16], rsi");               // save the replacement cell
-            emitter.instruction("mov QWORD PTR [rbp - 24], rax");               // save the cell the entry is giving up
-            emitter.instruction("mov rax, rsi");                                // pass the replacement cell in the private incref register
-            emitter.instruction("call __rt_incref");                            // the entry takes its own reference
-            emitter.instruction("mov rax, QWORD PTR [rbp - 24]");               // load the old cell in the private release register
-            emitter.instruction("call __rt_reference_cell_release");            // release the entry's share of the old cell
-            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // reload the entry value address
-            emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");               // reload the replacement cell
-            emitter.instruction("mov QWORD PTR [rdi], rsi");                    // publish the shared cell as the entry payload
-            emitter.instruction("add rsp, 32");                                 // release the transfer slots
-            emitter.instruction("pop rbp");                                     // restore the caller frame
-            emitter.label("__rt_hash_entry_bind_reference_done_x");
-            emitter.instruction("ret");                                         // return without a value
         }
     }
 }
@@ -440,9 +268,7 @@ pub(super) fn emit_inline_entry_deref(
 /// the referenced value instead of the reference cell. Value walkers (output, serialization,
 /// comparison, set operations) must use this entry point. Ownership-moving walkers such as
 /// `__rt_hash_grow`, `__rt_hash_clone_shallow` and `__rt_hash_to_mixed` must keep using the raw
-/// `__rt_hash_iter_next` so the cell itself is what they relocate or retain. So must helpers
-/// that copy kept elements into a result, like `__rt_array_diff_key` and
-/// `__rt_array_intersect_key`: PHP keeps a shared reference in the result.
+/// `__rt_hash_iter_next` so the cell itself is what they relocate or retain.
 fn emit_iter_next_value(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_iter_next_value ---");
@@ -563,60 +389,6 @@ fn emit_iter_resync(emitter: &mut Emitter) {
     }
 }
 
-/// Emits `__rt_hash_iter_resync_successor`, which resumes a walk from the entry AFTER a named key.
-///
-/// A by-reference `foreach` returns the post-last cursor (`-2`) with the tail entry, and captures
-/// the TAIL key as its anchor. If the loop body appends an element after that point — with or
-/// without a rehash — the walk must visit it, as PHP does. Probing the tail key in the live table
-/// and following its insertion-order `next` yields exactly that successor, so a fresh append is
-/// reached instead of the walk stopping at the old tail.
-///
-/// Input: argument 0 = live table pointer, argument 1 = anchor key low word,
-/// argument 2 = anchor key high word (`-1` for an integer key, a length for a string key).
-/// Output: integer result register = the successor cursor (`slot index + 1`), or `-1` when the
-/// anchor is gone or has no live successor.
-fn emit_iter_resync_successor(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: hash_iter_resync_successor ---");
-    emitter.label_global("__rt_hash_iter_resync_successor");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("stp x29, x30, [sp, #-16]!");                   // save frame pointer and return address across the probe
-            emitter.instruction("mov x29, sp");                                 // establish the successor-resync frame
-            emitter.instruction("bl __rt_hash_get");                            // locate the anchor entry in the live table
-            emitter.instruction("cbz x0, __rt_hash_iter_resync_successor_missing"); // a vanished anchor has no successor
-            emitter.instruction("ldr x9, [x4, #56]");                           // load the anchor's insertion-order successor slot
-            emitter.instruction("cmn x9, #1");                                  // did the anchor remain the tail?
-            emitter.instruction("b.eq __rt_hash_iter_resync_successor_missing"); // no appended successor to resume from
-            emitter.instruction("add x0, x9, #1");                              // encode the successor cursor as slot index plus one
-            emitter.instruction("ldp x29, x30, [sp], #16");                     // restore frame pointer and return address
-            emitter.instruction("ret");                                         // return the successor cursor to the iterator
-            emitter.label("__rt_hash_iter_resync_successor_missing");
-            emitter.instruction("mov x0, #-1");                                 // stop without reading a stale successor slot
-            emitter.instruction("ldp x29, x30, [sp], #16");                     // restore frame pointer and return address
-            emitter.instruction("ret");                                         // return the done cursor to the iterator
-        }
-        Arch::X86_64 => {
-            emitter.instruction("push rbp");                                    // preserve the caller frame pointer across the probe
-            emitter.instruction("mov rbp, rsp");                                // establish the successor-resync frame
-            emitter.instruction("call __rt_hash_get");                          // locate the anchor entry in the live table
-            emitter.instruction("test rax, rax");                               // did the live table still contain the anchor key?
-            emitter.instruction("jz __rt_hash_iter_resync_successor_missing");  // a vanished anchor has no successor
-            emitter.instruction("mov r9, QWORD PTR [r8 + 56]");                 // load the anchor's insertion-order successor slot
-            emitter.instruction("cmp r9, -1");                                  // did the anchor remain the tail?
-            emitter.instruction("je __rt_hash_iter_resync_successor_missing");  // no appended successor to resume from
-            emitter.instruction("mov rax, r9");                                 // copy the successor slot before encoding the cursor
-            emitter.instruction("add rax, 1");                                  // encode the successor cursor as slot index plus one
-            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
-            emitter.instruction("ret");                                         // return the successor cursor to the iterator
-            emitter.label("__rt_hash_iter_resync_successor_missing");
-            emitter.instruction("mov rax, -1");                                 // stop without reading a stale successor slot
-            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
-            emitter.instruction("ret");                                         // return the done cursor to the iterator
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -650,7 +422,6 @@ mod tests {
                 "__rt_hash_entry_deref",
                 "__rt_hash_iter_next_value",
                 "__rt_hash_iter_resync",
-                "__rt_hash_iter_resync_successor",
             ] {
                 assert!(asm.contains(symbol), "{name}: {symbol} missing");
             }
@@ -699,34 +470,6 @@ mod tests {
             assert!(asm.contains("__rt_hash_iter_resync_missing"), "{name}");
             assert!(asm.contains("__rt_hash_iter_resync_done"), "{name}");
             assert!(asm.contains("__rt_hash_get"), "{name}");
-        }
-    }
-
-    /// Pins that the tail-successor resync probes the anchor and reports done when it vanished or
-    /// stayed the tail, on every supported target.
-    #[test]
-    fn hash_iter_resync_successor_reports_done_for_a_vanished_or_final_anchor() {
-        for name in SUPPORTED_TARGETS {
-            let asm = emit_for(name);
-            assert!(
-                asm.contains("__rt_hash_iter_resync_successor_missing"),
-                "{name}: missing-anchor arm absent"
-            );
-            let body = asm
-                .split_once("__rt_hash_iter_resync_successor:")
-                .unwrap()
-                .1
-                .split_once("__rt_hash_iter_resync_successor_missing:")
-                .unwrap()
-                .0;
-            assert!(body.contains("__rt_hash_get"), "{name}: anchor probe absent");
-            // The anchor's own successor is at entry offset 56, the same word the raw walk reads.
-            let successor_load = if name == "linux-x86_64" {
-                "QWORD PTR [r8 + 56]"
-            } else {
-                "[x4, #56]"
-            };
-            assert!(body.contains(successor_load), "{name}: successor load absent");
         }
     }
 }

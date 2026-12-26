@@ -12,8 +12,7 @@ use super::*;
 /// C ABI wrapper that opens a buffered write stream for a literal PHAR entry.
 ///
 /// Returns a synthetic descriptor in the `0x50000000..0x50000020` range, or
-/// `usize::MAX` when no stream slot is available or the target is invalid. As in php, a
-/// target that the archive keys as a directory does not open.
+/// `usize::MAX` when no stream slot is available or the target is invalid.
 ///
 /// # Safety
 /// Each pointer must be valid for its paired byte length unless that length is
@@ -27,13 +26,12 @@ pub unsafe extern "C" fn elephc_phar_stream_open_entry(
 ) -> usize {
     let result = std::panic::catch_unwind(|| {
         let entry = slice(entry_ptr, entry_len);
-        let archive = slice(archive_ptr, archive_len);
-        if entry.is_empty() || write_target_is_directory(archive, entry) {
+        if entry.is_empty() {
             return None;
         }
         allocate_write_stream(WriteStream {
             target: WriteStreamTarget::Entry {
-                archive: archive.to_vec(),
+                archive: slice(archive_ptr, archive_len).to_vec(),
                 entry: entry.to_vec(),
             },
             payload: Vec::new(),
@@ -48,9 +46,7 @@ pub unsafe extern "C" fn elephc_phar_stream_open_entry(
 /// C ABI wrapper that opens a buffered write stream for a runtime PHAR URL.
 ///
 /// Returns a synthetic descriptor in the `0x50000000..0x50000020` range, or
-/// `usize::MAX` when no stream slot is available or the URL is invalid. As in php, a URL
-/// whose entry name php refuses ([`split_write_url_entry`]) or that the archive keys as a
-/// directory does not open.
+/// `usize::MAX` when no stream slot is available or the URL is invalid.
 ///
 /// # Safety
 /// `url_ptr` must be valid for `url_len` bytes unless `url_len` is zero.
@@ -61,8 +57,7 @@ pub unsafe extern "C" fn elephc_phar_stream_open_url(
 ) -> usize {
     let result = std::panic::catch_unwind(|| {
         let url = slice(url_ptr, url_len);
-        let (archive, entry) = split_write_url_entry(strip_phar_scheme(url)?)?;
-        if write_target_is_directory(archive, &entry) {
+        if !url.starts_with(b"phar://") {
             return None;
         }
         allocate_write_stream(WriteStream {

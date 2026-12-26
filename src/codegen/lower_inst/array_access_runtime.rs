@@ -22,7 +22,7 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
     }
     if inst.operands.len() == 3 {
         if inst.result_php_type.codegen_repr() != PhpType::Void {
-            return lower_mixed_array_runtime_get(ctx, inst, false, false);
+            return lower_mixed_array_runtime_get(ctx, inst, false);
         }
         return lower_mixed_array_runtime_set(ctx, inst);
     }
@@ -46,16 +46,7 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             emit_missing_tostring_fatal(ctx, normalized);
             return Ok(());
         }
-        let eval_label = super::conversions::emit_eval_declared_value_string(
-            ctx,
-            value,
-            normalized,
-            super::conversions::MixedStringContextMode::Result,
-        )?;
         emit_object_tostring_call(ctx, value, normalized)?;
-        if let Some(label) = eval_label {
-            ctx.emitter.label(&label);
-        }
         return store_if_result(ctx, inst);
     }
     if inst.result_php_type.codegen_repr() == PhpType::Iterable
@@ -76,16 +67,6 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             }
             PhpType::Void | PhpType::Never => {
                 crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
-                return store_if_result(ctx, inst);
-            }
-            // A boxed `Mixed`/`Union` value unboxes through the same helper the `Return`
-            // terminator and every other consumer use. Refusing it here aborted
-            // `return $c->n;` on an inferred `int|null` return once the read stays after
-            // the branch: the joined local is boxed, so the read result arrives `Mixed`
-            // while the return slot is the inline `TaggedScalar` (#2699, `return` shape).
-            PhpType::Mixed | PhpType::Union(_) => {
-                ctx.load_value_to_result(value)?;
-                coerce_loaded_value_to_tagged_scalar(ctx, &source_ty)?;
                 return store_if_result(ctx, inst);
             }
             other => {
@@ -110,60 +91,11 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             PhpType::AssocArray { value, .. } if value.codegen_repr() == PhpType::Mixed => {
                 lower_mixed_to_mixed_assoc_array(ctx)?;
             }
-            // `Never` elements are the EMPTY-array contract: the type names no element storage,
-            // so there is nothing to narrow and the plain unbox is exact. A borrowed `?array`
-            // parameter cell reaching `??` lands here — `$r = $a ?? ["x", "y"]` — and its payload
-            // keeps whatever slots the caller's array already had.
-            //
-            // Tested through `codegen_repr`, which is where `Never` becomes `Void`. The ELEMENT
-            // is still the declared one here: `codegen_repr` on the array above does not recurse
-            // into it.
-            PhpType::Array(ref elem) if matches!(elem.codegen_repr(), PhpType::Void) => {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-            }
-            PhpType::AssocArray { ref value, .. }
-                if matches!(value.codegen_repr(), PhpType::Void) =>
-            {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-            }
-            // A pointer element contract converts boxed slots instead of refusing them: a null or
-            // integer cell is exactly what a `?ptr<T>` word encodes, so `ReflectionProperty::
-            // setValue()` or any Mixed array bound to `array<ptr<T>|null>` keeps working.
-            // `__rt_array_to_pointer_words` consumes the owned unbox and returns the owner.
-            PhpType::Array(ref elem) if matches!(elem.codegen_repr(), PhpType::Pointer(_)) => {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-                if ctx.emitter.target.arch == Arch::X86_64 {
-                    ctx.emitter.instruction("mov rdi, rax");                    // pass the owned array to the pointer-word conversion
-                }
-                abi::emit_call_label(ctx.emitter, "__rt_array_to_pointer_words");
-            }
-            // A TYPED element contract is met by unboxing only when the payload's slots are
-            // already raw, and whether they are is a RUNTIME property — the array's own
-            // value_type tag — not something the types here can decide.
-            //
-            // Both shapes reach this arm with identical IR. `array_pop` on an
-            // `array<array<int>>` boxes a real `array<int>` whose slots are raw, so unboxing is
-            // exact and `function f(array $a): array { return array_pop($a); }` must compile.
-            // `array_map` used to box an array whose slots were themselves boxed cells, and the
-            // first element read under an `array<int>` contract then yielded the CELL POINTER —
-            // `echo c([1,2,3])[0]` printed a pointer where php prints 1.
-            //
-            // So the check is emitted rather than decided: unbox, then read the tag, and fatal
-            // only when the payload really does carry boxed slots. A static refusal was tried
-            // first and rejected correct programs; a silent unbox printed pointers. This is the
-            // one answer that does neither.
-            PhpType::Array(_) => {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-                emit_boxed_element_slots_fatal_guard(ctx);
-            }
-            // The associative form keeps the plain unbox: its value_type lives in the hash
-            // header rather than the indexed-array kind word, and no builtin has been measured
-            // handing a boxed-value hash to a typed-value contract. Adding the guard here would
-            // mean reading a header this function has no test for.
-            PhpType::AssocArray { .. } => {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-            }
-            PhpType::Callable | PhpType::Iterable | PhpType::Object(_) => {
+            PhpType::Array(_)
+            | PhpType::AssocArray { .. }
+            | PhpType::Callable
+            | PhpType::Iterable
+            | PhpType::Object(_) => {
                 emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
             }
             other => {
@@ -226,17 +158,14 @@ pub(super) fn try_lower_array_access_runtime_call(
     };
     match dispatch {
         ArrayAccessRuntimeDispatch::Concrete(class_name) => {
-            let native_operation = match method_name {
-                "offsetGet" => Some(elephc_builtin_contract::ObjectDimension::Get),
-                "offsetSet" => Some(elephc_builtin_contract::ObjectDimension::Set),
-                "append" => Some(elephc_builtin_contract::ObjectDimension::Append),
-                _ => None,
-            };
-            let native_method = native_operation.and_then(|op|
-                crate::types::builtin_classes::native_dimension_method(&class_name, op, &ctx.module.class_infos));
+            // `$obj[] = v` is php's `offsetSet(null, v)`. `SplFixedArray` has no append slot and
+            // its `offsetSet()` refuses a null key, so php raises this catchable `Error` instead.
+            if method_name == "append" && class_name.trim_start_matches('\\') == "SplFixedArray" {
+                exceptions::emit_error(ctx, "[] operator not supported for SplFixedArray");
+                return Ok(Some(()));
+            }
             let concrete_method =
-                if let Some(method) = native_method { method }
-                else if method_name == "append" && is_spl_doubly_linked_list_family(&class_name) {
+                if method_name == "append" && is_spl_doubly_linked_list_family(&class_name) {
                     "push"
                 } else {
                     method_name
@@ -286,8 +215,7 @@ pub(super) fn array_access_runtime_dispatch(
                     boxed_receiver: false,
                 });
             }
-            if class_implements_interface(ctx, normalized, "ArrayAccess")
-                || crate::types::builtin_classes::has_native_dimensions(normalized, &ctx.module.class_infos) {
+            if class_implements_interface(ctx, normalized, "ArrayAccess") {
                 return Some(ArrayAccessRuntimeDispatch::Concrete(normalized.to_string()));
             }
             None
@@ -367,10 +295,10 @@ pub(super) fn lower_boxed_array_access_interface_call(
         iterators::emit_interface_dispatch_call(ctx, &interface_name, &method_key, None)?;
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
-    store_compiled_call_result(ctx, inst, &return_ty, callee_sig.by_ref_return)?;
+    store_call_result(ctx, inst, &return_ty)?;
     // Interface implementations use ordinary PHP parameter shadows, not argument-owner transfer.
     emit_call_arg_temp_cleanups(ctx, &call_args, None)?;
-    emit_ref_arg_writebacks_guarding_result(ctx, &call_args, inst.result, false)
+    emit_ref_arg_writebacks(ctx, &call_args)
 }
 
 /// Emits the concrete method body backing a PHP object runtime fallback.
@@ -403,7 +331,7 @@ pub(in crate::codegen) fn lower_runtime_object_method_call(
     store_runtime_object_call_result(ctx, inst, &target.return_ty)?;
     // The concrete PHP method owns any Mixed parameter that can flow into its return value.
     emit_call_arg_temp_cleanups(ctx, &call_args, None)?;
-    emit_ref_arg_writebacks_guarding_result(ctx, &call_args, inst.result, false)
+    emit_ref_arg_writebacks(ctx, &call_args)
 }
 
 /// Stores an object fallback call result, casting boxed Mixed values when the access type is known.
@@ -413,7 +341,7 @@ pub(super) fn store_runtime_object_call_result(
     return_ty: &PhpType,
 ) -> Result<()> {
     if return_ty.codegen_repr() != PhpType::Mixed {
-        return store_compiled_call_result(ctx, inst, return_ty, false);
+        return store_call_result(ctx, inst, return_ty);
     }
     let Some(result) = inst.result else {
         return Ok(());
@@ -436,14 +364,6 @@ pub(super) fn class_implements_interface(
     let interface_key = php_symbol_key(interface_name.trim_start_matches('\\'));
     let mut current = Some(class_name.trim_start_matches('\\'));
     while let Some(candidate) = current {
-        // The XML prelude's SimpleXMLElement implements these interfaces in source, but a
-        // prelude class's interface list is not copied into every EIR class-info clone. The
-        // class name is internal and cannot be redeclared, so answer before the info lookup.
-        if candidate.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement")
-            && matches!(interface_key.as_str(), "countable" | "recursiveiterator" | "stringable")
-        {
-            return true;
-        }
         let Some(info) = ctx.module.class_infos.get(candidate) else {
             return false;
         };
@@ -485,119 +405,42 @@ pub(super) fn interface_satisfies_interface(
 }
 
 /// Converts an untyped boxed Mixed payload into indexed-array storage with Mixed slots.
-///
-/// A boxed array a skipping integer key promoted at run time (`__rt_mixed_array_set`) is a
-/// kind-3 hash: it is already the `array<mixed>` representation a promoted indexed array has
-/// (per-entry tagged values), so it is kept as is instead of being walked as packed slots.
-///
-/// The unboxed payload is BORROWED: the Mixed cell keeps its own reference to the array.
-/// `__rt_array_to_mixed` consumes one owner through `__rt_array_ensure_unique`, so the payload is
-/// retained first. Without that, the conversion of a shared array stole the cell's reference and
-/// the cell's later release freed an array the caller still held (issue #1790, php bug #67633).
-/// Every path, including the kept promoted hash, then returns an owned reference.
 pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let mixed_array_ty = PhpType::Array(Box::new(PhpType::Mixed));
-    let keep_hash = ctx.next_label("mixed_to_indexed_keep_hash");
-    let done = ctx.next_label("mixed_to_indexed_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed indexed-array payload to the Mixed conversion helper
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
             ctx.emitter.instruction("ldr x1, [x0, #-8]");                       // load indexed-array metadata before Mixed-slot conversion
-            ctx.emitter.instruction("and x9, x1, #0xff");                       // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp x9, #3");                              // kind 3 = a hash promoted by a skipping key
-            ctx.emitter.instruction(&format!("b.eq {keep_hash}"));              // a promoted hash already holds tagged values
             ctx.emitter.instruction("lsr x1, x1, #8");                          // move the runtime value_type tag into the low bits
             ctx.emitter.instruction("and x1, x1, #0x7f");                       // isolate the indexed-array value_type tag
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed indexed-array payload into the incref argument register
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained indexed-array payload to the conversion helper
             ctx.emitter.instruction("mov rsi, QWORD PTR [rdi - 8]");            // load indexed-array metadata before Mixed-slot conversion
-            ctx.emitter.instruction("mov r10, rsi");                            // copy the header to test the storage kind
-            ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
-            ctx.emitter.instruction("cmp r10, 3");                              // kind 3 = a hash promoted by a skipping key
-            ctx.emitter.instruction(&format!("je {keep_hash}"));                // a promoted hash already holds tagged values
             ctx.emitter.instruction("shr rsi, 8");                              // move the runtime value_type tag into the low bits
             ctx.emitter.instruction("and rsi, 0x7f");                           // isolate the indexed-array value_type tag
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_to_mixed");
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&keep_hash);
-    if ctx.emitter.target.arch == Arch::X86_64 {
-        ctx.emitter.instruction("mov rax, rdi");                                // the promoted hash is the result payload
-    }
-    ctx.emitter.label(&done);
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Array(Box::new(PhpType::Mixed)));
     Ok(())
 }
 
 /// Converts an untyped boxed Mixed payload into associative-array storage with Mixed values.
-///
-/// Same ownership rule as [`lower_mixed_to_mixed_indexed_array`]: `__rt_hash_to_mixed` consumes an
-/// owner through `__rt_hash_ensure_unique`, so the borrowed unboxed hash is retained first or the
-/// conversion decrements the Mixed cell's reference and the cell's release double-frees the
-/// caller's array (issue #1790).
 pub(super) fn lower_mixed_to_mixed_assoc_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let mixed_hash_ty = PhpType::AssocArray {
-        key: Box::new(PhpType::Mixed),
-        value: Box::new(PhpType::Mixed),
-    };
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed associative-array payload to the Mixed conversion helper
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
         }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed associative-array payload into the incref argument register
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained associative-array payload to the conversion helper
-        }
+        Arch::X86_64 => {}
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-    Ok(())
-}
-
-/// Fatals when the just-unboxed indexed array carries BOXED element slots.
-///
-/// The result register holds the container the cell wrapped. Its packed kind word records the
-/// value_type the slots actually have, so one load answers the question the types could not:
-/// tag 7 means every slot is a boxed Mixed cell, and reading one under a typed element contract
-/// would hand the caller a cell POINTER as the element.
-///
-/// This runs only where a `Mixed` value meets a typed element contract, which is rare — a
-/// builtin whose checker type and EIR result slot disagree. Everything else took an earlier arm.
-/// The cost is a load, a shift, a mask and a not-taken branch.
-fn emit_boxed_element_slots_fatal_guard(ctx: &mut FunctionContext<'_>) {
-    let ok = ctx.next_label("unbox_slots_raw");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [x0, #-8]");                       // load the unboxed array's packed kind word
-            ctx.emitter.instruction("lsr x9, x9, #8");                          // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and x9, x9, #0x7f");                       // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction("cmp x9, #7");                              // 7 = every slot is a boxed Mixed cell
-            ctx.emitter.instruction(&format!("b.ne {}", ok));                   // raw slots: the typed contract is exact
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the unboxed array's packed kind word
-            ctx.emitter.instruction("shr r10, 8");                              // shift the runtime value_type tag into the low bits
-            ctx.emitter.instruction("and r10, 0x7f");                           // isolate the value_type, dropping the COW bit
-            ctx.emitter.instruction("cmp r10, 7");                              // 7 = every slot is a boxed Mixed cell
-            ctx.emitter.instruction(&format!("jne {}", ok));                    // raw slots: the typed contract is exact
-        }
-    }
-    emit_boxed_element_slots_fatal(ctx);
-    ctx.emitter.label(&ok);
-}
-
-/// Writes the boxed-slot fatal to stderr and exits.
-fn emit_boxed_element_slots_fatal(ctx: &mut FunctionContext<'_>) {
-    super::objects::emit_fatal_message(
-        ctx,
-        b"Fatal error: an array with boxed element slots reached a typed element contract; \
-the value's declared element type does not describe its storage\n",
+    abi::emit_incref_if_refcounted(
+        ctx.emitter,
+        &PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
     );
+    Ok(())
 }

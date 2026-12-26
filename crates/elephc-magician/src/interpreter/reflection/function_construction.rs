@@ -23,44 +23,38 @@ pub(super) fn eval_reflection_function_new(
     };
     let lookup_name = requested_name.trim_start_matches('\\').to_ascii_lowercase();
     if let Some(closure) = context.closure(&requested_name).cloned() {
-        // Its parameter reflectors' default factories reach the closure through this object.
-        let previous = context.replace_reflected_closure(closure_target.is_some().then_some(args[0]));
-        let result = (|| {
-            let function = closure.function();
-            let required_parameter_count = eval_reflection_required_parameter_count(
-                function.parameter_defaults(),
-                function.parameter_is_variadic(),
-            );
-            let parameters = eval_reflection_function_parameters(
-                function.name(),
-                function.params(),
-                function.attributes().to_vec(),
-                function.parameter_attributes(),
-                function.parameter_types(),
-                function.parameter_defaults(),
-                function.parameter_is_by_ref(),
-                function.parameter_is_variadic(),
-            );
-            eval_reflection_function_object_result(
-                &requested_name,
-                function.attributes(),
-                &parameters,
-                required_parameter_count,
+        let function = closure.function();
+        let required_parameter_count = eval_reflection_required_parameter_count(
+            function.parameter_defaults(),
+            function.parameter_is_variadic(),
+        );
+        let parameters = eval_reflection_function_parameters(
+            function.name(),
+            function.params(),
+            function.attributes().to_vec(),
+            function.parameter_attributes(),
+            function.parameter_types(),
+            function.parameter_defaults(),
+            function.parameter_is_by_ref(),
+            function.parameter_is_variadic(),
+        );
+        return eval_reflection_function_object_result(
+            &requested_name,
+            function.attributes(),
+            &parameters,
+            required_parameter_count,
+            context,
+            values,
+        )
+        .and_then(|object| {
+            eval_reflection_attach_function_closure_target(
+                object,
+                closure_target,
                 context,
                 values,
             )
-            .and_then(|object| {
-                eval_reflection_attach_function_closure_target(
-                    object,
-                    closure_target,
-                    context,
-                    values,
-                )
-            })
-            .map(Some)
-        })();
-        context.replace_reflected_closure(previous);
-        return result;
+        })
+        .map(Some);
     }
     if let Some(function) = context.function(&lookup_name).cloned() {
         let required_parameter_count = eval_reflection_required_parameter_count(
@@ -97,14 +91,11 @@ pub(super) fn eval_reflection_function_new(
     }
     if let Some(function) = context.native_function(&lookup_name) {
         let reflected_name = requested_name.trim_start_matches('\\');
-        let contract = elephc_builtin_contract::pgsql_function(reflected_name).filter(|_| function.is_internal());
-        let reflected_name = contract.map_or(reflected_name, |contract| contract.name);
-        let required_parameter_count = contract.map_or_else(|| function.required_param_count(), |contract|
-            elephc_builtin_contract::pgsql_signature(contract, crate::eval_php_profile::eval_php_version_id()).required_param_count());
+        let required_parameter_count = function.required_param_count();
         let parameters = eval_reflection_native_function_parameters(reflected_name, &function);
         return eval_reflection_function_object_result(
             reflected_name,
-            function.attributes(),
+            &[],
             &parameters,
             required_parameter_count,
             context,
@@ -178,7 +169,6 @@ pub(super) fn eval_reflection_function_closure_target_name(target: &EvalClosureO
         EvalClosureObjectTarget::ForeignContext { target, .. } => {
             eval_reflection_function_closure_target_name(target)
         }
-        EvalClosureObjectTarget::NativeDescriptor { display_name, .. } => display_name.clone(),
         EvalClosureObjectTarget::Named(name)
         | EvalClosureObjectTarget::BoundNamed { name, .. } => name.clone(),
         EvalClosureObjectTarget::InvokableObject { .. } => String::from("__invoke"),
@@ -221,10 +211,6 @@ pub(super) fn eval_reflection_native_function_parameters(
     function_name: &str,
     function: &NativeFunction,
 ) -> Vec<EvalReflectionParameterMetadata> {
-    if let Some(contract) = elephc_builtin_contract::pgsql_function(function_name).filter(|_| function.is_internal()) {
-        let signature = elephc_builtin_contract::pgsql_signature(contract, crate::eval_php_profile::eval_php_version_id());
-        return pgsql::pgsql_parameters(&signature, function.attributes());
-    }
     let parameter_names = eval_reflection_native_function_parameter_names(function);
     let parameter_count = parameter_names.len();
     let parameter_attributes = vec![Vec::new(); parameter_count];
@@ -236,25 +222,16 @@ pub(super) fn eval_reflection_native_function_parameters(
     let parameter_is_variadic = (0..parameter_count)
         .map(|index| function.param_variadic(index))
         .collect::<Vec<_>>();
-    let mut parameters = eval_reflection_function_parameters(
+    eval_reflection_function_parameters(
         function_name,
         &parameter_names,
-        function.attributes().to_vec(),
+        Vec::new(),
         &parameter_attributes,
         &parameter_types,
         &parameter_defaults,
         &parameter_is_by_ref,
         &parameter_is_variadic,
-    );
-    for (index, parameter) in parameters.iter_mut().enumerate() {
-        if let Some(name) = function.param_default_constant_name(index) {
-            parameter.default_value_constant_name = Some(name.to_string());
-        }
-        if let Some(NativeCallableDefault::Expression { reflection_factory, .. }) = function.param_default(index) {
-            parameter.native_default_factory = *reflection_factory;
-        }
-    }
-    parameters
+    )
 }
 
 /// Converts registered native function parameter types into reflection metadata input.

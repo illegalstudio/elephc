@@ -15,10 +15,9 @@ use crate::codegen::platform::Target;
 use crate::codegen::RuntimeFeatures;
 use crate::ir::function::{Function, FunctionId};
 use crate::ir::types::IrType;
-use crate::parser::ast::{Expr, ExprKind, Visibility};
+use crate::parser::ast::{ExprKind, Visibility};
 use crate::types::{
-    ClassInfo, EnumInfo, ExternAbiType, ExternClassInfo, FunctionSig, InterfaceInfo,
-    PackedClassInfo, PhpType,
+    ClassInfo, EnumInfo, ExternClassInfo, FunctionSig, InterfaceInfo, PackedClassInfo, PhpType,
 };
 
 /// Data-pool identifier shared by string, float, and name tables.
@@ -49,16 +48,10 @@ pub struct TraitMethodInfo {
     /// Position in the trait's declaration, independent of hash-map iteration order.
     pub declaration_order: usize,
     pub signature: FunctionSig,
-    /// Source defaults preserve lexical constant names after semantic defaults are normalized.
-    pub source_defaults: Vec<Option<Expr>>,
     pub visibility: Visibility,
     pub is_static: bool,
     pub is_final: bool,
     pub is_abstract: bool,
-    /// The declaration's source span. Trait composition copies the declaration into every
-    /// using class unchanged, so a class method with this span IS the imported trait method,
-    /// while a class's own override of the same name has its own span.
-    pub span: crate::span::Span,
 }
 
 /// One generated PHP 8.5 `clone()` property-override applicator.
@@ -83,58 +76,23 @@ pub struct CloneOverrideApplicator {
     pub function_name: String,
 }
 
-/// One native closure entry specialized for an explicit binding visibility scope.
-#[derive(Debug, Clone)]
-pub struct ClosureScopeVariant {
-    /// Requested runtime class id, or global visibility when absent.
-    pub scope_class_id: Option<u32>,
-    /// Original and previously rebound entries with the same capture layout and body.
-    pub source_names: Vec<String>,
-    /// Function entry compiled with the requested lexical scope.
-    pub function_name: String,
-    /// Number of trailing capture parameters in the callable descriptor.
-    pub capture_count: usize,
-}
-
 /// Complete EIR module for one compile target.
 #[derive(Debug, Clone)]
 pub struct Module {
     pub target: Target,
     pub source_path: Option<String>,
-    /// Physical file of each source identity used by this module's instructions.
-    ///
-    /// Lowering copies `Span::registered_source_paths()` here because the source table is
-    /// thread-local while codegen may run on another thread. Kept per module so parallel
-    /// compilations never share identities.
-    pub source_paths: std::collections::HashMap<u32, String>,
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
     /// Canonical PHP source paths compiled into this binary, in include order.
     pub included_files: Vec<String>,
-    /// Literal `$GLOBALS['name']` keys written anywhere in the program AST.
-    ///
-    /// Every function's read path consults this program-wide set, because PHP's global symbol
-    /// table is shared across scopes even when the writer sits in a sibling function. The write
-    /// paths still use it only to recognize names that have program storage; reads never add
-    /// to it, so a missing key keeps PHP's undefined-variable warning.
-    pub program_global_write_names: HashSet<String>,
     /// `--probe` build key, embedded as `_elephc_probe_key` so the probe endpoint
     /// can prove the binary's identity through the HMAC handshake. `None` unless
     /// `--probe` is set.
     pub probe_key: Option<[u8; 32]>,
-    /// `--apm-collector host:port`: where a `--with-apm` build sends its
-    /// transaction counters, embedded for `elephc_probe_apm_init`.
-    pub apm_collector: Option<String>,
-    /// What the probe reads at start, one item per line: the `[apm] include` / `exclude`
-    /// patterns of the project's `elephc.toml` (`+pattern`, `-pattern`) and the build's
-    /// identity (`@<unix seconds> <label>`). `None` when the probe is not linked.
-    pub apm_rules: Option<String>,
     pub functions: Vec<Function>,
     pub class_methods: Vec<Function>,
     pub closures: Vec<Function>,
-    /// Entry remapping for explicit-scope binds whose source closure is selected at runtime.
-    pub closure_scope_variants: Vec<ClosureScopeVariant>,
     pub fiber_wrappers: Vec<Function>,
     pub callback_wrappers: Vec<Function>,
     pub extern_callback_trampolines: Vec<Function>,
@@ -142,10 +100,6 @@ pub struct Module {
     pub data: DataPool,
     pub extern_decls: Vec<ExternDecl>,
     pub callable_param_sigs: HashMap<(String, String), FunctionSig>,
-    /// Function names written as string literals where a declared `callable` keeps the
-    /// string. Runtime string dispatch must reach each of them, including builtins it would
-    /// not resolve from an arbitrary runtime name.
-    pub declared_callable_names: std::collections::BTreeSet<String>,
     pub class_table: ClassTable,
     pub enum_table: EnumTable,
     pub interface_table: InterfaceTable,
@@ -156,8 +110,6 @@ pub struct Module {
     pub declared_trait_source_lines: HashMap<String, u32>,
     pub declared_trait_uses: HashMap<String, Vec<String>>,
     pub declared_trait_method_names: HashMap<String, Vec<String>>,
-    /// Class methods imported from traits, including aliases, before lexical provenance is lost.
-    pub imported_trait_method_names: HashMap<String, HashSet<String>>,
     pub declared_trait_methods: HashMap<String, HashMap<String, TraitMethodInfo>>,
     pub declared_trait_property_names: HashMap<String, Vec<String>>,
     pub declared_trait_properties: HashMap<String, Vec<crate::parser::ast::ClassProperty>>,
@@ -187,83 +139,22 @@ pub struct Module {
     /// those names, so a non-web read/write must not assume a live Hash
     /// pointer is already there.
     pub web: bool,
-    /// The web entry bootstraps a retained application after fork rather than per request.
-    pub web_application: bool,
-    /// The checker's fact that the program can build objects of its own classes from data it
-    /// does not write itself (`unserialize()` by any spelling, the session decoder, PDO and
-    /// mysqli object fetches; `eval()` is tracked by the eval-demand analysis instead); see
-    /// `Module::can_hydrate_objects`.
-    pub checker_hydrates_objects: bool,
     /// Generated `clone()` property-override applicators, sorted by class id then scope id.
     pub clone_override_applicators: Vec<CloneOverrideApplicator>,
 }
 
 impl Module {
-    /// Returns the class tree a constructorless allocation is restricted to, if any.
-    ///
-    /// `__elephc_array_iterator_allocate` names `ArrayIterator` here: only that class and its
-    /// descendants can reach it, so codegen and metadata collection skip every other class.
-    pub fn constructorless_required_parent(&self, inst: &crate::ir::Instruction) -> Option<&str> {
-        if inst.op != crate::ir::Op::DynamicObjectNewWithoutConstructorMixed {
-            return None;
-        }
-        let Some(crate::ir::Immediate::Data(data)) = inst.immediate else {
-            return None;
-        };
-        self.data
-            .class_names
-            .get(data.as_raw() as usize)
-            .map(|name| name.trim_start_matches('\\'))
-    }
-
-    /// Replaces the checker-only `DeclaredCallable` type by its `Mixed` storage everywhere
-    /// codegen reads PHP types: function parameters, returns, locals, values and instruction
-    /// results, plus extern declarations.
-    ///
-    /// EIR lowering is the last stage that distinguishes a declared callable from `mixed`.
-    pub fn erase_declared_callable_types(&mut self) {
-        let erase = |ty: &mut PhpType| *ty = ty.erase_declared_callable();
-        for function in self
-            .functions
-            .iter_mut()
-            .chain(self.class_methods.iter_mut())
-            .chain(self.closures.iter_mut())
-            .chain(self.fiber_wrappers.iter_mut())
-            .chain(self.callback_wrappers.iter_mut())
-            .chain(self.extern_callback_trampolines.iter_mut())
-            .chain(self.runtime_callable_invokers.iter_mut())
-        {
-            erase(&mut function.return_php_type);
-            function.params.iter_mut().for_each(|param| erase(&mut param.php_type));
-            function.locals.iter_mut().for_each(|local| erase(&mut local.php_type));
-            function.values.iter_mut().for_each(|value| erase(&mut value.php_type));
-            function
-                .instructions
-                .iter_mut()
-                .for_each(|inst| erase(&mut inst.result_php_type));
-        }
-        for decl in &mut self.extern_decls {
-            erase(&mut decl.return_php_type);
-            decl.params.iter_mut().for_each(|param| erase(&mut param.php_type));
-        }
-    }
-
     /// Creates an empty module for the given target.
     pub fn new(target: Target) -> Self {
         Self {
             target,
             source_path: None,
-            source_paths: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
-            program_global_write_names: HashSet::new(),
             probe_key: None,
-            apm_collector: None,
-            apm_rules: None,
             functions: Vec::new(),
             class_methods: Vec::new(),
             closures: Vec::new(),
-            closure_scope_variants: Vec::new(),
             fiber_wrappers: Vec::new(),
             callback_wrappers: Vec::new(),
             extern_callback_trampolines: Vec::new(),
@@ -271,7 +162,6 @@ impl Module {
             data: DataPool::default(),
             extern_decls: Vec::new(),
             callable_param_sigs: HashMap::new(),
-            declared_callable_names: std::collections::BTreeSet::new(),
             class_table: ClassTable::default(),
             enum_table: EnumTable::default(),
             interface_table: InterfaceTable::default(),
@@ -282,7 +172,6 @@ impl Module {
             declared_trait_source_lines: HashMap::new(),
             declared_trait_uses: HashMap::new(),
             declared_trait_method_names: HashMap::new(),
-            imported_trait_method_names: HashMap::new(),
             declared_trait_methods: HashMap::new(),
             declared_trait_property_names: HashMap::new(),
             declared_trait_properties: HashMap::new(),
@@ -302,8 +191,6 @@ impl Module {
             extern_globals: HashMap::new(),
             required_runtime_features: RuntimeFeatures::none(),
             web: false,
-            web_application: false,
-            checker_hydrates_objects: false,
             clone_override_applicators: Vec::new(),
         }
     }
@@ -322,114 +209,6 @@ impl Module {
         function.set_id(id);
         self.closures.push(function);
         id
-    }
-
-    /// Returns whether any function-like body calls one typed PCNTL runtime operation.
-    ///
-    /// `pcntl_async_signals()` makes the backend dispatch pending signal handlers after every
-    /// instruction, so optimizations that assume no user code runs between two instructions
-    /// must check it module-wide.
-    pub(crate) fn uses_pcntl_runtime(&self, target: crate::ir::PcntlRuntime) -> bool {
-        self.functions
-            .iter()
-            .chain(self.class_methods.iter())
-            .chain(self.closures.iter())
-            .chain(self.fiber_wrappers.iter())
-            .chain(self.callback_wrappers.iter())
-            .chain(self.extern_callback_trampolines.iter())
-            .chain(self.runtime_callable_invokers.iter())
-            .any(|function| {
-                function.instructions.iter().any(|inst| {
-                    matches!(
-                        inst.immediate,
-                        Some(crate::ir::Immediate::RuntimeCall(
-                            crate::ir::RuntimeCallTarget::Pcntl(found)
-                        )) if found == target
-                    )
-                })
-            })
-    }
-
-    /// Iterates every function-like body: functions, methods, closures and generated wrappers.
-    pub(crate) fn function_bodies(&self) -> impl Iterator<Item = &Function> + '_ {
-        self.functions
-            .iter()
-            .chain(self.class_methods.iter())
-            .chain(self.closures.iter())
-            .chain(self.fiber_wrappers.iter())
-            .chain(self.callback_wrappers.iter())
-            .chain(self.extern_callback_trampolines.iter())
-            .chain(self.runtime_callable_invokers.iter())
-    }
-
-    /// Returns whether the program can build objects of its own classes from a payload, so every
-    /// declared class must stay represented in the runtime class tables.
-    ///
-    /// This is the one fact behind both the checker's typing of untyped properties as `mixed`
-    /// and the lowering/codegen decisions that keep classes and SPL hooks for runtime-named
-    /// hydration: the checker's AST walk (every spelling of `unserialize`, including a string
-    /// literal or first-class callable handed to `array_map` or `call_user_func`, the session
-    /// decoder, PDO and mysqli object fetches; not `eval()`) or a lowered direct call of the runtime
-    /// unserializer.
-    pub(crate) fn can_hydrate_objects(&self) -> bool {
-        self.checker_hydrates_objects
-            || self
-                .function_bodies()
-                .flat_map(|function| function.instructions.iter())
-                .any(|inst| {
-                    matches!(
-                        inst.immediate,
-                        Some(crate::ir::Immediate::RuntimeCall(
-                            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Unserialize)
-                                | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                                    target: crate::ir::RuntimeFnId::Unserialize,
-                                    ..
-                                }
-                        ))
-                    )
-                })
-    }
-
-    /// Returns whether any emitted EIR body can request a PHP Core backtrace.
-    ///
-    /// Codegen publishes per-frame backtrace activations only when this holds. It is
-    /// deliberately conservative: a frame that only collects surplus arguments for
-    /// `func_get_args()` (the core prelude's `ErrorException::__construct` does) counts too.
-    pub(crate) fn uses_php_backtrace(&self) -> bool {
-        self.calls_php_backtrace()
-            || self
-                .function_bodies()
-                .any(Function::keeps_backtrace_argument_snapshot)
-    }
-
-    /// Returns whether a backtrace or generated diagnostic observes the physical PHP call chain.
-    ///
-    /// A backtrace requested any other way (a `debug_backtrace` callable string, a descriptor)
-    /// makes the argument-introspection pass give EVERY PHP frame an argument snapshot, which
-    /// `Function::keeps_backtrace_argument_snapshot` reports per body. The inliner combines the
-    /// two: it keeps every method call when this holds, and never splices a body that keeps a
-    /// snapshot, so a method frame a backtrace could list always stays a real frame.
-    pub(crate) fn calls_php_backtrace(&self) -> bool {
-        if self.required_runtime_features.eval_bridge {
-            return true;
-        }
-        self.function_bodies()
-            .flat_map(|function| function.instructions.iter())
-            .any(|inst| {
-                inst.op == crate::ir::Op::CoreBuiltin
-                    && matches!(
-                        inst.immediate,
-                        Some(crate::ir::Immediate::I64(selector))
-                            if matches!(
-                                crate::ir::CoreBuiltinOp::from_i64(selector),
-                                Some(
-                                    crate::ir::CoreBuiltinOp::DebugBacktrace
-                                        | crate::ir::CoreBuiltinOp::DebugPrintBacktrace
-                                        | crate::ir::CoreBuiltinOp::DiagnosticCallerLine
-                                )
-                            )
-                    )
-            })
     }
 }
 
@@ -498,8 +277,6 @@ pub struct ExternDecl {
     pub params: Vec<ExternParamDecl>,
     pub return_type: IrType,
     pub return_php_type: PhpType,
-    /// Declared C shape of the return slot; drives register normalization after the call.
-    pub return_abi: ExternAbiType,
     pub link_libs: Vec<String>,
 }
 
@@ -509,8 +286,6 @@ pub struct ExternParamDecl {
     pub name: String,
     pub ir_type: IrType,
     pub php_type: PhpType,
-    /// Declared C shape of the parameter; narrow integers are extended by the caller.
-    pub abi: ExternAbiType,
 }
 
 /// Minimal class metadata table placeholder for Phase 02.

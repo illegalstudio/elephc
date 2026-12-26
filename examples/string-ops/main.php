@@ -17,14 +17,9 @@ echo "str_ends_with: " . (str_ends_with($str, "!") ? "yes" : "no") . "\n";
 
 // Extracting
 echo "\n--- Extract ---\n";
-echo "strrchr(/): " . strrchr("/var/log/app.log", "/") . "\n";
-echo "strspn(digits): " . strspn("2026-12-06", "0123456789") . "\n";
-echo "strcspn(@): " . strcspn("user@example.com", "@") . "\n";
 echo "substr(7): " . substr($str, 7) . "\n";
 echo "substr(0, 5): " . substr($str, 0, 5) . "\n";
 echo "strstr(@): " . strstr("user@example.com", "@") . "\n";
-echo "stristr(world): " . stristr($str, "WORLD") . "\n";
-echo "strpbrk(ow): " . strpbrk("hello world", "ow") . "\n";
 echo "index[1]: " . $str[1] . "\n";
 echo "index[-1]: " . $str[-1] . "\n";
 // Reading past the end returns an empty string and warns on stderr:
@@ -37,14 +32,6 @@ echo "coalesce[99]: " . ($str[99] ?? "missing") . "\n";
 // A float offset truncates toward zero, so 1.9 selects the same byte as 1
 // and warns once on stderr: Warning: String offset cast occurred
 echo "index[1.9]: " . $str[1.9] . "\n";
-// Writing an offset replaces one byte; a copy keeps the old bytes, and writing past the
-// end pads with spaces
-$word = "hello";
-$copy = $word;
-$word[0] = "J";
-$word[-1] = "y";
-$word[7] = "!";
-echo "offset write: [" . $word . "] copy: " . $copy . "\n";
 
 // Case
 echo "\n--- Case ---\n";
@@ -75,7 +62,6 @@ echo "chop form-feed: [" . chop("tail\f") . "]\n";
 echo "\n--- Transform ---\n";
 echo "str_repeat: " . str_repeat("ha", 3) . "\n";
 echo "strrev: " . strrev("desserts") . "\n";
-echo "str_rot13: " . str_rot13("Hello, PHP!") . "\n";
 echo "grapheme_strrev: " . grapheme_strrev("A\u{0065}\u{0301}\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}") . "\n";
 echo "str_replace: " . str_replace("World", "PHP", $str) . "\n";
 
@@ -204,13 +190,6 @@ echo "mb_strlen bytes: " . mb_strlen("héllo", "8bit") . "\n";
 $legacyName = "\x82\xA0\x82\xA2\x82\xA4";
 echo "mb_strlen Shift-JIS: " . mb_strlen($legacyName, "SJIS") . "\n";
 echo "htmlspecialchars: " . htmlspecialchars("<b>bold</b>") . "\n";
-echo "strip_tags: " . strip_tags("<p>Hello <b>World</b></p>") . "\n";
-echo "strip_tags(allow): " . strip_tags("<p>Hello <b>World</b></p>", "<p>") . "\n";
-// Weak calls accept a Stringable allow-list; strict callers require the declared union.
-class HtmlAllowList {
-    public function __toString(): string { return "<p>"; }
-}
-echo "strip_tags(object): " . strip_tags("<p>Hello <b>World</b></p>", new HtmlAllowList()) . "\n";
 echo "urlencode: " . urlencode("hello world") . "\n";
 echo "base64: " . base64_encode("Hello") . "\n";
 // base64_decode() skips whitespace and tolerates missing padding; $strict = true
@@ -247,35 +226,3 @@ $num = "9";
 $num++;
 echo "'9'++  : ";
 var_dump($num);
-
-// Comparing versions and natural order
-echo "\n--- Versions and natural order ---\n";
-echo "version_compare(8.5.10, 8.6.0-dev): " . version_compare("8.5.10", "8.6.0-dev") . "\n";
-echo "1.0.0 >= 1.0.0-rc1: " . (version_compare("1.0.0", "1.0.0-rc1", ">=") ? "yes" : "no") . "\n";
-$files = ["img12.png", "img10.png", "img2.png", "img1.png"];
-usort($files, "strnatcmp");
-echo "natural order: " . implode(", ", $files) . "\n";
-echo "substr_compare: " . substr_compare("Hello, World!", "world", -6, 5, true) . "\n";
-
-// Tokenizing keeps its position between calls
-echo "\n--- Tokens ---\n";
-$word = strtok("alpha beta\tgamma", " \t");
-while ($word !== false) {
-    echo "token: " . $word . "\n";
-    $word = strtok(" \t");
-}
-
-// Distances, keys and counters
-echo "\n--- Similarity ---\n";
-echo "levenshtein: " . levenshtein("kitten", "sitting") . "\n";
-echo "similar_text: " . similar_text("World", "Word", $percent) . " (" . round($percent, 2) . "%)\n";
-echo "soundex: " . soundex("Robert") . " " . soundex("Rupert") . "\n";
-echo "str_increment: " . str_increment("Az") . ", str_decrement: " . str_decrement("Ba") . "\n";
-echo "htmlspecialchars_decode: " . htmlspecialchars_decode("&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;") . "\n";
-echo "stripcslashes: " . stripcslashes('tab\\there') . "\n";
-echo "http_build_query: " . http_build_query(["q" => "elephc compiler", "page" => 2, "tags" => ["php", "native"]]) . "\n";
-$header = unpack("Cversion/nlength/a4tag", "\x01\x00\x2aELPH");
-if ($header !== false) {
-    echo "unpack: v" . $header["version"] . " len=" . $header["length"] . " tag=" . $header["tag"] . "\n";
-}
-echo "get_html_translation_table: " . strtr("Crème brûlée & <tea>", get_html_translation_table(HTML_ENTITIES)) . "\n";

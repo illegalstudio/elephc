@@ -1,14 +1,16 @@
 ---
 title: "session_save_path() - internals"
 description: "Compiler internals for session_save_path(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 996
 ---
 
 ## `session_save_path()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/session.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/session.rs)
-- **Lowering**: [`src/web_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs) (`session_save_path`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/web_prelude/build.rs`:3126](https://github.com/illegalstudio/elephc/blob/main/src/web_prelude/build.rs#L3126) (`session_save_path`)
 - **Function symbol**: `session_save_path()`
 
 

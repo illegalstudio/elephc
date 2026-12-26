@@ -205,14 +205,6 @@ pub(super) fn load_as_float(ctx: &mut FunctionContext<'_>, value: ValueId, name:
             abi::emit_call_label(ctx.emitter, "__rt_str_to_number");
             Ok(())
         }
-        // A boxed value is cast at run time, as `(float)` casts it: a `mixed` parameter, an
-        // element of a mixed array, or a by-reference output such as `similar_text()`'s
-        // `$percent` reaches a float parameter this way.
-        PhpType::Mixed | PhpType::Union(_) => {
-            crate::codegen::lower_inst::call_operands::load_value_to_first_int_arg(ctx, value)?;
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_float");
-            Ok(())
-        }
         other => Err(CodegenIrError::unsupported(format!(
             "{} for PHP type {:?}",
             name, other
@@ -275,8 +267,7 @@ pub(crate) fn emit_weak_float_result_to_int(
 /// Jumps to `not_representable` for `NaN`, the infinities, and anything outside the PHP int
 /// range, which php-src refuses rather than wrapping. Otherwise it emits PHP 8.5's
 /// `Implicit conversion from float ... to int loses precision` deprecation when truncation is
-/// lossy and falls through, leaving final storage materialization to the caller.
-/// The accepted integer is restored in the integer-result register after diagnostic handlers.
+/// lossy and falls through, leaving the conversion itself to the caller.
 ///
 /// Split out of `emit_weak_float_result_to_int` so the typed-property guard raises its OWN
 /// `TypeError` wording for an unrepresentable float instead of a builtin-argument one, while
@@ -314,11 +305,6 @@ pub(crate) fn emit_float_result_int_coercion_diagnostics(
     }
     emit_float_precision_deprecation(ctx);
     ctx.emitter.label(&exact);
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        FLOAT_TO_INT_VALUE_OFFSET,
-    );
     abi::emit_release_temporary_stack(ctx.emitter, FLOAT_TO_INT_FRAME_BYTES);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&invalid);

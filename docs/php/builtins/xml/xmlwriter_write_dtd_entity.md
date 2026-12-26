@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_write_dtd_entity()"
 description: "Writes a complete DTD entity declaration."
+sidebar:
+  order: 1064
 ---
 
 ## xmlwriter_write_dtd_entity()
@@ -24,9 +26,8 @@ Writes a complete DTD entity declaration.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_write_dtd_entity.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_write_dtd_entity.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -21,6 +21,88 @@ impl Checker {
     /// Interface callers have no implementation-specific call-site types. Keep their untyped
     /// parameters and the matching physical parameters as `Mixed`, including inherited copies,
     /// before direct calls can specialize a concrete method's signature.
+    /// Canonicalizes override parameter ABIs up the class hierarchy.
+    ///
+    /// PHP allows an override to widen a typed parameter to untyped (`object $o` becomes `$o`),
+    /// but the physical ABI then changes (raw object pointer vs boxed Mixed cell) while every
+    /// caller still marshals arguments per its own static type's signature — so a virtual call
+    /// through the parent delivers a raw pointer to a callee expecting a boxed cell. Walking the
+    /// parent chain, the topmost declaration defines the canonical ABI; an undeclared (Mixed)
+    /// override parameter is reset to the root's type so the whole hierarchy shares one repr.
+    pub(super) fn canonicalize_override_param_abis(&mut self) {
+        let mut updates: Vec<(String, String, usize, crate::types::PhpType)> = Vec::new();
+        for (class_name, class_info) in &self.classes {
+            for (method_name, sig) in &class_info.methods {
+                // Find the topmost ancestor that declares this method itself.
+                let mut root: Option<String> = None;
+                let mut cursor = class_info.parent.clone();
+                let mut guard = 0;
+                while let Some(ancestor) = cursor {
+                    guard += 1;
+                    if guard > 10_000 {
+                        break;
+                    }
+                    let Some(info) = self.classes.get(&ancestor) else {
+                        break;
+                    };
+                    if info
+                        .method_impl_classes
+                        .get(method_name)
+                        .is_some_and(|owner| owner == &ancestor)
+                    {
+                        root = Some(ancestor);
+                    }
+                    cursor = info.parent.clone();
+                }
+                let Some(root_name) = root else { continue };
+                let Some(root_sig) = self.classes.get(&root_name).and_then(|i| i.methods.get(method_name)) else {
+                    continue;
+                };
+                if !sig.declared_return
+                    && root_sig.declared_return
+                    && sig.return_type.codegen_repr() != root_sig.return_type.codegen_repr()
+                {
+                    updates.push((
+                        class_name.clone(),
+                        method_name.clone(),
+                        usize::MAX,
+                        root_sig.return_type.clone(),
+                    ));
+                }
+                for (index, (_, child_ty)) in sig.params.iter().enumerate() {
+                    let Some((_, root_ty)) = root_sig.params.get(index) else { continue };
+                    let child_undeclared = !sig.declared_params.get(index).copied().unwrap_or(false);
+                    let root_declared = root_sig.declared_params.get(index).copied().unwrap_or(false);
+                    if child_undeclared
+                        && root_declared
+                        && child_ty.codegen_repr() != root_ty.codegen_repr()
+                    {
+                        updates.push((class_name.clone(), method_name.clone(), index, root_ty.clone()));
+                    }
+                }
+            }
+        }
+        for (class_name, method_name, index, ty) in updates {
+            if let Some(sig) = self
+                .classes
+                .get_mut(&class_name)
+                .and_then(|info| info.methods.get_mut(&method_name))
+            {
+                if index == usize::MAX {
+                    sig.return_type = ty;
+                    sig.declared_return = true;
+                } else {
+                    if let Some((_, slot)) = sig.params.get_mut(index) {
+                        *slot = ty;
+                    }
+                    if let Some(declared) = sig.declared_params.get_mut(index) {
+                        *declared = true;
+                    }
+                }
+            }
+        }
+    }
+
     pub(super) fn box_untyped_interface_method_params(&mut self) {
         let mut boxed = std::collections::HashSet::new();
         for class_info in self.classes.values() {
@@ -102,38 +184,14 @@ impl Checker {
         flattened_classes: &[FlattenedClass],
         errors: &mut Vec<CompileError>,
     ) -> Result<(), CompileError> {
-        let previous = self.method_property_refinements.take();
-        let result = self.type_check_methods_until_stable_inner(flattened_classes, errors);
-        self.method_property_refinements = previous;
-        result
-    }
-
-    /// Keeps precise cross-class storage across passes without replaying constructor placeholders as new writes.
-    fn type_check_methods_until_stable_inner(
-        &mut self,
-        flattened_classes: &[FlattenedClass],
-        errors: &mut Vec<CompileError>,
-    ) -> Result<(), CompileError> {
         let mut method_passes_remaining = (flattened_classes.len().max(1) * 2) + 1;
         loop {
-            self.method_property_refinements = Some(std::collections::HashSet::new());
             let classes_before_pass = self.classes.clone();
-            // A pass that denies a method local the promotable `?int` read view needs another
-            // pass, whose walk then keeps that local's reads `mixed`.
-            let view_denials_before_pass = self.promotable_view_denied.len();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
                 for method in &class.methods {
                     if method.is_abstract {
-                        continue;
-                    }
-                    // A generic method is a TEMPLATE: its parameter and return types name type
-                    // parameters only a call site can bind, so checking its body here reports
-                    // `Unknown type: U`. Its instantiations are ordinary methods on this class
-                    // and this same loop checks them. Mirrors the generic-function skip in
-                    // `resolve_unchecked_functions`.
-                    if !method.type_params.is_empty() {
                         continue;
                     }
                     let method_key = php_symbol_key(&method.name);
@@ -152,13 +210,12 @@ impl Checker {
                             .and_then(|c| c.methods.get(&method_key))
                             .map(|s| s.params.clone())
                     };
-                    for (i, (pname, type_ann, _, is_ref)) in method.params.iter().enumerate() {
+                    for (i, (pname, type_ann, _, _)) in method.params.iter().enumerate() {
                         let ty = if let Some(type_ann) = type_ann {
-                            let declared = self.resolve_declared_param_storage_hint(
+                            let declared = self.resolve_declared_param_type_hint(
                                 type_ann,
                                 method.span,
                                 &format!("Method parameter ${}", pname),
-                                *is_ref,
                             )?;
                             // A generic `array` hint is sharpened to the call-site array shape
                             // recorded on the stored signature, mirroring how free-function
@@ -190,13 +247,6 @@ impl Checker {
                                 .map(|(_, t)| t.clone())
                                 .unwrap_or(PhpType::Int)
                         };
-                        // An unused untyped magic argument list has no element evidence yet.
-                        // Its Never seed must not turn a runtime callback into a null read.
-                        let ty = if type_ann.is_none() && i == 1
-                            && matches!(method_key.as_str(), "__call" | "__callstatic")
-                            && matches!(&ty, PhpType::Array(element)
-                                if matches!(element.as_ref(), PhpType::Never | PhpType::Void))
-                        { PhpType::Mixed } else { ty };
                         // Match build_method_sig and the runtime hydration adapter:
                         // user hooks consume boxed PHP arrays, synthetic SPL keeps
                         // the raw representation declared by its generated signature.
@@ -205,37 +255,6 @@ impl Checker {
                         } else {
                             ty
                         };
-                        // Keep the body environment aligned with the widened ABI slot the
-                        // signature builders publish for fileinfo's runtime-checked params.
-                        // A userland class named `finfo` keeps its declared storage.
-                        let ty = if self
-                            .classes
-                            .get(&class.name)
-                            .is_some_and(|info| info.is_internal)
-                            || self.internal_class_decls.contains(&class.name)
-                        {
-                            crate::fileinfo_prelude::abi::widened_method_param(
-                                &class.name,
-                                &method.name,
-                                i,
-                            )
-                            .unwrap_or(ty)
-                        } else {
-                            ty
-                        };
-                        // A DECLARED `callable(A): B` parameter also types its own invocation.
-                        // Methods never populated this channel at all, so `$f($this->value)`
-                        // inside a generic method answered `mixed` and the value it produced was
-                        // boxed back into a field the instantiation had pinned — monomorphic on
-                        // the outside, erased on the inside.
-                        if let Some(sig) = type_ann
-                            .as_ref()
-                            .and_then(|t| self.declared_callable_signature(t, method.span))
-                        {
-                            self.closure_return_types
-                                .insert(pname.clone(), sig.return_type.clone());
-                            self.callable_sigs.insert(pname.clone(), sig);
-                        }
                         method_env.insert(pname.clone(), ty);
                     }
                     if let Some(variadic_name) = &method.variadic {
@@ -259,13 +278,9 @@ impl Checker {
                     self.current_method = Some(method_key.clone());
                     self.current_method_is_static = method.is_static;
                     self.current_by_ref_return = method.by_ref_return;
-                    self.current_return_declares_callable = method
-                        .return_type
-                        .as_ref()
-                        .is_some_and(crate::types::checker::type_expr_declares_callable);
                     let loop_storage_scope = format!("{}::{}", class.name, method.name);
-                    self.clear_loop_storage_scope(&loop_storage_scope);
-                    self.begin_promotable_walk(&loop_storage_scope);
+                    self.loop_storage_types
+                        .retain(|(scope, _), _| scope != &loop_storage_scope);
                     let previous_loop_storage_scope = std::mem::replace(
                         &mut self.current_loop_storage_scope,
                         loop_storage_scope,
@@ -296,18 +311,12 @@ impl Checker {
                                 method_env.get(name).map(|ty| (name.clone(), ty.clone()))
                             })
                             .collect();
-                    let return_facts = crate::optimize::ReturnBoundaryFacts::new(method.return_type.as_ref(),
-                        method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body);
-                    let body_walk = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+                    self.with_local_storage_context(
                         method_ref_params,
                         method_param_names,
                         pre_bound_own_storage,
                         &method.body,
                         |checker| {
-                            checker.boxed_parameter_locals.extend(method.params.iter()
-                                .filter(|(_, annotation, _, _)| annotation.is_none())
-                                .map(|(name, _, _, _)| name.clone()));
-                            checker.seed_parameter_value_proofs(&method_env);
                             for s in &method.body {
                                 if let Err(error) = checker.check_stmt(s, &mut method_env) {
                                     method_errors.extend(error.flatten());
@@ -315,10 +324,7 @@ impl Checker {
                             }
                             Ok(())
                         },
-                    ));
-                    let method_scope = self.current_loop_storage_scope.clone();
-                    self.end_promotable_walk(&method_scope);
-                    body_walk?;
+                    )?;
                     let method_has_errors = !method_errors.is_empty();
                     pass_errors.extend(method_errors);
 
@@ -329,16 +335,10 @@ impl Checker {
                     self.current_method = None;
                     self.current_method_is_static = false;
                     self.current_by_ref_return = false;
-                    self.current_return_declares_callable = false;
                     self.current_loop_storage_scope = previous_loop_storage_scope;
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
-                continue;
-            }
             let stabilized = self.classes == classes_before_pass;
             let out_of_passes = method_passes_remaining == 0;
             if stabilized || out_of_passes {
@@ -387,14 +387,7 @@ impl Checker {
                         continue;
                     }
                     if let Some((_, (_, ty))) = ci.visible_property(prop_name) {
-                        // An untyped property with no default starts as `Void`; feeding that
-                        // back into the parameter would make the constructor assign `Void` to
-                        // `Void` and lose the runtime dispatch PHP gives an untyped parameter.
-                        let param_ty = if *is_ref || matches!(ty, PhpType::Void) {
-                            PhpType::Mixed
-                        } else {
-                            ty.clone()
-                        };
+                        let param_ty = if *is_ref { PhpType::Mixed } else { ty.clone() };
                         method_env.insert(pname.clone(), param_ty.clone());
                         if let Some(ci_mut) = self.classes.get_mut(&class.name) {
                             if let Some(sig) = ci_mut.methods.get_mut("__construct") {
@@ -504,8 +497,7 @@ impl Checker {
                         self.current_method_is_static = false;
                         return;
                     }
-                    if let Err(error) = self.require_return_hint_coverage(
-                        type_ann,
+                    if let Err(error) = self.require_declared_return_coverage(
                         &declared,
                         &method.body,
                         method.span,
@@ -521,8 +513,7 @@ impl Checker {
                     let skip_compat_check = matches!(declared, PhpType::Never);
                     if !skip_compat_check {
                         for return_info in &return_infos {
-                            if let Err(error) = self.require_compatible_return_hint(
-                                type_ann,
+                            if let Err(error) = self.require_compatible_return_type(
                                 &declared,
                                 &return_info.ty,
                                 return_info.has_value,
@@ -563,32 +554,18 @@ impl Checker {
             inferred_return
         };
         let method_key = php_symbol_key(&method.name);
-        // An untyped override family whose members return in different shapes shares `mixed`.
-        let effective_return = if method.is_static || method.by_ref_return {
-            effective_return
-        } else {
-            let unified = self.unify_untyped_override_return(
-                &class.name,
-                &method_key,
-                method.return_type.is_some(),
-                effective_return.clone(),
-            );
-            if unified != effective_return {
-                self.widen_untyped_override_family(&class.name, &method_key);
-            }
-            unified
-        };
         // A subclass copies the method signature before body inference runs. Calls through
         // that subclass must use the implementing method's return ABI, or a boxed result can
         // be read as a scalar even though both names dispatch to the same body.
-        let mut receivers = self.method_impl_users(&class.name, &method_key, method.is_static);
-        if !receivers.iter().any(|name| name == &class.name) {
-            receivers.push(class.name.clone());
-        }
-        for name in receivers {
-            let Some(ci) = self.classes.get_mut(&name) else {
-                continue;
+        for (name, ci) in &mut self.classes {
+            let implementation = if method.is_static {
+                ci.static_method_impl_classes.get(&method_key)
+            } else {
+                ci.method_impl_classes.get(&method_key)
             };
+            if name != &class.name && implementation != Some(&class.name) {
+                continue;
+            }
             let sig = if method.is_static {
                 ci.static_methods.get_mut(&method_key)
             } else {
@@ -606,47 +583,6 @@ impl Checker {
             &callable_return_sigs,
             &callable_array_return_sigs,
         );
-    }
-
-    /// The classes whose `method_key` dispatches to `impl_class`'s body (see
-    /// `Checker::method_impl_users_index`).
-    fn method_impl_users(
-        &mut self,
-        impl_class: &str,
-        method_key: &str,
-        is_static: bool,
-    ) -> Vec<String> {
-        let class_count = self.classes.len();
-        if self
-            .method_impl_users_index
-            .as_ref()
-            .is_none_or(|(built_for, _)| *built_for != class_count)
-        {
-            let mut index: std::collections::HashMap<(String, String, bool), Vec<String>> =
-                std::collections::HashMap::new();
-            for (name, info) in &self.classes {
-                for (key, implementation) in &info.method_impl_classes {
-                    index
-                        .entry((implementation.clone(), key.clone(), false))
-                        .or_default()
-                        .push(name.clone());
-                }
-                for (key, implementation) in &info.static_method_impl_classes {
-                    index
-                        .entry((implementation.clone(), key.clone(), true))
-                        .or_default()
-                        .push(name.clone());
-                }
-            }
-            self.method_impl_users_index = Some((class_count, index));
-        }
-        self.method_impl_users_index
-            .as_ref()
-            .and_then(|(_, index)| {
-                index.get(&(impl_class.to_string(), method_key.to_string(), is_static))
-            })
-            .cloned()
-            .unwrap_or_default()
     }
 
     /// Resolves the return type of a method whose body contains `yield`.
@@ -670,8 +606,7 @@ impl Checker {
                 &format!("Method '{}::{}'", class.name, method.name),
             )?;
             if !self.generator_return_type_accepts(&declared) {
-                self.require_compatible_return_hint(
-                    type_ann,
+                self.require_compatible_return_type(
                     &declared,
                     &generator_ty,
                     true,
@@ -693,20 +628,21 @@ impl Checker {
         callable_return_sigs: &[FunctionSig],
         callable_array_return_sigs: &[FunctionSig],
     ) {
-        let callable_sig = return_type.is_callable_like()
+        let callable_sig = (return_type == &PhpType::Callable)
             .then(|| matching_callable_sig(callable_return_sigs))
             .flatten();
         let callable_array_sig = is_callable_array_return_type(return_type)
             .then(|| matching_callable_sig(callable_array_return_sigs))
             .flatten();
-        let mut receivers = self.method_impl_users(class_name, method_key, is_static);
-        if !receivers.iter().any(|name| name == class_name) {
-            receivers.push(class_name.to_string());
-        }
-        for name in receivers {
-            let Some(class_info) = self.classes.get_mut(&name) else {
-                continue;
+        for (name, class_info) in &mut self.classes {
+            let implementation = if is_static {
+                class_info.static_method_impl_classes.get(method_key)
+            } else {
+                class_info.method_impl_classes.get(method_key)
             };
+            if name != class_name && implementation.map(String::as_str) != Some(class_name) {
+                continue;
+            }
             if let Some(sig) = &callable_sig {
                 class_info
                     .callable_method_return_sigs

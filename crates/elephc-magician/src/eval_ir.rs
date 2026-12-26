@@ -11,12 +11,10 @@
 //!   value-bridge hooks; EvalIR constants are syntax data, not owned PHP values.
 
 mod attributes;
-mod bytecode;
 mod callable;
 mod classes;
 mod enums;
 mod expressions;
-mod generics;
 mod interfaces;
 mod methods;
 mod program;
@@ -25,12 +23,10 @@ mod statements;
 mod traits;
 
 pub use attributes::*;
-pub(crate) use bytecode::{CompiledBody, CompiledCall, CompiledModule, Op};
 pub use callable::*;
 pub use classes::*;
 pub use enums::*;
 pub use expressions::*;
-pub use generics::*;
 pub use interfaces::*;
 pub use methods::*;
 pub use program::*;

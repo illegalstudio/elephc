@@ -1,7 +1,5 @@
 target/
 .idea/
-# Bridge bundle index the release writes before publishing the crate (see build.rs).
-/release/bridge-bundles.json
 # Python bytecode cache from repo tooling scripts (e.g. crates/elephc-image/tools/)
 __pycache__/
 *.pyc
@@ -20,9 +18,3 @@ docs/superpowers/
 /bundle.tar
 /bundle.tar.gz
 /bundle.tar.bz2
-
-# graft's local graph cache — regenerable, not committed (run `graft build`).
-/graft/
-
-# Local benchmark harnesses and measurement output — never committed.
-/.bench-scratch/

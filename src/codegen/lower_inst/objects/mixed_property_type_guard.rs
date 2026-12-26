@@ -40,13 +40,10 @@
 use super::*;
 use crate::codegen::lower_inst::runtime_class_messages;
 use crate::codegen_support::emit::Emitter;
-use crate::types::diagnostic_names::php_type_name;
-#[cfg(test)]
-use crate::types::diagnostic_names::php_union_type_name;
 
 /// Runtime tags `__rt_mixed_unbox` can report, with the PHP type name each carries into a
 /// `TypeError` message. Tag 7 never reaches here: the unbox helper peels nested boxes.
-pub(in crate::codegen) const RUNTIME_TAGS: [(u8, &str); 10] = [
+const RUNTIME_TAGS: [(u8, &str); 10] = [
     (0, "int"),
     (1, "string"),
     (2, "float"),
@@ -64,9 +61,9 @@ const STRING_TAG: u8 = 1;
 /// The runtime tag carrying a PHP float payload.
 const FLOAT_TAG: u8 = 2;
 /// The runtime tag carrying a PHP object payload.
-pub(in crate::codegen) const OBJECT_TAG: u8 = 6;
+const OBJECT_TAG: u8 = 6;
 /// The runtime tag carrying a PHP bool payload.
-pub(in crate::codegen) const BOOL_TAG: u8 = 3;
+const BOOL_TAG: u8 = 3;
 
 /// Stack layout of the string-to-int diagnostic frame.
 const STRING_TO_INT_PTR_OFFSET: usize = 0;
@@ -98,18 +95,15 @@ enum TagAction {
     NumericString,
     /// PHP resolves this string against a union declaring BOTH `int` and `float` by the
     /// string's own numeric classification, so the member is only known at run time.
-    /// A full bool member can still accept a non-numeric string.
-    NumericStringIntOrFloat { fallback_bool: bool },
-    /// An exact false member wins before a true source tries another scalar member.
-    FalseOrScalar(Option<PhpType>),
+    NumericStringIntOrFloat,
     /// PHP decides this object by its runtime class.
     ObjectClasses(ObjectPlan),
     /// PHP coerces this source to another union member; the arm produces the boxed result.
     ///
     /// `fallback` is the NEXT member PHP tries when the preferred one cannot represent the
-    /// value. An out-of-range int conversion or non-numeric string can use it: a float
-    /// outside the int range assigned to `int|string` becomes the STRING `"1.0E+30"`, while
-    /// a non-numeric string assigned to `int|bool` becomes `true`.
+    /// value. Only an `int` target can fail that way, and php-src does not stop there: a float
+    /// outside the int range assigned to `int|string` becomes the STRING `"1.0E+30"`, and
+    /// assigned to `int|bool` becomes `true`.
     CoerceScalar {
         target: PhpType,
         require_numeric_string: bool,
@@ -145,7 +139,6 @@ enum MemberKind {
     Float,
     Str,
     Bool,
-    False,
     Null,
     Array,
     /// A named class, or `AnyObject` for the bare `object` type.
@@ -165,69 +158,6 @@ pub(super) fn property_type_accepts_runtime_shaped_value(
     Ok(plan_tag_actions(ctx, slot)?.is_some())
 }
 
-/// Emits the `false`-slot mixed-source guard: unbox the boxed value, refuse every tag that is
-/// not bool (php names the refused SOURCE type in the `TypeError` — `int`, `string`, `array`,
-/// …), and refuse a `true` payload by value. On success the FALSE payload (0) sits in the
-/// integer-result register, exactly where the ordinary scalar store expects it.
-///
-/// A `false`-declared slot must never take the bool truthiness cast (`__rt_mixed_cast_bool`):
-/// php accepts ONLY the exact `false` bool here, so `0`, `""` and `[]` are `TypeError`s, not
-/// coercions.
-pub(super) fn emit_false_slot_mixed_guard(
-    ctx: &mut FunctionContext<'_>,
-    value: ValueId,
-    slot: &PropertySlot,
-) -> Result<()> {
-    // The refusal spells the DECLARED type `false` literally. The nullable `?false`
-    // shape is NOT covered: its slot stores a box through the mixed machinery, whose default
-    // and read paths predate this guard and do not round-trip a stored `false` today.
-    let refuse = |ctx: &mut FunctionContext<'_>, given: &str| {
-        super::super::exceptions::emit_type_error(
-            ctx,
-            &format!(
-                "Cannot assign {} to property {}::${} of type false",
-                given, slot.class_name, slot.property
-            ),
-        );
-    };
-    load_value_to_first_int_arg(ctx, value)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let tag_reg = abi::int_result_reg(ctx.emitter);
-    let bool_arm = ctx.next_label("false_slot_bool");
-    let ok_label = ctx.next_label("false_slot_ok");
-    let mut refuse_arms: Vec<(u8, String, String)> = Vec::new();
-    for (tag, name) in RUNTIME_TAGS.iter().filter(|(tag, _)| *tag != BOOL_TAG) {
-        refuse_arms.push((
-            *tag,
-            (*name).to_string(),
-            ctx.next_label(&format!("false_slot_reject_{name}")),
-        ));
-    }
-    for (tag, _, label) in &refuse_arms {
-        super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), label);
-    }
-    super::super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(BOOL_TAG), &bool_arm);
-    // A tag outside the table never reaches the unbox helper (tag 7 is a nested box it peels),
-    // so this fall-through is a defensive refusal rather than a live path.
-    refuse(ctx, "mixed");
-    for (tag, name, label) in refuse_arms {
-        ctx.emitter.label(&label);
-        if tag == OBJECT_TAG {
-            emit_object_property_type_error(ctx, slot);
-        } else {
-            refuse(ctx, &name);
-        }
-    }
-    ctx.emitter.label(&bool_arm);
-    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, result_reg, payload_reg);
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &ok_label);
-    refuse(ctx, "true");
-    ctx.emitter.label(&ok_label);
-    Ok(())
-}
-
 /// Emits the weak-mode type guard for a boxed value assigned to a declared property.
 ///
 /// Returns the label the caller must emit AFTER its own value materialization, when the
@@ -237,19 +167,10 @@ pub(super) fn emit_mixed_property_type_guard(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
     slot: &PropertySlot,
-) -> Result<Option<String>> {    let Some(actions) = plan_tag_actions(ctx, slot)? else {
+) -> Result<Option<String>> {
+    let Some(actions) = plan_tag_actions(ctx, slot)? else {
         return Ok(None);
     };
-    emit_guard_for_actions(ctx, value, slot, &actions)
-}
-
-/// Emits a declaration plan independently of its caller's final storage materialization.
-fn emit_guard_for_actions(
-    ctx: &mut FunctionContext<'_>,
-    value: ValueId,
-    slot: &PropertySlot,
-    actions: &[TagAction],
-) -> Result<Option<String>> {
     if actions.iter().all(|action| matches!(action, TagAction::Accept)) {
         return Ok(None);
     }
@@ -277,18 +198,6 @@ fn emit_guard_for_actions(
         ctx.emitter.label(label);
         match action {
             TagAction::Accept => abi::emit_jump(ctx.emitter, &accept_label),
-            TagAction::FalseOrScalar(target) => {
-                let payload = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
-                abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload);
-                abi::emit_branch_if_int_result_zero(ctx.emitter, &accept_label);
-                if let Some(target) = target {
-                    emit_coerced_property_value(ctx, value, slot, target)?;
-                    needs_done_label = true;
-                    abi::emit_jump(ctx.emitter, &done_label);
-                } else {
-                    emit_property_type_error(ctx, slot, "true");
-                }
-            }
             // An object is refused BY CLASS even when no class could have satisfied the
             // declared type: php-src always prints the runtime class here, so `int $n = new T()`
             // reports `T`, never the word `object`.
@@ -300,7 +209,7 @@ fn emit_guard_for_actions(
             TagAction::AcceptIntoInt => {
                 let refuse_label =
                     ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
-                emit_int_destination_diagnostics(ctx, *tag, &refuse_label);
+                emit_int_destination_diagnostics(ctx, slot, *tag, &refuse_label);
                 abi::emit_jump(ctx.emitter, &accept_label);
                 ctx.emitter.label(&refuse_label);
                 emit_property_type_error(ctx, slot, type_name);
@@ -309,19 +218,14 @@ fn emit_guard_for_actions(
                 emit_numeric_string_check(ctx.emitter, &accept_label);
                 emit_property_type_error(ctx, slot, type_name);
             }
-            TagAction::NumericStringIntOrFloat { fallback_bool } => {
+            TagAction::NumericStringIntOrFloat => {
                 let refuse_label =
                     ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
                 emit_classified_numeric_string_member(ctx, value, slot, &refuse_label)?;
                 needs_done_label = true;
                 abi::emit_jump(ctx.emitter, &done_label);
                 ctx.emitter.label(&refuse_label);
-                if *fallback_bool {
-                    emit_coerced_property_value(ctx, value, slot, &PhpType::Bool)?;
-                    abi::emit_jump(ctx.emitter, &done_label);
-                } else {
-                    emit_property_type_error(ctx, slot, type_name);
-                }
+                emit_property_type_error(ctx, slot, type_name);
             }
             TagAction::ObjectClasses(plan) => {
                 if emit_object_plan(ctx, value, slot, plan, &accept_label, &done_label)? {
@@ -342,7 +246,7 @@ fn emit_guard_for_actions(
                         ctx.next_label(&format!("typed_prop_{}_refused_{}", fragment, type_name));
                     let coerce_label =
                         ctx.next_label(&format!("typed_prop_{}_coerce_{}", fragment, type_name));
-                    emit_int_destination_diagnostics(ctx, *tag, &refuse_label);
+                    emit_int_destination_diagnostics(ctx, slot, *tag, &refuse_label);
                     abi::emit_jump(ctx.emitter, &coerce_label);
                     ctx.emitter.label(&refuse_label);
                     match fallback {
@@ -357,12 +261,7 @@ fn emit_guard_for_actions(
                     let coerce_label =
                         ctx.next_label(&format!("typed_prop_{}_coerce_{}", fragment, type_name));
                     emit_numeric_string_check(ctx.emitter, &coerce_label);
-                    if let Some(fallback) = fallback {
-                        emit_coerced_property_value(ctx, value, slot, fallback)?;
-                        abi::emit_jump(ctx.emitter, &done_label);
-                    } else {
-                        emit_property_type_error(ctx, slot, type_name);
-                    }
+                    emit_property_type_error(ctx, slot, type_name);
                     ctx.emitter.label(&coerce_label);
                 }
                 emit_coerced_property_value(ctx, value, slot, target)?;
@@ -622,12 +521,13 @@ fn emit_accept_object_classes(emitter: &mut Emitter, class_ids: &[u64], accepted
 /// anything outside the int range are a `TypeError` rather than a silently wrapped integer.
 fn emit_int_destination_diagnostics(
     ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
     tag: u8,
     refuse_label: &str,
 ) {
     match tag {
         FLOAT_TAG => emit_float_into_int_diagnostics(ctx, refuse_label),
-        STRING_TAG => emit_string_into_int_diagnostics(ctx, refuse_label),
+        STRING_TAG => emit_string_into_int_diagnostics(ctx, slot, refuse_label),
         _ => {}
     }
 }
@@ -643,11 +543,12 @@ fn emit_float_into_int_diagnostics(ctx: &mut FunctionContext<'_>, refuse_label: 
 ///
 /// The original string bytes have to survive the conversion because PHP quotes them verbatim
 /// in the deprecation, so the pointer/length pair is saved before `__rt_str_to_number` runs.
-/// On acceptance the converted integer is restored after any diagnostic handler returns.
-pub(in crate::codegen) fn emit_string_into_int_diagnostics(
+fn emit_string_into_int_diagnostics(
     ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
     caller_refuse_label: &str,
 ) {
+    let _ = slot;
     let numeric_label = ctx.next_label("typed_prop_string_numeric");
     let refuse_label = ctx.next_label("typed_prop_string_refused");
     let exact_label = ctx.next_label("typed_prop_string_exact");
@@ -691,11 +592,6 @@ pub(in crate::codegen) fn emit_string_into_int_diagnostics(
     emit_truncation_is_exact_jump(ctx, STRING_TO_INT_VALUE_OFFSET, &exact_label);
     emit_float_string_precision_deprecation(ctx);
     ctx.emitter.label(&exact_label);
-    abi::emit_load_temporary_stack_slot(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        STRING_TO_INT_VALUE_OFFSET,
-    );
     abi::emit_release_temporary_stack(ctx.emitter, STRING_TO_INT_FRAME_BYTES);
     abi::emit_jump(ctx.emitter, &accept_label);
 
@@ -776,19 +672,16 @@ fn emit_coerced_property_value(
         crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
         return emit_release_untransferred_source_box(ctx, value, slot);
     }
-    if *target == PhpType::Str {
-        emit_box_persisted_string_and_release(ctx);
-    } else {
-        emit_box_current_value_as_mixed(ctx.emitter, target);
-    }
+    emit_box_current_value_as_mixed(ctx.emitter, target);
     emit_release_untransferred_source_box(ctx, value, slot)
 }
 
-/// Releases a source box only when EIR delegated its owner to the physical store.
+/// Releases the source box the ordinary accept path would have handed to the slot.
 ///
-/// A source with explicit EIR cleanup is retained rather than adopted by an accepting store;
-/// its normal release and unwind pin remain authoritative even when this arm coerces it.
-/// An adoptable source instead needs retirement here when the slot receives a different box.
+/// `can_store_boxed_value_for_mixed_property()` makes a Mixed-shaped slot ADOPT the source box
+/// outright, so EIR emits no cleanup for a source it expects to be handed over. An arm that
+/// stores a DIFFERENT value instead leaves that box with no owner at all, which leaked one
+/// boxed cell per accepted write until the release was emitted here.
 fn emit_release_untransferred_source_box(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
@@ -805,20 +698,14 @@ fn emit_release_untransferred_source_box(
 
 /// Throws PHP's catchable typed-property `TypeError` for this source type.
 fn emit_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, source: &str) {
-    let message = if let Some(prefix) = &slot.abstract_setter_type_error_prefix {
-        format!("{prefix}{source} given")
-    } else {
-        format!("Cannot assign {source}{}", property_diagnostic_suffix(slot))
-    };
+    let message = format!(
+        "Cannot assign {} to property {}::${} of type {}",
+        source,
+        slot.class_name,
+        slot.property,
+        php_type_name(&slot.php_type)
+    );
     super::super::exceptions::emit_type_error(ctx, &message);
-}
-
-/// Names a declaration without retaining or inspecting the receiver that once supplied it.
-fn property_diagnostic_suffix(slot: &PropertySlot) -> String {
-    let reference = if slot.reference_declaration.is_some() { "reference held by " } else { "" };
-    let declared = slot.reference_declaration.as_ref().unwrap_or(&slot.php_type);
-    format!(" to {reference}property {}::${} of type {}",
-        slot.class_name, slot.property, php_type_name(declared))
 }
 
 /// Throws the property `TypeError` for a bool source, naming it BY VALUE.
@@ -848,20 +735,95 @@ fn emit_object_property_type_error(ctx: &mut FunctionContext<'_>, slot: &Propert
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // the class-name lookup reads the object through the result register
     runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
-    runtime_class_messages::emit_concat_static_prefix(ctx,
-        slot.abstract_setter_type_error_prefix.as_deref().unwrap_or("Cannot assign "));
+    runtime_class_messages::emit_concat_static_prefix(ctx, "Cannot assign ");
     runtime_class_messages::emit_concat_static_suffix(
         ctx,
-        &if slot.abstract_setter_type_error_prefix.is_some() {
-            String::from(" given")
-        } else {
-            property_diagnostic_suffix(slot)
-        },
+        &format!(
+            " to property {}::${} of type {}",
+            slot.class_name,
+            slot.property,
+            php_type_name(&slot.php_type)
+        ),
     );
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     super::super::exceptions::emit_type_error_from_string_result(ctx);
 }
 
+/// Spells a declared property type the way PHP spells it in a `TypeError`.
+fn php_type_name(php_type: &PhpType) -> String {
+    match php_type {
+        PhpType::Int => "int".to_string(),
+        PhpType::Float => "float".to_string(),
+        PhpType::Str => "string".to_string(),
+        PhpType::Bool | PhpType::False => "bool".to_string(),
+        PhpType::Void | PhpType::Never => "null".to_string(),
+        PhpType::Mixed => "mixed".to_string(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
+        PhpType::Iterable => "Traversable|array".to_string(),
+        PhpType::Object(class_name) if class_name.is_empty() => "object".to_string(),
+        PhpType::Object(class_name) => class_name.trim_start_matches('\\').to_string(),
+        PhpType::Union(members) => php_union_type_name(members),
+        other => format!("{:?}", other),
+    }
+}
+
+/// The order php-src prints built-in union members in, after the class names.
+///
+/// `zend_type_to_string` walks a fixed type mask, so a union is NEVER printed in declaration
+/// order: `int|string` prints as `string|int` and `null|int|string` as `string|int|null`. A
+/// message built from declaration order disagrees with reference PHP for most unions, which is
+/// why the spelling is normalized here instead of being joined as written.
+const PHP_BUILTIN_TYPE_ORDER: [&str; 8] = [
+    "object", "array", "string", "int", "float", "bool", "false", "true",
+];
+
+/// Spells a union the way PHP does, collapsing a nullable single type to `?T`.
+fn php_union_type_name(members: &[PhpType]) -> String {
+    let is_null = |member: &PhpType| matches!(member, PhpType::Void | PhpType::Never);
+    let has_null = members.iter().any(is_null);
+    let mut classes: Vec<String> = Vec::new();
+    let mut builtins: Vec<String> = Vec::new();
+    for member in members.iter().filter(|member| !is_null(member)) {
+        for name in member_type_names(member) {
+            let bucket = if PHP_BUILTIN_TYPE_ORDER.contains(&name.as_str()) {
+                &mut builtins
+            } else {
+                &mut classes
+            };
+            if !bucket.contains(&name) {
+                bucket.push(name);
+            }
+        }
+    }
+    builtins.sort_by_key(|name| {
+        PHP_BUILTIN_TYPE_ORDER
+            .iter()
+            .position(|known| known == name)
+            .unwrap_or(PHP_BUILTIN_TYPE_ORDER.len())
+    });
+    let mut named = classes;
+    named.extend(builtins);
+    if named.len() == 1 && has_null {
+        return format!("?{}", named[0]);
+    }
+    if has_null {
+        named.push("null".to_string());
+    }
+    named.join("|")
+}
+
+/// The individual names one declared union member contributes to the printed spelling.
+///
+/// `array` reaches codegen as the two-member union of its indexed and hash representations, so
+/// both collapse to one `array`; `iterable` is stored as one member but PHP prints it as the
+/// two types it stands for.
+fn member_type_names(member: &PhpType) -> Vec<String> {
+    match member {
+        PhpType::Iterable => vec!["Traversable".to_string(), "array".to_string()],
+        PhpType::Union(inner) => inner.iter().flat_map(member_type_names).collect(),
+        other => vec![php_type_name(other)],
+    }
+}
 
 /// Decides what the guard does with every runtime tag for this declared property type.
 ///
@@ -1137,14 +1099,6 @@ fn union_actions(
             MemberKind::Float,
             &[MemberKind::Int, MemberKind::Str, MemberKind::Bool],
         ),
-        3 if !has(&MemberKind::Bool) && has(&MemberKind::False) => {
-            TagAction::FalseOrScalar(
-                [MemberKind::Int, MemberKind::Float, MemberKind::Str]
-                    .iter()
-                    .find(|kind| has(kind))
-                    .map(&member_type),
-            )
-        }
         3 => scalar_action(
             MemberKind::Bool,
             &[MemberKind::Int, MemberKind::Float, MemberKind::Str],
@@ -1170,9 +1124,7 @@ fn union_string_action(kinds: &[MemberKind]) -> TagAction {
         return TagAction::Accept;
     }
     if has(&MemberKind::Int) && has(&MemberKind::Float) {
-        return TagAction::NumericStringIntOrFloat {
-            fallback_bool: has(&MemberKind::Bool),
-        };
+        return TagAction::NumericStringIntOrFloat;
     }
     for (kind, target) in [
         (MemberKind::Int, PhpType::Int),
@@ -1182,7 +1134,7 @@ fn union_string_action(kinds: &[MemberKind]) -> TagAction {
             return TagAction::CoerceScalar {
                 target,
                 require_numeric_string: true,
-                fallback: has(&MemberKind::Bool).then_some(PhpType::Bool),
+                fallback: None,
             };
         }
     }
@@ -1219,8 +1171,7 @@ fn classify_member(member: &PhpType) -> Option<MemberKind> {
         PhpType::Int => Some(MemberKind::Int),
         PhpType::Float => Some(MemberKind::Float),
         PhpType::Str => Some(MemberKind::Str),
-        PhpType::Bool => Some(MemberKind::Bool),
-        PhpType::False => Some(MemberKind::False),
+        PhpType::Bool | PhpType::False => Some(MemberKind::Bool),
         PhpType::Void | PhpType::Never => Some(MemberKind::Null),
         PhpType::Array(_) | PhpType::AssocArray { .. } => Some(MemberKind::Array),
         PhpType::Object(class_name) if class_name.is_empty() => Some(MemberKind::AnyObject),
@@ -1428,13 +1379,13 @@ mod tests {
     ///
     /// Every other shape keeps its static choice, so this pins the exact boundary the runtime
     /// classifier was added for and makes sure it did not swallow the single-member unions or
-    /// the declared `string`/`bool` alternatives.
+    /// the `string`/`bool` fallbacks that were already right.
     #[test]
     fn only_an_int_and_float_union_defers_the_string_member_to_run_time() {
         let deferred = |kinds: &[MemberKind]| {
             matches!(
                 union_string_action(kinds),
-                TagAction::NumericStringIntOrFloat { .. }
+                TagAction::NumericStringIntOrFloat
             )
         };
         assert!(deferred(&[MemberKind::Int, MemberKind::Float]));
@@ -1466,11 +1417,7 @@ mod tests {
                 } => {
                     assert_eq!(target, expected, "static member for {kinds:?}");
                     assert!(require_numeric_string, "numeric rule for {kinds:?}");
-                    assert_eq!(
-                        fallback,
-                        kinds.contains(&MemberKind::Bool).then_some(PhpType::Bool),
-                        "only a full bool member is a fallback for {kinds:?}",
-                    );
+                    assert!(fallback.is_none(), "no fallback for {kinds:?}");
                 }
                 other => panic!("{kinds:?} must coerce statically, got {other:?}"),
             }
@@ -1490,32 +1437,6 @@ mod tests {
         assert!(matches!(
             union_string_action(&[MemberKind::Array, MemberKind::Null]),
             TagAction::Reject
-        ));
-    }
-
-    /// Numeric unions may fall back to a full bool member, but a literal false is not a cast target.
-    #[test]
-    fn numeric_union_boolean_fallback_preserves_literal_false_contracts() {
-        for member in [MemberKind::Bool, MemberKind::False] {
-            match union_string_action(&[MemberKind::Int, MemberKind::Float, member.clone()]) {
-                TagAction::NumericStringIntOrFloat { fallback_bool } => {
-                    assert_eq!(fallback_bool, member == MemberKind::Bool);
-                }
-                other => panic!("unexpected numeric union plan: {other:?}"),
-            }
-            for numeric in [MemberKind::Int, MemberKind::Float] {
-                match union_string_action(&[numeric, member.clone()]) {
-                    TagAction::CoerceScalar { fallback, .. } => {
-                        assert_eq!(fallback, (member == MemberKind::Bool).then_some(PhpType::Bool));
-                    }
-                    other => panic!("unexpected single numeric member plan: {other:?}"),
-                }
-            }
-        }
-        assert_eq!(classify_member(&PhpType::False), Some(MemberKind::False));
-        assert!(matches!(
-            union_string_action(&[MemberKind::False, MemberKind::Null]),
-            TagAction::Reject,
         ));
     }
 
@@ -1619,6 +1540,3 @@ mod tests {
         }
     }
 }
-
-mod reference_coercion;
-pub(in crate::codegen::lower_inst) use reference_coercion::lower as lower_reference_property_coercion;

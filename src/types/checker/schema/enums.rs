@@ -7,10 +7,6 @@
 //!
 //! Key details:
 //! - Declaration metadata must align with name resolution, inheritance flattening, and runtime/codegen expectations.
-//! - A backed case value of the wrong type or repeating an earlier case's value is an
-//!   `EnumBuildError::CaseValue`: PHP only evaluates the cases when the enum is first used, so
-//!   it is returned only when the rest of the declaration, `implements` list included, is valid,
-//!   and the driver reports it after every declaration error.
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,13 +16,7 @@ use crate::parser::ast::{ClassMethod, ExprKind, Visibility};
 use crate::types::{ClassInfo, EnumCaseInfo, EnumCaseValue, EnumInfo, FunctionSig, PhpType};
 
 use super::super::Checker;
-use super::classes::{
-    collect_attribute_args, collect_attribute_names, resolve_lexical_class_value,
-    validate_method_shape,
-};
-use super::const_expr_forms::validate_constant_expression;
-use super::enum_backing::{fold_backing_value, FoldedBacking};
-use super::repeated_interfaces::reject_repeated_interface;
+use super::classes::{collect_attribute_args, collect_attribute_names};
 use super::validation::build_method_sig;
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
@@ -100,49 +90,25 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
     }
 }
 
-/// Why `build_enum_info` rejected an enum declaration.
-#[derive(Debug)]
-pub(crate) enum EnumBuildError {
-    /// An error PHP raises while it compiles or declares the enum.
-    Declaration(CompileError),
-    /// A backed case value of the wrong type, or repeating an earlier case's value, which PHP
-    /// only raises when the enum's cases are first used (`Duplicate value in enum E for cases A
-    /// and B`), after every declaration error.
-    CaseValue(CompileError),
-}
-
-impl From<CompileError> for EnumBuildError {
-    /// Wraps an error raised while declaring the enum.
-    fn from(error: CompileError) -> Self {
-        Self::Declaration(error)
-    }
-}
-
 /// Validates and builds metadata for a single enum declaration.
 ///
 /// Checks for duplicate class/enum/interface names, validates backing type (int or string only),
 /// ensures pure enums have no case values and backed enums require values, rejects duplicate
-/// case names, duplicate backing values, forbidden magic methods, and invalid `UnitEnum`/`BackedEnum` implementations, and
-/// constructs the `EnumInfo` plus a parallel `ClassInfo` with synthesized `cases()`, `from()`, and
-/// `tryFrom()` static methods.
+/// case names and duplicate backing values, and constructs the `EnumInfo` plus a parallel `ClassInfo`
+/// with synthesized `cases()`, `from()`, and `tryFrom()` static methods.
 ///
 /// Inputs:
 /// - `name`: enum identifier
 /// - `backing_type`: optional `TypeExpr` for backed enums
 /// - `cases`: parsed enum case declarations
-/// - `user_methods`: flattened methods and imported trait requirements
-/// - `declared_methods`: raw enum declarations, excluding imported trait requirements
-/// - `user_constants`: flattened constants, including trait imports
-/// - `declared_constants`: constants written directly in the enum, for reflection order
 /// - `span`: source location for error reporting
 /// - `is_internal`: whether compiler-generated source declared the enum (`ClassInfo::is_internal`)
 /// - `used_traits` / `trait_aliases`: flattened direct enum trait-use metadata
 /// - `attributes`: the declaration's own attribute groups, recorded for reflection
-/// - `global_constants`: source `const` declarations, used to fold constant-expression case values
 /// - `checker`: type checker state (classes, interfaces, enums, resolve_type_expr)
 /// - `next_class_id`: incrementing class ID counter
 ///
-/// Returns: `Ok(())` on success, `EnumBuildError` for an invalid declaration or case value.
+/// Returns: `Ok(())` on success, `CompileError` for invalid declarations.
 ///
 /// Side effects:
 /// - Inserts `ClassInfo` into `checker.classes` with synthesized methods
@@ -155,18 +121,15 @@ pub(crate) fn build_enum_info(
     cases: &[crate::parser::ast::EnumCaseDecl],
     implements: &[crate::names::Name],
     user_methods: &[crate::parser::ast::ClassMethod],
-    declared_methods: &[crate::parser::ast::ClassMethod],
     user_constants: &[crate::parser::ast::ClassConst],
-    declared_constants: &[crate::parser::ast::ClassConst],
     used_traits: &[String],
     trait_aliases: &[(String, String)],
     attributes: &[crate::parser::ast::AttributeGroup],
     span: crate::span::Span,
     is_internal: bool,
-    global_constants: &HashMap<String, crate::parser::ast::Expr>,
     checker: &mut Checker,
     next_class_id: &mut u64,
-) -> Result<(), EnumBuildError> {
+) -> Result<(), CompileError> {
     let enum_key = php_symbol_key(name);
     if checker
         .classes
@@ -184,21 +147,7 @@ pub(crate) fn build_enum_info(
         return Err(CompileError::new(
             span,
             &format!("Duplicate class or enum declaration: {}", name),
-        ).into());
-    }
-
-    for method in user_methods {
-        validate_method_shape(name, method)?;
-    }
-    if let Some(method) = declared_methods.iter().find(|method| method.is_abstract)
-        .or_else(|| user_methods.iter().find(|method| method.is_abstract
-            && !(backing_type.is_some() && method.is_static
-                && matches!(php_symbol_key(&method.name).as_str(), "from" | "tryfrom"))))
-    {
-        return Err(CompileError::new(
-            method.span,
-            &format!("Enum method {}::{} cannot be abstract", name, method.name),
-        ).into());
+        ));
     }
 
     let resolved_backing = match backing_type {
@@ -210,7 +159,7 @@ pub(crate) fn build_enum_info(
                     return Err(CompileError::new(
                         span,
                         "Enum backing type must be int or string",
-                    ).into())
+                    ))
                 }
             }
         }
@@ -218,81 +167,63 @@ pub(crate) fn build_enum_info(
     };
 
     let mut seen_case_names = HashSet::new();
-    // Each backing value maps to the first case that declared it, for PHP's
-    // "Duplicate value in enum E for cases A and B".
-    let mut seen_int_values: HashMap<i64, String> = HashMap::new();
-    let mut seen_string_values: HashMap<String, String> = HashMap::new();
+    let mut seen_int_values = HashSet::new();
+    let mut seen_string_values = HashSet::new();
     let mut enum_cases = Vec::new();
-    // The first case value error waits until the declaration is otherwise valid: PHP reports
-    // every body and interface error at compile time, and a case value only at first use.
-    let mut case_value_error: Option<CompileError> = None;
     for case in cases {
         if !seen_case_names.insert(case.name.clone()) {
             return Err(CompileError::new(
                 case.span,
                 &format!("Duplicate enum case: {}::{}", name, case.name),
-            ).into());
+            ));
         }
 
-        let mut deprecated_mt_rand_php = false;
-        if let (Some(_), Some(expr)) = (&resolved_backing, &case.value) {
-            validate_constant_expression(expr)?;
-        }
         let value = match (&resolved_backing, &case.value) {
             (None, None) => None,
             (None, Some(_)) => {
                 return Err(CompileError::new(
                     case.span,
                     "Pure enum cases cannot declare a backing value",
-                ).into())
+                ))
             }
             (Some(_), None) => {
                 return Err(CompileError::new(
                     case.span,
                     "Backed enum cases must declare a value",
-                ).into())
+                ))
             }
-            (Some(PhpType::Int), Some(expr))
-                if matches!(&expr.kind, ExprKind::ConstRef(reference)
-                    if reference.as_str().trim_start_matches('\\') == "MT_RAND_PHP") =>
-            {
-                // php-src accepts the deprecated constant as an int backing value and
-                // raises `E_DEPRECATED` when the case is first fetched.
-                if let Some(first) = seen_int_values.insert(1, case.name.clone()) {
-                    case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
-                    continue;
-                }
-                deprecated_mt_rand_php = true;
-                Some(EnumCaseValue::Int(1))
-            }
-            (Some(PhpType::Int), Some(expr)) => match fold_backing_value(
-                checker, global_constants, name, expr,
-            ) {
-                Some(FoldedBacking::Int(value)) => {
-                    if let Some(first) = seen_int_values.insert(value, case.name.clone()) {
-                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
-                        continue;
+            (Some(PhpType::Int), Some(expr)) => match &expr.kind {
+                ExprKind::IntLiteral(value) => {
+                    if !seen_int_values.insert(*value) {
+                        return Err(CompileError::new(
+                            case.span,
+                            &format!("Duplicate enum backing value in {}: {}", name, value),
+                        ));
                     }
-                    Some(EnumCaseValue::Int(value))
+                    Some(EnumCaseValue::Int(*value))
                 }
-                folded => {
-                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "int"));
-                    continue;
+                _ => {
+                    return Err(CompileError::new(
+                        case.span,
+                        "Enum int backing values must be integer literals",
+                    ))
                 }
             },
-            (Some(PhpType::Str), Some(expr)) => match fold_backing_value(
-                checker, global_constants, name, expr,
-            ) {
-                Some(FoldedBacking::Str(value)) => {
-                    if let Some(first) = seen_string_values.insert(value.clone(), case.name.clone()) {
-                        case_value_error.get_or_insert_with(|| duplicate_backing_value(name, &first, case));
-                        continue;
+            (Some(PhpType::Str), Some(expr)) => match &expr.kind {
+                ExprKind::StringLiteral(value) => {
+                    if !seen_string_values.insert(value.clone()) {
+                        return Err(CompileError::new(
+                            case.span,
+                            &format!("Duplicate enum backing value in {}: {:?}", name, value),
+                        ));
                     }
-                    Some(EnumCaseValue::Str(value))
+                    Some(EnumCaseValue::Str(value.clone()))
                 }
-                folded => {
-                    case_value_error.get_or_insert_with(|| mismatched_backing_value(name, case, folded, "string"));
-                    continue;
+                _ => {
+                    return Err(CompileError::new(
+                        case.span,
+                        "Enum string backing values must be string literals",
+                    ))
                 }
             },
             _ => unreachable!("enum backing type already validated"),
@@ -301,28 +232,9 @@ pub(crate) fn build_enum_info(
         enum_cases.push(EnumCaseInfo {
             name: case.name.clone(),
             value,
-            span: Some(case.span),
-            deprecated_mt_rand_php,
             attribute_names: collect_attribute_names(&case.attributes),
             attribute_args: collect_attribute_args(&case.attributes),
         });
-    }
-
-    for constant in user_constants {
-        if seen_case_names.contains(&constant.name) {
-            return Err(CompileError::new(
-                constant.span,
-                &format!("Enum constant {}::{} conflicts with enum case", name, constant.name),
-            ).into());
-        }
-    }
-
-    // PHP compiles the enum body before linking its interfaces.
-    validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
-    if let Some(error) = case_value_error {
-        // This enum never reaches the driver's own call, and PHP reports the method first.
-        reject_forbidden_magic_methods(name, user_methods)?;
-        return Err(EnumBuildError::CaseValue(error));
     }
 
     insert_enum_metadata(
@@ -345,159 +257,17 @@ pub(crate) fn build_enum_info(
     let mut declared: Vec<(crate::span::Span, String)> = cases
         .iter()
         .map(|case| (case.span, case.name.clone()))
-        .chain(declared_constants.iter().map(|constant| (constant.span, constant.name.clone())))
+        .chain(user_constants.iter().map(|constant| (constant.span, constant.name.clone())))
         .collect();
     declared.sort_by_key(|(span, _)| (span.line, span.col));
     if let Some(class_info) = checker.classes.get_mut(name) {
         class_info.constant_order = declared.into_iter().map(|(_, name)| name).collect();
-        // Trait constants follow the enum's own declarations, regardless of their original spans.
-        for constant in user_constants {
-            if !class_info.constant_order.contains(&constant.name) {
-                class_info.constant_order.push(constant.name.clone());
-            }
-        }
         // The declaration's own attributes (`#[A] enum E {}`), which `ReflectionEnum` and
         // `ReflectionClass` report like a class's.
         class_info.attribute_names = collect_attribute_names(attributes);
         class_info.attribute_args = collect_attribute_args(attributes);
     }
     Ok(())
-}
-
-/// Rejects repeated `implements` names and names that conflict with the enum's implicit interfaces.
-///
-/// PHP appends `UnitEnum`, then `BackedEnum` for a backed enum, to the `implements` list and
-/// rejects duplicates across the whole list before any interface handler runs. `BackedEnum`'s
-/// handler then rejects a pure enum, whether it names the interface or inherits it.
-fn validate_enum_interface_names(
-    name: &str,
-    implements: &[crate::names::Name],
-    is_backed: bool,
-    span: crate::span::Span,
-    checker: &Checker,
-) -> Result<(), CompileError> {
-    // The implicit interfaces come last in PHP's list, so a repeated user name is found first.
-    reject_repeated_interface(
-        "Enum",
-        name,
-        &implements.iter().map(|interface| interface.as_str()).collect::<Vec<_>>(),
-        &[],
-        |interface| checker.interfaces.contains_key(interface),
-        span,
-    )?;
-    let names_interface = |interface_key: &str| {
-        implements
-            .iter()
-            .any(|interface| php_symbol_key(interface.as_str()) == interface_key)
-    };
-    let redeclared_interface = if names_interface("unitenum") {
-        Some("UnitEnum")
-    } else if is_backed && names_interface("backedenum") {
-        Some("BackedEnum")
-    } else {
-        None
-    };
-    if let Some(interface) = redeclared_interface {
-        return Err(CompileError::new(
-            span,
-            &format!(
-                "Enum {} cannot implement previously implemented interface {}",
-                name, interface,
-            ),
-        ));
-    }
-    let requires_backing = names_interface("backedenum")
-        || implements
-            .iter()
-            .any(|interface| checker.interface_extends_interface(interface.as_str(), "BackedEnum"));
-    if !is_backed && requires_backing {
-        return Err(CompileError::new(
-            span,
-            &format!("Non-backed enum {} cannot implement interface BackedEnum", name),
-        ));
-    }
-    Ok(())
-}
-
-/// Magic methods PHP forbids in an enum, in the order it looks for them. `__call`, `__callStatic`
-/// and `__invoke` are allowed. Magician keeps the same set for enums declared in `eval()`.
-const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
-    "__construct",
-    "__destruct",
-    "__clone",
-    "__get",
-    "__set",
-    "__unset",
-    "__isset",
-    "__toString",
-    "__debugInfo",
-    "__serialize",
-    "__unserialize",
-    "__sleep",
-    "__wakeup",
-    "__set_state",
-];
-
-/// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
-/// trait. With several, the one PHP looks for first is named, not the first one declared.
-///
-/// PHP runs this once the enum's interfaces are linked, so the driver calls it after the
-/// interface contracts hold: a missing interface method is reported first.
-pub(crate) fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
-    for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
-        if let Some(method) =
-            methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
-        {
-            return Err(CompileError::new(
-                method.span,
-                &format!("Enum {} cannot include magic method {}", name, forbidden),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// Builds PHP's error for a backed case that repeats the value of the earlier case `first`:
-/// "Duplicate value in enum E for cases A and B".
-fn duplicate_backing_value(
-    enum_name: &str,
-    first: &str,
-    case: &crate::parser::ast::EnumCaseDecl,
-) -> CompileError {
-    CompileError::new(
-        case.span,
-        &format!("Duplicate value in enum {} for cases {} and {}", enum_name, first, case.name),
-    )
-}
-
-/// Builds the error for a backed case whose value is not of the enum's `backing` type
-/// (`int` or `string`). A value folded to a literal of another type gets PHP's "Enum case type
-/// string does not match enum backing type int". A constant expression this pass cannot fold
-/// (see `enum_backing`) is reported as such, since its type is not known.
-fn mismatched_backing_value(
-    enum_name: &str,
-    case: &crate::parser::ast::EnumCaseDecl,
-    folded: Option<FoldedBacking>,
-    backing: &str,
-) -> CompileError {
-    let actual = match folded {
-        Some(FoldedBacking::Int(_)) => "int",
-        Some(FoldedBacking::Str(_)) => "string",
-        Some(FoldedBacking::OtherType(type_name)) => type_name,
-        None => {
-            return CompileError::new(
-                case.span,
-                &format!(
-                    "Enum case value {}::{} cannot be evaluated at compile time",
-                    enum_name, case.name
-                ),
-            )
-        }
-    };
-    CompileError::new(
-        case.span,
-        &format!("Enum case type {} does not match enum backing type {}", actual, backing),
-    )
 }
 
 /// Inserts validated enum metadata and its parallel final readonly class metadata.
@@ -637,21 +407,9 @@ pub(crate) fn insert_enum_metadata(
     let mut method_declaring_classes = HashMap::new();
     let mut method_impl_classes = HashMap::new();
     let mut abstract_methods = HashSet::new();
-    let mut final_methods = HashSet::new();
-    let mut final_static_methods = HashSet::new();
     let mut method_attribute_names = HashMap::new();
     let mut method_attribute_args = HashMap::new();
     for method in user_methods {
-        // An imported abstract factory is validated against the synthesized implementation
-        // after enum metadata is complete; it must never replace that implementation.
-        if method.is_abstract {
-            continue;
-        }
-        // A generic method is a template with no signature of its own, exactly as on a class
-        // (`schema::classes::methods`): its instantiations are ordinary methods of this enum.
-        if !method.type_params.is_empty() {
-            continue;
-        }
         // Clone + rewrite self/static on this enum method (enums have no parent).
         // Must happen before build_method_sig because bare "self" is rejected later.
         let mut method = method.clone();
@@ -668,9 +426,6 @@ pub(crate) fn insert_enum_metadata(
             .filter(|return_type| return_type.contains_late_static())
             .cloned();
         if method.is_static {
-            if method.is_final {
-                final_static_methods.insert(key.clone());
-            }
             static_methods.insert(key.clone(), sig);
             if let Some(return_type) = late_static_return {
                 late_static_static_method_returns.insert(key.clone(), return_type);
@@ -685,9 +440,6 @@ pub(crate) fn insert_enum_metadata(
                 abstract_static_methods.remove(&key);
             }
         } else {
-            if method.is_final {
-                final_methods.insert(key.clone());
-            }
             methods.insert(key.clone(), sig);
             if let Some(return_type) = late_static_return {
                 late_static_method_returns.insert(key.clone(), return_type);
@@ -706,8 +458,8 @@ pub(crate) fn insert_enum_metadata(
         method_decls.push(method);
     }
 
-    // Bind lexical receivers in both direct and imported constants before their values
-    // are read outside enum scope, using the same normalization as ordinary classes.
+    // User-declared enum constants. Values are kept as their parsed expressions, matching the
+    // class-constant representation.
     let mut constants = HashMap::new();
     let mut constant_types = HashMap::new();
     let mut constant_visibilities = HashMap::new();
@@ -715,10 +467,7 @@ pub(crate) fn insert_enum_metadata(
     let mut constant_attribute_names = HashMap::new();
     let mut constant_attribute_args = HashMap::new();
     for constant in user_constants {
-        constants.insert(
-            constant.name.clone(),
-            resolve_lexical_class_value(&constant.value, name, None)?,
-        );
+        constants.insert(constant.name.clone(), constant.value.clone());
         if let Some(type_expr) = &constant.type_expr {
             constant_types.insert(
                 constant.name.clone(),
@@ -743,24 +492,10 @@ pub(crate) fn insert_enum_metadata(
         constant_attribute_args.insert(case.name.clone(), case.attribute_args.clone());
     }
 
-    let declared_interfaces: Vec<String> = implements
+    let interfaces: Vec<String> = implements
         .iter()
         .map(|interface| interface.as_str().to_string())
-        .chain(std::iter::once("UnitEnum".to_string()))
-        .chain(backing_type.as_ref().map(|_| "BackedEnum".to_string()))
         .collect();
-    let mut interfaces = declared_interfaces.clone();
-    let mut index = 0;
-    while index < interfaces.len() {
-        if let Some(interface) = checker.interfaces.get(&interfaces[index]) {
-            for parent in &interface.parents {
-                if !interfaces.contains(parent) {
-                    interfaces.push(parent.clone());
-                }
-            }
-        }
-        index += 1;
-    }
 
     checker.classes.insert(
         name.to_string(),
@@ -768,20 +503,17 @@ pub(crate) fn insert_enum_metadata(
             class_id: *next_class_id,
             declaration_span,
             is_internal,
-            php_name: None,
-            owns_php_name: false,
             parent: None,
             is_abstract: false,
             is_final: true,
             is_readonly_class: true,
             allow_dynamic_properties: false,
+            dynamic_property_creation_deprecated: false,
             eval_property_storage: false,
             clone_override_property_storage: false,
             scope_dynamic_property_storage: false,
             constants,
             constant_order: user_constants.iter().map(|constant| constant.name.clone()).collect(),
-            property_initialization_order: Vec::new(),
-            trait_collision_defaults: Vec::new(),
             constant_deprecations: user_constants
                 .iter()
                 .filter_map(|constant| {
@@ -808,7 +540,6 @@ pub(crate) fn insert_enum_metadata(
             property_offsets,
             property_declaring_classes,
             defaults,
-            deferred_property_default_error: None,
             property_visibilities,
             property_set_visibilities: HashMap::new(),
             declared_properties,
@@ -817,7 +548,6 @@ pub(crate) fn insert_enum_metadata(
             readonly_properties,
             reference_properties,
             owned_reference_properties: HashSet::new(),
-            owned_reference_property_slots: HashSet::new(),
             promoted_properties: HashSet::new(),
             property_reference_slots,
             abstract_properties: HashSet::new(),
@@ -837,21 +567,19 @@ pub(crate) fn insert_enum_metadata(
             callable_method_return_sigs: HashMap::new(),
             callable_array_method_return_sigs: HashMap::new(),
             method_visibilities,
-            final_methods,
+            final_methods: HashSet::new(),
             method_declaring_classes,
             method_impl_classes,
             abstract_methods,
             vtable_methods: Vec::new(),
             vtable_slots: HashMap::new(),
-            narrowed_vtable_slots: HashMap::new(),
             static_method_visibilities,
-            final_static_methods,
+            final_static_methods: HashSet::new(),
             static_method_declaring_classes,
             static_method_impl_classes,
             abstract_static_methods,
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
-            declared_interfaces,
             interfaces,
             constructor_param_to_prop: Vec::new(),
         },

@@ -1,6 +1,8 @@
 ---
 title: "opcache_is_script_cached_in_file_cache()"
 description: "Reports whether a script is in the on-disk file cache."
+sidebar:
+  order: 642
 ---
 
 ## opcache_is_script_cached_in_file_cache()
@@ -18,9 +20,8 @@ Reports whether a script is in the on-disk file cache.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

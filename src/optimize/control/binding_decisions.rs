@@ -3,8 +3,7 @@
 //! local-binding decision against, so no pass that CLONES an AST node ever duplicates one.
 //!
 //! Called from:
-//! - `crate::optimize::control::dce`, as the third "must stay singular" guard on tail-sinking,
-//!   and to keep a tail out of a branch that boxes a local on one path only.
+//! - `crate::optimize::control::dce`, as the third "must stay singular" guard on tail-sinking.
 //! - `crate::optimize::control::switch`, which vetoes the single-case switch rewrite when it
 //!   would emit a decision-carrying node in both branches of the synthesized `if`.
 //!
@@ -38,39 +37,6 @@ use crate::parser::ast::{CallableTarget, CatchClause, Expr, ExprKind, InstanceOf
 /// which keeps the callers exactly as cheap as they were.
 pub(crate) fn stmts_carry_local_binding_decision(stmts: &[Stmt]) -> bool {
     has_local_binding_decisions() && stmts.iter().any(stmt_carries_decision)
-}
-
-/// Returns true when `stmt` contains a store that boxes a local on one of its paths only
-/// (`CheckResult::branch_boxed_store_sites`).
-///
-/// DCE asks before sinking a tail into the branches of `stmt`. After the join the local is
-/// `mixed`, and the tail was checked against that. A copy sunk into the path that skips the
-/// store would be lowered against the concrete value that path still holds, which a
-/// checked-builtin operand cannot always accept. The walk is the decision walk above, run
-/// against the narrower set.
-pub(crate) fn stmt_boxes_a_local_on_one_path(stmt: &Stmt) -> bool {
-    let Some(sites) = crate::optimize::binding_decisions::branch_boxed_store_sites() else {
-        return false;
-    };
-    crate::optimize::binding_decisions::with_local_binding_decision_spans(sites, || {
-        stmt_carries_decision(stmt)
-    })
-}
-
-/// Returns true when `stmts` contains a property read on a nullable object union
-/// (`CheckResult::nullable_property_read_sites`).
-///
-/// DCE asks before sinking a tail into the branches of an `if`/`switch`/`try`: the tail was
-/// checked against the joined nullable type, while the path that did not assign the object
-/// holds `Void`, which property lowering cannot read. Left after the branch, the read observes
-/// the nullable receiver (#2699).
-pub(crate) fn stmts_carry_nullable_property_read(stmts: &[Stmt]) -> bool {
-    let Some(sites) = crate::optimize::binding_decisions::nullable_property_read_sites() else {
-        return false;
-    };
-    crate::optimize::binding_decisions::with_local_binding_decision_spans(sites, || {
-        stmts.iter().any(stmt_carries_decision)
-    })
 }
 
 /// Returns true when `expr` or any node under it carries a checker local-binding decision.
@@ -164,7 +130,7 @@ fn stmt_carries_decision(stmt: &Stmt) -> bool {
         }
         StmtKind::Try { try_body, catches, finally_body } => {
             stmts_carry_decision(try_body)
-                || catches.iter().any(|CatchClause { exception_type_args: _, exception_types: _, variable: _, body }| {
+                || catches.iter().any(|CatchClause { exception_types: _, variable: _, body }| {
                     stmts_carry_decision(body)
                 })
                 || finally_body.as_ref().is_some_and(|body| stmts_carry_decision(body))
@@ -172,8 +138,6 @@ fn stmt_carries_decision(stmt: &Stmt) -> bool {
         StmtKind::FunctionVariantGroup { name: _, variants: _ }
         | StmtKind::FunctionVariantMark { name: _, variant: _ }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::Global { vars: _ }
         | StmtKind::IncludeOnceMark { label: _ }
@@ -210,8 +174,6 @@ fn expr_carries_decision(expr: &Expr) -> bool {
         return true;
     }
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_carries_decision),
-        ExprKind::Reference(inner) => expr_carries_decision(inner),
         ExprKind::Assignment { target, value, result_target, prelude, conditional_value_temp: _ } => {
             expr_carries_decision(target)
                 || expr_carries_decision(value)
@@ -230,8 +192,7 @@ fn expr_carries_decision(expr: &Expr) -> bool {
         }
         ExprKind::StaticMethodCall { receiver: _, method: _, args }
         | ExprKind::NewScopedObject { receiver: _, args }
-        | ExprKind::NewObject { class_name: _, args }
-        | ExprKind::NewGeneric { class_type: _, args } => exprs_carry_decision(args),
+        | ExprKind::NewObject { class_name: _, args } => exprs_carry_decision(args),
         ExprKind::ClosureCall { var: _, args } => exprs_carry_decision(args),
         ExprKind::ExprCall { callee, args } => {
             expr_carries_decision(callee) || exprs_carry_decision(args)
@@ -262,7 +223,6 @@ fn expr_carries_decision(expr: &Expr) -> bool {
             variadic_by_ref: _,
             captures: _,
             capture_refs: _,
-            ..
         } => {
             params
                 .iter()
@@ -277,7 +237,6 @@ fn expr_carries_decision(expr: &Expr) -> bool {
                 || match target {
                     InstanceOfTarget::Expr(target) => expr_carries_decision(target),
                     InstanceOfTarget::Name(_) => false,
-                    InstanceOfTarget::Generic(_) => false,
                 }
         }
         ExprKind::YieldFrom(inner)

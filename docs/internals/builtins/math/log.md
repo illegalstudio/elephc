@@ -1,6 +1,8 @@
 ---
 title: "log() - internals"
 description: "Compiler internals for log(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 585
 ---
 
 ## `log()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for log(): lowering path, type checks, and runt
 ## Where it lives
 
 - **Signature**: [`src/builtins/math/log.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/math/log.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

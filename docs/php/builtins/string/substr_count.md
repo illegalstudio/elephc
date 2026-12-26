@@ -1,6 +1,8 @@
 ---
 title: "substr_count()"
 description: "Counts the number of non-overlapping substring occurrences."
+sidebar:
+  order: 936
 ---
 
 ## substr_count()
@@ -21,9 +23,8 @@ Counts the number of non-overlapping substring occurrences.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

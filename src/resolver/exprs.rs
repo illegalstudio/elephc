@@ -239,7 +239,6 @@ pub(super) fn resolve_expr(
         },
         ExprKind::Closure {
             params,
-            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -252,7 +251,6 @@ pub(super) fn resolve_expr(
             by_ref_return,
         } => ExprKind::Closure {
             params: resolve_params(params, base_dir, declared_once, include_chain, state, function_variants)?,
-            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -300,10 +298,6 @@ pub(super) fn resolve_expr(
         },
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
             class_name,
-            args: resolve_exprs(args, base_dir, declared_once, include_chain, state, function_variants)?,
-        },
-        ExprKind::NewGeneric { class_type, args } => ExprKind::NewGeneric {
-            class_type,
             args: resolve_exprs(args, base_dir, declared_once, include_chain, state, function_variants)?,
         },
         ExprKind::PropertyAccess { object, property } => ExprKind::PropertyAccess {
@@ -658,8 +652,6 @@ fn resolve_instanceof_target(
 ) -> Result<InstanceOfTarget, CompileError> {
     match target {
         InstanceOfTarget::Name(name) => Ok(InstanceOfTarget::Name(name)),
-        // Include resolution runs before instantiation, so the arguments pass through it.
-        InstanceOfTarget::Generic(class_type) => Ok(InstanceOfTarget::Generic(class_type)),
         InstanceOfTarget::Expr(expr) => Ok(InstanceOfTarget::Expr(Box::new(resolve_expr(
             *expr,
             base_dir,

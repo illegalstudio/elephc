@@ -76,17 +76,14 @@ fn emit_categorized_constants(
         .iter()
         .cloned()
         .collect::<HashSet<_>>();
-    let has_pgsql = crate::codegen::linked_extensions().iter().any(|name| name == "pgsql");
-    let pgsql_constant = |name: &str| has_pgsql && elephc_builtin_contract::lookup_constant(name)
-        .is_some_and(|constant| constant.module == elephc_builtin_contract::PhpModule::Pgsql);
     let core = entries
         .iter()
-        .filter(|(name, _, _)| !user_names.contains(name) && !pgsql_constant(name))
+        .filter(|(name, _, _)| !user_names.contains(name))
         .cloned()
         .collect::<Vec<_>>();
     let user = entries
         .iter()
-        .filter(|(name, _, _)| user_names.contains(name) && !pgsql_constant(name))
+        .filter(|(name, _, _)| user_names.contains(name))
         .cloned()
         .collect::<Vec<_>>();
 
@@ -95,16 +92,6 @@ fn emit_categorized_constants(
     emit_constant_hash(ctx, &core)?;
     box_owned_mixed_hash(ctx);
     insert_boxed_hash_value(ctx, "Core");
-    if has_pgsql {
-        let pgsql = elephc_builtin_contract::PGSQL_CONSTANTS.iter().filter_map(|c| {
-            let (value, ty) = ctx.module.global_constants.get(c.name)?;
-            Some((c.name.to_owned(), value.clone(), ty.clone()))
-        }).collect::<Vec<_>>();
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        emit_constant_hash(ctx, &pgsql)?;
-        box_owned_mixed_hash(ctx);
-        insert_boxed_hash_value(ctx, "pgsql");
-    }
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     emit_constant_hash(ctx, &user)?;
     crate::codegen::lower_inst::builtins::append_eval_inventory(ctx, true)?;
@@ -132,12 +119,7 @@ fn emit_constant_hash(
     allocate_mixed_hash(ctx, entries.len().saturating_mul(2).max(16));
     for (name, value, ty) in entries {
         abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        if name == "PHP_BINARY" {
-            abi::emit_call_label(ctx.emitter, "__rt_php_binary");
-            emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Str);
-        } else {
-            emit_boxed_constant_value(ctx, value, ty)?;
-        }
+        emit_boxed_constant_value(ctx, value, ty)?;
         insert_boxed_hash_value(ctx, name);
     }
     Ok(())
@@ -164,38 +146,7 @@ fn emit_boxed_constant_value(
     value: &ExprKind,
     declared_type: &PhpType,
 ) -> Result<()> {
-    let needs_resolution = match value {
-        ExprKind::ArrayLiteralMixed(_) => true,
-        ExprKind::ArrayLiteral(items) => items.iter().any(|item| matches!(item.kind, ExprKind::Spread(_))),
-        ExprKind::ArrayLiteralAssoc(items) => items.iter().any(|(key, _)| match &key.kind {
-            ExprKind::IntLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_)
-                | ExprKind::Null => false,
-            ExprKind::Negate(inner) => !matches!(inner.kind, ExprKind::IntLiteral(_)),
-            _ => true,
-        }),
-        _ => false,
-    };
-    if needs_resolution {
-        let context = crate::codegen::const_default_values::ConstDefaultContext {
-            module: ctx.module, current_class: None,
-        };
-        let expression = Expr::new(value.clone(), crate::span::Span::synthetic());
-        let normalized = crate::codegen::const_default_values::resolve_const_default(&expression, &context)
-            .and_then(crate::codegen::const_default_values::resolved_literal_default)
-            .ok_or_else(|| unsupported_constant_value(value))?;
-        return emit_boxed_constant_value(ctx, &normalized, declared_type);
-    }
     match value {
-        ExprKind::ConstRef(name) => {
-            if elephc_builtin_contract::canonical_constant_name(name.as_str()) == "PHP_BINARY" {
-                abi::emit_call_label(ctx.emitter, "__rt_php_binary");
-                emit_box_current_owned_value_as_mixed(ctx.emitter, &PhpType::Str);
-            } else {
-                let (value, ty) = ctx.module.global_constants.get(name.as_str()).cloned()
-                    .ok_or_else(|| unsupported_constant_value(value))?;
-                emit_boxed_constant_value(ctx, &value, &ty)?;
-            }
-        }
         ExprKind::IntLiteral(value) => {
             abi::emit_load_int_immediate(
                 ctx.emitter,
@@ -223,8 +174,7 @@ fn emit_boxed_constant_value(
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Float);
         }
         ExprKind::StringLiteral(value) => {
-            let bytes = elephc_builtin_contract::string_literal::literal_bytes(value);
-            let (label, len) = ctx.data.add_string(&bytes);
+            let (label, len) = ctx.data.add_string(value.as_bytes());
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
             abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
             abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
@@ -247,19 +197,7 @@ fn emit_boxed_constant_value(
         ExprKind::ArrayLiteralAssoc(items) => {
             emit_boxed_array_constant(ctx, items.iter().map(|(key, value)| (key.kind.clone(), value)))?;
         }
-        // A constant expression kept unfolded (one reading a deprecated constant, which the
-        // compiler never folds so the read still reports) holds the value it evaluates to.
-        other => {
-            let context = crate::codegen::const_default_values::ConstDefaultContext {
-                module: ctx.module, current_class: None,
-            };
-            let expression = Expr::new(other.clone(), crate::span::Span::synthetic());
-            let normalized = crate::codegen::const_default_values::resolve_const_default(&expression, &context)
-                .and_then(crate::codegen::const_default_values::resolved_literal_default)
-                .filter(|normalized| normalized != other)
-                .ok_or_else(|| unsupported_constant_value(other))?;
-            return emit_boxed_constant_value(ctx, &normalized, declared_type);
-        }
+        other => return Err(unsupported_constant_value(other)),
     }
     Ok(())
 }
@@ -309,11 +247,11 @@ fn emit_constant_array_key(ctx: &mut FunctionContext<'_>, key: &ExprKind) -> Res
         return Ok(());
     }
     let bytes = match key {
-        ExprKind::StringLiteral(value) => elephc_builtin_contract::string_literal::literal_bytes(value),
-        ExprKind::Null => Vec::new(),
+        ExprKind::StringLiteral(value) => value.as_bytes(),
+        ExprKind::Null => b"",
         _ => return Err(unsupported_constant_value(key)),
     };
-    let (label, len) = ctx.data.add_string(&bytes);
+    let (label, len) = ctx.data.add_string(bytes);
     let (ptr, length) = abi::string_result_regs(ctx.emitter);
     abi::emit_symbol_address(ctx.emitter, ptr, &label);
     abi::emit_load_int_immediate(ctx.emitter, length, len as i64);

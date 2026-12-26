@@ -82,7 +82,7 @@ fn test_error_closure_ref_param_requires_variable() {
 fn test_error_function_typed_param_rejects_wrong_argument() {
     expect_error(
         "<?php function foo(int $x) { echo $x; } foo(\"hello\");",
-        "Function 'foo' parameter $x expects int, got string — PHP throws `TypeError` for the non-numeric string \"hello\" at an `int` parameter",
+        "Function 'foo' parameter $x expects Int, got Str",
     );
 }
 
@@ -91,7 +91,7 @@ fn test_error_function_typed_param_rejects_wrong_argument() {
 fn test_error_generic_object_parameter_rejects_int() {
     expect_error(
         "<?php function require_object(object $value): void {} require_object(1);",
-        "Function 'require_object' parameter $value expects object, got int",
+        "expects Object(\"\"), got Int",
     );
 }
 
@@ -100,7 +100,7 @@ fn test_error_generic_object_parameter_rejects_int() {
 fn test_error_generic_object_parameter_rejects_string() {
     expect_error(
         "<?php function require_object(object $value): void {} require_object(\"no\");",
-        "Function 'require_object' parameter $value expects object, got string",
+        "expects Object(\"\"), got Str",
     );
 }
 
@@ -109,7 +109,7 @@ fn test_error_generic_object_parameter_rejects_string() {
 fn test_error_generic_object_parameter_rejects_array() {
     expect_error(
         "<?php function require_object(object $value): void {} require_object([]);",
-        "Function 'require_object' parameter $value expects object, got array<never>",
+        "expects Object(\"\"), got Array",
     );
 }
 
@@ -169,7 +169,7 @@ fn test_error_user_constants_are_case_sensitive() {
 fn test_error_typed_default_parameter_rejects_mismatched_default() {
     expect_error(
         "<?php function foo(int $x = \"hello\") { echo $x; }",
-        "Function 'foo' parameter $x expects int, got string",
+        "Function 'foo' parameter $x expects Int, got Str",
     );
 }
 
@@ -422,7 +422,7 @@ fn test_error_named_arguments_reject_unknown_extern_parameter() {
 fn test_error_function_declared_return_type_rejects_mismatch_without_call() {
     expect_error(
         "<?php function foo(): string { return 1; }",
-        "Function 'foo' return type expects string, got int",
+        "Function 'foo' return type expects Str, got Int",
     );
 }
 
@@ -432,10 +432,58 @@ fn test_error_function_declared_return_type_rejects_mismatch_without_call() {
 fn test_error_function_declared_return_type_rejects_mismatch_via_first_class_callable() {
     expect_error(
         "<?php function foo(): string { return 1; } $f = foo(...);",
-        "Function 'foo' return type expects string, got int",
+        "Function 'foo' return type expects Str, got Int",
     );
 }
 
+/// Verifies that a function with a declared return type that does not return a
+/// value on all paths (bare function body) COMPILES like php and raises php's catchable
+/// `TypeError: foo(): Return value must be of type int, none returned` at run time when called.
+/// Verifies that php's return-coverage rule is a RUN-TIME check, not a compile-time one.
+///
+/// php compiles `"<?php function foo(): int { }"` as-is and raises a catchable
+/// `TypeError: X(): Return value must be of type Y, none returned` at run time when a path
+/// completes without a value. The runtime behavior is covered by
+/// `codegen::functions_return_coverage::test_*` in the codegen suite.
+#[test]
+fn test_error_function_declared_return_type_requires_return_value() {
+    assert!(
+        check_source("<?php function foo(): int { }").is_ok(),
+        "php compiles a body that does not return on every path"
+    );
+}
+/// Verifies that a function with a declared return type that returns a value on
+/// some paths but not all (e.g., inside an `if` without an `else`) COMPILES like php and raises
+/// php's catchable TypeError at run time when the fall-through path runs.
+/// Verifies that php's return-coverage rule is a RUN-TIME check, not a compile-time one.
+///
+/// php compiles `"<?php function foo(bool $ok): int { if ($ok) { return 1; } }"` as-is and raises a catchable
+/// `TypeError: X(): Return value must be of type Y, none returned` at run time when a path
+/// completes without a value. The runtime behavior is covered by
+/// `codegen::functions_return_coverage::test_*` in the codegen suite.
+#[test]
+fn test_error_function_declared_return_type_rejects_partial_fallthrough() {
+    assert!(
+        check_source("<?php function foo(bool $ok): int { if ($ok) { return 1; } }").is_ok(),
+        "php compiles a body that does not return on every path"
+    );
+}
+/// Verifies that a function with a declared return type that can exit via a switch
+/// `break` without returning a value COMPILES like php and raises php's catchable TypeError
+/// at run time when that path runs.
+/// Verifies that php's return-coverage rule is a RUN-TIME check, not a compile-time one.
+///
+/// php compiles `"<?php function foo(int $x): int { switch ($x) { case 1: if ($x > 0) { break; } return 1; default: return 2; } }"` as-is and raises a catchable
+/// `TypeError: X(): Return value must be of type Y, none returned` at run time when a path
+/// completes without a value. The runtime behavior is covered by
+/// `codegen::functions_return_coverage::test_*` in the codegen suite.
+#[test]
+fn test_error_function_declared_return_type_rejects_switch_break_path() {
+    assert!(
+        check_source("<?php function foo(int $x): int { switch ($x) { case 1: if ($x > 0) { break; } return 1; default: return 2; } }").is_ok(),
+        "php compiles a body that does not return on every path"
+    );
+}
 /// Verifies that a bare `return;` inside a function with a non-void return type
 /// produces an error.
 #[test]
@@ -446,13 +494,30 @@ fn test_error_function_declared_return_type_rejects_bare_return() {
     );
 }
 
+/// Verifies that a method with a declared return type that does not return a
+/// value on all paths COMPILES like php and raises php's catchable TypeError at run time
+/// when called.
+/// Verifies that php's return-coverage rule is a RUN-TIME check, not a compile-time one.
+///
+/// php compiles `"<?php class Box { public function value(): int { } }"` as-is and raises a catchable
+/// `TypeError: X(): Return value must be of type Y, none returned` at run time when a path
+/// completes without a value. The runtime behavior is covered by
+/// `codegen::functions_return_coverage::test_*` in the codegen suite.
+#[test]
+fn test_error_method_declared_return_type_requires_return_value() {
+    assert!(
+        check_source("<?php class Box { public function value(): int { } }").is_ok(),
+        "php compiles a body that does not return on every path"
+    );
+}
+
 /// Verifies that a typed closure parameter rejects a mismatched argument type
 /// at the call site.
 #[test]
 fn test_error_typed_closure_param_rejects_wrong_argument() {
     expect_error(
         "<?php $f = function (int $x) { echo $x; }; $f(\"hello\");",
-        "callable $f parameter $x expects int, got string",
+        "callable $f parameter $x expects Int, got Str",
     );
 }
 
@@ -462,7 +527,7 @@ fn test_error_typed_closure_param_rejects_wrong_argument() {
 fn test_error_typed_first_class_callable_rejects_wrong_argument() {
     expect_error(
         "<?php function foo(int $x) { echo $x; } $f = foo(...); $f(\"hello\");",
-        "callable $f parameter $x expects int, got string",
+        "callable $f parameter $x expects Int, got Str",
     );
 }
 
@@ -488,7 +553,7 @@ fn test_typed_variadic_parameter_is_accepted() {
 fn test_error_typed_variadic_rejects_wrong_argument_type() {
     expect_error(
         "<?php function sum(int ...$nums): int { return array_sum($nums); } sum(\"a\", \"b\");",
-        "Function 'sum' variadic parameter $nums expects int, got string",
+        "variadic parameter $nums expects Int, got Str",
     );
 }
 
@@ -497,7 +562,7 @@ fn test_error_typed_variadic_rejects_wrong_argument_type() {
 fn test_error_typed_variadic_method_rejects_wrong_argument_type() {
     expect_error(
         "<?php class C { public function add(int ...$n): int { return count($n); } } $c = new C(); $c->add(\"x\");",
-        "Method C::add variadic parameter $n expects int, got string",
+        "variadic parameter $n expects Int, got Str",
     );
 }
 
@@ -521,142 +586,14 @@ fn test_error_dynamic_method_call_rejects_named_arguments() {
     );
 }
 
-/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) refuses argument
-/// storage whose current value PHP itself rejects at the bind: an array or an object cannot
-/// be coerced to `?int`, so the call raises `TypeError` before the callee runs. A concrete
-/// int local binds instead; the EIR promotion widens its slot to the parameter's tagged cell.
+/// Verifies that a nullable by-reference parameter (e.g., `?int &$x`) requires
+/// boxed storage (mixed/union/nullable) when passed by reference.
 #[test]
-fn test_error_nullable_by_ref_parameter_rejects_incompatible_storage() {
-    for local in ["$value = [];", "$value = new stdClass();"] {
-        expect_error(
-            &format!(
-                "<?php function out(?int &$slot): void {{ $slot = 7; }} {local} out($value);"
-            ),
-            "needs a variable holding an int or null",
-        );
-    }
-}
-
-/// A concrete local read earlier in the same loop as the `?int &$v` call is refused: that read
-/// is lowered with the pre-call int type but executes again after the callee's write-back, so it
-/// would print the tagged cell's payload instead of the callee's null (and loop conditions like
-/// `$x !== null` would never see it). Reading only after the call compiles.
-#[test]
-fn test_error_nullable_by_ref_in_loop_refuses_earlier_read() {
-    for body in [
-        "for ($i = 0; $i < 2; $i++) { var_dump($x); clear($x); }",
-        "while ($x !== null && $n < 5) { $n++; clear($x); }",
-        "do { var_dump($x); clear($x); } while (false);",
-    ] {
-        let source = format!(
-            "<?php function clear(?int &$v): void {{ $v = null; }} \
-             function run(): void {{ $x = 1; $n = 0; {body} }}"
-        );
-        expect_error(&source, "read earlier in the same loop");
-    }
-    // The read after the call in each iteration is lowered with the post-call `?int` type.
-    assert!(check_source(
-        "<?php function clear(?int &$v): void { $v = null; } \
-         function run(): void { $x = 1; for ($i = 0; $i < 2; $i++) { clear($x); var_dump($x); } }"
-    )
-    .is_ok());
-}
-
-/// A `foreach` key is a boxed `Mixed` cell at runtime regardless of the source array's key type,
-/// so it can never be the inline tagged cell a `?int &$v` parameter reads: the binding is refused
-/// at compile time instead of letting the callee write a tagged pair over a box pointer.
-#[test]
-fn test_error_nullable_by_ref_refuses_foreach_key() {
+fn test_error_nullable_by_ref_parameter_requires_boxed_storage() {
     expect_error(
-        "<?php function set(?int &$v): void { $v = 3; } \
-         foreach ([1, 2] as $k => $v) { set($k); var_dump($k); }",
-        "needs a variable holding an int or null",
-    );
-}
-
-/// A bool local is not promoted into the `?int` cell: PHP coerces it at the bind, but the
-/// promotion does not convert the value, so a callee that never writes would leave the variable
-/// a bool where PHP reports int. Refused with the satisfiable recoveries instead.
-#[test]
-fn test_error_nullable_by_ref_refuses_bool_local() {
-    expect_error(
-        "<?php function nop(?int &$v): void {} $b = true; nop($b); var_dump($b);",
-        "needs a variable holding an int or null",
-    );
-    // An int-valued bool (`$b = false` would still be a bool) is refused the same way; an int
-    // local binds.
-    assert!(check_source(
-        "<?php function nop(?int &$v): void {} $i = 0; nop($i); var_dump($i);"
-    )
-    .is_ok());
-}
-
-/// `call_user_func_array('set', [&$a])` dispatches through a runtime descriptor: there is no
-/// call boundary at which the caller's slot could be widened to the `?int` cell, so the binding
-/// is refused at compile time instead of fataling at run time.
-#[test]
-fn test_error_nullable_by_ref_through_call_user_func_array_refused() {
-    expect_error(
-        "<?php function set(?int &$v): void { $v = 3; } $a = 1; call_user_func_array('set', [&$a]);",
-        "cannot bind $a through callable descriptor dispatch",
-    );
-    // A variable already holding the tagged cell needs no promotion and still works.
-    assert!(check_source(
-        "<?php function set(?int &$v): void { $v = 3; } ?int $a = null; call_user_func_array('set', [&$a]);"
-    )
-    .is_ok());
-}
-
-/// A declared `array<?int>` local has no by-reference writeback conversion for its tagged
-/// nullable-int slots, so binding it to `?array &$a` is a clean compile error (it used to
-/// crash the compiler while lowering the writeback).
-#[test]
-fn test_error_declared_nullable_int_array_by_ref_requires_boxed_storage() {
-    expect_error(
-        "<?php function keep(?array &$a): void {} function run(): void { array<?int> $vals = [1, null]; keep($vals); } run();",
+        "<?php function bump(?int &$x) { $x = null; } $value = 1; bump($value);",
         "requires a variable with mixed/union/nullable storage when passed by reference",
     );
-}
-
-/// A declared array of typed hashes (`array<array<string, Item>>`) cannot keep its typed slot
-/// across `?array &$a`: the writeback does not check hash values, so a callee could leave an
-/// object of another class there. The binding is the ordinary compile error instead.
-#[test]
-fn test_error_declared_typed_hash_array_by_ref_requires_boxed_storage() {
-    expect_error(
-        "<?php class Item { public int $id = 1; } function keep(?array &$a): void {} function run(): void { array<array<string, Item>> $rows = [[\"k\" => new Item()]]; keep($rows); } run();",
-        "requires a variable with mixed/union/nullable storage when passed by reference",
-    );
-}
-
-/// A declared-type local passed by reference both to a nullable parameter (through a boxed
-/// writeback cell) and to a typed parameter (by its direct address) in one call cannot share
-/// one reference, so the call is rejected instead of silently losing a write.
-#[test]
-fn test_error_declared_local_split_across_nullable_and_typed_by_ref_params() {
-    expect_error(
-        "<?php function f(?float &$a, float &$b): void { $a = 2.0; $b = 3.0; } function run(): void { float $v = 1.0; f($v, $v); echo $v; } run();",
-        "is passed by reference to a nullable parameter and to a typed parameter of the same call",
-    );
-}
-
-/// The same split through an element: a declared array passed whole to a nullable
-/// by-reference parameter (boxed writeback cell) and one of its elements to another
-/// by-reference parameter (bound in place) of the same call, in either order, is rejected
-/// instead of letting the writeback overwrite the element write.
-#[test]
-fn test_error_declared_array_split_across_nullable_whole_and_element_by_ref_params() {
-    for (decl, call) in [
-        ("function f(?array &$whole, int &$element): void { if ($whole !== null) { $whole[0] = 2; $element = 3; } }", "f($a, $a[0]);"),
-        ("function f(int &$element, ?array &$whole): void { $element = 3; }", "f($a[0], $a);"),
-        ("function f(?array &$whole, int &$element): void {}", "f($a, $a[0][0]);"),
-    ] {
-        let local = if call.contains("[0][0]") { "array<array<int>> $a = [[1]];" } else { "array<int> $a = [1];" };
-        expect_error(
-            &format!("<?php {decl} function run(): void {{ {local} {call} echo json_encode($a); }} run();"),
-            "is passed by reference to a nullable parameter and to a typed parameter of the same call",
-        );
-    }
 }
 
 /// Mixed-local widening does not relabel an existing concrete reference set.
@@ -714,42 +651,6 @@ fn test_error_static_closure_uses_this() {
         "<?php class C { public int $count = 5; public function bad() { $f = static function() { return $this->count; }; return $f; } }",
         "Cannot use $this inside a static closure",
     );
-}
-
-/// Verifies that `$this` in a multi-operand `echo` is rejected in a static closure, like the
-/// single-operand form.
-#[test]
-fn test_error_static_closure_uses_this_in_multi_operand_echo() {
-    expect_error(
-        "<?php class C { public int $count = 5; public function bad() { $f = static function() { echo $this->count, \"x\"; }; return $f; } }",
-        "Cannot use $this inside a static closure",
-    );
-}
-
-/// Verifies that a static closure rejects `$this` in every expression shape that makes a
-/// non-static closure capture it.
-#[test]
-fn test_error_static_closure_uses_this_in_nested_expression_shapes() {
-    for body in [
-        "$c = clone $this;",
-        "$x = &$this->count;",
-        "yield $this->count;",
-        "yield $this->count => 1;",
-        "yield from [$this->count];",
-        "$a = $b = $this->count;",
-        "echo $this->count = 1;",
-        "echo $this::class;",
-        "echo $this::$shared;",
-        "echo $this::LIMIT;",
-        "$n = 'C'; $o = new $n($this);",
-        "echo \"<$this->count>\";",
-        "return function () { return clone $this; };",
-    ] {
-        expect_error(
-            &format!("<?php class C {{ const LIMIT = 1; public static $shared = 1; public int $count = 5; public function bad() {{ $f = static function() {{ {body} }}; return $f; }} }}"),
-            "Cannot use $this inside a static closure",
-        );
-    }
 }
 
 /// Verifies that a static arrow function (`static fn()`) cannot capture `$this`
@@ -825,7 +726,7 @@ fn test_error_non_nullable_by_ref_parameter_rejects_a_null_variable() {
 
 /// The recovery the diagnostic above prints has to work, on both of its branches: seeding
 /// the variable with a value of the declared type, or declaring the parameter nullable and
-/// giving the variable nullable storage.
+/// giving the variable boxed storage.
 #[test]
 fn test_by_ref_null_recovery_compiles() {
     // Recovery 1: initialize the variable with a value of the declared type.
@@ -834,19 +735,13 @@ fn test_by_ref_null_recovery_compiles() {
     )
     .is_ok());
 
-    // Recovery 2: make BOTH the parameter and the variable nullable. A concrete int local
-    // also binds now (`?int &$slot` takes it with the parameter's tagged cell), but a local
-    // that only ever holds `null` is given boxed `mixed` storage by the pre-scan (so a callee
-    // can write any value through it), and a boxed cell cannot be the tagged cell a `?int`
-    // parameter reads. That is why the diagnostic names the variable in this branch too; the
-    // first version of the message said "declare the parameter nullable" and that advice did
-    // not compile for a bare `null` local.
+    // Recovery 2: make BOTH the parameter and the variable nullable. The parameter alone is
+    // not enough -- `?int &$slot` needs boxed storage on the caller's side, so a bare
+    // `$value = null` still fails the mixed/union/nullable-storage rule. That is why the
+    // diagnostic names the variable in this branch too; the first version of the message
+    // said "declare the parameter nullable" and that advice did not compile.
     assert!(check_source(
         "<?php function out(?int &$slot) { $slot = 7; } ?int $value = null; out($value); echo $value;"
-    )
-    .is_ok());
-    assert!(check_source(
-        "<?php function out(?int &$slot) { $slot = 7; } $value = 1; out($value); echo $value;"
     )
     .is_ok());
     assert!(check_source(

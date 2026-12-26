@@ -1,6 +1,8 @@
 ---
 title: "rsort() - internals"
 description: "Compiler internals for rsort(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 65
 ---
 
 ## `rsort()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for rsort(): lowering path, type checks, and ru
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/rsort.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/rsort.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for rsort(): lowering path, type checks, and ru
 ## Signature summary
 
 ```php
-function rsort(array &$array): bool
+function rsort(array $array): bool
 ```
 
 ## What the type checker enforces

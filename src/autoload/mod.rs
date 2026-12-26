@@ -10,12 +10,8 @@
 //! - Composer files execute before the entry program while class-triggered files splice before first use.
 //! - `run_collecting_included` additionally surfaces the canonical path of every file the pass
 //!   loaded, which `crate::opcache_prelude` bakes into the OPcache script manifest.
-//! - Every loaded file is lexed with a fresh source identity that continues the compile's
-//!   counter (its includes too), so its spans never equal another file's in span-keyed maps.
 
 mod alias;
-mod dev_packages;
-pub mod prelude_probe;
 mod index;
 mod interpret;
 mod registry;
@@ -25,7 +21,6 @@ mod walk;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-pub use dev_packages::phpunit_closure;
 pub use registry::Registry;
 
 use crate::errors::CompileError;
@@ -33,7 +28,7 @@ use crate::parser::ast::Program;
 use crate::parser::ast::Stmt;
 use crate::span::Span;
 
-use walk::{collect_declared_fqns, collect_declared_functions, collect_reference_points};
+use walk::{collect_declared_fqns, collect_reference_points};
 
 
 /// Run the autoload pass over a fully resolver+name_resolver-processed
@@ -116,11 +111,8 @@ fn run_collecting_included_on_compiler_stack(
     for path in registry.always_included_files() {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         if included.insert(canonical.clone()) {
-            // Earlier `files` entries and the entry program are already part of the program.
-            let known = collect_declared_functions(&prefix).into_iter()
-                .chain(collect_declared_functions(&program)).collect::<Vec<_>>();
             let (loaded, loaded_includes) =
-                load_autoloaded_file(&canonical, base_dir, defines, &known)?;
+                load_autoloaded_file(&canonical, base_dir, defines)?;
             nested_includes.extend(loaded_includes);
             prefix.extend(loaded);
         }
@@ -133,7 +125,6 @@ fn run_collecting_included_on_compiler_stack(
     for _ in 0..MAX_ITERATIONS {
         let mut declared = collect_declared_fqns(&program);
         seed_builtin_declared_fqns(&mut declared);
-        let known_functions = collect_declared_functions(&program);
         let reference_points = collect_reference_points(&program);
         let mut insertions: Vec<(usize, Program)> = Vec::new();
         for (stmt_idx, fqn) in reference_points {
@@ -144,7 +135,7 @@ fn run_collecting_included_on_compiler_stack(
                 let canonical = path.canonicalize().unwrap_or(path);
                 if included.insert(canonical.clone()) {
                     let (loaded, loaded_includes) =
-                        load_autoloaded_file(&canonical, base_dir, defines, &known_functions)?;
+                        load_autoloaded_file(&canonical, base_dir, defines)?;
                     nested_includes.extend(loaded_includes);
                     insertions.push((stmt_idx, loaded));
                 }
@@ -203,15 +194,13 @@ fn resolve_class(fqn: &str, registry: &Registry) -> Option<PathBuf> {
     None
 }
 
-/// Load, parse, and resolve a single autoloaded PHP file — with `known_functions`, the functions
-/// the program already declares, as fallbacks for its unqualified calls — returning its statements plus the
+/// Load, parse, and resolve a single autoloaded PHP file, returning its statements plus the
 /// canonical paths of every `include`/`require` target the file itself pulled in (surfaced for
 /// the OPcache script manifest — see [`run_collecting_included`]).
 fn load_autoloaded_file(
     path: &Path,
     base_dir: &Path,
     defines: &HashSet<String>,
-    known_functions: &[String],
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
     let content = std::fs::read_to_string(path).map_err(|e| {
         CompileError::new(
@@ -221,30 +210,19 @@ fn load_autoloaded_file(
     })?;
     let file_label = path.display().to_string();
     let source_mode = crate::source::SourceMode::from_path(path);
-    // Its own source identity, continuing the compile's counter. Lexed with the entry file's
-    // identity 0, a statement here shared its span with the statement at the same line and
-    // column of the entry and of every other autoloaded file, so span-keyed checker results (a
-    // readonly write guard, a builtin call type, a binding decision) leaked between them: one
-    // class got another class's readonly guard (issue #1445).
-    let source_id = Span::fresh_source_id();
-    Span::register_source_path(source_id, file_label.clone());
-    let tokens =
-        crate::lexer::tokenize_with_mode_and_source_id(&content, source_mode, source_id)
-            .map_err(|e| e.with_file(file_label.clone()))?;
+    let tokens = crate::lexer::tokenize_with_mode(&content, source_mode)
+        .map_err(|e| e.with_file(file_label.clone()))?;
     let parsed = crate::parser::parse_with_mode(&tokens, source_mode)
         .map_err(|e| e.with_file(file_label.clone()))?;
     let parsed =
-        crate::source::finalize_physical_program(parsed, &content, path, source_mode, defines)?;
-    // `continuing`, not the root entry: the root one rewinds the source identities, which handed
-    // this file's includes the identities of the entry program's includes.
-    let (resolved, nested_includes) = crate::resolver::resolve_collecting_includes_continuing(
+        crate::source::finalize_physical_program(parsed, path, source_mode, defines)?;
+    let (resolved, nested_includes) = crate::resolver::resolve_collecting_includes_with_defines(
         parsed,
         path.parent().unwrap_or(base_dir),
         defines,
     )?;
     let resolved = collect_aliases(resolved).map_err(|e| e.with_file(file_label.clone()))?;
-    let canonicalized: Vec<Stmt> =
-        crate::name_resolver::resolve_with_declared_functions(resolved, known_functions)?;
+    let canonicalized: Vec<Stmt> = crate::name_resolver::resolve(resolved)?;
     // name_resolver has already flattened namespace nodes and canonicalized
     // declarations, so we splice the statements directly into the top-level
     // program.

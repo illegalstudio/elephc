@@ -1,6 +1,8 @@
 ---
 title: "opcache_invalidate()"
 description: "Invalidates a script's cached opcodes, optionally without checking its timestamp."
+sidebar:
+  order: 640
 ---
 
 ## opcache_invalidate()
@@ -19,9 +21,8 @@ Invalidates a script's cached opcodes, optionally without checking its timestamp
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

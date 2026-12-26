@@ -1,6 +1,8 @@
 ---
 title: "get_resource_type() - internals"
 description: "Compiler internals for get_resource_type(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 953
 ---
 
 ## `get_resource_type()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for get_resource_type(): lowering path, type ch
 ## Where it lives
 
 - **Signature**: [`src/builtins/types/get_resource_type.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/types/get_resource_type.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

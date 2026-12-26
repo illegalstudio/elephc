@@ -123,46 +123,11 @@ pub(super) fn reload_eval_scope_locals(
     locals: &[EvalSyncLocal],
     pending_throw: Option<usize>,
 ) -> Result<()> {
-    reload_eval_scope_locals_with_mask(ctx, locals, pending_throw, None)
-}
-
-/// Reloads only dynamic-eval locals selected by the parsed fragment's access mask.
-pub(super) fn reload_dynamic_eval_scope_locals(
-    ctx: &mut FunctionContext<'_>,
-    locals: &[EvalSyncLocal],
-    pending_throw: Option<usize>,
-) -> Result<()> {
-    reload_eval_scope_locals_with_mask(
-        ctx,
-        locals,
-        pending_throw,
-        Some(EVAL_SCOPE_ACCESS_MASK_OFFSET),
-    )
-}
-
-/// Reloads synchronized locals, optionally guarding each name through a runtime mask.
-fn reload_eval_scope_locals_with_mask(
-    ctx: &mut FunctionContext<'_>,
-    locals: &[EvalSyncLocal],
-    pending_throw: Option<usize>,
-    access_mask_offset: Option<usize>,
-) -> Result<()> {
     for local in locals {
-        let unaccessed = access_mask_offset.map(|offset| {
-            let unaccessed = ctx.next_label("eval_scope_reload_unaccessed");
-            (offset, unaccessed)
-        });
-        if let Some((offset, unaccessed)) = &unaccessed {
-            emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, *offset, unaccessed);
-        }
         emit_eval_scope_get(ctx, local);
         let missing = ctx.next_label("eval_scope_reload_missing");
         let done = ctx.next_label("eval_scope_reload_done");
-        if access_mask_offset.is_some() {
-            emit_branch_if_scope_entry_clean(ctx, &done);
-        }
         emit_branch_if_scope_entry_missing(ctx, &missing);
-        scope_reload_checks::detach_rebound_local(ctx, local, pending_throw)?;
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
         store_mixed_scope_cell_to_local(ctx, local, pending_throw)?;
@@ -170,40 +135,17 @@ fn reload_eval_scope_locals_with_mask(
         ctx.emitter.label(&missing);
         store_missing_scope_entry_to_local(ctx, local, pending_throw)?;
         ctx.emitter.label(&done);
-        if let Some((_, unaccessed)) = unaccessed {
-            ctx.emitter.label(&unaccessed);
-        }
     }
     Ok(())
 }
 
-/// Reloads only dynamic-eval globals selected by the parsed fragment's access mask.
-pub(super) fn reload_dynamic_eval_global_scope(
+/// Reloads synchronized program globals from the eval global scope after eval.
+pub(super) fn reload_eval_global_scope(
     ctx: &mut FunctionContext<'_>,
     globals: &[EvalSyncGlobal],
     pending_throw: Option<usize>,
-) -> Result<()> {
-    reload_eval_global_scope_with_mask(
-        ctx,
-        globals,
-        pending_throw,
-        Some(EVAL_SCOPE_ACCESS_MASK_OFFSET),
-    )
-}
-
-/// Reloads synchronized globals, optionally guarding each name through a runtime mask.
-fn reload_eval_global_scope_with_mask(
-    ctx: &mut FunctionContext<'_>,
-    globals: &[EvalSyncGlobal],
-    pending_throw: Option<usize>,
-    access_mask_offset: Option<usize>,
 ) -> Result<()> {
     for global in globals {
-        let unaccessed = access_mask_offset.map(|offset| {
-            let unaccessed = ctx.next_label("eval_global_reload_unaccessed");
-            emit_branch_if_eval_name_unaccessed(ctx.emitter, &global.name, offset, &unaccessed);
-            unaccessed
-        });
         emit_eval_global_scope_get(ctx, global);
         let missing = ctx.next_label("eval_global_reload_missing");
         let done = ctx.next_label("eval_global_reload_done");
@@ -215,9 +157,6 @@ fn reload_eval_global_scope_with_mask(
         ctx.emitter.label(&missing);
         store_missing_scope_entry_to_global(ctx, global, pending_throw)?;
         ctx.emitter.label(&done);
-        if let Some(unaccessed) = unaccessed {
-            ctx.emitter.label(&unaccessed);
-        }
     }
     Ok(())
 }
@@ -311,22 +250,6 @@ pub(super) fn emit_eval_global_scope_get(ctx: &mut FunctionContext<'_>, global: 
 /// Branches to `label` when the latest scope-get flags do not mark a visible value.
 pub(super) fn emit_branch_if_scope_entry_missing(ctx: &mut FunctionContext<'_>, label: &str) {
     emit_branch_if_scope_entry_missing_at(ctx, 8, label);
-}
-
-/// Skips an unchanged native snapshot even when a conservative access mask selects its name.
-pub(super) fn emit_branch_if_scope_entry_clean(ctx: &mut FunctionContext<'_>, label: &str) {
-    let flags = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, flags, 8);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("tst {flags}, #{EVAL_SCOPE_FLAG_DIRTY}")); // test whether eval actually changed this synchronized binding
-            ctx.emitter.instruction(&format!("b.eq {label}"));                  // preserve a native alias whose scope entry remains a snapshot
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test {flags}, {EVAL_SCOPE_FLAG_DIRTY}")); // test whether eval actually changed this synchronized binding
-            ctx.emitter.instruction(&format!("je {label}"));                    // preserve a native alias whose scope entry remains a snapshot
-        }
-    }
 }
 
 /// Branches to `label` when the scope-get flags at `flags_offset` do not mark a visible value.

@@ -24,12 +24,6 @@ pub(super) fn builtin_reflection_owner_class(
     )];
     if has_name {
         properties.push(builtin_property(
-            "name",
-            Visibility::Public,
-            Some(TypeExpr::Str),
-            empty_string(),
-        ));
-        properties.push(builtin_property(
             "__name",
             Visibility::Private,
             Some(TypeExpr::Str),
@@ -37,29 +31,15 @@ pub(super) fn builtin_reflection_owner_class(
         ));
         methods.push(builtin_reflection_class_string_method("getName", "__name"));
     }
-    if matches!(
-        name,
-        "ReflectionMethod"
-            | "ReflectionProperty"
-            | "ReflectionClassConstant"
-            | "ReflectionEnumUnitCase"
-            | "ReflectionEnumBackedCase"
-    ) {
-        properties.push(builtin_property(
-            "class",
-            Visibility::Public,
-            Some(TypeExpr::Str),
-            empty_string(),
-        ));
-    }
     if reflection_owner_has_doc_comment_method(name) {
         methods.push(builtin_reflection_constant_false_union_method(
             "getDocComment",
         ));
     }
     if reflection_owner_has_extension_methods(name) {
-        properties.push(builtin_property("__extension_name", Visibility::Private, Some(TypeExpr::Str), empty_string()));
-        methods.push(builtin_reflection_extension_name_method());
+        methods.push(builtin_reflection_constant_false_union_method(
+            "getExtensionName",
+        ));
         methods.push(builtin_reflection_constant_null_mixed_method(
             "getExtension",
         ));
@@ -80,18 +60,10 @@ pub(super) fn builtin_reflection_owner_class(
             Some(mixed_type()),
             false_bool(),
         ));
-        // An enum case's declaring class is always an enum, so its getter is typed with the
-        // `ReflectionEnum` php's class factory builds; the other owners' declaring class may or
-        // may not be an enum and keep the `ReflectionClass` base type.
-        let declaring_class = if matches!(name, "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase") {
-            "ReflectionEnum"
-        } else {
-            "ReflectionClass"
-        };
         methods.push(builtin_reflection_class_object_method(
             "getDeclaringClass",
             "__declaring_class",
-            declaring_class,
+            "ReflectionClass",
         ));
     }
     if matches!(
@@ -183,12 +155,6 @@ pub(super) fn builtin_reflection_owner_class(
             false_bool(),
         ));
         properties.push(builtin_property(
-            "__has_tentative_return_type",
-            Visibility::Private,
-            Some(bool_type()),
-            false_bool(),
-        ));
-        properties.push(builtin_property(
             "__required_parameter_count",
             Visibility::Private,
             Some(TypeExpr::Int),
@@ -208,7 +174,7 @@ pub(super) fn builtin_reflection_owner_class(
             "hasReturnType",
             "__has_return_type",
         ));
-        methods.push(builtin_reflection_declared_type_getter());
+        methods.push(builtin_reflection_class_mixed_method("getReturnType", "__type"));
         methods.push(builtin_reflection_constant_false_bool_method("isClosure"));
         methods.push(builtin_reflection_class_bool_method(
             "isDeprecated",
@@ -225,12 +191,12 @@ pub(super) fn builtin_reflection_owner_class(
             "isGenerator",
             "__is_generator",
         ));
-        methods.push(builtin_reflection_slot_getter(
+        methods.push(builtin_reflection_constant_false_bool_method(
             "hasTentativeReturnType",
-            "__has_tentative_return_type",
-            bool_type(),
         ));
-        methods.push(builtin_reflection_tentative_type_getter());
+        methods.push(builtin_reflection_constant_null_mixed_method(
+            "getTentativeReturnType",
+        ));
         methods.push(builtin_reflection_function_method_is_variadic_method());
         methods.push(builtin_reflection_class_string_method(
             "__toString",

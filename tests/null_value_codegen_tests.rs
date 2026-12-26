@@ -16,7 +16,7 @@
 //!   caller saw `""` instead of `NULL`.
 //!
 //! Called from:
-//! - `cargo test --test integration null_value_codegen_tests::` through Rust's test harness.
+//! - `cargo test --test null_value_codegen_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an isolated temp dir,
@@ -67,11 +67,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -91,9 +93,7 @@ fn compile_raw(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> std::pro
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(flags).arg(&php);
     cmd.output().expect("failed to spawn elephc")
@@ -152,6 +152,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     assert_eq!(run_binary(&bin), expected);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` with `--heap-debug`, runs it, and asserts a clean leak summary.
@@ -175,6 +176,7 @@ fn assert_heap_clean(prefix: &str, source: &str) {
         combined.contains("live_blocks=0"),
         "expected zero live heap blocks at exit, got:\n{combined}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -571,4 +573,5 @@ echo want(["a" => true]);
         diagnostics.contains("want"),
         "expected a checker diagnostic naming the callee, got:\n{diagnostics}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }

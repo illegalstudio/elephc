@@ -33,146 +33,62 @@ use crate::types::{
 use std::collections::HashSet;
 
 mod constants;
-mod dynamic_callable_factory;
-mod array_merge_values;
-use array_merge_values::lower_array_value_for_merge;
 mod nullsafe_chain;
 mod ref_place_args;
 mod boxed_user_sort;
-mod exact_array_builtins;
-pub(crate) mod declared_callables;
 mod scalar_literals;
-mod element_values;
-pub(crate) use element_values::{container_element_type, project_element_value};
-mod local_values;
-use local_values::lower_local_value;
 mod numeric_binary;
-mod prepared_binary;
-mod declared_scalar_locals;
-pub(crate) use declared_scalar_locals::{
-    bind_declared_scalar_local, declared_scalar_literal,
-};
-mod integer_destinations;
-pub(crate) use integer_destinations::{
-    narrow_checked_integer_for_int_local, narrow_checked_integer_for_int_property,
-    narrow_to_typed_local_int,
-};
-pub(crate) use merge_temps::fallback_expr_type;
-use integer_destinations::lower_expr_for_parameter;
-pub(crate) mod object_operators;
 mod string_concat;
 mod comparisons;
 mod unary_logic;
-mod branch_conditions;
 mod lazy_branches;
 mod pipe;
 mod assignments;
-mod ordinary_property_incdec;
-mod ordinary_prefix_storage;
-mod native_xml_updates;
-mod static_dimension_incdec;
-mod instance_dimension_incdec;
-pub(crate) use native_xml_updates::lower_statement as lower_native_xml_property_update;
-mod string_offset_assign;
-mod assignment_rhs_capture;
-mod weak_map_places;
-mod static_property_updates;
-use static_property_updates::{finish_static_compound_receiver, guard_static_compound_property_read};
 mod function_calls;
-mod forward_static_calls;
 mod eval_barriers;
 mod lazy_isset;
 mod native_isset;
-mod native_dimension_probes;
-mod unset_access_errors;
-use unset_access_errors::{is_unset_closure, require_unset_array_access, reject_unset_closure_property};
-mod native_xml_empty;
 mod callable_probes;
 mod descriptor_invoke;
-pub(crate) mod call_operand_owners;
-mod pending_owners;
+mod call_operand_owners;
 mod descriptor_args;
-mod shutdown_functions;
-mod tick_functions;
-pub(crate) mod assert_callback;
 mod descriptor_unpack;
 mod static_array_callbacks;
 mod callable_tracking;
 mod callable_resolution;
 mod unset;
-pub(crate) use unset::lower_unset_property_access;
-mod unset_collection;
 mod array_builtin_args;
-mod array_push_spread;
-mod borrowed_string_args;
-mod boxed_iterable_source;
-mod preg_match_args;
-mod weak_string_unions;
 mod builtin_special_args;
 mod call_arg_coercion;
-mod scalar_param_guards;
-pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, ScalarGuardEmit};
-pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
 mod dynamic_spreads;
-mod dynamic_constructors;
-use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
-mod variadic_builtin_spread;
-pub(crate) use variadic_args::expand_static_call_spread_args;
 mod call_return_types;
 mod indexed_array_literals;
-mod int_keyed_hash_adapters;
-pub(in crate::ir_lower) use indexed_array_literals::box_tagged_scalar_element;
-mod object_element_join;
-pub(crate) use object_element_join::{merge_ir_literal_element_type, object_class_is_a};
-mod array_cast_source;
 mod assoc_array_literals;
 mod match_expr;
-/// Scoped stored-cell leases for compiler-generated compound append updates.
-mod append_updates;
-pub(crate) use append_updates::store_alias as store_append_update_cell;
 mod array_access;
-mod string_offset_owners;
 mod array_access_types;
 mod ternary_cast;
-mod missing_string;
-pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
-
-pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
 mod closure_calls;
 mod descriptor_calls;
-mod descriptor_native_selections;
 mod object_construction;
 mod property_access;
-mod property_probes;
 mod reference_returns;
 use reference_returns::{
     begin_reference_return_call, finish_reference_return_call, finish_reference_return_value,
 };
 mod property_fetch_for_write;
 mod method_calls;
-pub(crate) use method_calls::clear_descendant_cache;
-mod closure_binding;
-mod member_receivers;
-mod enum_interface_calls;
-mod selected_method_arguments;
-mod selected_native_methods;
-mod magic_method_calls;
-pub(crate) mod enum_argument_guards;
-mod enum_method_args;
-mod enum_static_args;
-mod enum_ref_args;
 mod reflection_class_calls;
 mod reflection_method_calls;
 mod reflection_property_calls;
 mod reflection_filters;
 mod reflection_constructors;
 mod reflection_static_properties;
-mod reflection_current_statics;
 mod class_introspection;
 mod class_introspection_mixed;
 mod core_introspection;
@@ -181,9 +97,7 @@ mod nullable_method_calls;
 mod packed_builtin_args;
 mod method_metadata;
 mod static_method_calls;
-mod private_late_static_calls;
 mod scoped_values;
-mod buffer_length;
 mod generators;
 mod instanceof_coercions;
 mod merge_temps;
@@ -195,23 +109,18 @@ use scalar_literals::*;
 use numeric_binary::*;
 use string_concat::*;
 use comparisons::*;
-pub(in crate::ir_lower) use comparisons::release_binary_operand_temporary;
 use unary_logic::*;
 use lazy_branches::*;
 use pipe::*;
 use assignments::*;
-use string_offset_assign::*;
 use function_calls::*;
 use eval_barriers::*;
 use lazy_isset::*;
 use native_isset::*;
-pub(crate) use native_isset::{ir_can_access_member, property_is_accessible_for_ir};
 use callable_probes::*;
 use descriptor_invoke::*;
 use call_operand_owners::*;
 use descriptor_args::*;
-use shutdown_functions::*;
-use tick_functions::*;
 use descriptor_unpack::*;
 use static_array_callbacks::*;
 use callable_tracking::*;
@@ -226,15 +135,8 @@ pub(in crate::ir_lower) fn instance_object_class_for_ir(
 }
 use unset::*;
 use array_builtin_args::*;
-use weak_string_unions::*;
 use builtin_special_args::*;
 use call_arg_coercion::*;
-pub(crate) use call_arg_coercion::coerce_scalar_arg_to_param_storage;
-pub(crate) use constants::{
-    constant_deprecations_suppressed, emit_constant_deprecation,
-    emit_constant_deprecation_with_line, emit_mt_rand_php_deprecation,
-    with_constant_deprecations_suppressed,
-};
 use positional_spreads::*;
 use packed_builtin_args::*;
 use named_args::*;
@@ -251,16 +153,7 @@ use closure_calls::*;
 use descriptor_calls::*;
 use object_construction::*;
 use property_access::*;
-pub(crate) use property_access::lower_property_write_receiver;
-pub(crate) use property_access::lower_ref_assign_program_global;
-pub(crate) use property_access::defer_native_property_write_receiver;
-pub(crate) use property_access::lower_native_dimension_write_select;
-pub(crate) use property_access::lower_native_dimension_incdec_select_from_values;
-use property_probes::*;
 use method_calls::*;
-use closure_binding::*;
-use member_receivers::{checked_member_receiver_type, lower_member_receiver, refine_member_receiver};
-pub(crate) use member_receivers::refine_member_receiver_at_span;
 use reflection_class_calls::*;
 use reflection_method_calls::*;
 use reflection_property_calls::*;
@@ -272,7 +165,6 @@ use core_introspection::*;
 use reflection_new_instance::*;
 use nullable_method_calls::*;
 use method_metadata::*;
-pub(in crate::ir_lower) use method_metadata::method_signature;
 use static_method_calls::*;
 use scoped_values::*;
 use generators::*;
@@ -282,25 +174,9 @@ use merge_temps::*;
 pub(crate) use callable_resolution::{
     is_bound_closure_assignment_shape, lower_bound_closure_for_assignment,
 };
-pub(in crate::ir_lower) use callable_resolution::call_returns_by_reference;
-pub(crate) use pending_owners::lower_with_pending_owners;
-pub(crate) use branch_conditions::lower_condition;
 pub(crate) use call_operand_owners::{
-    is_in_flight_owner, pin_in_flight_owners, pinned_transfer_owner, register_owned_call_operand, retire_owned_call_operand,
-    root_call_operand, root_owned_call_operand, root_value_for_later_use, unpin_in_flight_owners, unregister_owned_call_operand,
-    PinnedInFlightOwner,
+    pin_in_flight_owners, retire_owned_call_operand, root_owned_call_operand, unpin_in_flight_owners,
 };
-pub(crate) use property_access::singular_object_class;
-pub(crate) use enum_argument_guards::{
-    guard_declared_callable_return, guard_declared_callable_value,
-    bind_declared_scalar_variadic_entry, guard_declared_callable_variadic_entry,
-    guard_reference_argument_value, guard_reference_parameter_entry,
-    reference_parameter_needs_entry_guard,
-};
-pub(crate) use property_access::class_extends_class;
-pub(crate) use reflection_new_instance::constructor_signature_for_class_name;
-pub(crate) use property_access::packed_receiver_class;
-pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{
     lower_callable_array_for_assignment, reflection_arg_array_binding_for_expr,
     reflection_class_binding_for_expr, reflection_function_binding_for_expr,
@@ -311,52 +187,33 @@ pub(crate) use callable_tracking::{
 pub(crate) use callable_tracking::LoweredCallableArrayAssignment;
 pub(crate) use closures::{body_contains_eval_call, lower_closure_for_assignment};
 pub(crate) use indexed_array_literals::{
-    array_literal_type_for_ir, is_pointer_array_destination, lower_array_literal_with_expected_type,
-    lower_expr_for_destination,
+    array_literal_type_for_ir, lower_array_literal_with_expected_type,
 };
 pub(crate) use array_access::{
     array_access_element_result_type, index_expr_key_type,
-    lower_array_access_from_lowered_receiver,
-    lower_by_ref_foreach_element_source,
+    lower_array_access_from_lowered_receiver, lower_by_ref_foreach_element_source,
 };
 pub(crate) use array_access_types::type_satisfies_array_access_for_ir;
 pub(crate) use assignments::lower_null_coalesce_update_stmt;
-pub(crate) use assignments::lower_null_coalesce_update_stmt_to;
-pub(crate) use weak_map_places::lower_weak_map_incdec_stmt;
-pub(crate) use weak_map_places::lower_weak_map_append;
-pub(crate) use weak_map_places::lower_weak_map_denied_append;
-use weak_map_places::lower_weak_map_incdec_expression;
 pub(crate) use instanceof_coercions::{
-    coerce_array_key_to_int_at_span, coerce_to_int_at_span, coerce_to_string_at_span,
+    coerce_array_key_to_int_at_span, coerce_to_int_at_span,
 };
 pub(crate) use merge_temps::emit_bool_literal;
-pub(in crate::ir_lower) use merge_temps::{store_value_into_temp, take_owned_temp};
-pub(crate) use prepared_binary::lower_prepared_binary;
-pub(crate) use array_access::lower_array_access_from_values;
 pub(crate) use property_access::{
-    borrow_native_xml_property_receiver,
-    coerce_runtime_property_name,
-    lower_property_get_from_value, lower_dynamic_property_fetch_from_operands,
-    lower_native_xml_property_write_fetch,
     lower_owned_ref_assign_array_elem, lower_ref_assign_array_elem, lower_ref_assign_call,
     lower_ref_assign_property, lower_ref_assign_static_property,
     prepare_scoped_addressable_ref_array_receiver, static_property_result_type,
 };
 pub(crate) use property_fetch_for_write::{
-    is_static_property_write_chain, lower_static_property_write_chain,
-    lower_static_property_write_chain_with_operands,
     by_ref_foreach_property_source_is_addressable, lower_by_ref_foreach_property_source,
-    lower_nested_assignment_property_source, nested_property_has_boxed_root,
+    lower_nested_assignment_property_source,
 };
-pub(crate) use string_concat::string_value_needs_persistence;
-pub(crate) use string_concat::persist_pending_string;
+pub(crate) use string_concat::string_op_uses_scratch_storage;
 pub(super) use assoc_array_literals::{
     array_access_expr_value_type_for_ir, method_call_expr_type_for_ir,
     property_access_expr_type_for_ir,
 };
 pub(super) use call_return_types::call_return_type;
-pub(super) use scalar_param_guards::install_param_decl_lines;
-pub(crate) use scalar_param_guards::GuardDispatch;
 pub(super) use call_return_types::eir_user_function_return_type;
 pub(super) use method_metadata::closure_return_method_call_type;
 pub(super) use nullsafe_chain::result_storage_type as nullsafe_chain_result_storage_type;
@@ -367,86 +224,10 @@ pub(crate) use static_method_calls::static_receiver_class_name;
 
 /// Lowers an expression and returns its EIR value.
 pub(crate) fn lower_expr(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
-    // The callback and the arguments of a `forward_static_call*()` call whose binding is
-    // lowered coercively are evaluated in the calling file's own mode.
-    if let Some(strict_types) = ctx.caller_argument_strict_types.take() {
-        let profile = crate::source::SourceProfile {
-            mode: crate::source::current_parse_mode(),
-            strict_types,
-        };
-        let value = crate::source::with_parse_mode(profile, || lower_expr(ctx, expr));
-        ctx.caller_argument_strict_types = Some(strict_types);
-        return value;
-    }
     ctx.expression_depth += 1;
     let value = lower_expr_inner(ctx, expr);
     ctx.expression_depth -= 1;
     value
-}
-
-/// Returns whether the process entry point has already populated the named storage.
-fn entry_initialized_local(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
-    (ctx.in_main && matches!(name, "argc" | "argv"))
-        || crate::superglobals::is_superglobal(name)
-        || ctx.extern_globals.contains_key(name)
-}
-
-/// Reads an undefined variable as `null` and emits PHP 8's E_WARNING at this call site.
-fn lower_undefined_variable_read(
-    ctx: &mut LoweringContext<'_, '_>,
-    name: &str,
-    expr: &Expr,
-) -> LoweredValue {
-    // `isset()` and the left operand of `??` are PHP's silent probes: they name storage that
-    // may never have been declared, and answer null/false without an Undefined variable warning.
-    if ctx.suppresses_undefined_reads(name, expr.span) {
-        return lower_null(ctx, expr);
-    }
-    let message = format!("Warning: Undefined variable ${name}\n");
-    let data = ctx.intern_string(&message);
-    let warning = ctx.emit_value(
-        Op::ConstStr,
-        Vec::new(),
-        Some(Immediate::Data(data)),
-        PhpType::Str,
-        Op::ConstStr.default_effects(),
-        Some(expr.span),
-    );
-    ctx.emit_void(
-        Op::RuntimeCall,
-        vec![warning.value],
-        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
-        crate::ir::Effects::all(),
-        Some(expr.span),
-    );
-    lower_null(ctx, expr)
-}
-
-/// Reads an undefined program global as `null` and emits PHP 8's `Undefined global variable`
-/// warning at this call site.
-pub(super) fn lower_undefined_global_read(
-    ctx: &mut LoweringContext<'_, '_>,
-    name: &str,
-    expr: &Expr,
-) -> LoweredValue {
-    let message = format!("Warning: Undefined global variable ${name}\n");
-    let data = ctx.intern_string(&message);
-    let warning = ctx.emit_value(
-        Op::ConstStr,
-        Vec::new(),
-        Some(Immediate::Data(data)),
-        PhpType::Str,
-        Op::ConstStr.default_effects(),
-        Some(expr.span),
-    );
-    ctx.emit_void(
-        Op::RuntimeCall,
-        vec![warning.value],
-        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
-        crate::ir::Effects::all(),
-        Some(expr.span),
-    );
-    lower_null(ctx, expr)
 }
 
 /// Dispatches one expression while its reference-call context remains distinct from nested operands.
@@ -456,8 +237,6 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
     }
 
     match &expr.kind {
-        ExprKind::Runtime(_) => unreachable!("runtime fragment syntax must be lowered by Magician"),
-        ExprKind::Reference(inner) => lower_expr(ctx, inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -468,35 +247,7 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::FloatLiteral(value) => lower_float_literal(ctx, *value, expr),
         ExprKind::BoolLiteral(value) => lower_bool_literal(ctx, *value, expr),
         ExprKind::Null => lower_null(ctx, expr),
-        ExprKind::Variable(name) if name == "GLOBALS" => lower_globals_read(ctx, expr),
-        ExprKind::Variable(name) => super::scoped_writes::take_value(ctx, name, expr.span)
-            .unwrap_or_else(|| {
-                // A slot created by an earlier store, or one of the names the process entry
-                // point pre-populates, is a real local. A name the checker only learned from
-                // a later assignment has no storage yet, so it takes PHP's undefined-variable
-                // warning path instead of reading an uninitialized frame slot.
-                // An eval-scope read has no frame slot by design; its storage lives in the
-                // active eval scope, so it is initialized even when `has_local_slot` is false.
-                // A read the checker typed as anything but null is a loop-carried binding whose
-                // store (a `for` update, for example) has not been lowered yet. Allocate its
-                // slot from that typed read instead of warning: the checker already decided the
-                // assignment reaches every read that matters.
-                let checker_read = ctx.local_value_read_types.get(&(
-                    ctx.loop_storage_scope.clone(),
-                    expr.span,
-                    name.to_string(),
-                ));
-                if ctx.has_local_slot(name)
-                    || ctx.reads_from_eval_scope(name)
-                    || ctx.has_eval_barrier()
-                    || entry_initialized_local(ctx, name)
-                    || checker_read.is_some_and(|ty| *ty != PhpType::Void)
-                {
-                    lower_local_value(ctx, name, expr.span)
-                } else {
-                    lower_undefined_variable_read(ctx, name, expr)
-                }
-            }),
+        ExprKind::Variable(name) => ctx.load_local(name, Some(expr.span)),
         ExprKind::BinaryOp { left, op, right } => lower_binary(ctx, left, op, right, expr),
         ExprKind::InstanceOf { value, target } => lower_instanceof(ctx, value, target, expr),
         ExprKind::Negate(inner) => lower_numeric_unary(ctx, inner, Op::INeg, Op::FNeg, expr),
@@ -568,11 +319,6 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::ClosureCall { var, args } => lower_closure_call(ctx, var, args, expr),
         ExprKind::ExprCall { callee, args } => lower_expr_call(ctx, callee, args, expr),
         ExprKind::ConstRef(name) => constants::lower_const_ref(ctx, name, expr),
-        // `new Box<int>()` is rewritten to a `NewObject` naming the instantiated class long
-        // before lowering; a template has no storage layout to construct.
-        ExprKind::NewGeneric { .. } => unreachable!(
-            "ExprKind::NewGeneric must be instantiated by generics::classes"
-        ),
         ExprKind::NewObject { class_name, args } => lower_new_object(ctx, class_name, args, expr),
         ExprKind::Clone(inner) => lower_clone(ctx, inner, expr),
         ExprKind::NewDynamic { name_expr, args } => {
@@ -596,7 +342,7 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
             object,
             method,
             args,
-        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr, false),
+        } => lower_method_call(ctx, object, method, args, Op::MethodCall, expr),
         ExprKind::NullsafeMethodCall {
             object,
             method,
@@ -852,9 +598,6 @@ fn lower_initialized_static_property_isset(
     property: &str,
     arg: &Expr,
 ) -> LoweredValue {
-    if let Some(error) = crate::ir_lower::property_default_errors::for_receiver(ctx, receiver, arg.span) {
-        return error;
-    }
     let temp_name = ctx.declare_hidden_temp(PhpType::Bool);
     let uninitialized_block = ctx
         .builder
@@ -962,7 +705,15 @@ fn lower_initialized_property_empty(
 
     ctx.builder.position_at_end(read_block);
     let read_value = lower_property_get_from_value(ctx, object, property, Op::PropGet, arg);
-    let empty_value = lazy_isset::lower_empty_of_probed_value(ctx, read_value, construct, arg);
+    let construct_name = ctx.intern_function_name(construct);
+    let empty_value = ctx.emit_value(
+        Op::LanguageConstructCall,
+        vec![read_value.value],
+        Some(Immediate::Data(construct_name)),
+        PhpType::Bool,
+        effects_lookup::language_construct_effects(construct),
+        Some(arg.span),
+    );
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, empty_value, arg.span);
     branch_to(ctx, merge);
 
@@ -979,9 +730,6 @@ fn lower_initialized_static_property_empty(
     construct: &str,
     arg: &Expr,
 ) -> LoweredValue {
-    if let Some(error) = crate::ir_lower::property_default_errors::for_receiver(ctx, receiver, arg.span) {
-        return error;
-    }
     let temp_name = ctx.declare_hidden_temp(PhpType::Bool);
     let uninitialized_block = ctx
         .builder
@@ -1017,7 +765,15 @@ fn lower_initialized_static_property_empty(
 
     ctx.builder.position_at_end(read_block);
     let read_value = lower_static_property_get(ctx, receiver, property, arg);
-    let empty_value = lazy_isset::lower_empty_of_probed_value(ctx, read_value, construct, arg);
+    let construct_name = ctx.intern_function_name(construct);
+    let empty_value = ctx.emit_value(
+        Op::LanguageConstructCall,
+        vec![read_value.value],
+        Some(Immediate::Data(construct_name)),
+        PhpType::Bool,
+        effects_lookup::language_construct_effects(construct),
+        Some(arg.span),
+    );
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, empty_value, arg.span);
     branch_to(ctx, merge);
 
@@ -1045,8 +801,8 @@ fn dynamic_property_unset_action(
 
 /// Replaces arguments whose declared-parameter binding is decided by their literal spelling.
 ///
-/// Runs before any argument is lowered so a constant bound to `int`/`float` is emitted already
-/// coerced. Callable-name strings are handled at their parameter storage boundary. Positional and
+/// Runs before any argument is lowered so a callable-name string never materializes as string
+/// storage and a constant bound to `int`/`float` is emitted already coerced. Positional and
 /// named arguments are both handled; a spread makes the positional mapping unknowable, so the
 /// remaining arguments are left alone.
 ///
@@ -1110,6 +866,266 @@ fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Ve
     rewritten
 }
 
+/// Lowers `new $class(...)` as a class-name dispatch chain when the call shape needs
+/// per-class argument planning.
+///
+/// Returns `None` when the raw operand list is already correct for every class the
+/// runtime dispatch could select, which keeps today's operand ABI for the common
+/// exact-arity positional call. Otherwise the class name is evaluated once into a hidden
+/// temporary, compared case-insensitively against each candidate class, and each matching
+/// branch lowers a fixed-class `new` so named arguments, defaults for omitted optional
+/// parameters, and runtime spreads all go through `plan_call_args`. The final `else`
+/// branch keeps the generic dynamic-new opcode so runtime-registry classes, the eval
+/// bridge, and PHP's class-not-found fatal behave exactly as before.
+fn lower_new_dynamic_planned_dispatch(
+    ctx: &mut LoweringContext<'_, '_>,
+    name_expr: &Expr,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let candidates = dynamic_new_planned_candidate_classes(ctx, args);
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let name_value = lower_expr(ctx, name_expr);
+    let name_type = match ctx.builder.value_php_type(name_value.value).codegen_repr() {
+        PhpType::Str => PhpType::Str,
+        _ => PhpType::Mixed,
+    };
+    let name_temp = ctx.declare_owned_hidden_temp(name_type.clone());
+    store_value_into_temp(ctx, &name_temp, name_type.clone(), name_value, expr.span);
+    let name_var = Expr::new(ExprKind::Variable(name_temp.clone()), name_expr.span);
+
+    let result_temp = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let merge = ctx
+        .builder
+        .create_named_block("new.dynamic.planned.merge", Vec::new());
+
+    for class_name in &candidates {
+        let match_block = ctx
+            .builder
+            .create_named_block("new.dynamic.planned.match", Vec::new());
+        let next_block = ctx
+            .builder
+            .create_named_block("new.dynamic.planned.next", Vec::new());
+        let condition = dynamic_new_class_name_match_expr(
+            &name_var,
+            class_name,
+            name_type == PhpType::Str,
+            name_expr.span,
+        );
+        let condition = lower_expr(ctx, &condition);
+        let condition = coerce_to_int_at_span(ctx, condition, Some(expr.span));
+        ctx.builder.terminate(Terminator::CondBr {
+            cond: condition.value,
+            then_target: match_block,
+            then_args: Vec::new(),
+            else_target: next_block,
+            else_args: Vec::new(),
+        });
+
+        ctx.builder.position_at_end(match_block);
+        let class = Name::unqualified(class_name.clone());
+        let object = lower_new_object(ctx, &class, args, expr);
+        store_value_into_temp(ctx, &result_temp, PhpType::Mixed, object, expr.span);
+        branch_to(ctx, merge);
+
+        ctx.builder.position_at_end(next_block);
+    }
+
+    let name_value = ctx.load_local(&name_temp, Some(expr.span));
+    let fallback = lower_new_dynamic_generic(ctx, name_value, args, expr);
+    store_value_into_temp(ctx, &result_temp, PhpType::Mixed, fallback, expr.span);
+    branch_to(ctx, merge);
+
+    ctx.builder.position_at_end(merge);
+    ctx.clear_owned_hidden_temp(&name_temp, Some(expr.span));
+    Some(take_owned_temp(ctx, &result_temp, expr.span))
+}
+
+/// Builds the case-insensitive class-name test for one dispatch-chain branch.
+///
+/// PHP class names are case-insensitive, so the comparison goes through `strcasecmp`.
+/// A class-name expression that is not statically a string is guarded by `is_string`
+/// first: `new $object()` and other non-string operands must keep falling through to the
+/// generic dynamic-new opcode instead of being stringified here.
+fn dynamic_new_class_name_match_expr(
+    name_var: &Expr,
+    class_name: &str,
+    name_is_string: bool,
+    span: Span,
+) -> Expr {
+    let compare = Expr::new(
+        ExprKind::BinaryOp {
+            left: Box::new(Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("strcasecmp"),
+                    args: vec![
+                        name_var.clone(),
+                        Expr::new(ExprKind::StringLiteral(class_name.to_string()), span),
+                    ],
+                },
+                span,
+            )),
+            op: BinOp::StrictEq,
+            right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
+        },
+        span,
+    );
+    if name_is_string {
+        return compare;
+    }
+    Expr::new(
+        ExprKind::BinaryOp {
+            left: Box::new(Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("is_string"),
+                    args: vec![name_var.clone()],
+                },
+                span,
+            )),
+            op: BinOp::And,
+            right: Box::new(compare),
+        },
+        span,
+    )
+}
+
+/// Returns the classes whose constructor would receive different arguments than the raw
+/// dynamic-new operand list, in deterministic order.
+///
+/// Only classes that EIR can construct as a fixed class are considered: compiler-internal
+/// classes, runtime-managed builtin classes, and classes without an emitted constructor body
+/// keep the generic opcode. A class qualifies when the shared call-argument rules accept the
+/// call for its constructor, `lower_args_with_signature` is known to resolve it to exactly one
+/// operand per declared parameter, *and* the result differs from the raw source arguments —
+/// that is exactly the set of classes the generic opcode's exact-arity candidate match would
+/// otherwise silently skip or feed in source order.
+fn dynamic_new_planned_candidate_classes(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Vec<String> {
+    if args.is_empty() {
+        return Vec::new();
+    }
+    let constructor_key = php_symbol_key("__construct");
+    let mut candidates = ctx
+        .classes
+        .iter()
+        .filter(|(class_name, class_info)| {
+            dynamic_new_class_is_planning_candidate(
+                ctx,
+                class_name,
+                class_info,
+                &constructor_key,
+                args,
+            )
+        })
+        .map(|(class_name, _)| class_name.clone())
+        .collect::<Vec<_>>();
+    candidates.sort();
+    candidates
+}
+
+/// Returns true when a dynamic `new` should construct `class_name` through a fixed-class
+/// branch instead of the generic dynamic-new opcode.
+fn dynamic_new_class_is_planning_candidate(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    class_info: &crate::types::ClassInfo,
+    constructor_key: &str,
+    args: &[Expr],
+) -> bool {
+    if class_info.is_abstract || ctx.enums.contains_key(class_name) {
+        return false;
+    }
+    if php_symbol_key(class_name).starts_with("__elephc") {
+        return false;
+    }
+    if crate::codegen_support::dynamic_new::known_dynamic_new_builtin_class_names()
+        .contains(&class_name)
+    {
+        return false;
+    }
+    // Runtime-registered builtin classes carry no source constructor body, so a fixed-class
+    // `ObjectNew` branch would reference a method symbol EIR never emits.
+    if class_info.declaration_span == Span::dummy() {
+        return false;
+    }
+    if !class_info
+        .method_decls
+        .iter()
+        .any(|method| php_symbol_key(&method.name) == constructor_key && method.has_body)
+    {
+        return false;
+    }
+    let Some(sig) = class_info.methods.get(constructor_key) else {
+        return false;
+    };
+    if sig.variadic.is_some() {
+        return false;
+    }
+    if !dynamic_new_args_need_planning(sig, args) {
+        return false;
+    }
+    dynamic_new_args_lower_to_exact_arity(ctx, sig, args)
+}
+
+/// Returns true when a constructor signature would reshape the source argument list.
+///
+/// The generic dynamic-new opcode forwards operands positionally and only selects a
+/// candidate whose constructor arity matches the operand count exactly, so any named
+/// argument, spread, or omitted optional parameter needs the planned path.
+fn dynamic_new_args_need_planning(sig: &FunctionSig, args: &[Expr]) -> bool {
+    crate::types::call_args::has_named_args(args)
+        || args.iter().any(is_spread_arg)
+        || sig.params.len() != args.len()
+}
+
+/// Returns true when `lower_args_with_signature` resolves this call to exactly one operand
+/// per declared constructor parameter.
+///
+/// The fixed-class `ObjectNew` opcode is arity-exact, and the shared argument lowering falls
+/// back to a raw source-order operand list for call shapes it cannot resolve (dynamic
+/// associative spreads, multiple spreads, spreads that do not feed the parameter tail). Those
+/// shapes must keep the generic dynamic-new opcode rather than produce a mis-arity call.
+fn dynamic_new_args_lower_to_exact_arity(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) -> bool {
+    let regular_param_count = crate::types::call_args::regular_param_count(sig);
+    if crate::types::call_args::has_named_args(args) {
+        let Ok(plan) =
+            crate::types::call_args::plan_call_args_with_regular_param_count_and_assoc_spreads(
+                sig,
+                args,
+                args[0].span,
+                regular_param_count,
+                false,
+                true,
+                &assoc_spread_sources(ctx, args),
+            )
+        else {
+            return false;
+        };
+        return !plan.has_spread_args() && plan.regular_args.len() == sig.params.len();
+    }
+    if args.iter().any(is_spread_arg) {
+        return single_trailing_indexed_spread_arg(ctx, args)
+            .is_some_and(|spread_idx| spread_idx <= regular_param_count);
+    }
+    if args.len() > sig.params.len() {
+        return false;
+    }
+    (args.len()..sig.params.len()).all(|index| {
+        sig.defaults
+            .get(index)
+            .is_some_and(|default| default.is_some())
+    })
+}
+
 /// Lowers one of PHP's six internal-array-pointer builtins as a cursor-slot operation.
 ///
 /// The builtin is selected through the registry's typed
@@ -1122,11 +1138,11 @@ fn rewrite_literal_param_bindings(sig: &FunctionSig, args: &[Expr]) -> Option<Ve
 /// `ArrayPtrSeek` to compute the new cursor, stores it back, and then boxes the value at
 /// the new position — the same two-step shape PHP's own implementations use.
 ///
-/// Returns `None` for anything this path cannot own (named/spread arguments or a wrong
-/// argument count) so the generic builtin path still runs. The checker has already rejected
-/// addressable receivers such as properties and array elements with a source-level diagnostic
-/// (`crate::builtins::array::internal_pointer`); temporary call/match/ternary results reach
-/// this path and are materialized into a hidden local above.
+/// Returns `None` for anything this path cannot own (named/spread arguments, a wrong
+/// argument count, or a receiver that is not a plain variable) so the generic builtin path
+/// still runs. The checker has already rejected those shapes with a source-level
+/// diagnostic (`crate::builtins::array::internal_pointer`), so reaching the generic path
+/// in a successful compile is not possible.
 fn lower_array_internal_pointer(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
@@ -1146,38 +1162,10 @@ fn lower_array_internal_pointer(
     {
         return None;
     }
-    // php-src accepts any object for these helpers, emits the deprecation, and returns
-    // false without moving a cursor. The checker admits the FFI classes; their lowering
-    // must not treat the receiver as an array container.
-    let object_receiver = match &args[0].kind {
-        ExprKind::Variable(variable) => matches!(ctx.local_type(variable), PhpType::Object(_)),
-        _ => false,
+    let ExprKind::Variable(variable) = &args[0].kind else {
+        return None;
     };
-    if object_receiver {
-        let value = lower_expr(ctx, &args[0]);
-        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(args[0].span));
-        return Some(ctx.emit_value(
-            Op::ConstBool,
-            Vec::new(),
-            Some(Immediate::Bool(false)),
-            PhpType::Bool,
-            Op::ConstBool.default_effects(),
-            Some(expr.span),
-        ));
-    }
-    // A non-variable receiver (a call result such as `current($xml->xpath(...))`) has no
-    // caller-visible cursor, so materialize its value once into a hidden array local. The
-    // cursor then lives beside that local exactly like a source variable's.
-    let variable = match &args[0].kind {
-        ExprKind::Variable(variable) => variable.clone(),
-        _ => {
-            let value = lower_expr(ctx, &args[0]);
-            let ty = ctx.builder.value_php_type(value.value);
-            let temp = ctx.declare_hidden_temp(ty.clone());
-            store_value_into_temp(ctx, &temp, ty, value, args[0].span);
-            temp
-        }
-    };
+    let variable = variable.clone();
     let container = ctx.load_local(&variable, Some(args[0].span));
     let cursor_slot = ctx.array_pointer_cursor_slot(&variable);
     let cursor = ctx
@@ -1206,7 +1194,7 @@ fn lower_array_internal_pointer(
     } else {
         crate::ir::RuntimeFnId::ArrayPtrValue
     };
-    let result = ctx.emit_value(
+    Some(ctx.emit_value(
         Op::RuntimeCall,
         vec![container.value, cursor],
         Some(Immediate::RuntimeCall(
@@ -1215,14 +1203,29 @@ fn lower_array_internal_pointer(
         PhpType::Mixed,
         effects_lookup::runtime_effects(),
         Some(expr.span),
-    );
-    // A later store (an `if` join boxing the local, say) can widen the slot to Mixed after
-    // this load was lowered, which turns the concrete load into an owned unbox. Retire it
-    // provisionally; builder finalization prunes the release while the slot stays concrete.
-    if ctx.value_needs_release_after_use(container) {
-        crate::ir_lower::ownership::release_if_owned(ctx, container, Some(expr.span));
-    }
-    Some(result)
+    ))
+}
+
+/// Emits the generic runtime class-name dispatch for `new $class(...)`.
+///
+/// The class-name operand is already lowered so both the direct path and the
+/// planned-dispatch fallback branch can share it.
+fn lower_new_dynamic_generic(
+    ctx: &mut LoweringContext<'_, '_>,
+    name_value: LoweredValue,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    let mut operands = vec![name_value.value];
+    operands.extend(lower_args(ctx, args));
+    ctx.emit_value(
+        Op::DynamicObjectNewMixed,
+        operands,
+        None,
+        PhpType::Mixed,
+        Op::DynamicObjectNewMixed.default_effects(),
+        Some(expr.span),
+    )
 }
 
 pub(crate) use indexed_array_literals::ir_array_storage_type;

@@ -1,6 +1,8 @@
 ---
 title: "mysqli_field_count()"
 description: "Returns how many columns the last query produced."
+sidebar:
+  order: 125
 ---
 
 ## mysqli_field_count()
@@ -18,9 +20,8 @@ Returns how many columns the last query produced.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

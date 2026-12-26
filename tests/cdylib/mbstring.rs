@@ -31,6 +31,7 @@ fn test_mbstring_library_initialization() {
                 result.status, String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
             assert_eq!(result.stdout, b"configured:5:4:preserved\n");
         }
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -66,6 +67,7 @@ fn test_mbstring_library_configuration_failure() {
         assert!(result.status.success(), "{case}/{symbol}: {}\n{}\n{}", result.status,
             String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
         assert_eq!(result.stdout, b"configuration failure:host alive\n");
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -84,6 +86,7 @@ fn test_mbstring_library_all_targets() {
         let result = Command::new("clang").current_dir(&dir).args(["-target", triple, "-c", "text.s", "-o", "text.o"])
             .output().unwrap();
         assert!(result.status.success(), "{name}: {}", String::from_utf8_lossy(&result.stderr));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
 

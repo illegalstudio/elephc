@@ -1,6 +1,8 @@
 ---
 title: "array_merge_recursive()"
 description: "Recursively merges two arrays, combining scalar collisions into lists."
+sidebar:
+  order: 25
 ---
 
 ## array_merge_recursive()
@@ -18,9 +20,8 @@ Recursively merges two arrays, combining scalar collisions into lists.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

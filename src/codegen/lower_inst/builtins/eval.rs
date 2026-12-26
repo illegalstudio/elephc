@@ -39,7 +39,6 @@ const EVAL_STATUS_UNCAUGHT_THROWABLE: i64 = 3;
 const EVAL_STATUS_UNSUPPORTED: i64 = 4;
 const EVAL_STATUS_ESCAPING_PCNTL_CALLABLE: i64 = 6;
 const EVAL_STATUS_USER_FATAL: i64 = 7;
-const EVAL_STATUS_EXIT: i64 = 8;
 const EVAL_PARSE_ERROR_MESSAGE: &str = "Parse error: eval() fragment is invalid\n";
 const EVAL_UNSUPPORTED_MESSAGE: &str =
     "Fatal error: eval() fragment uses an unsupported construct\n";
@@ -60,15 +59,9 @@ const EVAL_CALLED_CLASS_LEN_OFFSET: usize = 80;
 const EVAL_RELOAD_THROWABLE_OFFSET: usize = 88;
 const EVAL_RELOAD_THROW_OWNER_OFFSET: usize = 96;
 const EVAL_RELOAD_VALUE_OWNER_OFFSET: usize = 144;
-const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
-/// Whether catalog registration must resume before scope flush or before interpreter entry.
-const EVAL_CATALOG_PHASE_OFFSET: usize = 200;
-const EVAL_BRIDGE_STACK_BYTES: usize = 208;
+const EVAL_BRIDGE_STACK_BYTES: usize = 192;
 const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
-const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
 const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
-const EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT: i64 = 1 << 5;
-const EVAL_SCOPE_FLAG_NATIVE_DETACHED: i64 = 1 << 6;
 const EVAL_CLASS_LOOKUP_GET_CLASS: i64 = 0;
 const EVAL_CLASS_LOOKUP_GET_PARENT_CLASS: i64 = 1;
 const EVAL_MEMBER_LOOKUP_METHOD_EXISTS: i64 = 0;
@@ -94,7 +87,6 @@ const NATIVE_MEMBER_ATTRIBUTE_METHOD: u8 = 0;
 const NATIVE_MEMBER_ATTRIBUTE_PROPERTY: u8 = 1;
 const NATIVE_MEMBER_ATTRIBUTE_CLASS_CONSTANT: u8 = 2;
 const NATIVE_MEMBER_ATTRIBUTE_CLASS: u8 = 3;
-const NATIVE_MEMBER_ATTRIBUTE_FUNCTION: u8 = 4;
 const NATIVE_ATTRIBUTE_ARGS_UNSUPPORTED: u8 = 0;
 const NATIVE_ATTRIBUTE_ARGS_SUPPORTED: u8 = 1;
 const NATIVE_ATTRIBUTE_ARG_NULL: u8 = 0;
@@ -148,9 +140,6 @@ struct EvalNativeFunctionRegistration {
     signature: FunctionSig,
     bridge_supported: bool,
     is_internal: bool,
-    /// The target is a compiled runtime builtin reached through its callable wrapper, not a
-    /// function of this module.
-    runtime_builtin: bool,
 }
 
 /// A module-local method signature that can be registered with the eval context.
@@ -226,14 +215,7 @@ struct EvalNativeAbstractPropertyRegistration {
 struct EvalNativePropertyDefaultRegistration {
     class_name: String,
     property_name: String,
-    default: EvalNativePropertyDefault,
-}
-
-/// Property default metadata separates stored values from deferred materialization failures.
-enum EvalNativePropertyDefault {
-    Value(EvalNativeCallableDefault),
-    EnumCase(crate::codegen::const_default_values::EnumCaseDefault),
-    DeferredError(String),
+    default: EvalNativeCallableDefault,
 }
 
 /// A module-local member attribute that can be registered with the eval context.
@@ -264,29 +246,22 @@ mod inventories;
 mod symbol_queries;
 mod argument_results;
 mod context_registration;
-mod context_initialization;
 mod registration_collection;
 mod member_collection;
 mod signature_metadata;
 mod default_expressions;
 mod default_constants;
-mod default_errors;
-mod default_source;
 mod user_constants;
 mod function_registration;
-mod runtime_bridge;
 mod method_registration;
 mod constructor_registration;
 mod property_attribute_registration;
 mod constructor_params;
 mod function_params;
 mod scope_context;
-#[cfg(test)]
-mod scope_native_snapshot_tests;
 mod sync_inventory;
 mod scope_io;
 mod scope_reload;
-mod scope_reload_checks;
 mod status;
 
 #[allow(unused_imports)]
@@ -304,7 +279,6 @@ use symbol_queries::*;
 use argument_results::*;
 #[allow(unused_imports)]
 use context_registration::*;
-use context_initialization::*;
 
 /// Returns the hidden eval-context local of this function, when it has one.
 ///
@@ -325,12 +299,10 @@ use signature_metadata::*;
 use default_expressions::*;
 #[allow(unused_imports)]
 use default_constants::*;
-use default_errors::*;
 #[allow(unused_imports)]
 use user_constants::*;
 #[allow(unused_imports)]
 use function_registration::*;
-use runtime_bridge::*;
 #[allow(unused_imports)]
 use method_registration::*;
 #[allow(unused_imports)]
@@ -351,36 +323,25 @@ use scope_io::*;
 use scope_reload::*;
 #[allow(unused_imports)]
 use status::*;
-pub(in crate::codegen::lower_inst::builtins) use status::emit_eval_status_helper_body;
 
 /// Installing the compiled OPcache configuration is a STARTUP concern, not an eval one, so
 /// `crate::codegen::frame` reaches it directly from the prologue.
 pub(crate) use context_registration::configure_eval_opcache;
-pub(in crate::codegen::lower_inst::builtins) use context_registration::register_eval_inventory;
 pub(super) use calls::lower_eval;
 pub(super) use dynamic_calls::{
-    lower_eval_context_free_method_call, lower_eval_function_call, lower_eval_function_call_array,
-    lower_eval_method_call, lower_eval_native_frame_static_method_call,
-    lower_eval_native_frame_static_property_get, lower_eval_native_frame_static_property_set,
-    lower_eval_object_new, lower_eval_object_new_dynamic_fallback, lower_eval_static_method_call,
+    lower_eval_function_call, lower_eval_function_call_array, lower_eval_method_call,
+    lower_eval_native_frame_static_method_call, lower_eval_native_frame_static_property_get,
+    lower_eval_native_frame_static_property_set, lower_eval_object_new,
+    lower_eval_object_new_dynamic_fallback, lower_eval_static_method_call,
 };
-pub(in crate::codegen::lower_inst) use constructorless::lower_pgsql_runtime_fetch;
-mod constructorless;
-pub(super) use constructorless::lower_eval_constructorless_fallback;
-mod reflection_class;
-pub(super) use reflection_class::lower_eval_reflection_class_build_call;
-mod method_lookup;
-pub(super) use method_lookup::lower_eval_abstract_method_guard;
 pub(super) use introspection::{
-    emit_context_free_object_class_name, emit_discarded_object_string_context,
-    lower_eval_callable_call_array,
-    lower_eval_class_relation, lower_eval_is_callable, lower_eval_member_exists,
-    lower_eval_object_class_name, lower_eval_object_is_a, lower_eval_object_is_a_dynamic,
+    lower_eval_callable_call_array, lower_eval_class_relation, lower_eval_is_callable,
+    lower_eval_member_exists, lower_eval_object_class_name, lower_eval_object_is_a,
+    lower_eval_object_is_a_dynamic,
 };
-pub(in crate::codegen::lower_inst) use introspection::lower_callable_parameter_is_by_ref;
 pub(super) use scope_access::{lower_eval_scope_get, lower_eval_scope_set};
 pub(super) use symbol_queries::{
     has_eval_context, lower_eval_class_constant_fetch, lower_eval_class_exists,
-    lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_constant_fetch_or_global,
-    lower_eval_function_exists, lower_eval_static_property_get, lower_eval_static_property_set,
+    lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_function_exists,
+    lower_eval_static_property_get, lower_eval_static_property_set,
 };

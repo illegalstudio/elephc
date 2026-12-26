@@ -1,6 +1,8 @@
 ---
 title: "ctype_alnum() - internals"
 description: "Compiler internals for ctype_alnum(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 947
 ---
 
 ## `ctype_alnum()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for ctype_alnum(): lowering path, type checks, 
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/ctype_alnum.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/ctype_alnum.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -24,9 +26,9 @@ description: "Compiler internals for ctype_alnum(): lowering path, type checks, 
 - **Validation**: `signature`
 - **Result type source**: `declared`
 - **Result ownership**: `may_alias_arguments`
-- **Effects**: `static (1 declared effects)`
+- **Effects**: `static (0 declared effects)`
 - **Requirements**: `static (0 requirements)`
-- **Callable policy**: `dynamic_target`
+- **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`
 
 ## EIR and runtime boundary
@@ -37,7 +39,7 @@ description: "Compiler internals for ctype_alnum(): lowering path, type checks, 
 ## Signature summary
 
 ```php
-function ctype_alnum(mixed $text): bool
+function ctype_alnum(string $text): bool
 ```
 
 ## What the type checker enforces

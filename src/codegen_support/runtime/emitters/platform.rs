@@ -18,21 +18,17 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // I/O runtime functions
     // The terminal-stdout indirection every echo/print travels through. Always
     // emitted (every program can echo); its body differs for `--web` builds.
-    io::emit_stdout_write(emitter, features.web, mbstring, features.ffi);
+    io::emit_stdout_write(emitter, features.web, mbstring);
     // Backs file_get_contents('php://input'); reads the request body under --web,
     // returns false (null) otherwise. Always emitted so the EIR call resolves.
     io::emit_php_input(emitter, features.web);
     // Preserve host status handling and shared mbstring MIME metadata for header operations.
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
-    io::emit_flush(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
-    io::emit_fopen(emitter, features.user_stream_wrapper);
-    io::emit_simplexml_wrapper_failure(emitter);
-    io::emit_fileinfo_streams(emitter);
+    io::emit_fopen(emitter);
     io::emit_fgets(emitter);
-    io::emit_read_ahead(emitter);
     io::emit_feof(emitter);
     io::emit_stream_isatty(emitter);
     io::emit_stream_select(emitter);
@@ -54,22 +50,12 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_format_sockaddr_unix(emitter);
     io::emit_data_stream(emitter);
     io::emit_apply_stream_filter(emitter);
-    io::emit_stream_decode_buffer(emitter);
-    io::emit_stream_inflate(emitter);
-    io::emit_stream_bunzip(emitter);
-    io::emit_stream_url_contents(emitter);
-    io::emit_stream_inner_sources(emitter);
-    io::emit_include_open(emitter);
-    io::emit_include_read(emitter);
-    io::emit_url_password(emitter);
-    io::emit_stream_php_filter(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);
     io::emit_https(emitter);
     io::emit_fsockopen(emitter);
     io::emit_stream_wrapper_register(emitter);
     io::emit_stream_wrapper_unregister(emitter);
-    io::emit_stream_registry(emitter);
     io::emit_stream_socket_server(emitter);
     io::emit_stream_socket_client(emitter);
     io::emit_unix_socket_server(emitter);
@@ -80,17 +66,13 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_socket_recvfrom(emitter);
     io::emit_stream_socket_get_name(emitter);
     io::emit_stream_socket_pair(emitter);
-    io::emit_popen(emitter, features.web);
+    io::emit_popen(emitter);
     io::emit_pclose(emitter);
     io::emit_opendir(emitter);
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
-    io::emit_stream_get_meta_data(emitter, features.user_stream_wrapper);
-    if features.user_stream_wrapper {
-        io::emit_zip_register_stream_meta(emitter);
-    }
-    io::emit_stream_wrapper_class(emitter);
+    io::emit_stream_get_meta_data(emitter);
     io::emit_gethostname(emitter);
     io::emit_gethostbyname(emitter);
     io::emit_gethostbyaddr(emitter);
@@ -100,10 +82,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_servent_load(emitter);
     io::emit_getservbyname(emitter);
     io::emit_getservbyport(emitter);
+    io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
-    io::emit_get_bool_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
     io::emit_apply_socket_server_opts(emitter);
     io::emit_socket_backlog(emitter);
@@ -112,9 +94,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
-    io::emit_stream_write_notice(emitter);
     io::emit_wrapper_unbox_int(emitter);
-    io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
     io::emit_user_wrapper_fread(emitter);
     io::emit_user_wrapper_fwrite(emitter);
@@ -140,10 +120,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_user_wrapper_dir_rewinddir(emitter);
     io::emit_touch_meta_array(emitter);
     io::emit_stash_connect_host(emitter);
-    // Growable per-fd tables: the shared grow path and the --web request clear.
-    crate::codegen_support::fd_tables::emit_fd_slot_grow(emitter);
-    crate::codegen_support::fd_tables::emit_fd_table_clear(emitter);
-    crate::codegen_support::fd_tables::emit_mark_standard_streams_once(emitter);
     io::emit_fire_notification(emitter);
     io::emit_user_wrapper_stream_cast(emitter);
     io::emit_stream_filter_register(emitter);
@@ -151,12 +127,14 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_filter_attach_user(emitter);
     io::emit_apply_user_stream_filter(emitter);
     io::emit_user_filter_brigade_invoke(emitter);
-    io::emit_user_filter_release_fd(emitter, features.popen_resource);
+    io::emit_user_filter_release_fd(emitter);
     io::emit_var_dump_array_int(emitter);
     io::emit_var_dump_array_str(emitter);
     io::emit_var_dump_array_bool(emitter);
     io::emit_var_dump_array_float(emitter);
     io::emit_var_dump_indexed(emitter);
+    io::emit_vd_container_adapters(emitter);
+    io::emit_vd_dll_adapters(emitter);
     io::emit_var_dump_value(emitter);
     io::emit_var_dump_open_container(emitter);
     io::emit_var_dump_close_container(emitter);
@@ -181,7 +159,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
-    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);
@@ -197,7 +174,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // __rt_pr_write, and the process-exit paths reference them unconditionally.
     io::emit_var_dump_write(emitter);
     io::emit_ob_start(emitter);
-    io::emit_ob_handler_fatal(emitter);
     io::emit_ob_append(emitter);
     io::emit_ob_contents(emitter);
     io::emit_ob_queries(emitter);
@@ -230,11 +206,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
-    io::emit_fopen_php_url(emitter);
-    io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
-    if features.user_stream_wrapper {
-        io::emit_file_get_contents_wrapper(emitter);
-    }
+    io::emit_file_get_contents_url(emitter);
     io::emit_fputcsv(emitter);
     io::emit_basename(emitter);
     io::emit_dirname(emitter);
@@ -282,7 +254,6 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     fibers::emit_fiber_free_stack(emitter);
     fibers::emit_fiber_switch(emitter);
     fibers::emit_fiber_entry(emitter);
-    fibers::force_close::emit(emitter);
     fibers::emit_fiber_construct(emitter);
     fibers::emit_fiber_throw_state_error(emitter);
     fibers::emit_fiber_start(emitter);
@@ -313,34 +284,6 @@ mod tests {
                 assert_eq!(assembly.contains("__rt_mbstring_output_header:"), selected, "{name}");
                 assert_eq!(assembly.contains("elephc_mbstring_response_commit_v1"), selected, "{name}");
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod zip_metadata_runtime_tests {
-    use super::*;
-    use crate::codegen_support::platform::Target;
-
-    /// Verifies the zip wrapper metadata helpers follow the user-wrapper feature gate.
-    #[test]
-    fn zip_stream_runtime_helpers_are_gated() {
-        for name in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_platform_runtime(&mut emitter, RuntimeFeatures::none());
-            let assembly = emitter.output();
-            assert!(assembly.contains("elephc_runtime_stream_wrapper_class"), "{name}");
-            assert!(!assembly.contains("__rt_zip_register_stream_meta"), "{name}");
-            assert!(!assembly.contains("__rt_file_get_contents_wrapper"), "{name}");
-            assert!(!assembly.contains("_zip_stream_uri"), "{name}");
-
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_platform_runtime(&mut emitter, RuntimeFeatures {
-                user_stream_wrapper: true, ..RuntimeFeatures::none()
-            });
-            let assembly = emitter.output();
-            assert!(assembly.contains("__rt_zip_register_stream_meta"), "{name}");
-            assert!(assembly.contains("__rt_file_get_contents_wrapper"), "{name}");
         }
     }
 }

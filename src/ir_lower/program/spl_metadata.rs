@@ -71,8 +71,6 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
     match class_name {
         "EmptyIterator" => &["current", "key", "next", "rewind", "valid"],
         "ArrayIterator" => &[
-            "__elephc_offset_index",
-            "__elephc_fetch_for_write",
             "current",
             "key",
             "next",
@@ -86,10 +84,6 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
             "count",
         ],
         "ArrayObject" => &[
-            "__elephc_offset_index",
-            "__elephc_fetch_for_write",
-            // Reached only through the unserialize restore table, to re-check the iterator class.
-            crate::names::ARRAY_OBJECT_RESTORE_HOOK,
             "getIterator",
             "count",
             "offsetExists",
@@ -198,9 +192,9 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
             "offsetSet",
             "offsetUnset",
         ],
-        "SplHeap" => &["current", "key", "next", "rewind", "valid", "count"],
+        "SplHeap" => &["current", "key", "next", "rewind", "valid", "count", "__serialize", "__unserialize"],
         "SplMaxHeap" | "SplMinHeap" => &["compare"],
-        "SplPriorityQueue" => &["current", "key", "next", "rewind", "valid", "count"],
+        "SplPriorityQueue" => &["current", "key", "next", "rewind", "valid", "count", "__serialize", "__unserialize"],
         "SplObjectStorage" => &[
             "current",
             "key",
@@ -220,13 +214,17 @@ pub(super) fn required_builtin_spl_metadata_methods(class_name: &str) -> &'stati
         "RecursiveRegexIterator" => &["accept", "current", "key", "hasChildren", "getChildren"],
         "ParentIterator" => &["accept", "getChildren"],
         "RecursiveIteratorIterator" => &[
+            "__construct",
             "current",
             "key",
             "next",
             "rewind",
             "valid",
             "getInnerIterator",
+            "callHasChildren",
+            "callGetChildren",
         ],
+        "RecursiveTreeIterator" => &["__construct", "current", "key"],
         "SplFileInfo" => &["__toString"],
         "SplFileObject" => &[
             "current",

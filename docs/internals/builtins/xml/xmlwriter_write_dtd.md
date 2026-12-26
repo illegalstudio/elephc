@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_write_dtd() - internals"
 description: "Compiler internals for xmlwriter_write_dtd(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1061
 ---
 
 ## `xmlwriter_write_dtd()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for xmlwriter_write_dtd(): lowering path, type 
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_xml.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_xml.rs)
-- **Lowering**: [`src/xml_prelude/build/writer.rs`](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/writer.rs) (`xmlwriter_write_dtd`)
+- **Lowering**: [`src/xml_prelude/build/writer.rs`:1326](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/writer.rs#L1326) (`xmlwriter_write_dtd`)
 - **Function symbol**: `xmlwriter_write_dtd()`
 
 

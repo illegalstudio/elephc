@@ -7,15 +7,12 @@
 //! Key details:
 //! - Retains constructor, visibility, eval-barrier, callable, and late-static-binding checks.
 
-use super::null_coalesce::{
-    coalesce_default_type, null_coalesce_buffer_merge_type, null_coalesce_result_type,
-    operand_is_never_null,
-};
+use super::null_coalesce::{null_coalesce_result_type, operand_is_never_null};
 use super::{body_must_not_use_this, Checker};
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::pcntl_constants::pcntl_int_constants;
-use crate::types::{PhpType, TypeEnv};
+use crate::types::{packed_type_size, PhpType, TypeEnv};
 
 impl Checker {
     /// Infers types for calls, closures, objects, property access, assignments, and generators.
@@ -56,67 +53,27 @@ impl Checker {
                     self.builtin_call_types.insert(expr.span, ty.clone());
                     return Ok(ty);
                 }
-                // A direct user call can hand promotable `array<int>` arguments on raw, and its
-                // promotable result reads as the `array<mixed>` view unless a sink takes it raw.
-                let callee = self
-                    .canonical_function_name_folded(name.as_str())
-                    .unwrap_or_else(|| name.as_str().to_string());
-                // A call redirected to a typed clone still checks against the original first:
-                // the original keeps the specialization (and the diagnostics) this call gives it,
-                // and the clone, checked last, owns the call-site records lowering reads.
-                let clone = self.prepare_promotable_call_args(&callee, &args, env, expr.span)?;
-                let mut ty = self.check_function_call(name.as_str(), &args, expr.span, env)?;
-                if let Some(clone) = &clone {
-                    let warnings = self.warnings.len();
-                    ty = self.check_function_call(clone, &args, expr.span, env)?;
-                    self.warnings.truncate(warnings);
-                }
-                self.confirm_promotable_call_args(env)?;
-                self.flush_promotable_reresolutions()?;
-                let target = clone.as_deref().unwrap_or(&callee);
-                Ok(self.promotable_call_result_view(target, expr.span, ty))
+                self.check_function_call(name.as_str(), &args, expr.span, env)
             }
             ExprKind::BufferNew { element_type, len } => {
                 let len_ty = self.infer_type(len, env)?;
-                // A length takes what a buffer index takes. Checked int arithmetic such as
-                // `$n + 1` infers `mixed` (PHP promotes an overflowing result to float), so a
-                // `mixed` or `int|float` length is converted at runtime, where a value that is
-                // not a whole number in range fails the allocation's length validation.
-                if !matches!(len_ty, PhpType::Int | PhpType::Mixed)
-                    && !len_ty.is_int_float_union()
-                {
+                if len_ty != PhpType::Int {
                     return Err(CompileError::new(
                         expr.span,
                         "buffer_new<T>() length must be integer",
                     ));
                 }
-                let elem_ty = self.resolve_buffer_element_type(
-                    element_type,
-                    expr.span,
-                    "buffer_new<T>() requires a POD scalar, pointer, or packed class element type",
-                )?;
+                let elem_ty = self.resolve_type_expr(element_type, expr.span)?;
+                if packed_type_size(&elem_ty, &self.packed_classes).is_none() {
+                    return Err(CompileError::new(
+                        expr.span,
+                        "buffer_new<T>() requires a POD scalar, pointer, or packed class element type",
+                    ));
+                }
                 Ok(PhpType::Buffer(Box::new(elem_ty)))
             }
             ExprKind::BitNot(inner) => {
                 let ty = self.infer_type(inner, env)?;
-                if let Some(class) = crate::types::object_operators::operator_class(&ty)
-                    .or_else(|| crate::types::object_operators::cast_class_with_classes(&ty, &self.classes)) {
-                    if class.operators.is_some_and(|ops| ops.bit_not.is_some()) {
-                        return Ok(PhpType::Mixed);
-                    }
-                    if class.operators.is_some_and(|ops| ops.operand_dispatch
-                        == elephc_builtin_contract::ObjectOperandDispatch::NumericConversion) {
-                        return Err(CompileError::new(expr.span, "Bitwise NOT requires integer operand"));
-                    }
-                    return Ok(PhpType::Object(class.name.to_string()));
-                }
-                if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
-                    return Ok(PhpType::Mixed);
-                }
-                // `~` on a string flips every byte (`crate::ir_lower::string_bitwise`).
-                if ty == PhpType::Str {
-                    return Ok(PhpType::Str);
-                }
                 if !matches!(ty, PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Void) {
                     return Err(CompileError::new(
                         expr.span,
@@ -135,18 +92,7 @@ impl Checker {
                 let operand_env = probed_env.as_ref().unwrap_or(env);
                 let vt = self.infer_null_probe_operand(value, operand_env)?;
                 let value_is_never_null = operand_is_never_null(self, value, &vt, operand_env);
-                let dt = coalesce_default_type(default, self.infer_type(default, env)?);
-                if let Some(buffer) = null_coalesce_buffer_merge_type(
-                    self,
-                    value,
-                    &vt,
-                    value_is_never_null,
-                    default,
-                    &dt,
-                    expr.span,
-                )? {
-                    return Ok(buffer);
-                }
+                let dt = self.infer_type(default, env)?;
                 Ok(null_coalesce_result_type(self, value_is_never_null, vt, dt))
             }
             ExprKind::Pipe { value, callable } => {
@@ -160,14 +106,14 @@ impl Checker {
                 ..
             } => {
                 let mut scoped_env = env.clone();
-                self.with_preserved_binding_flow(|checker| checker.check_assignment_expression(
+                self.check_assignment_expression(
                     target,
                     value,
                     result_target.as_deref(),
                     prelude,
                     expr.span,
                     &mut scoped_env,
-                ))
+                )
             }
             ExprKind::ConstRef(name) => {
                 let constant_name = name.as_str().trim_start_matches('\\');
@@ -201,7 +147,6 @@ impl Checker {
                 captures,
                 capture_refs,
                 by_ref_return: _,
-                ..
             } => {
                 if *is_static {
                     body_must_not_use_this(body, expr.span)?;
@@ -238,29 +183,6 @@ impl Checker {
             ExprKind::NewObject { class_name, args } => {
                 self.infer_new_object_type(class_name.as_str(), args, expr, env)
             }
-            // `generics::classes` rewrites every generic construction to a `NewObject` naming
-            // the instantiated class, so one arriving here means no template answered it — the
-            // named class declares no type parameters. Reported rather than widened: a
-            // template has no representation, and inferring `Plain` for `new Plain<int>()`
-            // would compile a program whose type arguments meant nothing.
-            ExprKind::NewGeneric { class_type, args } => {
-                if let Some(instantiated) =
-                    self.infer_written_generic_construction(class_type, args, expr, env)?
-                {
-                    return Ok(instantiated);
-                }
-                Err(CompileError::new(
-                expr.span,
-                &format!(
-                    "'{}' is written with type arguments but declares no type parameters",
-                    match class_type {
-                        crate::parser::ast::TypeExpr::GenericClass { name, .. } =>
-                            name.as_str().to_string(),
-                        other => crate::generics::describe_type(other),
-                    }
-                ),
-                ))
-            }
             ExprKind::Clone(inner) => {
                 let ty = self.infer_type(inner, env)?;
                 match ty.codegen_repr() {
@@ -277,7 +199,7 @@ impl Checker {
                 // return Mixed.
                 // The unpack-after-named shape is syntactic in
                 // PHP, so it is still rejected without a known constructor.
-                self.require_valid_unresolved_call_argument_order(args, "Dynamic constructor")?;
+                self.require_no_spread_after_named_args(args, "Dynamic constructor")?;
                 for arg in args {
                     let value = match &arg.kind {
                         ExprKind::NamedArg { value, .. } => value.as_ref(),
@@ -296,18 +218,7 @@ impl Checker {
                 self.record_unresolved_callee_argument_aliases(args);
                 self.infer_type(name_expr, env)?;
                 for arg in args {
-                    let ty = self.infer_type(arg, env)?;
-                    // The selected constructor may declare a scalar parameter: EIR lowering
-                    // checks a runtime-typed positional argument against it, through the
-                    // fixed-class binding of each class whose constructor needs the check.
-                    let positional = !matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. });
-                    if positional
-                        && [PhpType::Int, PhpType::Float, PhpType::Str, PhpType::Bool].iter().any(|declared| {
-                            crate::types::param_binding::runtime_scalar_guard_needed(declared, &ty, self.strict_types)
-                        })
-                    {
-                        self.record_scalar_guard_arg_site(arg.span);
-                    }
+                    self.infer_type(arg, env)?;
                 }
                 Ok(PhpType::Mixed)
             }
@@ -375,22 +286,10 @@ impl Checker {
             ExprKind::ObjectClassName { object } => {
                 let object_type = self.infer_type(object, env)?;
                 let object_only = match &object_type {
-                    // A callable is a Closure object (or an invokable object) at runtime;
-                    // get_class() answers for it, and refuses an implicit string or array
-                    // callable the way PHP does. A declared `callable` keeps the value it was
-                    // given, so the same runtime lookup answers for it.
-                    PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
-                    // PHP allows `$value::class` through a nullable object type; a null value
-                    // raises the same runtime error `get_class(null)` does, which the lowering
-                    // already reaches. A union with any other non-object member stays refused.
+                    PhpType::Object(_) => true,
                     PhpType::Union(members) => {
                         !members.is_empty()
-                            && members.iter().all(|member| {
-                                matches!(
-                                    member,
-                                    PhpType::Object(_) | PhpType::Void | PhpType::Never
-                                )
-                            })
+                            && members.iter().all(|member| matches!(member, PhpType::Object(_)))
                     }
                     _ => false,
                 };
@@ -406,22 +305,7 @@ impl Checker {
                 self.infer_scoped_constant_access(receiver, name, expr)
             }
             ExprKind::NewScopedObject { receiver, args } => {
-                // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-                // it, and this pass can run on a generic function's template body — which is
-                // walked and then stripped, never instantiated.
-                let receiver = &receiver.written_class_receiver();
                 let class_name = match receiver {
-                    // A generic receiver is instantiated into an ordinary named one before type checking;
-                    // a template has no class to reach through.
-                    crate::parser::ast::StaticReceiver::Generic(_) => unreachable!(
-                        "StaticReceiver::Generic must be instantiated by generics::classes"
-                    ),
-                    crate::parser::ast::StaticReceiver::Dynamic(_) => {
-                        return Err(CompileError::new(
-                            expr.span,
-                            "Dynamic class access is not supported for `new`",
-                        ));
-                    }
                     crate::parser::ast::StaticReceiver::Self_ => {
                         self.current_class.clone().ok_or_else(|| {
                             CompileError::new(
@@ -495,7 +379,7 @@ impl Checker {
                     return Err(CompileError::new(
                         inner.span,
                         &format!(
-                            "yield from expects an array literal or Generator, got {}",
+                            "yield from expects an array literal or Generator, got {:?}",
                             inner_ty
                         ),
                     ));
@@ -519,45 +403,11 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        // Descriptor dispatch can select a reference parameter at runtime. Preserve the
-        // checked XML receiver before whole-program alias storage widens its local slot.
-        self.is_native_selection_reference_argument(expr, env)?;
-        self.infer_runtime_iterated_call_arg_type(expr, env)
-    }
-
-    /// Infers one argument for a call surface that owns runtime array or Traversable iteration.
-    ///
-    /// Besides descriptor invokers, `array_push` uses this for its associative receiver
-    /// coordinator, which stages every unpacked value before mutating the receiver.
-    pub(crate) fn infer_runtime_iterated_call_arg_type(
-        &mut self,
-        expr: &Expr,
-        env: &TypeEnv,
-    ) -> Result<PhpType, CompileError> {
-        self.infer_runtime_iterated_call_arg_types(expr, env)
-            .map(|(_, element)| element)
-    }
-
-    /// Infers both the source and element types for a runtime-iterated call argument.
-    ///
-    /// The source type lets builtin checks distinguish a concrete typed array from a
-    /// Traversable or boxed array whose element layout remains unknown to native storage.
-    pub(crate) fn infer_runtime_iterated_call_arg_types(
-        &mut self,
-        expr: &Expr,
-        env: &TypeEnv,
-    ) -> Result<(PhpType, PhpType), CompileError> {
         match &expr.kind {
             ExprKind::Spread(inner) => {
-                let source = self.infer_type(inner, env)?;
-                let element = self.spread_source_element_type(
-                    source.clone(),
-                    expr.span,
-                    true,
-                )?;
-                Ok((source, element))
+                self.infer_spread_element_type(inner, expr.span, env, true)
             }
-            _ => self.infer_type(expr, env).map(|ty| (ty.clone(), ty)),
+            _ => self.infer_type(expr, env),
         }
     }
 
@@ -570,20 +420,6 @@ impl Checker {
         allow_traversable: bool,
     ) -> Result<PhpType, CompileError> {
         let ty = self.infer_type(inner, env)?;
-        self.spread_source_element_type(ty, span, allow_traversable)
-    }
-
-    /// Returns the element type a spread source of the already inferred type `ty` supplies, or
-    /// the "requires an array" diagnostic at `span`, the span of the `...` node itself.
-    ///
-    /// Split from [`Checker::infer_spread_element_type`] so the indexed-literal typing, which
-    /// types its spread sources once in its hash-spread scan, does not type them a second time.
-    pub(super) fn spread_source_element_type(
-        &self,
-        ty: PhpType,
-        span: crate::span::Span,
-        allow_traversable: bool,
-    ) -> Result<PhpType, CompileError> {
         match ty {
             PhpType::Array(elem_ty) => Ok(*elem_ty),
             PhpType::AssocArray { value, .. } => Ok(*value),

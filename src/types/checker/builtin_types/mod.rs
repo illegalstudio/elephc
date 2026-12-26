@@ -61,13 +61,11 @@ pub(crate) use fiber::patch_builtin_fiber_signatures;
 pub(crate) use magic_methods::{patch_magic_method_signatures, validate_magic_method_contracts};
 pub(crate) use reflection::{
     inject_builtin_reflection, patch_builtin_reflection_signatures,
-    program_may_reference_reflection, REFLECTION_CLASS_NAMES,
+    program_may_reference_reflection,
 };
 
 /// Injects the builtin `DateTimeInterface`, `DateTimeZone`, and `DateTimeImmutable` declarations.
-pub(crate) use datetime::{
-    inject_builtin_datetime, is_tentative_late_static_return, program_may_reference_datetime,
-};
+pub(crate) use datetime::{inject_builtin_datetime, program_may_reference_datetime};
 
 /// Injects the builtin `DatePeriod` Iterator class (the `(start, interval, end)` form).
 pub(crate) use date_period::inject_builtin_date_period;

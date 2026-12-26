@@ -92,7 +92,7 @@ fn test_error_mbstring_regex_settings_contracts() {
         ("<?php mb_regex_set_options([]);", "mb_regex_set_options() options argument must be string or null"),
         ("<?php declare(strict_types=1); mb_regex_encoding(1);", "mb_regex_encoding() encoding argument must be string or null"),
         ("<?php declare(strict_types=1); mb_regex_set_options(false);", "mb_regex_set_options() options argument must be string or null"),
-        ("<?php function encoding(): string { return mb_regex_encoding(); }", "Function 'encoding' return type expects string, got string|bool"),
+        ("<?php function encoding(): string { return mb_regex_encoding(); }", "Function 'encoding' return type expects Str, got Union([Str, Bool])"),
     ] { expect_error(source, message); }
 }
 
@@ -185,16 +185,16 @@ fn test_error_mbstring_scalar_contracts() {
 #[test]
 fn test_error_mbstring_union_returns_are_precise() {
     for (source, message) in [
-        (r#"<?php function position(): int { return mb_strpos("a", "z"); }"#,
-            "Function 'position' return type expects int, got int|false"),
+        (r#"<?php function pos(): int { return mb_strpos("a", "z"); }"#,
+            "Function 'pos' return type expects Int, got Union([Int, False])"),
         (r#"<?php function point(): int { return mb_ord("a"); }"#,
-            "Function 'point' return type expects int, got int|false"),
+            "Function 'point' return type expects Int, got Union([Int, False])"),
         (r#"<?php function character(): string { return mb_chr(-1); }"#,
-            "Function 'character' return type expects string, got string|false"),
+            "Function 'character' return type expects Str, got Union([Str, False])"),
         (r#"<?php function suffix(): string { return mb_strstr("a", "z"); }"#,
-            "Function 'suffix' return type expects string, got string|false"),
+            "Function 'suffix' return type expects Str, got Union([Str, False])"),
         (r#"<?php function encoding(): string { return mb_internal_encoding(); }"#,
-            "Function 'encoding' return type expects string, got string|bool"),
+            "Function 'encoding' return type expects Str, got Union([Str, Bool])"),
     ] { expect_error(source, message); }
 }
 
@@ -211,7 +211,7 @@ fn test_error_mbstring_array_contracts() {
         ("<?php mb_str_split([]);", "mb_str_split() string argument must be string"),
         ("<?php mb_str_split(\"a\", []);", "mb_str_split() length argument must be int"),
         ("<?php mb_list_encodings(1);", "mb_list_encodings() takes no arguments"),
-        ("<?php mb_list_encodings(...$missing);", "Spread operator requires an array"),
+        ("<?php mb_list_encodings(...$missing);", "Undefined variable: $missing"),
         ("<?php mb_list_encodings(...42);", "Spread operator requires an array"),
         ("<?php mb_encoding_aliases();", "mb_encoding_aliases() takes exactly 1 argument"),
         ("<?php mb_encoding_aliases([]);", "mb_encoding_aliases() encoding argument must be string"),

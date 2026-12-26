@@ -115,9 +115,6 @@ impl fmt::Display for NativeError {
                 ProjectContext::Found(root) => {
                     write!(formatter, "\nproject: {}", root.display())?;
                 }
-                ProjectContext::Missing { searched_from } if searched_from.as_os_str().is_empty() => {
-                    write!(formatter, "\nproject: not found")?;
-                }
                 ProjectContext::Missing { searched_from } => {
                     write!(
                         formatter,
@@ -138,22 +135,6 @@ impl fmt::Display for NativeError {
     }
 }
 
-impl NativeError {
-    /// The recovery command and the directory it must run in (the project root, or where the
-    /// project search started), for callers that run it instead of printing it.
-    pub(crate) fn recovery_parts(&self) -> Option<(String, Option<std::path::PathBuf>)> {
-        let command = self.recovery.clone()?;
-        let directory = match &self.project {
-            Some(ProjectContext::Found(root)) => Some(root.clone()),
-            Some(ProjectContext::Missing { searched_from }) if !searched_from.as_os_str().is_empty() => {
-                Some(searched_from.clone())
-            }
-            Some(ProjectContext::Missing { .. }) | None => None,
-        };
-        Some((command, directory))
-    }
-}
-
 /// Formats a recovery command so it can be pasted from any current directory.
 pub(crate) fn recovery_from_project(root: &std::path::Path, command: &str) -> String {
     format!("cd -- {} && {command}", shell_quote(root))
@@ -163,12 +144,10 @@ pub(crate) fn recovery_from_project(root: &std::path::Path, command: &str) -> St
 fn format_recovery(project: Option<&ProjectContext>, command: &str) -> String {
     match project {
         Some(ProjectContext::Found(root)) => recovery_from_project(root, command),
-        Some(ProjectContext::Missing { searched_from })
-            if !searched_from.as_os_str().is_empty() =>
-        {
+        Some(ProjectContext::Missing { searched_from }) => {
             recovery_from_project(searched_from, command)
         }
-        Some(ProjectContext::Missing { .. }) | None => command.to_string(),
+        None => command.to_string(),
     }
 }
 

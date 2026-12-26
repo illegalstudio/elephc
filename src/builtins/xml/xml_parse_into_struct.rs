@@ -14,7 +14,7 @@
 //!   the parse with the struct accumulator installed, and the two `__elephc_xml_struct_*`
 //!   helpers hand the arrays over.
 //! - The outputs are typed `mixed` (boxed arrays) after the call; see
-//!   `types::checker::inference::expr::effects::prelude_output_type`.
+//!   `types::checker::inference::expr::effects::xml_struct_output_type`.
 //! - `lazy_check: true` so the hook infers only the parser and data arguments; the
 //!   output arguments must be variables. Any variable storage works — a frame local, a
 //!   `static`, a `global`, a by-reference parameter or `use (&$v)` capture — because the
@@ -50,7 +50,7 @@ builtin! {
         target_strategy: BuiltinTargetStrategy::EirGraph,
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::None,
-        argument_lowering: BuiltinArgumentLowering::WriteOnlyMixedOutputs(&[2, 3]),
+        argument_lowering: BuiltinArgumentLowering::Standard,
         callable: BuiltinCallablePolicy::StaticOnly(
             "xml_parse_into_struct() writes by-reference outputs into caller variables",
         ),
@@ -180,12 +180,10 @@ fn lower(
         );
         // The helper runs before the operand's home is resolved so the parser drops its
         // copy of the array even for a materialized default.
-        if !ctx.store_operand_local(index_target, index.value, PhpType::Mixed, Some(call.span)) {
-            if !is_omitted_output_default(ctx, index_target) {
-                return Err(output_not_storable("index"));
-            }
-            ctx.emit_void(Op::Release, vec![index.value], None,
-                Op::Release.default_effects(), Some(call.span));
+        if !ctx.store_operand_local(index_target, index.value, PhpType::Mixed, Some(call.span))
+            && !is_omitted_output_default(ctx, index_target)
+        {
+            return Err(output_not_storable("index"));
         }
     }
     Ok(status)

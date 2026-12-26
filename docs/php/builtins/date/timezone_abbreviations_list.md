@@ -1,6 +1,8 @@
 ---
 title: "timezone_abbreviations_list()"
 description: "Returns every timezone abbreviation with its offset and DST flag."
+sidebar:
+  order: 244
 ---
 
 ## timezone_abbreviations_list()
@@ -17,9 +19,8 @@ Returns every timezone abbreviation with its offset and DST flag.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected tz prelude.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

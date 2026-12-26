@@ -10,10 +10,8 @@
 //!   uninitialized marker a typed property without a default starts with.
 
 use crate::codegen_support::emit::Emitter;
-use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
-    NULL_ONLY_PROPERTY_TAG, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT,
-    TAGGED_SCALAR_TAG_NULL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
+    TAGGED_SCALAR_PROPERTY_TAG, TAGGED_SCALAR_TAG_INT, TAGGED_SCALAR_TAG_NULL,
 };
 
 /// Emits AArch64 object-property storage and parsed-hash conversion helpers.
@@ -47,69 +45,9 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add x6, x6, #1");                                      // next byte
     emitter.instruction("b __rt_obj_store_prop_cmp");                           // continue comparing
     emitter.label("__rt_obj_store_prop_match");
-    // -- a null-only untyped slot has no storage for a value: drop it, but never as a dynamic property --
-    emitter.instruction("ldr x7, [x14, #24]");                                  // row value tag and storage flags
-    emitter.instruction("and x7, x7, #255");                                    // storage flags never participate in value dispatch
-    emitter.instruction(&format!("cmp x7, #{}", NULL_ONLY_PROPERTY_TAG));       // is this the null-only property row?
-    emitter.instruction("b.ne __rt_obj_store_prop_not_null_only");              // every other row goes through the declared-type check
-    emitter.instruction("ldr x7, [x3]");                                        // boxed value tag
-    emitter.instruction("cmp x7, #8");                                          // is the parsed value a null?
-    emitter.instruction("b.eq __rt_obj_store_prop_ignore");                     // the slot keeps its null sentinel; the declared name must not reach the dynamic-property hash
-    emitter.label("__rt_obj_store_prop_not_null_only");                         // any other value meets the row's mask, which accepts only null: PHP-style TypeError
-    // -- reject a hydrated value whose boxed tag the declared property type does not
-    //    accept, raising PHP's TypeError instead of writing a mismatched payload --
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_serpdiag_ptrs");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // diagnostic rows for this class
-    emitter.instruction("mov x11, #32");                                        // diagnostic row stride
-    emitter.instruction("madd x10, x13, x11, x10");                             // diagnostic row = base + index*32
-    emitter.instruction("ldr x12, [x10, #16]");                                 // accepted boxed value tags
-    emitter.instruction("ldr x11, [x3]");                                       // boxed value tag
-    emitter.instruction("mov x15, #1");                                         // probe bit for the boxed tag
-    emitter.instruction("lsl x15, x15, x11");                                   // tag bit
-    emitter.instruction("tst x12, x15");                                        // is the tag accepted for this property?
-    emitter.instruction("b.ne __rt_obj_store_prop_accepted");                   // a directly accepted tag needs no payload check
-    emitter.instruction(&format!("tst x12, #{}", SERPROP_FALSE_ONLY_BIT));      // does the declared type admit a `false` member?
-    emitter.instruction("b.eq __rt_obj_store_prop_type_error");                 // no false member: raise PHP's hydration TypeError
-    emitter.instruction("cmp x11, #3");                                         // is the boxed value a bool?
-    emitter.instruction("b.ne __rt_obj_store_prop_type_error");                 // only a bool can satisfy a declared `false`
-    emitter.instruction("ldr x15, [x3, #8]");                                   // boxed payload (0 = false, 1 = true)
-    emitter.instruction("cbnz x15, __rt_obj_store_prop_type_error");            // `true` is not a `false`
-    emitter.label("__rt_obj_store_prop_accepted");
-    // -- PHP widens an accepted int into a `float`/`?float` slot; retag the owned box --
-    emitter.instruction("ldr x12, [x10, #24]");                                 // widen-int-to-float flag
-    emitter.instruction("cbz x12, __rt_obj_store_prop_no_widen");               // most slots keep the parsed type
-    emitter.instruction("cmp x11, #0");                                         // is the boxed value an int?
-    emitter.instruction("b.ne __rt_obj_store_prop_no_widen");                   // only an int widens
-    emitter.instruction("ldr x9, [x3, #8]");                                    // integer payload
-    emitter.instruction("scvtf d0, x9");                                        // convert to the PHP float value
-    emitter.instruction("fmov x9, d0");                                         // move the double bits into a GPR
-    emitter.instruction("str x9, [x3, #8]");                                    // store the widened payload
-    emitter.instruction("mov x9, #2");                                          // runtime tag 2 = float
-    emitter.instruction("str x9, [x3]");                                        // retag the owned box as a float
-    emitter.label("__rt_obj_store_prop_no_widen");
     emitter.instruction("ldr x6, [x14, #16]");                                  // property byte offset
     emitter.instruction("ldr x7, [x14, #24]");                                  // property value tag
     emitter.instruction("add x8, x0, x6");                                      // address of the property slot
-    emitter.instruction(&format!("tst x7, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // select inline storage or the object's native cell
-    emitter.instruction("b.eq __rt_obj_store_prop_inline_slot");                // inline properties already point at their payload
-    emitter.instruction("ldr x8, [x8]");                                        // preserve the object slot and hydrate its native cell
-    emitter.instruction("and x7, x7, #255");                                    // storage flags never participate in value dispatch
-    emitter.instruction("cmp x7, #7");                                          // only Mixed cells may contain a persistent PHP wrapper
-    emitter.instruction("b.ne __rt_obj_store_prop_inline_slot");                // raw typed cells already point at their payload
-    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-        emitter, "x8", "x9", "x12", "__rt_obj_store_prop_inline_slot",
-    );
-    emitter.instruction("and x9, x7, #255");                                    // storage flags never participate in value dispatch
-    emitter.instruction("cmp x9, #6");                                          // is this a typed object property?
-    emitter.instruction("b.eq __rt_obj_store_prop_object");                     // publish the replacement before releasing the old owner
-    emitter.instruction("stp x3, x7, [sp, #-32]!");                             // preserve box and tag across the previous-value release
-    emitter.instruction("stp x8, x30, [sp, #16]");                              // preserve slot and return address across the release
-    emitter.instruction("mov x0, x8");                                          // pass the property slot to the previous-value release
-    emitter.instruction("mov x1, x7");                                          // pass the compile-time property tag
-    emitter.instruction("bl __rt_unser_release_prev_prop");                     // release the default value this hydration overwrites
-    emitter.instruction("ldp x3, x7, [sp]");                                    // recover the parsed box and property tag
-    emitter.instruction("ldp x8, x30, [sp, #16]");                              // recover the slot address and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the previous-value spills
     emitter.instruction("cmp x7, #7");                                          // is this a Mixed/untyped slot?
     emitter.instruction("b.eq __rt_obj_store_prop_mixed");                      // store the boxed cell directly
     emitter.instruction("cmp x7, #1");                                          // is this a string slot?
@@ -121,30 +59,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x3, #8]");                                    // typed scalar/object/hash: unbox the low word
     emitter.instruction("str x9, [x8]");                                        // store it inline in the slot
     emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
-    emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
-    emitter.label("__rt_obj_store_prop_object");
-    emitter.instruction("ldr x9, [x3, #8]");                                    // replacement object payload
-    emitter.instruction("ldr x10, [x8]");                                       // previous object payload
-    emitter.instruction("ldr x11, [x8, #8]");                                   // previous slot metadata word
-    emitter.instruction("str x9, [x8]");                                        // publish the replacement first
-    emitter.instruction("str xzr, [x8, #8]");                                   // mark the typed property initialized
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x12", UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
-    emitter.instruction("cmp x11, x12");                                        // was the typed slot uninitialized?
-    emitter.instruction("b.eq __rt_obj_store_prop_object_done");                // no old owner to release
-    emitter.instruction("cmp x10, x12");                                        // is the payload the uninitialized marker?
-    emitter.instruction("b.eq __rt_obj_store_prop_object_done");                // nothing to release
-    emitter.instruction("cbz x10, __rt_obj_store_prop_object_done");            // a null payload owns no object
-    emitter.instruction("stp x30, x3, [sp, #-16]!");                            // preserve the return address and parsed box across a throwing destructor
-    emitter.instruction("mov x0, x10");                                         // pass the previous object to the release helper
-    emitter.instruction("bl __rt_decref_any");                                  // release the old owner after the slot points at the replacement
-    emitter.instruction("ldp x30, x3, [sp], #16");                              // recover the return address and parsed box
-    emitter.label("__rt_obj_store_prop_object_done");
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
-    emitter.instruction("b __rt_unser_finish_stored_prop");                     // retain/defer the replacement container
+    emitter.instruction("ret");                                                 // property stored
     emitter.label("__rt_obj_store_prop_tagged");
-    // Only an int or null reaches this arm: the declared-type check above already raised the
-    // TypeError for a string, float, bool or array, so a non-int tag here is the canonical null.
+    // Only an int is stored as one: null, and any value PHP would refuse for `?int` with a
+    // TypeError (a string, float, bool or array, not raised yet), store the canonical null
+    // rather than exposing the box's payload word as an integer.
     emitter.instruction("ldr x9, [x3]");                                        // boxed value tag
     emitter.instruction(&format!("cmp x9, #{}", TAGGED_SCALAR_TAG_INT));        // is the boxed value an int?
     emitter.instruction("b.ne __rt_obj_store_prop_tagged_null");                // null or a mismatched type: store the canonical tagged null pair
@@ -152,143 +71,39 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("str x9, [x8]");                                        // payload word of the tagged slot
     emitter.instruction(&format!("mov x9, #{}", TAGGED_SCALAR_TAG_INT));        // runtime tag of a non-null tagged int
     emitter.instruction("str x9, [x8, #8]");                                    // tag word of the tagged slot
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
-    emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
+    emitter.instruction("ret");                                                 // property stored
     emitter.label("__rt_obj_store_prop_tagged_null");
     crate::codegen_support::abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::NULL_SENTINEL);
     emitter.instruction("str x9, [x8]");                                        // canonical tagged-null payload word
     emitter.instruction(&format!("mov x9, #{}", TAGGED_SCALAR_TAG_NULL));       // runtime tag of PHP null
     emitter.instruction("str x9, [x8, #8]");                                    // tag word of the tagged slot
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
-    emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
+    emitter.instruction("ret");                                                 // property stored
     emitter.label("__rt_obj_store_prop_arr");
-    emitter.instruction("sub sp, sp, #32");                                     // reserve slot, box, and return-address spills
-    emitter.instruction("stp x8, x30, [sp, #16]");                              // save the slot address and return address
-    emitter.instruction("str x3, [sp, #8]");                                    // preserve the parsed box across the conversion
+    emitter.instruction("stp x8, x30, [sp, #-16]!");                            // save the slot address and return address
     emitter.instruction("ldr x0, [x3, #8]");                                    // parsed hash pointer (box low word)
     emitter.instruction("bl __rt_hash_to_indexed_array");                       // materialize a native indexed array
-    emitter.instruction("ldr x3, [sp, #8]");                                    // recover the parsed box after the conversion
-    emitter.instruction("ldp x8, x30, [sp, #16]");                              // restore the slot address and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the conversion spills
+    emitter.instruction("ldp x8, x30, [sp], #16");                              // restore the slot address and return address
     emitter.instruction("str x0, [x8]");                                        // store the indexed-array pointer
     emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the parse-owner release
-    emitter.instruction("b __rt_decref_mixed");                                 // retire the source hash box now the slot owns the new array
+    emitter.instruction("ret");                                                 // property stored
     emitter.label("__rt_obj_store_prop_str");
     emitter.instruction("ldr x9, [x3, #8]");                                    // string pointer from the box
     emitter.instruction("str x9, [x8]");                                        // store the string pointer
     emitter.instruction("ldr x9, [x3, #16]");                                   // string length from the box
     emitter.instruction("str x9, [x8, #8]");                                    // store the string length
-    emitter.instruction("mov x0, x3");                                          // hand the parsed box to the post-store finisher
-    emitter.instruction("b __rt_unser_finish_stored_prop");                     // tail-call the finisher so the decoder return address stays intact
+    emitter.instruction("ret");                                                 // property stored
     // A parsed null keeps its boxed tag-8 cell like every other value: the in-band
     // NULL_SENTINEL is not a Mixed cell pointer, and every reader of the slot
     // (`=== null`, var_dump, json_encode) dereferenced it.
     emitter.label("__rt_obj_store_prop_mixed");
-    emitter.instruction("ldr x9, [x8, #8]");                                    // current property metadata word
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x10", crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
-    emitter.instruction("cmp x9, x10");                                         // is this Mixed property still uninitialized?
-    emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh slot takes the parsed box directly
-    emitter.instruction("ldr x0, [x8]");                                        // existing Mixed value or in-band null sentinel
-    emitter.instruction("cmp x0, x10");                                         // a native cell carries the uninitialized marker in its low word
-    emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // a fresh native cell takes the parsed box directly
-    emitter.instruction("cbz x0, __rt_obj_store_prop_mixed_new");               // a zero slot takes the parsed box directly
-    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x10", crate::codegen_support::sentinels::NULL_SENTINEL);
-    emitter.instruction("cmp x0, x10");                                         // is the slot holding the canonical null sentinel?
-    emitter.instruction("b.eq __rt_obj_store_prop_mixed_new");                  // sentinels have no box to reuse
-    emitter.instruction("sub sp, sp, #32");                                     // reserve slot and return-address spills
-    emitter.instruction("stp x8, x30, [sp, #16]");                              // save the slot address and return address
-    emitter.instruction("mov x1, x3");                                          // parsed replacement box for the in-place reuse
-    emitter.instruction("bl __rt_unser_reuse_box");                             // keep the earlier reference slot tied to the new value
-    emitter.instruction("ldp x8, x30, [sp, #16]");                              // restore the slot address and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the reuse spills
-    emitter.instruction("ret");                                                 // property stored in the reused box
-    emitter.label("__rt_obj_store_prop_mixed_new");
     emitter.instruction("str x3, [x8]");                                        // store the boxed Mixed cell pointer
-    emitter.instruction("ldr x9, [x14, #24]");                                  // recover the original row's storage flags
-    emitter.instruction(&format!("tst x9, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // a PHP wrapper's marker is outside its child slot
-    emitter.instruction("b.ne __rt_obj_store_prop_mixed_stored");               // reference writes must preserve adjacent storage metadata
     emitter.instruction("str xzr, [x8, #8]");                                   // the high word marks the typed property initialized
-    emitter.label("__rt_obj_store_prop_mixed_stored");
     emitter.instruction("ret");                                                 // property stored
-    // -- declared-type mismatch: compose and throw PHP's hydration TypeError --
-    emitter.label("__rt_obj_store_prop_type_error");
-    // The decoder cleanup record owns the unfinished object until the throw unwinds it.
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x4", "_class_serpdiag_ptrs");
-    emitter.instruction("ldr x4, [x4, x9, lsl #3]");                            // diagnostic rows for this class
-    emitter.instruction("mov x5, #32");                                         // diagnostic row stride
-    emitter.instruction("madd x4, x13, x5, x4");                                // diagnostic row for this property
-    emitter.instruction("ldr x5, [x4, #8]");                                    // message suffix byte length
-    emitter.instruction("ldr x4, [x4]");                                        // message suffix pointer
-    emitter.instruction("ldr x1, [x3, #8]");                                    // rejected value payload (object class resolution)
-    emitter.instruction("ldr x0, [x3]");                                        // rejected value runtime tag
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_unser_property_assign_prefix");
-    emitter.instruction("mov x7, x3");                                          // hand the rejected value box to the helper for release
-    emitter.instruction(&format!("mov x3, #{}", UNSER_PROPERTY_ASSIGN_PREFIX.len())); // "Cannot assign " byte length
-    emitter.instruction("mov x6, #1");                                          // spell a bool value as true/false
-    emitter.instruction("b __rt_unser_throw_property_type_error");              // let the decoder boundary close its context
     emitter.label("__rt_obj_store_prop_next");
     emitter.instruction("add x13, x13, #1");                                    // advance to the next row
     emitter.instruction("b __rt_obj_store_prop_loop");                          // continue scanning
     emitter.label("__rt_obj_store_prop_done");
-    // -- an undeclared name: a class with a dynamic-property tail keeps it, as PHP creates it --
-    emitter.instruction("ldr x9, [x0]");                                        // class id from the object header
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // does this class reserve a dynamic-property tail?
-    emitter.instruction("cbz x10, __rt_obj_store_prop_ignore");                 // classes without storage keep ignoring the name
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");
-    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // class-declared payload size
-    emitter.instruction("sub x10, x10, #8");                                    // the dynamic-property pointer is the final payload word
-    emitter.instruction("add x4, x0, x10");                                     // address of the tail slot that owns the hash
-    emitter.instruction("stp x29, x30, [sp, #-96]!");                           // open a frame for the hash helpers and the digit buffer
-    emitter.instruction("mov x29, sp");                                         // establish the frame pointer
-    emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the parsed key across the hash helpers
-    emitter.instruction("stp x3, x4, [sp, #32]");                               // keep the value box and the tail slot address
-    emitter.instruction("ldr x0, [x4]");                                        // current dynamic-property hash
-    emitter.instruction("cbnz x0, __rt_obj_store_prop_have_dyn_hash");          // an allocated hash needs no lazy creation
-    emitter.instruction("mov x0, #4");                                          // initial capacity of the dynamic-property hash
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
-    emitter.instruction("bl __rt_hash_new");                                    // allocate the missing hash
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload the parsed key
-    emitter.instruction("ldp x3, x4, [sp, #32]");                               // reload the value box and the tail slot address
-    emitter.label("__rt_obj_store_prop_have_dyn_hash");
-    // -- an integer wire key names the property by its decimal text, as PHP does --
-    emitter.instruction("cmn x2, #1");                                          // is the key length the -1 integer-key marker?
-    emitter.instruction("b.ne __rt_obj_store_prop_dyn_name_ready");             // string keys already carry their bytes
-    emitter.instruction("mov x5, x1");                                          // magnitude accumulator starts as the key value
-    emitter.instruction("mov x6, #0");                                          // negative-sign flag
-    emitter.instruction("cmp x5, #0");                                          // is the integer key negative?
-    emitter.instruction("b.ge __rt_obj_store_prop_dyn_digits");                 // non-negative keys convert directly
-    emitter.instruction("mov x6, #1");                                          // remember the sign
-    emitter.instruction("neg x5, x5");                                          // magnitude (PHP_INT_MIN stays valid as an unsigned value)
-    emitter.label("__rt_obj_store_prop_dyn_digits");
-    emitter.instruction("add x7, sp, #72");                                     // one past the end of the digit buffer
-    emitter.instruction("mov x8, #10");                                         // decimal base
-    emitter.label("__rt_obj_store_prop_dyn_digit_loop");
-    emitter.instruction("udiv x9, x5, x8");                                     // quotient
-    emitter.instruction("msub x10, x9, x8, x5");                                // remainder digit
-    emitter.instruction("add x10, x10, #48");                                   // ASCII digit
-    emitter.instruction("sub x7, x7, #1");                                      // step back one byte
-    emitter.instruction("strb w10, [x7]");                                      // store the digit
-    emitter.instruction("mov x5, x9");                                          // continue with the quotient
-    emitter.instruction("cbnz x5, __rt_obj_store_prop_dyn_digit_loop");         // until every digit is written
-    emitter.instruction("cbz x6, __rt_obj_store_prop_dyn_digits_done");         // positive keys need no sign
-    emitter.instruction("sub x7, x7, #1");                                      // room for the sign
-    emitter.instruction("mov w10, #45");                                        // ASCII minus
-    emitter.instruction("strb w10, [x7]");                                      // store the sign
-    emitter.label("__rt_obj_store_prop_dyn_digits_done");
-    emitter.instruction("add x2, sp, #72");                                     // end of the digit text
-    emitter.instruction("sub x2, x2, x7");                                      // byte length of the decimal name
-    emitter.instruction("mov x1, x7");                                          // name pointer (the hash persists it)
-    emitter.label("__rt_obj_store_prop_dyn_name_ready");
-    emitter.instruction("bl __rt_unser_store_entry");                           // insert the property, reusing a duplicate key's box
-    emitter.instruction("ldr x4, [sp, #40]");                                   // reload the tail slot address
-    emitter.instruction("str x0, [x4]");                                        // publish the possibly grown hash
-    emitter.instruction("ldp x29, x30, [sp], #96");                             // close the frame
-    emitter.instruction("ret");                                                 // property stored in the dynamic-property hash
-    emitter.label("__rt_obj_store_prop_ignore");
-    emitter.instruction("mov x0, x3");                                          // hand the ignored value box to the context owner
-    emitter.instruction("b __rt_unserialize_defer_data");                       // keep the unclaimed value alive until the decode completes
+    emitter.instruction("ret");                                                 // no matching property, ignore the value
 
     // -- __rt_hash_to_indexed_array(x0=hash) -> x0=indexed array: rebuild a parsed
     // hash (with boxed-Mixed values) as a native value_type-7 indexed array so
@@ -399,51 +214,4 @@ pub(super) fn emit_key(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #0");                                          // clear key metadata on failure
     emitter.instruction("add x2, x2, #1");                                      // end+1 is an impossible valid cursor
     emitter.instruction("ret");                                                 // caller/preflight rejects the sentinel
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::codegen_support::platform::Target;
-
-    /// Every AArch64 target rejects a hydrated value whose boxed tag the declared property
-    /// type does not accept, routing it through the catchable unserialize TypeError helper
-    /// instead of writing the mismatched payload.
-    #[test]
-    fn store_prop_rejects_a_mismatched_typed_property_on_every_aarch64_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_object_storage(&mut emitter);
-            let asm = emitter.output();
-            assert!(asm.contains("_class_serpdiag_ptrs"), "{name}: {asm}");
-            assert!(asm.contains("__rt_obj_store_prop_type_error"), "{name}: {asm}");
-            assert!(asm.contains("__rt_unser_throw_property_type_error"), "{name}: {asm}");
-            assert!(asm.contains("_unser_property_assign_prefix"), "{name}: {asm}");
-            // Only a parsed null is dropped at a null-only row; any other value meets the row's
-            // mask and raises the TypeError.
-            let null_only = asm.split_once("__rt_obj_store_prop_match:").unwrap().1;
-            let before_mask = null_only.split_once("_class_serpdiag_ptrs").unwrap().0;
-            assert!(before_mask.contains("__rt_obj_store_prop_not_null_only:"), "{name}: {asm}");
-            assert!(before_mask.contains("b.eq __rt_obj_store_prop_ignore"), "{name}: {asm}");
-            // An accepted int into a float slot is widened, not reinterpreted.
-            assert!(asm.contains("scvtf d0, x9"), "{name}: {asm}");
-        }
-    }
-
-    /// An undeclared name is kept in the dynamic-property tail of classes that have one,
-    /// with an integer wire key spelled as its decimal property name.
-    #[test]
-    fn store_prop_keeps_undeclared_names_in_the_dynamic_tail_on_every_aarch64_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_object_storage(&mut emitter);
-            let asm = emitter.output();
-            let done = asm.split_once("__rt_obj_store_prop_done:").unwrap().1;
-            assert!(done.contains("_class_object_dynamic_prop_flags"), "{name}");
-            assert!(done.contains("_class_object_payload_sizes"), "{name}");
-            assert!(done.contains("__rt_unser_store_entry"), "{name}");
-            assert!(done.contains("__rt_obj_store_prop_dyn_digit_loop:"), "{name}");
-            assert!(done.contains("__rt_obj_store_prop_ignore:"), "{name}: classes without a tail still drop the name");
-        }
-    }
 }

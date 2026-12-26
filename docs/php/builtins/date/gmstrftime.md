@@ -1,6 +1,8 @@
 ---
 title: "gmstrftime()"
 description: "Formats a UTC timestamp with locale-aware strftime specifiers. Deprecated since PHP 8.1."
+sidebar:
+  order: 224
 ---
 
 ## gmstrftime()
@@ -19,9 +21,8 @@ Formats a UTC timestamp with locale-aware strftime specifiers. Deprecated since 
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

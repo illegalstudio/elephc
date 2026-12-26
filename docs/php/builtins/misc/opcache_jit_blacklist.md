@@ -1,6 +1,8 @@
 ---
 title: "opcache_jit_blacklist()"
 description: "Excludes a function from JIT compilation."
+sidebar:
+  order: 643
 ---
 
 ## opcache_jit_blacklist()
@@ -18,9 +20,8 @@ Excludes a function from JIT compilation.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

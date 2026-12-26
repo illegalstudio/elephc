@@ -62,7 +62,7 @@ fn spl_caching_iterator_methods() -> Vec<ClassMethod> {
             "__construct",
             vec![
                 param("iterator", named_type("Iterator")),
-                param_default("flags", TypeExpr::Int, int_expr(1)),
+                param_default("flags", mixed_type(), int_expr(1)),
             ],
             Some(TypeExpr::Void),
             caching_construct_body(),
@@ -177,7 +177,7 @@ fn caching_construct_body() -> Vec<Stmt> {
     let mut body = caching_validate_flags_body("CachingIterator::__construct", "flags");
     body.extend(vec![
         property_assign_stmt(this_expr(), "inner", var_expr("iterator")),
-        property_assign_stmt(this_expr(), "flags", var_expr("flags")),
+        property_assign_stmt(this_expr(), "flags", cast_expr(CastType::Int, var_expr("flags"))),
         property_assign_stmt(this_expr(), "cache", empty_assoc_array_expr()),
         property_assign_stmt(this_expr(), "currentKey", null_expr()),
         property_assign_stmt(this_expr(), "currentValue", null_expr()),
@@ -345,8 +345,10 @@ fn caching_require_full_cache_body(mut body: Vec<Stmt>) -> Vec<Stmt> {
         not_expr(caching_full_cache_expr()),
         vec![throw_stmt(new_object_expr(
             "BadMethodCallException",
-            vec![string_expr(
-                "CachingIterator does not use a full cache (see CachingIterator::__construct)",
+            vec![binary_expr(
+                function_call("get_class", vec![this_expr()]),
+                BinOp::Concat,
+                string_expr(" does not use a full cache (see CachingIterator::__construct)"),
             )],
         ))],
         None,

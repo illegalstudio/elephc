@@ -16,7 +16,6 @@ fn test_eliminate_dead_code_drops_switch_case_shadowed_by_terminating_duplicate_
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -77,7 +76,6 @@ fn test_eliminate_dead_code_merges_fallthrough_body_from_fully_shadowed_switch_c
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,
@@ -133,7 +131,6 @@ fn test_eliminate_dead_code_prunes_dead_label_inside_live_mixed_switch_case() {
     let program = vec![Stmt::new(
         StmtKind::FunctionDecl {
             name: "main".into(),
-            type_params: Vec::new(),
             params: Vec::new(),
             param_attributes: Vec::new(),
             variadic: None,

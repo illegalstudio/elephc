@@ -17,7 +17,7 @@ use crate::codegen_support::platform::Arch;
 use crate::codegen_support::RuntimeFeatures;
 
 /// Synthetic payload reserved for PHP's implicit default stream context, resource id 4.
-pub(crate) const DEFAULT_CONTEXT_PAYLOAD: i64 = (1_i64 << 62) - 1;
+pub(super) const DEFAULT_CONTEXT_PAYLOAD: i64 = (1_i64 << 62) - 1;
 
 /// Number of payload bytes in one append-only resource inventory node.
 const RESOURCE_NODE_BYTES: i64 = 48;
@@ -63,10 +63,6 @@ fn emit_retire(emitter: &mut Emitter) {
 
 /// Emits inventory registration, close tracking, filtering, and enumeration helpers.
 pub(crate) fn emit_resource_inventory(emitter: &mut Emitter, features: RuntimeFeatures) {
-    emitter.label_global("__rt_web_close_stream");
-    let target = if emitter.target.arch == crate::codegen_support::platform::Arch::AArch64 { "x9" } else { "r11" };
-    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, target, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
-    emitter.instruction(if emitter.target.arch == crate::codegen_support::platform::Arch::AArch64 { "br x9" } else { "jmp r11" }); // tail-call the installed native stream closer with its C descriptor argument
     emit_retire(emitter);
     match emitter.target.arch {
         Arch::AArch64 => emit_resource_inventory_aarch64(emitter, features),
@@ -80,7 +76,7 @@ fn emit_resource_inventory_aarch64(emitter: &mut Emitter, features: RuntimeFeatu
     emit_close_aarch64(emitter);
     emit_reset_aarch64(emitter, features);
     emit_insert_aarch64(emitter);
-    emit_type_selector_aarch64(emitter, features.pgsql_legacy_resources);
+    emit_type_selector_aarch64(emitter);
     emit_get_resources_aarch64(emitter);
 }
 
@@ -120,7 +116,6 @@ fn emit_reset_aarch64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("mov x10, #0x40000000");                                // synthetic and closed sentinels start at this unsigned value
     emitter.instruction("cmp x0, x10");                                         // skip synthetic or invalid descriptors
     emitter.instruction("b.hs __rt_resource_inventory_reset_free");             // no operating-system handle is owned
-    emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.syscall(6);                                                          // close the leaked descriptor on Darwin or Linux
     emitter.instruction("b __rt_resource_inventory_reset_free");                // continue with node reclamation
     if features.popen_resource {
@@ -256,26 +251,19 @@ fn emit_insert_aarch64(emitter: &mut Emitter) {
 }
 
 /// Converts one exact PHP resource type name to an internal selector on AArch64.
-fn emit_type_selector_aarch64(emitter: &mut Emitter, pgsql: bool) {
+fn emit_type_selector_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: resource_type_selector ---");
     emitter.label_global("__rt_resource_type_selector");
     emitter.instruction("sub sp, sp, #32");                                     // preserve the input string across equality calls
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
     emitter.instruction("stp x1, x2, [sp, #0]");                                // save filter pointer and byte length
-    let standard = [
+    for (selector, symbol, len, next) in [
         (0, "_resource_type_stream", 6, "__rt_resource_type_selector_context"),
         (1, "_resource_type_stream_context", 14, "__rt_resource_type_selector_filter"),
         (2, "_resource_type_stream_filter", 13, "__rt_resource_type_selector_unknown"),
         (3, "_resource_type_unknown", 7, "__rt_resource_type_selector_invalid"),
-    ];
-    let postgres = elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES
-        .into_iter().filter(|_| pgsql)
-        .map(|(selector, symbol, text)| (selector, symbol, text.len() as i64, format!("__rt_resource_selector_after_{selector}")));
-    for (selector, symbol, len, next) in standard.into_iter()
-        .map(|(selector, symbol, len, next)| (selector, symbol, len, String::from(next)))
-        .chain(postgres)
-    {
+    ] {
         emitter.instruction("ldp x1, x2, [sp, #0]");                            // restore the filter pair for this comparison
         abi::emit_symbol_address(emitter, "x3", symbol);
         abi::emit_load_int_immediate(emitter, "x4", len);
@@ -283,7 +271,7 @@ fn emit_type_selector_aarch64(emitter: &mut Emitter, pgsql: bool) {
         emitter.instruction(&format!("cbz x0, {next}"));                        // try the next valid resource type after a mismatch
         abi::emit_load_int_immediate(emitter, "x0", selector);
         emitter.instruction("b __rt_resource_type_selector_done");              // return the matching selector
-        emitter.label(&next);
+        emitter.label(next);
     }
     abi::emit_load_int_immediate(emitter, "x0", 4);                           // selector 4 means invalid resource type
     emitter.label("__rt_resource_type_selector_done");
@@ -356,9 +344,6 @@ fn emit_get_resources_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_get_resources_type_context");                // select context filter code
     emitter.instruction("cmp x10, #9");                                         // stream filter subtype?
     emitter.instruction("b.eq __rt_get_resources_type_filter");                 // select filter filter code
-    emitter.instruction("sub x11, x10, #11");                                   // test for a legacy pgsql subtype
-    emitter.instruction("cmp x11, #3");                                         // all four pgsql kinds use their own selector
-    emitter.instruction("b.ls __rt_get_resources_type_ready");                  // keep the exact pgsql subtype
     emitter.instruction("mov x10, #0");                                         // every other genuine resource is a stream
     emitter.instruction("b __rt_get_resources_type_ready");                     // continue with the resolved type code
     emitter.label("__rt_get_resources_type_context");
@@ -406,7 +391,7 @@ fn emit_resource_inventory_x86_64(emitter: &mut Emitter, features: RuntimeFeatur
     emit_close_x86_64(emitter);
     emit_reset_x86_64(emitter, features);
     emit_insert_x86_64(emitter);
-    emit_type_selector_x86_64(emitter, features.pgsql_legacy_resources);
+    emit_type_selector_x86_64(emitter);
     emit_get_resources_x86_64(emitter);
 }
 
@@ -446,8 +431,6 @@ fn emit_reset_x86_64(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("jbe __rt_resource_inventory_reset_free_x86");          // preserve process stdio across web requests
     emitter.instruction("cmp rdi, 0x40000000");                                 // reject synthetic or invalid descriptors
     emitter.instruction("jae __rt_resource_inventory_reset_free_x86");          // no operating-system handle is owned
-    emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
-    emitter.instruction("mov rdi, rax");                                        // the retire helper returns the fd for close()
     abi::emit_call_label(emitter, "close");
     emitter.instruction("jmp __rt_resource_inventory_reset_free_x86");          // reclaim the node after stream cleanup
     if features.popen_resource {
@@ -585,7 +568,7 @@ fn emit_insert_x86_64(emitter: &mut Emitter) {
 }
 
 /// Converts one exact PHP resource type name to an internal selector on x86_64.
-fn emit_type_selector_x86_64(emitter: &mut Emitter, pgsql: bool) {
+fn emit_type_selector_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: resource_type_selector ---");
     emitter.label_global("__rt_resource_type_selector");
@@ -594,19 +577,12 @@ fn emit_type_selector_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("sub rsp, 16");                                         // save filter pointer and length
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save filter pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save filter length
-    let standard = [
+    for (selector, symbol, len, next) in [
         (0, "_resource_type_stream", 6, "__rt_resource_type_selector_context_x86"),
         (1, "_resource_type_stream_context", 14, "__rt_resource_type_selector_filter_x86"),
         (2, "_resource_type_stream_filter", 13, "__rt_resource_type_selector_unknown_x86"),
         (3, "_resource_type_unknown", 7, "__rt_resource_type_selector_invalid_x86"),
-    ];
-    let postgres = elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES
-        .into_iter().filter(|_| pgsql)
-        .map(|(selector, symbol, text)| (selector, symbol, text.len() as i64, format!("__rt_resource_selector_after_{selector}")));
-    for (selector, symbol, len, next) in standard.into_iter()
-        .map(|(selector, symbol, len, next)| (selector, symbol, len, String::from(next)))
-        .chain(postgres)
-    {
+    ] {
         emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                    // restore filter pointer for comparison
         emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                   // restore filter length for comparison
         abi::emit_symbol_address(emitter, "rdx", symbol);
@@ -616,7 +592,7 @@ fn emit_type_selector_x86_64(emitter: &mut Emitter, pgsql: bool) {
         emitter.instruction(&format!("jz {next}"));                             // try the next type name after a mismatch
         abi::emit_load_int_immediate(emitter, "rax", selector);
         emitter.instruction("jmp __rt_resource_type_selector_done_x86");        // return matching selector
-        emitter.label(&next);
+        emitter.label(next);
     }
     abi::emit_load_int_immediate(emitter, "rax", 4);                           // selector 4 means invalid resource type
     emitter.label("__rt_resource_type_selector_done_x86");
@@ -692,9 +668,6 @@ fn emit_get_resources_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_get_resources_type_context_x86");              // select context code
     emitter.instruction("cmp r11, 9");                                          // stream filter subtype?
     emitter.instruction("je __rt_get_resources_type_filter_x86");               // select filter code
-    emitter.instruction("lea r10, [r11 - 11]");                                 // translate the four pgsql resource kinds
-    emitter.instruction("cmp r10, 3");                                          // use subtype as the selector for pgsql
-    emitter.instruction("jbe __rt_get_resources_type_ready_x86");               // skip the ordinary stream fallback
     emitter.instruction("xor r11d, r11d");                                      // selector 0 = stream
     emitter.instruction("jmp __rt_get_resources_type_ready_x86");               // continue to filter matching
     emitter.label("__rt_get_resources_type_context_x86");
@@ -755,8 +728,6 @@ mod tests {
             let mut emitter = Emitter::new(target);
             emit_resource_inventory(&mut emitter, RuntimeFeatures::none());
             let asm = emitter.output();
-            assert!(!asm.contains("__rt_stream_registry_cleanup"),
-                "{target:?}: single-node application pruning must preserve stream registrations");
             for symbol in [
                 "__rt_resource_inventory_register:",
                 "__rt_resource_inventory_retire:",

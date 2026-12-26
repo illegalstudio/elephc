@@ -10,7 +10,7 @@
 use super::*;
 
 /// Registers generated AOT class parent metadata for eval `parent::` resolution.
-pub(super) fn register_eval_native_class_parents(ctx: &mut FunctionContext<'_>, context_source: EvalContextSource) {
+pub(super) fn register_eval_native_class_parents(ctx: &mut FunctionContext<'_>, context_offset: usize) {
     let mut parents = ctx
         .module
         .class_infos
@@ -26,7 +26,7 @@ pub(super) fn register_eval_native_class_parents(ctx: &mut FunctionContext<'_>, 
         .collect::<Vec<_>>();
     parents.sort_by_key(|(class_id, _, _)| *class_id);
     for (_, class_name, parent_name) in parents {
-        register_eval_native_class_parent(ctx, context_source, &class_name, &parent_name);
+        register_eval_native_class_parent(ctx, context_offset, &class_name, &parent_name);
     }
 }
 
@@ -339,9 +339,6 @@ pub(super) fn collect_eval_native_instance_methods(
     class_info: &ClassInfo,
     registrations: &mut Vec<EvalNativeMethodRegistration>,
 ) {
-    if crate::ftp_prelude::is_session_class(class_name, class_info) {
-        return;
-    }
     let mut methods = class_info.methods.iter().collect::<Vec<_>>();
     methods.sort_by_key(|(method, _)| method.as_str());
     for (method_name, signature) in methods {
@@ -366,15 +363,9 @@ pub(super) fn collect_eval_native_static_methods(
     class_info: &ClassInfo,
     registrations: &mut Vec<EvalNativeMethodRegistration>,
 ) {
-    if crate::ftp_prelude::is_session_class(class_name, class_info) {
-        return;
-    }
     let mut methods = class_info.static_methods.iter().collect::<Vec<_>>();
     methods.sort_by_key(|(method, _)| method.as_str());
     for (method_name, signature) in methods {
-        if crate::ftp_prelude::is_connection_factory(class_name, method_name, class_info) {
-            continue;
-        }
         let bridge_supported =
             class_static_method_visibility_bridge_supported(class_info, method_name)
                 && method_signature_can_bridge_with_eval(signature);

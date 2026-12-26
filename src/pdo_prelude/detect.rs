@@ -93,7 +93,6 @@ fn receiver_refs_pdo(receiver: &StaticReceiver) -> bool {
 fn instanceof_target_refs_pdo(target: &InstanceOfTarget) -> bool {
     match target {
         InstanceOfTarget::Name(name) => name_is_pdo(name),
-        InstanceOfTarget::Generic(class_type) => type_refs_pdo(class_type),
         InstanceOfTarget::Expr(expr) => expr_refs_pdo(expr),
     }
 }
@@ -120,20 +119,11 @@ fn type_refs_pdo(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Void
         | TypeExpr::Never
         | TypeExpr::Iterable => false,
-        TypeExpr::Ptr(target) => target.as_ref().is_some_and(|name| name_is_pdo(&crate::names::pointer_target_leaf_name(name))),
+        TypeExpr::Ptr(target) => target.as_ref().is_some_and(name_is_pdo),
         TypeExpr::Array(inner) | TypeExpr::Buffer(inner) | TypeExpr::Nullable(inner) => {
             type_refs_pdo(inner)
         }
-        TypeExpr::AssocArray { key, value } => type_refs_pdo(key) || type_refs_pdo(value),
-        // A declared signature can name one of these classes, and a program
-        // that mentions it only through a callback still needs the prelude.
-        TypeExpr::CallableSig { params, ret } => {
-            params.iter().any(type_refs_pdo) || type_refs_pdo(ret)
-        }
         TypeExpr::Named(name) => name_is_pdo(name),
-        TypeExpr::GenericClass { name, args } => {
-            name_is_pdo(name) || args.iter().any(type_refs_pdo)
-        }
         TypeExpr::Union(members) | TypeExpr::Intersection(members) => {
             members.iter().any(type_refs_pdo)
         }
@@ -201,8 +191,6 @@ fn packed_field_refs_pdo(field: &PackedField) -> bool {
 /// exhaustive so a newly added `ExprKind` cannot silently bypass detection.
 fn expr_refs_pdo(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_pdo),
-        ExprKind::Reference(inner) => expr_refs_pdo(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -300,9 +288,6 @@ fn expr_refs_pdo(expr: &Expr) -> bool {
         ExprKind::NewObject { class_name, args } => {
             name_is_pdo(class_name) || args.iter().any(expr_refs_pdo)
         }
-        ExprKind::NewGeneric { class_type, args } => {
-            type_refs_pdo(class_type) || args.iter().any(expr_refs_pdo)
-        }
         ExprKind::NewDynamic { name_expr, args } => {
             expr_refs_pdo(name_expr) || args.iter().any(expr_refs_pdo)
         }
@@ -362,8 +347,6 @@ fn stmt_refs_pdo(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }

@@ -1,6 +1,8 @@
 ---
 title: "time()"
 description: "Returns the current Unix timestamp."
+sidebar:
+  order: 243
 ---
 
 ## time()
@@ -17,9 +19,8 @@ Returns the current Unix timestamp.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/time/time.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/time/time.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

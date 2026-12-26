@@ -52,7 +52,7 @@ echo count(get_class_vars($names["first"])),
         let main = module
             .functions
             .iter()
-            .find(|function| function.flags.is_main)
+            .find(|function| function.name == "main")
             .unwrap_or_else(|| panic!("{target}: main is lowered"));
         assert!(
             type_predicates(main, PhpTypePredicate::String) >= 6,
@@ -80,7 +80,7 @@ fn type_predicates(function: &Function, predicate: PhpTypePredicate) -> usize {
 }
 
 /// Checks owner-stack agreement at joins and LIFO retirement on every reachable normal path.
-pub(super) fn assert_published_owners_are_retired(function: &Function, target: &str) {
+fn assert_published_owners_are_retired(function: &Function, target: &str) {
     let mut arrivals = HashMap::new();
     let mut pending = vec![(function.entry, Vec::<LocalSlotId>::new())];
     while let Some((id, mut owners)) = pending.pop() {

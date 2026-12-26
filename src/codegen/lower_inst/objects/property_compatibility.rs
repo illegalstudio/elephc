@@ -35,24 +35,6 @@ pub(super) fn ensure_property_type_supported(php_type: &PhpType, inst: &Instruct
     }
 }
 
-/// Returns whether `value_ty` addresses a record a nested packed field of `slot_ty` can copy.
-///
-/// A nested packed field is assigned as a whole by copying the record's bytes, so the source
-/// must be the address of a record of the same packed class: a buffer element or another nested
-/// field (`packed T`) or a typed pointer (`ptr<T>`).
-pub(super) fn packed_record_copy_source(slot_ty: &PhpType, value_ty: &PhpType) -> bool {
-    let PhpType::Packed(record) = slot_ty else {
-        return false;
-    };
-    let record = record.trim_start_matches('\\');
-    match value_ty.codegen_repr() {
-        PhpType::Packed(source) | PhpType::Pointer(Some(source)) => {
-            source.trim_start_matches('\\').eq_ignore_ascii_case(record)
-        }
-        _ => false,
-    }
-}
-
 /// Verifies the assigned value already has the property storage representation.
 pub(super) fn ensure_property_value_supported(
     ctx: &FunctionContext<'_>,
@@ -64,13 +46,7 @@ pub(super) fn ensure_property_value_supported(
     if value_ty == &slot.php_type {
         return Ok(());
     }
-    if slot.is_packed && packed_record_copy_source(&slot.php_type, value_ty) {
-        return Ok(());
-    }
     if can_store_assoc_array_with_same_value_type(value_ty, &slot.php_type) {
-        return Ok(());
-    }
-    if can_store_bool_repr_into_bool_repr_property(value_ty, &slot.php_type) {
         return Ok(());
     }
     // A runtime-shaped value carries no compile-time type to compare against the declared
@@ -122,12 +98,6 @@ pub(super) fn ensure_property_value_supported(
     if property_values::can_unbox_mixed_to_object_property(value_ty, &slot.php_type) {
         return Ok(());
     }
-    if can_store_pointer_in_pointer_property(value_ty, &slot.php_type) {
-        return Ok(());
-    }
-    if can_store_pointer_array_in_pointer_array_property(value_ty, &slot.php_type) {
-        return Ok(());
-    }
     Err(CodegenIrError::unsupported(format!(
         "{} assigning PHP type {:?} to {}::${} with PHP type {:?}",
         inst.op.name(),
@@ -136,38 +106,6 @@ pub(super) fn ensure_property_value_supported(
         slot.property,
         slot.php_type
     )))
-}
-
-/// Returns true when an array of pointer words fills an array property of pointer words.
-///
-/// `array<ptr<T>>` and `array<?ptr<T>>` share one storage: every element is a raw pointer word
-/// and null is the word 0, so the element types differ only in what a read may return.
-fn can_store_pointer_array_in_pointer_array_property(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
-    match (value_ty.codegen_repr(), slot_ty.codegen_repr()) {
-        (PhpType::Array(value_elem), PhpType::Array(slot_elem)) => matches!(
-            (value_elem.codegen_repr(), slot_elem.codegen_repr()),
-            (PhpType::Pointer(_), PhpType::Pointer(_))
-        ),
-        (PhpType::AssocArray { value: value_elem, .. }, PhpType::AssocArray { value: slot_elem, .. }) => {
-            matches!(
-                (value_elem.codegen_repr(), slot_elem.codegen_repr()),
-                (PhpType::Pointer(_), PhpType::Pointer(_))
-            )
-        }
-        _ => false,
-    }
-}
-
-/// Returns true when a pointer value fills a pointer-typed property.
-///
-/// Every pointer is one raw machine word whatever its target tag, and the checker already applied
-/// the pointer assignability rule (any pointer fits any pointer slot), so an untyped `ptr` or
-/// `ptr_null()` value can fill a `ptr<T>` property without a conversion.
-pub(super) fn can_store_pointer_in_pointer_property(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
-    matches!(
-        (value_ty.codegen_repr(), slot_ty.codegen_repr()),
-        (PhpType::Pointer(_), PhpType::Pointer(_))
-    )
 }
 
 /// Returns true when a concrete object value is assignable to an object-typed property.
@@ -185,7 +123,7 @@ pub(super) fn can_store_object_for_object_property(
 }
 
 /// Returns true when `source_name` is the same class/interface or inherits `target_name`.
-pub(in crate::codegen::lower_inst) fn object_type_is_a(ctx: &FunctionContext<'_>, source_name: &str, target_name: &str) -> bool {
+pub(super) fn object_type_is_a(ctx: &FunctionContext<'_>, source_name: &str, target_name: &str) -> bool {
     if same_php_type_name(source_name, target_name) {
         return true;
     }
@@ -288,20 +226,13 @@ pub(super) fn can_store_boxed_value_for_mixed_property(value_ty: &PhpType, slot_
         && matches!(slot_ty.codegen_repr(), PhpType::Mixed)
 }
 
-/// Returns true when a boxed Mixed value can be coerced before a scalar or `?ptr<T>`
-/// typed-property store.
-///
-/// A `?ptr<T>` slot casts the value like an int, so PHP null becomes address 0; it held a Mixed
-/// cell before it became a pointer word, and `ReflectionProperty::setValue()` dispatches a Mixed
-/// write over every declared property. A plain `ptr<T>` slot stays refused at compile time
-/// (`test_declared_types_without_a_runtime_shaped_write_are_refused_at_compile_time`).
+/// Returns true when a boxed Mixed value can be coerced before a scalar typed-property store.
 pub(super) fn can_coerce_mixed_to_scalar_property(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
     matches!(value_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-        && (crate::types::is_nullable_pointer_type(slot_ty)
-            || matches!(
-                slot_ty.codegen_repr(),
-                PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str
-            ))
+        && matches!(
+            slot_ty.codegen_repr(),
+            PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str
+        )
 }
 
 /// Returns true when a concrete value satisfies a declared `iterable` property.
@@ -346,20 +277,6 @@ pub(super) fn can_store_value_as_tagged_scalar_property(value_ty: &PhpType, slot
 /// Returns true when a nullable inline scalar can be narrowed into int property storage.
 pub(super) fn can_coerce_tagged_scalar_to_int_property(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
     value_ty.codegen_repr() == PhpType::TaggedScalar && slot_ty.codegen_repr() == PhpType::Int
-}
-
-/// Returns true when the value's runtime representation already matches the slot's.
-///
-/// `False` and `Never` are checker-only markers: `codegen_repr` lowers them to `Bool`/`Void`, the
-/// boxing tag is baked from that same representation, and nothing downstream distinguishes the
-/// marker on a stored payload — so a bool-repr value stores into a bool-repr slot without
-/// conversion (this is the same invariant the scalar shape collapse relies on). Representation
-/// equality is NOT value compatibility: a slot declared `false` only accepts a false payload, and
-/// because `value_php_type()` erases the marker to `Bool`, the STORE emits the payload check
-/// (`property_stores::emit_false_slot_payload_guard`) — a `true` payload throws php's catchable
-/// `TypeError` there instead of being stored.
-pub(super) fn can_store_bool_repr_into_bool_repr_property(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
-    value_ty.codegen_repr() == PhpType::Bool && slot_ty.codegen_repr() == PhpType::Bool
 }
 
 /// Returns true when a class default initializer writes into an untyped property later refined to null.
@@ -411,13 +328,25 @@ pub(super) fn can_store_assoc_array_as_mixed_property(value_ty: &PhpType, slot_t
 /// Hash keys carry their own runtime tags, so differing inferred key types need no conversion
 /// when the value payload representation is identical.
 fn can_store_assoc_array_with_same_value_type(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
-    matches!(
-        (value_ty.codegen_repr(), slot_ty.codegen_repr()),
+    match (value_ty.codegen_repr(), slot_ty.codegen_repr()) {
         (
             PhpType::AssocArray { value: source, .. },
-            PhpType::AssocArray { value: target, .. }
-        ) if source.codegen_repr() == target.codegen_repr()
-    )
+            PhpType::AssocArray { value: target, .. },
+        ) => source.codegen_repr() == target.codegen_repr(),
+        // A hash with matching element type is a valid payload for an indexed-array
+        // slot: PHP arrays are hashes internally, and unset() sparsifies them.
+        (PhpType::AssocArray { value: source, .. }, PhpType::Array(target)) => {
+            source.codegen_repr() == target.codegen_repr()
+        }
+        // A Mixed-element container carries the runtime tag, so it fits any array slot.
+        (PhpType::Array(source), PhpType::Array(_))
+        | (PhpType::AssocArray { value: source, .. }, PhpType::Array(_))
+            if source.codegen_repr() == PhpType::Mixed =>
+        {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Returns true when a value can initialize a pointer-sized slot as null.

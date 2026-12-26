@@ -1,6 +1,8 @@
 ---
 title: "disk_free_space() - internals"
 description: "Compiler internals for disk_free_space(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 262
 ---
 
 ## `disk_free_space()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for disk_free_space(): lowering path, type chec
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/disk_free_space.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/disk_free_space.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

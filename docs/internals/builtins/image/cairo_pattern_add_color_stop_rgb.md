@@ -1,14 +1,16 @@
 ---
 title: "cairo_pattern_add_color_stop_rgb() - internals"
 description: "Compiler internals for cairo_pattern_add_color_stop_rgb(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 423
 ---
 
 ## `cairo_pattern_add_color_stop_rgb()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_pattern_add_color_stop_rgb`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13795](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13795) (`cairo_pattern_add_color_stop_rgb`)
 - **Function symbol**: `cairo_pattern_add_color_stop_rgb()`
 
 

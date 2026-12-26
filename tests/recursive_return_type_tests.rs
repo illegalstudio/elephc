@@ -30,7 +30,7 @@
 //! here too, as no-regression coverage rather than as fixes.
 //!
 //! Called from:
-//! - `cargo test --test integration recursive_return_type_tests::` through Rust's test harness.
+//! - `cargo test --test recursive_return_type_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_coalesce_merge_tests.rs`: the elephc CLI
@@ -55,11 +55,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -79,9 +81,7 @@ fn compile_raw(dir: &Path, source: &str, stem: &str) -> std::process::Output {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     cmd.output().expect("failed to spawn elephc")
@@ -140,6 +140,7 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     assert_eq!(run_binary(&bin), expected);
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` expecting FAILURE, asserting elephc's own diagnostics contain `needle`.
@@ -159,6 +160,7 @@ fn assert_compile_error(prefix: &str, source: &str, needle: &str) {
         diagnostics.contains(needle),
         "expected a diagnostic containing {needle:?}, got:\n{diagnostics}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -496,7 +498,7 @@ fn non_recursive_return_type_mismatch_is_still_rejected() {
 function f(int $x): string { return $x; }
 echo f(1), "\n";
 "#,
-        "Function 'f' return type expects string, got int",
+        "Function 'f' return type expects Str, got Int",
     );
 }
 
@@ -517,7 +519,7 @@ function r(int $x): string {
 }
 echo r(0), "\n";
 "#,
-        "Function 'r' return type expects string, got int",
+        "Function 'r' return type expects Str, got Int",
     );
 }
 
@@ -533,7 +535,7 @@ function r(int $x): array {
 }
 print_r(r(0));
 "#,
-        "Function 'r' return type expects array, got string",
+        "Function 'r' return type expects Union([Array(Mixed), AssocArray { key: Mixed, value: Mixed }]), got Str",
     );
 }
 
@@ -552,7 +554,7 @@ function r(int $x): int {
 }
 echo r(0), "\n";
 "#,
-        "Function 'r' return type expects int, got string",
+        "Function 'r' return type expects Int, got Str",
     );
 }
 
@@ -569,6 +571,6 @@ function ma(int $x): string { if ($x > 3) { return "a"; } return mb($x + 1); }
 function mb(int $x): string { if ($x > 3) { return 42; } return ma($x + 1); }
 echo ma(0), "\n";
 "#,
-        "Function 'mb' return type expects string, got int",
+        "Function 'mb' return type expects Str, got Int",
     );
 }

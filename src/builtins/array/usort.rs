@@ -30,7 +30,7 @@ builtin! {
 /// Infers the array value element type and validates both comparator arguments with that type.
 /// Closure bodies receive contextual hints for unannotated
 /// parameters, while `Mixed`/`Never` elements leave explicit declarations authoritative.
-/// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Bool)`.
+/// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Void)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     if arr_ty.codegen_repr() == PhpType::Mixed {
@@ -47,7 +47,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         cx.env,
         &label,
     )?;
-    Ok(PhpType::Bool)
+    Ok(PhpType::Void)
 }
 
 /// Gives a boxed property receiver a stable cell across comparator construction and execution.

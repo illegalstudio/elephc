@@ -121,7 +121,6 @@ pub(super) fn rewrite_expr(expr: Expr, defines: &HashSet<String>) -> Expr {
         },
         ExprKind::Closure {
             params,
-            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -139,7 +138,6 @@ pub(super) fn rewrite_expr(expr: Expr, defines: &HashSet<String>) -> Expr {
                     (name, type_ann, default.map(|expr| rewrite_expr(expr, defines)), is_ref)
                 })
                 .collect(),
-            param_attributes,
             variadic,
             variadic_by_ref,
             variadic_type,
@@ -169,13 +167,6 @@ pub(super) fn rewrite_expr(expr: Expr, defines: &HashSet<String>) -> Expr {
         ExprKind::ConstRef(name) => ExprKind::ConstRef(name),
         ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
             class_name,
-            args: args
-                .into_iter()
-                .map(|arg| rewrite_expr(arg, defines))
-                .collect(),
-        },
-        ExprKind::NewGeneric { class_type, args } => ExprKind::NewGeneric {
-            class_type,
             args: args
                 .into_iter()
                 .map(|arg| rewrite_expr(arg, defines))

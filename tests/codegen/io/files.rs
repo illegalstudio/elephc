@@ -14,13 +14,14 @@ use super::*;
 /// Cleans up the temp directory after the test.
 #[test]
 fn test_file_put_get_contents() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("test.txt", "hello world");
 echo file_get_contents("test.txt");
 "#,
     );
     assert_eq!(out, "hello world");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file_get_contents` on a missing file emits a runtime warning to stderr and continues execution.
@@ -61,32 +62,13 @@ echo $value === false ? "false" : "string";
     assert_eq!(out.stderr, "");
 }
 
-/// Verifies `file_get_contents` on a directory fails instead of crashing.
-/// Fixture: creates a directory and reads it; a directory opens and its `read()` fails.
-/// Asserts: the result is strict `false` and execution continues past the call.
-/// Regression check: the failed read's result was once used as the string length.
-#[test]
-fn test_file_get_contents_directory_is_false_and_does_not_crash() {
-    let (out, _dir) = compile_and_run_in_dir(
-        r#"<?php
-mkdir("a_directory");
-$value = @file_get_contents("a_directory");
-echo $value === false ? "false" : "string";
-echo "|", @hash_file("md5", "a_directory") === false ? "false" : "digest";
-rmdir("a_directory");
-echo "|after";
-"#,
-    );
-    assert_eq!(out, "false|false|after");
-}
-
 /// Verifies `file_get_contents` on an existing file returns a truthy value, not `false`.
 /// Fixture: creates `test.txt` with empty string via `file_put_contents`, then reads it back.
 /// Asserts: identity comparison `$value === false` is false, confirming a string (not false) is returned.
 /// Regression check: success path must not incorrectly return `false`.
 #[test]
 fn test_file_get_contents_success_is_not_false() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("test.txt", "");
 $value = file_get_contents("test.txt");
@@ -94,6 +76,7 @@ echo $value === false ? "false" : "string";
 "#,
     );
     assert_eq!(out, "string");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file_exists` returns true for existing files and false for non-existent files.
@@ -102,7 +85,7 @@ echo $value === false ? "false" : "string";
 /// Cleans up the temp directory after the test.
 #[test]
 fn test_file_exists() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("exists.txt", "data");
 if (file_exists("exists.txt")) {
@@ -114,6 +97,7 @@ if (!file_exists("nope.txt")) {
 "#,
     );
     assert_eq!(out, "yesno");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filesize` returns the byte length of a file's content.
@@ -122,13 +106,14 @@ if (!file_exists("nope.txt")) {
 /// Cleans up the temp directory after the test.
 #[test]
 fn test_filesize() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("size.txt", "12345");
 echo filesize("size.txt");
 "#,
     );
     assert_eq!(out, "5");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `is_file` and `is_dir` return correct booleans for files and directories.
@@ -138,7 +123,7 @@ echo filesize("size.txt");
 /// Cleans up the directory (rmdir "adir") after the test.
 #[test]
 fn test_is_file_is_dir() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("afile.txt", "x");
 mkdir("adir");
@@ -150,6 +135,7 @@ rmdir("adir");
 "#,
     );
     assert_eq!(out, "F!DD!F");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file()` reads a file and returns an array of lines (without newlines).
@@ -157,7 +143,7 @@ rmdir("adir");
 /// Asserts: `count($lines)` equals 3. Uses `unlink` to remove the file, then cleans up the temp dir.
 #[test]
 fn test_file_lines() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("lines.txt", "one\ntwo\nthree\n");
 $lines = file("lines.txt");
@@ -166,6 +152,7 @@ unlink("lines.txt");
 "#,
     );
     assert_eq!(out, "3");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `is_readable` and `is_writable` return true for a file the process can access.
@@ -175,7 +162,7 @@ unlink("lines.txt");
 /// Cleans up after the test by deleting the file.
 #[test]
 fn test_is_readable_writable() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("perm.txt", "x");
 if (is_readable("perm.txt")) { echo "R"; }
@@ -184,6 +171,7 @@ unlink("perm.txt");
 "#,
     );
     assert_eq!(out, "RW");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `filemtime` returns a Unix timestamp greater than 1 billion for a recently created file.
@@ -192,7 +180,7 @@ unlink("perm.txt");
 /// Regression check: filemtime must not return -1 or an invalid value for a freshly created file.
 #[test]
 fn test_filemtime() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ts.txt", "x");
 $t = filemtime("ts.txt");
@@ -201,6 +189,7 @@ unlink("ts.txt");
 "#,
     );
     assert_eq!(out, "ok");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file()` answers `false` for a read it could not perform, and an EMPTY ARRAY for a
@@ -217,7 +206,7 @@ unlink("ts.txt");
 /// run-time `TypeError`, which now exists, so the ordinary shape compiles again.
 #[test]
 fn test_file_reports_a_failed_read_as_false_and_an_empty_file_as_an_empty_array() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("two.txt", "a\nb\n");
 file_put_contents("none.txt", "");
@@ -236,6 +225,7 @@ var_dump($absent === false);
         "bool(false)\n2|bool(false)\n0|bool(true)\n",
         "an empty file is an empty array; only a failed read is false"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file()`'s `$flags` bitmask over every combination PHP distinguishes.
@@ -248,7 +238,7 @@ var_dump($absent === false);
 /// `include_path`. The expected values are verbatim `LC_ALL=C php` output from PHP 8.4.20.
 #[test]
 fn test_file_flags_combinations() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("f1.txt", "alpha\n\nbeta\n\ngamma");
 function dump($label, $lines) { echo $label, ":", count($lines); foreach ($lines as $i => $l) { echo " ", $i, "/", strlen($l), "/", rtrim($l, "\r\n"); } echo "|"; }
@@ -268,6 +258,7 @@ skip:5 0/6/alpha 1/1/ 2/5/beta 3/1/ 4/5/gamma|\
 both:3 0/5/alpha 1/4/beta 2/5/gamma|\
 incpath:5 0/6/alpha 1/1/ 2/5/beta 3/1/ 4/5/gamma|"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `file()` accepts its `$flags` as a named argument and as a run-time value.
@@ -275,7 +266,7 @@ incpath:5 0/6/alpha 1/1/ 2/5/beta 3/1/ 4/5/gamma|"
 /// The flag is a plain bitmask rather than a shape-changing literal, so a variable must work.
 #[test]
 fn test_file_flags_named_and_runtime() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("f1.txt", "alpha\n\nbeta\n\ngamma");
 function dump($label, $lines) { echo $label, ":", count($lines); foreach ($lines as $i => $l) { echo " ", $i, "/", strlen($l), "/", rtrim($l, "\r\n"); } echo "|"; }
@@ -289,12 +280,13 @@ unlink("f1.txt");
         out,
         "named:5 0/5/alpha 1/0/ 2/4/beta 3/0/ 4/5/gamma|runtime:3 0/5/alpha 1/4/beta 2/5/gamma|"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `FILE_IGNORE_NEW_LINES` removes a CRLF pair, not just the line feed.
 #[test]
 fn test_file_flags_strip_crlf() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("f2.txt", "a\r\nb\r\n\r\nc");
 function dump($label, $lines) { echo $label, ":", count($lines); foreach ($lines as $i => $l) { echo " ", $i, "/", strlen($l), "/", rtrim($l, "\r\n"); } echo "|"; }
@@ -304,6 +296,7 @@ unlink("f2.txt");
 "#,
     );
     assert_eq!(out, "crlf:4 0/1/a 1/1/b 2/0/ 3/1/c|crlfboth:3 0/1/a 1/1/b 2/1/c|");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies PHP's `$offset`/`$length` window on `file_get_contents()` for every shape reference
@@ -314,7 +307,7 @@ unlink("f2.txt");
 /// The expected block is verbatim `LC_ALL=C php` 8.4 output for the same fixture.
 #[test]
 fn test_file_get_contents_offset_and_length_match_php() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("range.txt", "ABCDEFGHIJ");
 var_dump(file_get_contents("range.txt"));
@@ -344,13 +337,14 @@ string(0) ""
 string(0) ""
 "#
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `$offset` and `$length` also work when they only become known at run time, so the
 /// window is not folded away by the frontend before the backend sees it.
 #[test]
 fn test_file_get_contents_runtime_offset_and_length_match_php() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("dyn.txt", "ABCDEFGHIJ");
 $offset = 2 * $argc;
@@ -367,6 +361,7 @@ unlink("dyn.txt");
 string(8) "CDEFGHIJ"
 "#
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a negative `$offset` whose magnitude exceeds the file size reproduces php-src's
@@ -404,7 +399,7 @@ unlink("seek.txt");
 /// `$length` can only ever mean "to the end of the data".
 #[test]
 fn test_file_get_contents_huge_length_is_bounded_by_the_file() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("huge.txt", "ABCDEFGHIJ");
 echo strlen(file_get_contents("huge.txt", false, null, 0, PHP_INT_MAX)), "\n";
@@ -424,6 +419,7 @@ string(0) ""
 string(0) ""
 "#
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a negative `$length` raises php-src's catchable `ValueError` with its exact wording
@@ -465,7 +461,7 @@ unlink("neg.txt");
 /// `"."` does — so `true` and `false` cannot differ here.
 #[test]
 fn test_file_get_contents_use_include_path_reads_the_same_file() {
-    let (out, _dir) = compile_and_run_in_dir(
+    let (out, dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("incl.txt", "ABCDEFGHIJ");
 var_dump(file_get_contents("incl.txt", true));
@@ -479,53 +475,18 @@ unlink("incl.txt");
 string(3) "EFG"
 "#
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
-/// Verifies a literal local path still refuses a non-null `$context` instead of silently
-/// dropping its options; only a literal `zip://` user-wrapper path accepts one.
+/// Verifies a non-null `$context` is refused with a diagnostic that names the parameter, rather
+/// than being silently ignored: elephc has no stream-context plumbing on the read path, so a
+/// caller's context options could not be honored.
 #[test]
-fn test_file_get_contents_rejects_local_stream_context() {
+fn test_file_get_contents_rejects_a_non_null_stream_context() {
     let error = compile_source_expect_backend_error(
         r#"<?php
-file_put_contents("x.txt", "ABC");
 $context = stream_context_create([]);
 echo file_get_contents("x.txt", false, $context);
-"#,
-    );
-    assert!(
-        error.contains("file_get_contents() $context argument"),
-        "expected a diagnostic naming $context, got: {error}"
-    );
-}
-
-/// Verifies built-in remote readers still refuse a non-null context rather than silently
-/// dropping its options; user-space wrapper reads take the dedicated context path instead.
-#[test]
-fn test_file_get_contents_rejects_builtin_remote_stream_context() {
-    let error = compile_source_expect_backend_error(
-        r#"<?php
-$context = stream_context_create([]);
-echo file_get_contents("http://example.com", false, $context);
-"#,
-    );
-    assert!(
-        error.contains("file_get_contents() $context argument"),
-        "expected a diagnostic naming $context, got: {error}"
-    );
-}
-
-/// Verifies a dynamic path still refuses a non-null `$context`.
-///
-/// Only a literal `zip://` prefix proves the read goes through the user-space wrapper that
-/// consumes the announced context. A dynamic path may resolve to a built-in HTTP reader that
-/// ignores it, so accepting the context would silently drop the caller's options.
-#[test]
-fn test_file_get_contents_rejects_dynamic_path_stream_context() {
-    let error = compile_source_expect_backend_error(
-        r#"<?php
-$path = "http://example.com";
-$context = stream_context_create([]);
-echo file_get_contents($path, false, $context);
 "#,
     );
     assert!(

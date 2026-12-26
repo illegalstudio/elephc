@@ -263,7 +263,7 @@ echo (3 |> double(...)) + 4;
 fn compile_pipe_fixture(
     source: &str,
     label: &str,
-) -> (String, TestLinkRequirements, crate::support::TestDir) {
+) -> (String, TestLinkRequirements, std::path::PathBuf) {
     let dir = make_cli_test_dir(label);
     let (user_asm, _runtime_asm, libs) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
@@ -315,6 +315,8 @@ echo 14 |> $cb;
         &[],
     );
     assert_eq!(out, "42");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `Class::method(...)` FCC short-circuit emits `bl _static_<Class>_<method>` directly and stubs the wrapper.
@@ -354,6 +356,7 @@ echo 5 |> $cb;
         &[],
     );
     assert_eq!(out, "20");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `self::method(...)` resolves to a Named receiver and emits `bl _static_<Class>_<method>` directly;
@@ -396,6 +399,7 @@ echo Marker::wrap("ok");
         &[],
     );
     assert_eq!(out, "[ok]");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies instance method FCC variables use descriptor invokers so captured
@@ -431,6 +435,7 @@ echo 7 |> $cb;
         &[],
     );
     assert_eq!(out, "17");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies chained FCC variables `5 |> $a |> $b` stub both wrappers and emit direct calls to each stage.
@@ -473,4 +478,5 @@ echo 5 |> $a |> $b;
         &[],
     );
     assert_eq!(out, "11");
+    let _ = fs::remove_dir_all(&dir);
 }

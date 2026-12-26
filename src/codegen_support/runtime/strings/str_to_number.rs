@@ -17,7 +17,6 @@
 //!   double is always the value of the *leading* numeric run, which is what the
 //!   `(float)` cast wants even for `"12abc"`.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -46,7 +45,7 @@ pub fn emit_str_to_number(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_php_num_scan");                                // clip the scratch to PHP's leading numeric run
     emitter.instruction("str x1, [sp, #0]");                                    // save the fully-numeric flag across strtod
     emitter.instruction("mov x1, #0");                                          // strtod endptr = NULL: the run is already clipped
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.bl_c("strtod");                                                     // parse the clipped numeric run into d0
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the fully-numeric flag as the result
 
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
@@ -72,7 +71,7 @@ fn emit_str_to_number_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rdx");                        // save the fully-numeric flag across strtod
     emitter.instruction("mov rdi, rax");                                        // pass the clipped numeric run as strtod's first argument
     emitter.instruction("xor esi, esi");                                        // strtod endptr = NULL: the run is already clipped
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.instruction("call strtod");                                         // parse the clipped numeric run into xmm0
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the fully-numeric flag as the result
 
     emitter.instruction("add rsp, 32");                                         // release the helper stack frame
@@ -337,7 +336,7 @@ fn emit_str_looks_like_int_for_coercion_normalized_aarch64(emitter: &mut Emitter
     emitter.instruction("strb wzr, [x3]");                                      // terminate the private normalized spelling for the single libc call
     emitter.instruction("mov x0, sp");                                          // pass the local normalized spelling as `strtod`'s first argument
     emitter.instruction("mov x1, #0");                                          // request no end-pointer because the bounded parser consumed the full grammar
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.bl_c("strtod");                                                     // convert once with libc's correctly-rounded binary64 decimal parser
     emitter.instruction("mov x0, #1");                                          // report a complete PHP numeric string while preserving d0
     emitter.instruction("add x17, sp, #880");                                   // rematerialize the frame-link address after the libc call clobbered scratch state
     emitter.instruction("ldp x29, x30, [x17]");                                 // restore the caller frame after the local conversion buffer is no longer needed
@@ -622,7 +621,7 @@ fn emit_str_looks_like_int_for_coercion_normalized_linux_x86_64(emitter: &mut Em
     emitter.instruction("mov BYTE PTR [r10], 0");                               // terminate the private normalized spelling for the libc call
     emitter.instruction("mov rdi, rsp");                                        // pass the local normalized spelling as `strtod`'s first argument
     emitter.instruction("xor esi, esi");                                        // request no end-pointer after complete bounded grammar validation
-    abi::emit_call_label(emitter, "__rt_locale_strtod");
+    emitter.instruction("call strtod");                                         // convert once with libc's correctly-rounded binary64 decimal parser
     emitter.instruction("mov rax, 1");                                          // report a complete PHP numeric string while preserving xmm0
     emitter.instruction("jmp __rt_sliic_normal_return_x");                      // share callee-saved restoration with the rejection path
 

@@ -69,14 +69,10 @@ if (mb_ereg_match("foo", $handle, "i")) {
     echo "Case-insensitive mb regex prefix\n";
 }
 
-// Count matches and collect captures
+// Count matches
 $text = "The quick brown fox jumps over the lazy dog";
-$words = preg_match_all("/[a-z]+/", $text, $wordMatches);
+$words = preg_match_all("/[a-z]+/", $text);
 echo "Word count: " . $words . "\n";
-echo "First word: " . $wordMatches[0][0] . "\n";
-
-preg_match_all("/[a-z]+/", "ab cd", $offsets, PREG_OFFSET_CAPTURE);
-echo "Second word at: " . $offsets[0][1][1] . "\n";
 
 $unicode = "日本語123";
 if (preg_match("/\p{L}+/u", $unicode)) {
@@ -107,13 +103,4 @@ $i = 0;
 while ($i < count($parts)) {
     echo "  " . $parts[$i] . "\n";
     $i = $i + 1;
-}
-
-// Filter an array and check the last regex error
-$files = ["a" => "notes.txt", "b" => "photo.png", "c" => "todo.txt"];
-$texts = preg_grep("/\\.txt$/", $files);
-echo "Text files: " . implode(", ", $texts) . "\n";
-echo "Other files: " . implode(", ", preg_grep("/\\.txt$/", $files, PREG_GREP_INVERT)) . "\n";
-if (preg_match("/./u", "\xff") === false) {
-    echo "Regex error: " . preg_last_error_msg() . "\n";
 }

@@ -87,6 +87,8 @@ switch (2) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a constant switch fallthrough inlines the selected tail and drops dead `pow`
@@ -126,6 +128,8 @@ switch (1) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a constant switch default inlines the default path and drops dead `pow`
@@ -164,4 +168,6 @@ switch (3) {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }

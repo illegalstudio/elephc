@@ -1,6 +1,8 @@
 ---
 title: "restore_error_handler() - internals"
 description: "Compiler internals for restore_error_handler(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 684
 ---
 
 ## `restore_error_handler()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for restore_error_handler(): lowering path, typ
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/restore_error_handler.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/restore_error_handler.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

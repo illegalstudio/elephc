@@ -17,12 +17,6 @@ use crate::link_plan::{LinkItem, LinkOrigin, LinkPlan};
 use crate::linker;
 use crate::native_deps::ResolvedNativePackage;
 
-/// Package name under which the hosted-extension engine (`libelephc_zend.a`) enters
-/// the plan as a managed package, so it can follow the extension archives.
-pub(crate) const HOSTED_ENGINE_PACKAGE: &str = "elephc-zend";
-/// Bridge identity of the engine archive: it is a Rust staticlib like every other bridge.
-const HOSTED_ENGINE_BRIDGE: &str = "elephc_zend";
-
 /// Inputs collected by the compile pipeline for one final native link.
 pub(crate) struct LinkPlanningInputs<'a> {
     /// Libraries supplied explicitly by `--link`/`-l`.
@@ -47,22 +41,6 @@ pub(crate) struct LinkPlanningInputs<'a> {
 pub(crate) fn build(inputs: LinkPlanningInputs<'_>) -> LinkPlan {
     let mut plan = LinkPlan::new();
     let mut named = HashSet::new();
-
-    // The fileinfo bridge defines the strong libmagic warning sink. A linker `-u` root
-    // forces that archive member in before libmagic's weak default can satisfy the call,
-    // independent of LTO/CGU layout.
-    let fileinfo_planned = inputs
-        .user_libraries
-        .iter()
-        .chain(inputs.forced_bridges)
-        .chain(inputs.checker_libraries)
-        .any(|library| library == "elephc_fileinfo")
-        || inputs.runtime_requirements.iter().any(|requirement| {
-            matches!(requirement, LinkRequirement::Bridge("elephc_fileinfo"))
-        });
-    if fileinfo_planned {
-        plan.push(LinkItem::undefined("elephc_libmagic_warn"));
-    }
 
     for library in inputs.user_libraries {
         push_named_once(&mut plan, &mut named, library, LinkOrigin::User);
@@ -126,17 +104,7 @@ pub(crate) fn build(inputs: LinkPlanningInputs<'_>) -> LinkPlan {
     }
     for package in inputs.managed_packages {
         for archive in &package.archives {
-            if package.package == HOSTED_ENGINE_PACKAGE {
-                // The engine keeps its position after the extension archives but is
-                // still a Rust bridge: it bundles std/allocator members that a second
-                // bridge's archive duplicates, so GNU ld needs to count it.
-                plan.push(LinkItem::bridge_archive(archive, HOSTED_ENGINE_BRIDGE, false));
-            } else {
-                plan.push(LinkItem::managed_archive(archive, &package.package));
-            }
-        }
-        for path in &package.library_paths {
-            plan.push(LinkItem::SearchPath(path.clone()));
+            plan.push(LinkItem::managed_archive(archive, &package.package));
         }
         for library in &package.system_libraries {
             push_named_once(&mut plan, &mut named, library, LinkOrigin::Runtime);
@@ -195,52 +163,6 @@ mod tests {
         }
     }
 
-    /// A detected fileinfo bridge forces its strong warning symbol before the archives,
-    /// so libmagic's weak stderr default can never satisfy the call first.
-    #[test]
-    fn fileinfo_bridge_forces_the_strong_warning_symbol() {
-        let checker = ["elephc_fileinfo".to_string()];
-        let inputs = LinkPlanningInputs {
-            checker_libraries: &checker,
-            ..managed_inputs(&[], &[])
-        };
-        let plan = build(inputs);
-        assert!(matches!(
-            plan.items().first(),
-            Some(LinkItem::UndefinedSymbol { name, .. }) if name == "elephc_libmagic_warn"
-        ));
-    }
-
-    /// The hosted engine archive keeps its place after the extension archives but
-    /// keeps its bridge identity, so a second Rust bridge makes the Linux link
-    /// allow the duplicate runtime members both archives carry.
-    #[test]
-    fn hosted_engine_archive_keeps_bridge_identity_after_extensions() {
-        let package = |name: &str, archive: &str| ResolvedNativePackage {
-            package: name.to_string(),
-            artifact_root: PathBuf::from("/cache"),
-            archives: vec![PathBuf::from(archive)],
-            system_libraries: Vec::new(),
-            library_paths: Vec::new(),
-            frameworks: Vec::new(),
-        };
-        let packages = [
-            package("extension:demo", "/cache/libdemo.a"),
-            package(HOSTED_ENGINE_PACKAGE, "/cache/libelephc_zend.a"),
-        ];
-        let plan = build(managed_inputs(&[], &packages));
-        let items = plan.items();
-        let extension = items
-            .iter()
-            .position(|item| matches!(item, LinkItem::StaticArchive { origin: LinkOrigin::ManagedNative { .. }, .. }))
-            .expect("extension archive");
-        let engine = items
-            .iter()
-            .position(|item| matches!(item, LinkItem::StaticArchive { origin: LinkOrigin::Bridge { name }, .. } if name == "elephc_zend"))
-            .expect("engine keeps bridge origin");
-        assert!(extension < engine);
-    }
-
     /// Verifies managed PCRE2 archives retain exact shim/POSIX/8-bit order and static mode.
     #[test]
     fn managed_pcre2_plan_preserves_catalog_archive_order() {
@@ -253,7 +175,6 @@ mod tests {
                 PathBuf::from("/cache/pcre2/lib/libpcre2-8.a"),
             ],
             system_libraries: Vec::new(),
-            library_paths: Vec::new(),
             frameworks: Vec::new(),
         };
         let requirements = [LinkRequirement::NativePackage("pcre2")];
@@ -300,7 +221,6 @@ mod tests {
             artifact_root: PathBuf::from(format!("/cache/{name}")),
             archives: archives.iter().map(PathBuf::from).collect(),
             system_libraries: Vec::new(),
-            library_paths: Vec::new(),
             frameworks: Vec::new(),
         };
         // The order `native_deps::resolver` produces for a lone `curl` requirement.
@@ -374,7 +294,6 @@ mod tests {
                 PathBuf::from("/cache/libxml2/lib/libxml2.a"),
             ],
             system_libraries: Vec::new(),
-            library_paths: Vec::new(),
             frameworks: Vec::new(),
         };
         let forced = ["elephc_xml".to_string()];

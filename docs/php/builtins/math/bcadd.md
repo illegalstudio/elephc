@@ -1,6 +1,8 @@
 ---
 title: "bcadd()"
 description: "Adds two arbitrary-precision decimal numbers."
+sidebar:
+  order: 552
 ---
 
 ## bcadd()
@@ -20,9 +22,8 @@ Adds two arbitrary-precision decimal numbers.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/math/bcadd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/math/bcadd.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

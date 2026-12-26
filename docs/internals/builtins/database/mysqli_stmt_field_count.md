@@ -1,14 +1,16 @@
 ---
 title: "mysqli_stmt_field_count() - internals"
 description: "Compiler internals for mysqli_stmt_field_count(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 167
 ---
 
 ## `mysqli_stmt_field_count()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_stmt_field_count`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:1467](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L1467) (`mysqli_stmt_field_count`)
 - **Function symbol**: `mysqli_stmt_field_count()`
 
 

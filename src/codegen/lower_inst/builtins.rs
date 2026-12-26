@@ -42,7 +42,6 @@ pub(crate) mod clone_with;
 pub(crate) mod ctype;
 pub(crate) mod curl;
 pub(crate) mod debug;
-pub(crate) mod getopt;
 pub(super) mod eval;
 /// Installing the compiled OPcache configuration is a STARTUP concern rather than an eval
 /// one, so `crate::codegen::frame` reaches it from the prologue. Re-exported here because
@@ -61,10 +60,8 @@ mod type_predicates;
 pub(crate) mod is_numeric;
 pub(crate) mod json;
 pub(crate) mod math;
-pub(crate) mod memory;
 pub(crate) mod object_props;
 pub(crate) mod opcache_runtime;
-pub(crate) mod reflection_class_build;
 pub(crate) mod openssl;
 pub(crate) mod output_buffering;
 pub(crate) mod pcntl;
@@ -73,31 +70,16 @@ pub(crate) mod pcntl_signal_values;
 pub(crate) mod pcntl_signals;
 pub(crate) mod pcntl_handlers;
 pub(crate) mod pointers;
-pub(crate) mod posix;
 pub(crate) mod regex;
-pub(crate) mod regex_compiled;
-pub(crate) mod regex_errors;
-pub(crate) mod setlocale;
-mod regex_match_window;
 pub(crate) mod round_mode;
 pub(crate) mod serialize;
 pub(crate) mod spl;
 pub(crate) mod system;
-pub(crate) mod ini_config;
-pub(crate) mod parse_ini;
-pub(crate) mod highlight;
-pub(crate) mod time_limit;
-pub(crate) mod assert;
 pub(crate) mod strings;
-pub(crate) mod tokenizer;
 pub(crate) mod types;
 
 pub(crate) use count_empty::*;
 pub(in crate::codegen::lower_inst) use eval_facade::*;
-// The eval inventory helper lives at the `codegen` level, so the facade entry
-// point that reaches the eval registration body has to be visible there too.
-pub(in crate::codegen) use eval_facade::register_eval_inventory;
-pub(in crate::codegen) use eval_facade::emit_eval_status_helper_body;
 pub(crate) use function_queries::*;
 pub(crate) use member_queries::*;
 pub(crate) use scalar_metadata::*;

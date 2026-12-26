@@ -11,8 +11,6 @@
 //!   normalized callable invocation.
 
 use super::*;
-use elephc_builtin_contract::{eval_support, BackendImplementation, BackendSupport};
-use std::borrow::Cow;
 
 mod first_class;
 mod first_class_support;
@@ -41,29 +39,6 @@ pub(in crate::interpreter) fn eval_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_call_with_error_name(name, name, args, context, scope, values)
-}
-
-/// Normalizes mixed-case lookup keys without allocating for ordinary lowercase calls.
-fn call_lookup_name(name: &str) -> Cow<'_, str> {
-    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        Cow::Owned(name.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(name)
-    }
-}
-
-/// Keeps source spelling for errors while resolving a case-insensitive call target.
-fn eval_call_with_error_name(
-    name: &str,
-    error_name: &str,
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let lookup_name = call_lookup_name(name);
-    let name = lookup_name.as_ref();
     if eval_expr_language_construct_name(name) {
         let args = positional_call_arg_exprs(args)?;
         return eval_positional_expr_call(name, &args, context, scope, values);
@@ -107,26 +82,8 @@ fn eval_call_with_error_name(
     }
     // The xml surface forwards to the host's compiled prelude; the source-level path keeps
     // `xml_parse_into_struct()`'s by-reference outputs and named arguments intact.
-    if eval_host_prelude_builtin_name(name) {
-        return eval_builtin_host_prelude_call(name, args, context, scope, values);
-    }
-    if eval_locale_builtin_name(name) {
-        return eval_builtin_locale_call(name, args, context, scope, values);
-    }
     if eval_xml_builtin_name(name) {
         return eval_builtin_xml_call(name, args, context, scope, values);
-    }
-    if eval_tidy_builtin_name(name) {
-        return eval_builtin_tidy_call(name, args, context, scope, values);
-    }
-    if eval_filter_builtin_name(name) {
-        return eval_builtin_filter_call(name, args, context, scope, values);
-    }
-    if eval_ftp_builtin_name(name) {
-        return eval_builtin_ftp_call(name, args, context, scope, values);
-    }
-    if eval_readline_builtin_name(name) {
-        return eval_builtin_readline_call(name, args, context, scope, values);
     }
     // ALL EIGHT OPcache functions are prelude-provided on the native side (they are not
     // catalog builtins), so eval carries a fallback handler for each. Every one of those
@@ -199,36 +156,13 @@ fn eval_call_with_error_name(
         return eval_builtin_call(name, args, context, scope, values);
     }
 
-    let (base, written) = split_generic_name(name)?;
-    if let Some(template) = context.generic_function_template(&base).cloned() {
-        if matches!(template.prototype.as_ref(), EvalStmt::FunctionDecl { .. }) {
-            return eval_generic_function(&template, written.as_deref(), args, context, scope, values);
-        }
-    }
     if let Some(function) = context.function(name).cloned() {
         return eval_dynamic_function(&function, args, context, scope, values);
     }
     if let Some(function) = context.native_function(name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    // Native-prelude functions exist only when their host registered the declaration, and
-    // runtime-bridge builtins only when the host registered their compiled wrapper.
-    // Other catalogued builtins retain their unavailable-capability diagnostic.
-    if elephc_builtin_contract::lookup(name).is_some_and(|contract| {
-        !matches!(
-            eval_support(contract),
-            BackendSupport::Implemented(
-                BackendImplementation::Prelude | BackendImplementation::RuntimeBridge
-            )
-        )
-    }) {
-        return Err(EvalStatus::UnsupportedConstruct);
-    }
-    eval_throw_error(
-        &format!("Call to undefined function {}()", error_name.trim_start_matches('\\')),
-        context,
-        values,
-    )
+    Err(EvalStatus::UnsupportedConstruct)
 }
 
 /// Evaluates an unqualified namespaced function call with PHP's global fallback.
@@ -240,20 +174,13 @@ pub(in crate::interpreter) fn eval_namespaced_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let lookup_name = call_lookup_name(name);
-    let (base, written) = split_generic_name(&lookup_name)?;
-    if let Some(template) = context.generic_function_template(&base).cloned() {
-        if matches!(template.prototype.as_ref(), EvalStmt::FunctionDecl { .. }) {
-            return eval_generic_function(&template, written.as_deref(), args, context, scope, values);
-        }
-    }
-    if let Some(function) = context.function(&lookup_name).cloned() {
+    if let Some(function) = context.function(name).cloned() {
         return eval_dynamic_function(&function, args, context, scope, values);
     }
-    if let Some(function) = context.native_function(&lookup_name) {
+    if let Some(function) = context.native_function(name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    eval_call_with_error_name(fallback_name, name, args, context, scope, values)
+    eval_call(fallback_name, args, context, scope, values)
 }
 
 /// Evaluates a variable or expression callable and dispatches it with source-order arguments.
@@ -270,7 +197,7 @@ pub(in crate::interpreter) fn eval_dynamic_call(
 }
 
 /// Invokes a rooted callback while source-order argument leases protect all consumed values.
-pub(in crate::interpreter) fn eval_dynamic_call_with_callback(
+fn eval_dynamic_call_with_callback(
     callback: RuntimeCellHandle,
     args: &[EvalCallArg],
     context: &mut ElephcEvalContext,
@@ -289,18 +216,14 @@ pub(in crate::interpreter) fn eval_dynamic_call_with_callback(
             || crate::context::pcntl_runtime::is_handler_callable(callback);
         if !is_closure_object && !is_detached_pcntl_handler {
             eval_invokable_object_precheck(callback, context, values)?;
-            let modes = CallArgumentModes::for_method(callback, "__invoke", context, values).unwrap_or_default();
-            return with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, _, values| {
+            return with_eval_call_arguments(args, context, scope, values, |arguments, context, _, values| {
                 eval_invokable_object_call_result(callback, arguments, context, values)
             });
         }
     }
     let callback = eval_callable(callback, context, values)?;
-    callback.with_values(context, values, |callback, context, values| {
-        let modes = CallArgumentModes::for_callable(&callback, context, values)?;
-        with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, _, values| {
-            eval_evaluated_callable_with_call_array_args(&callback, arguments, context, values)
-        })
+    with_eval_call_arguments(args, context, scope, values, |arguments, context, _, values| {
+        eval_evaluated_callable_with_call_array_args(&callback, arguments, context, values)
     })
 }
 

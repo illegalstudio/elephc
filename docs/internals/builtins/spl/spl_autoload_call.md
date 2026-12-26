@@ -1,6 +1,8 @@
 ---
 title: "spl_autoload_call() - internals"
 description: "Compiler internals for spl_autoload_call(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 770
 ---
 
 ## `spl_autoload_call()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for spl_autoload_call(): lowering path, type ch
 ## Where it lives
 
 - **Signature**: [`src/builtins/spl/spl_autoload_call.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/spl/spl_autoload_call.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

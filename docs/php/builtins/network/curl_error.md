@@ -1,6 +1,8 @@
 ---
 title: "curl_error()"
 description: "Returns a string describing the last cURL error."
+sidebar:
+  order: 698
 ---
 
 ## curl_error()
@@ -18,9 +20,8 @@ Returns a string describing the last cURL error.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected curl prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/curl/curl_error.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/curl/curl_error.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

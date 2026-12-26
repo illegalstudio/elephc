@@ -1,6 +1,8 @@
 ---
 title: "xmlwriter_end_pi()"
 description: "Ends the current processing instruction."
+sidebar:
+  order: 1036
 ---
 
 ## xmlwriter_end_pi()
@@ -18,9 +20,8 @@ Ends the current processing instruction.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_end_pi.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xmlwriter_end_pi.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

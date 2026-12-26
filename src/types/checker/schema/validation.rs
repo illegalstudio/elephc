@@ -39,18 +39,12 @@ pub(crate) fn build_method_sig(
                 return Ok((n.clone(), PhpType::php_array()));
             }
             let ty = match type_ann {
-                Some(type_ann) => checker.resolve_declared_param_storage_hint(
+                Some(type_ann) => checker.resolve_declared_param_type_hint(
                     type_ann,
                     method.span,
                     &format!("Method parameter ${}", n),
-                    *is_ref,
                 )?,
                 None if *is_ref => PhpType::Mixed,
-                // Constructor calls are checked after method bodies, so an untyped
-                // constructor parameter cannot rely on call-site specialization while the
-                // body runs. PHP's untyped parameter is `mixed`; `$f->new(...)` in ext/ffi's
-                // `addr_in_lval.phpt` depends on that runtime dispatch.
-                None if method_key == "__construct" => PhpType::Mixed,
                 None => default
                     .as_ref()
                     .map(super::super::infer_expr_type_syntactic)
@@ -133,18 +127,6 @@ pub(crate) fn build_method_sig(
             }
         }
     }
-    if checker.internal_class_decls.contains(declaring_type)
-        || checker
-            .classes
-            .get(declaring_type)
-            .is_some_and(|info| info.is_internal)
-    {
-        crate::fileinfo_prelude::abi::widen_method_params(
-            declaring_type,
-            &method.name,
-            &mut sig.params,
-        );
-    }
     Ok(sig)
 }
 
@@ -177,6 +159,17 @@ pub(crate) fn matches_global_builtin_attribute(attr: &Attribute, builtin: &str) 
         return name.eq_ignore_ascii_case(builtin);
     }
     attr.name.is_unqualified() && name.eq_ignore_ascii_case(builtin)
+}
+
+/// Returns `true` when the method carries `#[\ReturnTypeWillChange]`, php's escape hatch that
+/// suppresses the return-type requirement when overriding an internal method.
+pub(crate) fn has_return_type_will_change(method: &ClassMethod) -> bool {
+    method.attributes.iter().any(|group| {
+        group
+            .attributes
+            .iter()
+            .any(|attr| matches_global_builtin_attribute(attr, "ReturnTypeWillChange"))
+    })
 }
 
 /// Builds a mapping from constructor parameter index to property name for each parameter.
@@ -229,11 +222,11 @@ pub(crate) fn visibility_rank(visibility: &Visibility) -> u8 {
 /// of them as soon as the program contains an `eval()` or a backtrace call. Those slots are not
 /// declared parameters, so comparing them against a compiler-injected parent signature, which
 /// can never carry one, would report a difference the source never wrote.
-pub(crate) struct SourceVisibleShape {
-    pub(crate) param_count: usize,
-    pub(crate) param_names: Vec<String>,
-    pub(crate) param_types: Vec<PhpType>,
-    pub(crate) declared_params: Vec<bool>,
+struct SourceVisibleShape {
+    param_count: usize,
+    param_names: Vec<String>,
+    param_types: Vec<PhpType>,
+    declared_params: Vec<bool>,
     ref_params: Vec<bool>,
     has_defaults: Vec<bool>,
     variadic: Option<String>,
@@ -241,7 +234,7 @@ pub(crate) struct SourceVisibleShape {
 
 impl SourceVisibleShape {
     /// Projects `sig` onto the parameters its source declared.
-    pub(crate) fn of(sig: &FunctionSig) -> Self {
+    fn of(sig: &FunctionSig) -> Self {
         let generated: Vec<bool> = sig
             .params
             .iter()
@@ -295,108 +288,21 @@ impl SourceVisibleShape {
         }
     }
 
-    /// Returns the last required source position, including earlier optional positions.
+    /// Counts the declared parameters a caller must supply.
     ///
     /// A variadic parameter is never required, even without a default, which is why the shape
     /// keeps the variadic name rather than folding it into the default flags.
     fn required_param_count(&self) -> usize {
         self.has_defaults
             .iter()
-            .take(self.regular_param_count())
-            .rposition(|has_default| !has_default)
-            .map_or(0, |index| index + 1)
-    }
-
-    /// Returns whether this shape only appends optional parameters to `inherited`.
-    ///
-    /// Neither side may be variadic: the appended positions must each carry a default so a
-    /// caller compiled against `inherited` can leave all of them out. The inherited positions
-    /// themselves are compared afterwards, by the ordinary exact checks over `truncated()`.
-    fn appends_optional_parameters(&self, inherited: &Self) -> bool {
-        self.param_count > inherited.param_count
-            && self.variadic.is_none()
-            && inherited.variadic.is_none()
-            && self.has_defaults.iter().skip(inherited.param_count).all(|default| *default)
-    }
-
-    /// Keeps only the first `count` source positions, for comparing an inherited prefix.
-    fn truncated(mut self, count: usize) -> Self {
-        self.param_count = self.param_count.min(count);
-        self.param_names.truncate(count);
-        self.param_types.truncate(count);
-        self.declared_params.truncate(count);
-        self.ref_params.truncate(count);
-        self.has_defaults.truncate(count);
-        self
-    }
-
-    /// Accepts calls admitted by `required`, permitting extra optional parameters and defaults.
-    fn widens_parameter_shape(&self, required: &Self) -> bool {
-        (self.param_count >= required.param_count || self.variadic.is_some())
-            && self.required_param_count() <= required.required_param_count()
-            && (0..self.param_count.max(required.param_count)).all(|index| {
-                self.parameter_at(index).zip(required.parameter_at(index))
-                    .is_none_or(|((_, actual_ref), (_, required_ref))| actual_ref == required_ref)
+            .enumerate()
+            .filter(|(index, has_default)| {
+                if self.variadic.is_some() && *index + 1 == self.has_defaults.len() {
+                    return false;
+                }
+                !**has_default
             })
-            && self.has_defaults.iter().enumerate().skip(required.regular_param_count())
-                .all(|(index, default)| *default
-                    || (self.variadic.is_some() && index + 1 == self.param_count))
-            && (required.variadic.is_none() || self.variadic.is_some())
-    }
-
-    /// Counts scalar parameters before a source variadic's repeatable element contract.
-    pub(crate) fn regular_param_count(&self) -> usize {
-        self.param_count.saturating_sub(usize::from(self.variadic.is_some()))
-    }
-
-    /// Resolves one source argument position, extending variadics by their element type.
-    pub(crate) fn parameter_at(&self, position: usize) -> Option<(&PhpType, bool)> {
-        let regular = self.regular_param_count();
-        let index = if position < regular { position }
-            else if self.variadic.is_some() { regular } else { return None; };
-        let ty = if self.declared_params.get(index).copied().unwrap_or(false) {
-            self.param_types.get(index)?
-        } else { &PhpType::Mixed };
-        let ty = if index == regular && self.variadic.is_some() {
-            match ty { PhpType::Array(element) => element.as_ref(), _ => ty }
-        } else { ty };
-        Some((ty, self.ref_params.get(index).copied().unwrap_or(false)))
-    }
-}
-
-/// How far an implementation may widen the caller-visible parameter shape it replaces.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ParameterWidening {
-    /// The parameter shape must match exactly (static methods, combined interface parents).
-    Exact,
-    /// The inherited positions must match exactly; trailing optional parameters may follow.
-    ///
-    /// Instance overrides and interface implementations admit this because every caller
-    /// compiled against the narrower contract reaches the implementation through an EIR adapter
-    /// that supplies the omitted defaults: a retired class-vtable slot
-    /// (`ClassInfo::narrowed_vtable_slots`) or a per-class interface method-table entry.
-    TrailingOptional,
-    /// PHP's full call-shape widening, admitted only for final enums, which have no override
-    /// family whose vtable callers could disagree on the argument count.
-    CallShape,
-}
-
-/// Returns whether `child_sig` widens `parent_sig` by appending optional parameters only.
-///
-/// This is the shape `ParameterWidening::TrailingOptional` admits, and the shape for which an
-/// instance override retires the inherited vtable slot in favour of a wider one.
-pub(crate) fn appends_optional_parameters(child_sig: &FunctionSig, parent_sig: &FunctionSig) -> bool {
-    SourceVisibleShape::of(child_sig).appends_optional_parameters(&SourceVisibleShape::of(parent_sig))
-}
-
-/// Returns the parameter widening an override or implementation of `method` may apply.
-///
-/// Magic methods keep their exact shape: the runtime and PHP itself fix their arity.
-pub(crate) fn method_parameter_widening(method: &str, is_static: bool) -> ParameterWidening {
-    if is_static || method.starts_with("__") {
-        ParameterWidening::Exact
-    } else {
-        ParameterWidening::TrailingOptional
+            .count()
     }
 }
 
@@ -408,7 +314,6 @@ pub(crate) fn method_parameter_widening(method: &str, is_static: bool) -> Parame
 /// injected contracts are synthesized after the `func_args` pass and can never carry its hidden
 /// collector or actual-count parameter, so comparing those slots against such a contract would
 /// report an ABI difference the source never declared.
-/// `widening` selects which caller-visible parameter shapes the child may widen to.
 pub(crate) fn validate_signature_compatibility(
     span: crate::span::Span,
     owner_name: &str,
@@ -418,27 +323,13 @@ pub(crate) fn validate_signature_compatibility(
     kind: &str,
     context: &str,
     compare_generated_abi: bool,
-    widening: ParameterWidening,
 ) -> Result<(), CompileError> {
-    let child = SourceVisibleShape::of(child_sig);
-    let parent = SourceVisibleShape::of(parent_sig);
-    // An appended optional tail is bridged by an EIR adapter that calls the child through its
-    // own signature, so the child's generated `func_args` slots never meet the parent's callers.
-    // The adapter can only forward what the parent's caller passed, though, and that caller
-    // fills the parent's omitted defaults itself: a counting child behind an optional inherited
-    // prefix would then see those defaults as passed arguments, so it keeps the exact rule
-    // unless the parent's ABI carries the actual argument count too.
-    let appends_optional = widening == ParameterWidening::TrailingOptional
-        && child.appends_optional_parameters(&parent)
-        && !(crate::func_args::sig_collects_surplus_args(child_sig)
-            && !crate::func_args::sig_collects_surplus_args(parent_sig)
-            && parent.has_defaults.iter().any(|default| *default));
     // The hidden variadic that collects surplus positional arguments for
     // `func_num_args()`/`func_get_args()`/`func_get_arg()` is a real ABI parameter, so an
     // inherited signature that does not carry it cannot dispatch to a body that does.
     // Report that directly instead of the generic parameter-count mismatch, which names a
     // parameter the source never wrote.
-    if compare_generated_abi && widening != ParameterWidening::CallShape && !appends_optional
+    if compare_generated_abi
         && (crate::func_args::sig_collects_surplus_args(child_sig)
             != crate::func_args::sig_collects_surplus_args(parent_sig)
             || crate::func_args::sig_has_hidden_argc_param(child_sig)
@@ -453,15 +344,9 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    if widening == ParameterWidening::CallShape {
-        return if child.widens_parameter_shape(&parent) { Ok(()) } else {
-            Err(CompileError::new(span, &format!(
-                "Incompatible parameter shape when {context} {kind}: {owner_name}::{method_name}",
-            )))
-        };
-    }
+    let child = SourceVisibleShape::of(child_sig);
+    let parent = SourceVisibleShape::of(parent_sig);
 
-    let child = if appends_optional { child.truncated(parent.param_count) } else { child };
     if child.param_count != parent.param_count {
         return Err(CompileError::new(
             span,
@@ -501,11 +386,18 @@ pub(crate) fn validate_signature_compatibility(
         }
     }
 
-    if child.has_defaults != parent.has_defaults {
+    // PHP allows an override to ADD a default (making a required parameter optional) but not to
+    // REMOVE one, so only a parent-optional / child-required position is invalid.
+    if parent
+        .has_defaults
+        .iter()
+        .zip(&child.has_defaults)
+        .any(|(&parent_default, &child_default)| parent_default && !child_default)
+    {
         return Err(CompileError::new(
             span,
             &format!(
-                "Cannot change optional parameter layout when {} {}: {}::{}",
+                "Cannot remove the default of an inherited parameter when {} {}: {}::{}",
                 context, kind, owner_name, method_name
             ),
         ));
@@ -521,11 +413,13 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    if child.required_param_count() != parent.required_param_count() {
+    // The child may require FEWER parameters than the parent (it added defaults), never more;
+    // the default-removal check above already rejects the latter, so only a net increase is left.
+    if child.required_param_count() > parent.required_param_count() {
         return Err(CompileError::new(
             span,
             &format!(
-                "Cannot change required parameter count when {} {}: {}::{}",
+                "Cannot increase the required parameter count when {} {}: {}::{}",
                 context, kind, owner_name, method_name
             ),
         ));
@@ -543,54 +437,6 @@ pub(crate) fn declared_return_type_compatible(
     actual: &PhpType,
 ) -> bool {
     matches!(actual, PhpType::Never) || checker.type_accepts(expected, actual)
-}
-
-/// Checks source-call compatibility for an abstract trait contract without requiring equal frames.
-/// Extra optional parameters and optional replacements of required parameters widen the contract.
-pub(crate) fn validate_abstract_trait_signature(
-    checker: &Checker, span: crate::span::Span, owner: &str, method: &str,
-    actual: &FunctionSig, required: &FunctionSig,
-) -> Result<(), CompileError> {
-    let actual = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, actual)?);
-    let required = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, required)?);
-    if !actual.widens_parameter_shape(&required) {
-        return Err(CompileError::new(span, &format!(
-            "Incompatible parameter shape when implementing trait method: {owner}::{method}",
-        )));
-    }
-    for index in 0..actual.param_count.max(required.param_count) {
-        let Some(((actual_ty, _), (required_ty, _))) =
-            actual.parameter_at(index).zip(required.parameter_at(index)) else { continue; };
-        if !super::class_constants::strict_type_accepts(checker, actual_ty, required_ty, false) {
-            return Err(CompileError::new(span, &format!(
-                "Cannot narrow parameter ${} when implementing trait method: {owner}::{method}",
-                actual.param_names[index.min(actual.param_count - 1)],
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// `build_method_sig` leaves a by-reference variadic as `array<mixed>`, its reference storage,
-/// so its declared element type (`int &...$xs`) would compare as `mixed`. Returns `sig` with that
-/// slot refined to the declared element type, for comparison only.
-fn with_by_ref_variadic_element(
-    checker: &Checker, span: crate::span::Span, sig: &FunctionSig,
-) -> Result<FunctionSig, CompileError> {
-    let mut sig = sig.clone();
-    let Some(variadic) = sig.variadic.clone() else { return Ok(sig); };
-    let Some(index) = sig.params.iter().position(|(name, _)| *name == variadic) else {
-        return Ok(sig);
-    };
-    if !sig.ref_params.get(index).copied().unwrap_or(false) {
-        return Ok(sig);
-    }
-    let Some(Some(hint)) = sig.param_type_exprs.get(index).cloned() else { return Ok(sig); };
-    let element = checker.resolve_declared_param_type_hint(
-        &hint, span, &format!("Method variadic parameter ${variadic}"),
-    )?;
-    sig.params[index].1 = PhpType::Array(Box::new(element));
-    Ok(sig)
 }
 
 /// Returns true for PDO's internal SQLSTATE-aware widening of `Exception::getCode()`.
@@ -627,11 +473,6 @@ pub(crate) fn late_static_return_compatible(
     };
     if matches!(actual_resolved, PhpType::Never) {
         return Ok(Some(true));
-    }
-    if checker.enums.contains_key(receiver_type) {
-        // Enums cannot be subclassed, so their lexical self type is also their late-static type.
-        let expected = checker.resolve_late_static_return_type_hint(expected, receiver_type, span)?;
-        return Ok(Some(declared_return_type_compatible(checker, &expected, actual_resolved)));
     }
     let Some(actual) = actual.filter(|return_type| return_type.contains_late_static()) else {
         return Ok(Some(false));
@@ -690,10 +531,9 @@ pub(crate) fn validate_override_signature(
         kind,
         "overriding",
         parent_declaration_is_source && method.span.line != 0,
-        method_parameter_widening(&method.name, is_static),
     )?;
-    // PHP exempts `__toString` from the must-repeat-the-parent-return-type rule.
-    if parent_sig.declared_return && !child_sig.declared_return && method.name != "__toString" {
+    if parent_sig.declared_return && !child_sig.declared_return && !has_return_type_will_change(method)
+    {
         return Err(CompileError::new(
             method.span,
             &format!(
@@ -710,29 +550,11 @@ pub(crate) fn validate_override_signature(
         class_name,
         method.span,
     )?;
-    // PHP's `__toString` may omit its return type even when an ancestor declares one.
-    let omits_to_string_return = method.name == "__toString"
-        && matches!(child_sig.return_type, PhpType::Void);
-    // SimpleXMLElement::count() carries a tentative return type, so an internal subclass may
-    // replace it under `#[ReturnTypeWillChange]` exactly as php-src's own fixtures do.
-    let tentative_simplexml_count = class
-        .extends
-        .as_deref()
-        .is_some_and(|parent| parent.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement"))
-        && method.name.eq_ignore_ascii_case("count")
-        && method.attributes.iter().any(|group| {
-            group.attributes.iter().any(|attribute| {
-                attribute.name.as_str().trim_start_matches('\\')
-                    .eq_ignore_ascii_case("ReturnTypeWillChange")
-            })
-        });
-    let return_compatible = omits_to_string_return
-        || tentative_simplexml_count
-        || is_pdo_exception_get_code_contract(
-            class_name,
-            &method.name,
-            &child_sig.return_type,
-        ) || late_static_compatible.unwrap_or_else(|| {
+    let return_compatible = is_pdo_exception_get_code_contract(
+        class_name,
+        &method.name,
+        &child_sig.return_type,
+    ) || late_static_compatible.unwrap_or_else(|| {
         declared_return_type_compatible(
             checker,
             &parent_sig.return_type,
@@ -746,7 +568,7 @@ pub(crate) fn validate_override_signature(
             &child_sig,
         )
     });
-    if parent_sig.declared_return && !return_compatible {
+    if parent_sig.declared_return && !return_compatible && !has_return_type_will_change(method) {
         return Err(CompileError::new(
             method.span,
             &format!(

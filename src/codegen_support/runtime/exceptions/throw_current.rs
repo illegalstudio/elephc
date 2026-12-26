@@ -67,21 +67,9 @@ fn emit_instr_throw_hook(emitter: &mut Emitter) {
 /// x86_64 takes its own path: the two architectures differ in which register
 /// carries the helper's single argument, which is not a detail the shared
 /// body can paper over.
-#[cfg(test)]
 pub fn emit_throw_current(emitter: &mut Emitter) {
-    emit_throw_current_for(emitter, false);
-}
-
-/// Emits `__rt_throw_current` with or without the `--web` exit targeting.
-///
-/// A `--web` binary ends a request on `exit()`/`die()` by raising an unwind that php would not
-/// let any `catch` or `finally` see. While the bridge reports an exit in flight, the helper
-/// aims the unwind at the OLDEST handler of the current chain: the request's catch-all in the
-/// main chain, or the boundary handler of a fiber, whose resumer throws again and so
-/// re-targets in its own chain. Handlers in between are abandoned like activation frames are.
-pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_throw_current_linux_x86_64(emitter, web);
+        emit_throw_current_linux_x86_64(emitter);
         return;
     }
 
@@ -94,22 +82,13 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address for the throw helper
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved registers that hold handler metadata
     emitter.instruction("add x29, sp, #32");                                    // install the throw helper's frame pointer
+    // Snapshot the frame-chain head for the uncaught report: the unwind this throw triggers
+    // pops every activation off the live chain before the report walks it, so the head must
+    // be captured here — where every record is still linked.
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_exc_call_frame_top", 0);
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_uncaught_trace_snapshot", 0);
     emit_instr_throw_hook(emitter);
-    // Errors the runtime synthesizes were not built by a `new`: record their trace while the
-    // throwing frames are still live. Anything already traced, null or private is left alone.
-    abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
-    emitter.instruction("bl __rt_throwable_capture_trace");                     // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "x19", "_exc_handler_top", 0);
-    abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
-    emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
-    emitter.instruction("orr x11, x19, #1");                                    // tag the handler top so an empty stack still compares non-zero
-    emitter.instruction("cmp x10, x11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("b.ne __rt_throw_current_no_debuginfo");                // a newer handler (a `try` inside the method) catches it as usual
-    emitter.instruction("b __rt_report_debuginfo_exception");                   // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
-    emitter.label("__rt_throw_current_no_debuginfo");
-    if web {
-        emit_web_exit_target(emitter);
-    }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
@@ -117,7 +96,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     abi::emit_store_reg_to_symbol(emitter, "xzr", "_concat_off", 0);
     emitter.instruction(&format!("add x0, x19, #{}", TRY_HANDLER_JMP_BUF_OFFSET)); // x0 = jmp_buf base stored inside the active handler record
     emitter.instruction("mov x1, #1");                                          // longjmp return value = 1 to indicate exceptional control flow
-    emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
+    emitter.bl_c("longjmp"); // transfer control directly back to the saved catch resume point
 
     // -- uncaught exceptions terminate the process with a fatal message --
     emitter.label("__rt_throw_current_uncaught");
@@ -131,7 +110,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
 /// `__rt_exception_cleanup_frames` for frame unwinding, then invokes `longjmp` to transfer
 /// control to the saved catch resume point. The uncaught path writes 32 bytes to stderr via
 /// syscall 1 (write) and terminates via syscall 231 (`exit_group`).
-fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
+fn emit_throw_current_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: throw_current ---");
     emitter.label_global("__rt_throw_current");
@@ -140,22 +119,13 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the x86_64 throw helper
     emitter.instruction("push r12");                                            // preserve the active handler record pointer across helper calls
     emitter.instruction("push r13");                                            // preserve the scratch callee-saved register used for the fatal path
-    emitter.instruction("and rsp, -16");                                        // align nested calls for both called and tail-entered throw paths
+    // Snapshot the frame-chain head for the uncaught report: the unwind this throw triggers
+    // pops every activation off the live chain before the report walks it, so the head must be
+    // captured here — where every record is still linked.
+    abi::emit_load_symbol_to_reg(emitter, "r13", "_exc_call_frame_top", 0);
+    abi::emit_store_reg_to_symbol(emitter, "r13", "_uncaught_trace_snapshot", 0);
     emit_instr_throw_hook(emitter);
-    abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
-    emitter.instruction("call __rt_throwable_capture_trace");                   // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "r12", "_exc_handler_top", 0);
-    abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
-    emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?
-    emitter.instruction("jz __rt_throw_current_no_debuginfo");                  // no: ordinary dispatch
-    emitter.instruction("mov r11, r12");                                        // copy the handler top
-    emitter.instruction("or r11, 1");                                           // tag it so an empty stack still compares non-zero
-    emitter.instruction("cmp r10, r11");                                        // did the exception escape the __debugInfo() call without a newer handler?
-    emitter.instruction("je __rt_report_debuginfo_exception");                  // PHP: `Warning: Uncaught ...` then `__debuginfo() must return an array`
-    emitter.label("__rt_throw_current_no_debuginfo");
-    if web {
-        emit_web_exit_target(emitter);
-    }
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
@@ -164,65 +134,11 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     abi::emit_store_zero_to_symbol(emitter, "_concat_off", 0);
     emitter.instruction(&format!("lea rdi, [r12 + {}]", TRY_HANDLER_JMP_BUF_OFFSET)); // rdi = jmp_buf base stored inside the active handler record
     emitter.instruction("mov esi, 1");                                          // longjmp return value = 1 to indicate exceptional control flow
-    emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
+    emitter.bl_c("longjmp"); // transfer control directly back to the saved catch resume point
 
     emitter.label("__rt_throw_current_uncaught");
     emitter.instruction("jmp __rt_dispatch_uncaught_exception");                // invoke a registered PHP handler or report the uncaught Throwable
     emit_uncaught_exception_handler_x86_64(emitter);
-}
-
-/// Re-aims a throw at the oldest handler of the current chain while an `exit()` is unwinding.
-///
-/// Runs inside `__rt_throw_current` with the handler top in the helper's handler register
-/// (`x19` / `r12`, callee-saved, so the bridge call keeps it). Nothing changes when the bridge
-/// reports no exit in flight. An exit with an empty chain is a shutdown callback (the runner
-/// clears the chain so ordinary throws stay uncaught): it targets `_web_exit_handler` directly,
-/// so the exit ends the request instead of reaching the uncaught-error path.
-fn emit_web_exit_target(emitter: &mut Emitter) {
-    emitter.bl_c("elephc_web_exit_pending");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("cbz x0, __rt_throw_current_not_exiting");      // no exit() in flight: the nearest handler receives the throw
-            emitter.instruction("cbnz x19, __rt_throw_current_exit_chain");     // a handler chain exists: walk it toward the oldest record
-            abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
-            emitter.instruction("ldr x10, [x11, #8]");                          // x10 = the record's activation word, zero once the handler returned
-            emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // handler frame gone (worker shutdown): the uncaught path decides
-            emitter.instruction("mov x19, x11");                                // target the request-wide exit handler record
-            emitter.instruction("b __rt_throw_current_not_exiting");            // empty chain (shutdown callback): the request-wide exit handler receives the exit
-            emitter.label("__rt_throw_current_exit_chain");
-            abi::emit_symbol_address(emitter, "x11", "_web_exit_handler");
-            emitter.label("__rt_throw_current_exit_walk");
-            emitter.instruction("ldr x10, [x19]");                              // x10 = the next older handler record
-            emitter.instruction("cbz x10, __rt_throw_current_not_exiting");     // x19 is the oldest handler: the exit lands there
-            emitter.instruction("cmp x10, x11");                                // is the older record the request-wide exit handler?
-            emitter.instruction("b.eq __rt_throw_current_not_exiting");         // yes: x19 is the catch-all, the last handler before it
-            emitter.instruction("mov x19, x10");                                // skip the newer handler: user catch and finally never see an exit
-            emitter.instruction("b __rt_throw_current_exit_walk");              // keep walking toward the oldest handler
-        }
-        Arch::X86_64 => {
-            emitter.instruction("test rax, rax");                               // is an exit() unwinding the request?
-            emitter.instruction("jz __rt_throw_current_not_exiting");           // no exit() in flight: the nearest handler receives the throw
-            emitter.instruction("test r12, r12");                               // is there any handler at all?
-            emitter.instruction("jnz __rt_throw_current_exit_chain");           // a handler chain exists: walk it toward the oldest record
-            abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
-            emitter.instruction("mov r10, QWORD PTR [r11 + 8]");                // r10 = the record's activation word, zero once the handler returned
-            emitter.instruction("test r10, r10");                               // is the --web handler frame still live?
-            emitter.instruction("jz __rt_throw_current_not_exiting");           // handler frame gone (worker shutdown): the uncaught path decides
-            emitter.instruction("mov r12, r11");                                // target the request-wide exit handler record
-            emitter.instruction("jmp __rt_throw_current_not_exiting");          // empty chain (shutdown callback): the request-wide exit handler receives the exit
-            emitter.label("__rt_throw_current_exit_chain");
-            abi::emit_symbol_address(emitter, "r11", "_web_exit_handler");
-            emitter.label("__rt_throw_current_exit_walk");
-            emitter.instruction("mov r10, QWORD PTR [r12]");                    // r10 = the next older handler record
-            emitter.instruction("test r10, r10");                               // is r12 the oldest handler?
-            emitter.instruction("jz __rt_throw_current_not_exiting");           // yes: the exit lands there
-            emitter.instruction("cmp r10, r11");                                // is the older record the request-wide exit handler?
-            emitter.instruction("je __rt_throw_current_not_exiting");           // yes: r12 is the catch-all, the last handler before it
-            emitter.instruction("mov r12, r10");                                // skip the newer handler: user catch and finally never see an exit
-            emitter.instruction("jmp __rt_throw_current_exit_walk");            // keep walking toward the oldest handler
-        }
-    }
-    emitter.label("__rt_throw_current_not_exiting");
 }
 
 /// Emits the AArch64 terminal dispatcher for a registered PHP exception handler.
@@ -275,9 +191,6 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    // php-src keeps calling the shutdown functions after the handler, even when the exception
-    // escaped one of them: force the run in progress to drain the rest.
-    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -332,9 +245,6 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
-    // php-src keeps calling the shutdown functions after the handler, even when the exception
-    // escaped one of them: force the run in progress to drain the rest.
-    abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
     abi::emit_exit(emitter, 0);
 }
@@ -350,66 +260,6 @@ mod tests {
         let mut emitter = Emitter::new(Target::new(platform, arch));
         emit_throw_current(&mut emitter);
         emitter.output()
-    }
-
-    /// Only a `--web` runtime asks the bridge whether an `exit()` is unwinding, and walks the
-    /// handler chain to its oldest record when it is, on every target; the plain runtime is
-    /// byte-for-byte what it was.
-    #[test]
-    fn web_exit_targeting_is_emitted_only_for_web_runtimes() {
-        for (platform, arch, call, walk) in [
-            (Platform::MacOS, Arch::AArch64, "bl _elephc_web_exit_pending", "ldr x10, [x19]"),
-            (Platform::Linux, Arch::AArch64, "bl elephc_web_exit_pending", "ldr x10, [x19]"),
-            (Platform::Linux, Arch::X86_64, "call elephc_web_exit_pending", "mov r10, QWORD PTR [r12]"),
-        ] {
-            let mut web = Emitter::new(Target::new(platform, arch));
-            emit_throw_current_for(&mut web, true);
-            let asm = web.output();
-            assert!(asm.contains(call), "{platform:?} {arch:?}: no exit query\n{asm}");
-            assert!(asm.contains(walk), "{platform:?} {arch:?}: no oldest-handler walk\n{asm}");
-            assert!(!emitted(platform, arch).contains("elephc_web_exit_pending"));
-        }
-    }
-
-    /// An exit with an empty handler chain (a shutdown callback; the runner clears the chain)
-    /// targets the request-wide record, but only while its activation word is live, on every
-    /// target.
-    #[test]
-    fn web_exit_with_an_empty_chain_targets_the_live_request_record() {
-        for (platform, arch, live_check, retarget) in [
-            (Platform::MacOS, Arch::AArch64, "ldr x10, [x11, #8]", "mov x19, x11"),
-            (Platform::Linux, Arch::AArch64, "ldr x10, [x11, #8]", "mov x19, x11"),
-            (Platform::Linux, Arch::X86_64, "mov r10, QWORD PTR [r11 + 8]", "mov r12, r11"),
-        ] {
-            let mut web = Emitter::new(Target::new(platform, arch));
-            emit_throw_current_for(&mut web, true);
-            let asm = web.output();
-            assert!(asm.contains(live_check), "{platform:?} {arch:?}: no liveness check\n{asm}");
-            assert!(asm.contains(retarget), "{platform:?} {arch:?}: no retarget\n{asm}");
-        }
-    }
-
-    /// Tail branches and ordinary calls both enter an unwinder that makes aligned SysV calls.
-    #[test]
-    fn x86_unwinder_aligns_nested_calls_from_both_entry_shapes() {
-        let asm = emitted(Platform::Linux, Arch::X86_64);
-        let body = asm.split_once("__rt_throw_current:").unwrap().1
-            .split_once("call __rt_pcntl_abort_dispatch").unwrap().0;
-        for initial in [0i64, 8] {
-            let mut stack = initial;
-            let mut calls = 0;
-            for line in body.lines() {
-                let instruction = line.split("//").next().unwrap().trim();
-                if instruction.starts_with("push ") { stack -= 8; }
-                else if instruction == "and rsp, -16" { stack &= -16; }
-                else if instruction.starts_with("call ") {
-                    assert_eq!(stack.rem_euclid(16), 0, "entry alignment {initial}: {instruction}");
-                    calls += 1;
-                }
-            }
-            assert!(calls > 0, "the instrumentation hook must be covered");
-            assert_eq!(stack.rem_euclid(16), 0, "PCNTL cleanup alignment for entry {initial}");
-        }
     }
 
     /// Every throw tells the profiler, and pays nothing when there is none.

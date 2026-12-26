@@ -1,6 +1,8 @@
 ---
 title: "jdtogregorian()"
 description: "Converts a Julian Day count into a Gregorian date string."
+sidebar:
+  order: 231
 ---
 
 ## jdtogregorian()
@@ -18,9 +20,8 @@ Converts a Julian Day count into a Gregorian date string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

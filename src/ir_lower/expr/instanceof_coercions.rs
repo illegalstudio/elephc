@@ -31,10 +31,6 @@ pub(super) fn lower_instanceof(
     // must retire after the op has read it.
     let mut dynamic_target: Option<LoweredValue> = None;
     let immediate = match target {
-        // Lowering only ever sees the instantiated class, which is an ordinary `Name`.
-        InstanceOfTarget::Generic(_) => unreachable!(
-            "InstanceOfTarget::Generic must be instantiated by generics::classes"
-        ),
         InstanceOfTarget::Name(name) => {
             if name.as_str().trim_start_matches('\\') == "static" && ctx.local_slots.contains_key("this") {
                 // Apply the same storage-aware retirement to the implicit target
@@ -105,35 +101,10 @@ pub(crate) fn coerce_to_int_at_span(
     value: LoweredValue,
     span: Option<crate::span::Span>,
 ) -> LoweredValue {
-    // Scalar fallbacks are part of the emitted graph even when a native object adapter owns
-    // the reachable path. The backend's generic cast helper consumes a boxed Mixed cell, not
-    // a raw object pointer, so keep every fallback graph representable on every target.
-    let value = if matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Object(_)) {
-        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
-    } else { value };
     match value.ir_type {
-        IrType::I64 if ctx.builder.value_php_type(value.value) == PhpType::Bool => {
-            // A bool and an int share the I64 ABI, but the PHP type tag differs: a union
-            // parameter boxes this value and `gettype()` must report `integer`.
-            ctx.emit_value(
-                Op::Cast,
-                vec![value.value],
-                Some(Immediate::CastTarget(IrType::I64)),
-                PhpType::Int,
-                Op::Cast.default_effects(),
-                span,
-            )
-        }
         IrType::I64 => value,
         IrType::F64 => ctx.emit_value(Op::FToI, vec![value.value], None, PhpType::Int, Op::FToI.default_effects(), span),
-        IrType::Str => {
-            let result = ctx.emit_value(Op::StrToI, vec![value.value], None, PhpType::Int, Op::StrToI.default_effects(), span);
-            // The integer cannot alias a string copied to capture an operand.
-            if ctx.value_needs_release_after_use(value) {
-                crate::ir_lower::ownership::release_if_owned(ctx, value, span);
-            }
-            result
-        }
+        IrType::Str => ctx.emit_value(Op::StrToI, vec![value.value], None, PhpType::Int, Op::StrToI.default_effects(), span),
         _ => {
             let result = ctx.emit_value(
                 Op::Cast,
@@ -186,11 +157,6 @@ pub(super) fn coerce_to_float_at_span(
     value: LoweredValue,
     span: Option<crate::span::Span>,
 ) -> LoweredValue {
-    // See the integer coercion above: unreachable scalar fallbacks still have to satisfy the
-    // backend ABI, and object payload pointers are not Mixed cells.
-    let value = if matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Object(_)) {
-        ctx.box_value_as_mixed(value, PhpType::Mixed, span)
-    } else { value };
     match value.ir_type {
         IrType::F64 => value,
         IrType::I64 => ctx.emit_value(Op::IToF, vec![value.value], None, PhpType::Float, Op::IToF.default_effects(), span),
@@ -218,7 +184,7 @@ pub(super) fn coerce_to_string(ctx: &mut LoweringContext<'_, '_>, value: Lowered
 }
 
 /// Coerces a value to string storage using an explicit source span.
-pub(crate) fn coerce_to_string_at_span(
+pub(super) fn coerce_to_string_at_span(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,

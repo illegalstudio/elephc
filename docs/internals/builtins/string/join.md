@@ -1,6 +1,8 @@
 ---
 title: "join() - internals"
 description: "Compiler internals for join(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 825
 ---
 
 ## `join()` - internals
@@ -8,14 +10,14 @@ description: "Compiler internals for join(): lowering path, type checks, and run
 ## Where it lives
 
 - **Signature**: [`src/builtins/string/join.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/string/join.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
 ### Lowering notes
 
 - Uses the `runtime_call` strategy from the single-source builtin descriptor.
-- Emits the typed EIR target `runtime.join` through `BuiltinLoweringContext`.
+- Emits the typed EIR target `runtime.implode` through `BuiltinLoweringContext`.
 - The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch.
 
 ## Semantic descriptor
@@ -31,7 +33,7 @@ description: "Compiler internals for join(): lowering path, type checks, and run
 
 ## EIR and runtime boundary
 
-- **Typed EIR target**: `runtime.join`
+- **Typed EIR target**: `runtime.implode`
 - **Backend boundary**: `src/codegen/lower_inst/runtime_calls.rs` resolves the typed target without PHP-name dispatch.
 
 ## Signature summary
@@ -46,10 +48,7 @@ function join(mixed $separator, mixed $array = null): string
 
 ## Eval interpreter (magician)
 
-- **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/string/join.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/join.rs) (`eval_builtin!`)
-- **Execution**: Magician interpreter adapter.
-- **Adapter reason**: `interpreter-specific-value-semantics`.
-- **Dispatch hooks**: `direct`, `values`
+_Not callable from eval'd code - the magician interpreter has no entry for this builtin._
 
 ## Cross-references
 

@@ -1,6 +1,8 @@
 ---
 title: "imagesy()"
 description: "Returns an image's height in pixels."
+sidebar:
+  order: 534
 ---
 
 ## imagesy()
@@ -18,9 +20,8 @@ Returns an image's height in pixels.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

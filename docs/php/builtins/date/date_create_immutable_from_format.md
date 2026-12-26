@@ -1,6 +1,8 @@
 ---
 title: "date_create_immutable_from_format()"
 description: "Creates a DateTimeImmutable by parsing a string against an explicit format."
+sidebar:
+  order: 194
 ---
 
 ## date_create_immutable_from_format()
@@ -20,9 +22,8 @@ Creates a DateTimeImmutable by parsing a string against an explicit format.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

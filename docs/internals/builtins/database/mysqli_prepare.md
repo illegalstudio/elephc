@@ -1,14 +1,16 @@
 ---
 title: "mysqli_prepare() - internals"
 description: "Compiler internals for mysqli_prepare(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 146
 ---
 
 ## `mysqli_prepare()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_prepare`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:1186](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L1186) (`mysqli_prepare`)
 - **Function symbol**: `mysqli_prepare()`
 
 

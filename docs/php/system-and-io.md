@@ -9,74 +9,28 @@ sidebar:
 
 | Function | Signature | Description |
 |---|---|---|
-| `exit()` | `exit(string\|int $status = 0): void` | Terminate the program. A string status prints before exiting successfully; an integer status becomes the exit code. Weak mode coerces bool (`true` → 1, `false` → 0), `null` (deprecation, then 0) and floats (an in-range value truncates with PHP's precision deprecation; out-of-range values, `INF`, `-INF` and `NAN` print their PHP string spelling). A strict call site raises PHP's catchable `TypeError` for those three instead. A `mixed` status dispatches on its runtime tag, and an array, resource, or object raises the same `TypeError` in both modes. |
-| `die()` | `die(string\|int $status = 0): void` | Alias for `exit()`; diagnostics name `exit()` like PHP. |
+| `exit()` | `exit($code = 0): void` | Terminate program |
+| `die()` | `die($code = 0): void` | Alias for `exit()` |
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
 | `hrtime()` | `hrtime($as_number = false): array\|int` | High-resolution monotonic time (`CLOCK_MONOTONIC`). Returns `[seconds, nanoseconds]`, or the total nanoseconds as an int when `$as_number` is true — for benchmarking elapsed time. |
-| `sleep()` | `sleep($seconds): int` | Sleep for seconds; a negative value throws `ValueError` (`must be greater than or equal to 0`), as in PHP |
-| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds; a negative value throws the same `ValueError` |
+| `sleep()` | `sleep($seconds): int` | Sleep for seconds |
+| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
-| `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
 | `define()` | `define($name, $value): bool` | Define a compile-time global constant with a string-literal name |
 | `defined()` | `defined($name): bool` | Check whether a string-literal global or `Class::CONST` name is defined |
 | `constant()` | `constant($name): mixed` | Value of a global constant named by a string literal. AOT has no runtime constant table, so a dynamic name, a `Foo::BAR` class constant, and an unknown name are compile errors |
 | `php_uname()` | `php_uname($mode = "a"): string` | Get system information from the target runtime |
 | `getmypid()` | `getmypid(): int` | The current process ID, read from `getpid()` on every call, so a `pcntl_fork()` child reports its own id |
-| `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
 | `php_sapi_name()` | `php_sapi_name(): string` | Get the SAPI name (`"cli"`, or `"cli-server"` under `--web`) |
-| `uniqid()` | `uniqid(string $prefix = "", bool $more_entropy = false): string` | Time-based identifier: the prefix, then 13 hexadecimal digits from the current seconds and microseconds; `$more_entropy` appends one random digit, a `.` and 8 decimals |
-| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value: a no-op except for `memory_limit`, `include_path`, `max_execution_time`, `zend.assertions` and the `assert.*` directives, see below |
-| `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
-| `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
-| `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
-| `parse_ini_file()` | `parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse an ini file with the same scanner and grammar as `parse_ini_string()`, after opening it as PHP's `include` opens a file: through `include_path`, then beside the running script, and through the `php://`, `compress.zlib://`, `compress.bzip2://`, `php://filter/` and `phar://` wrappers, while URL wrappers are refused as under `allow_url_include=0`; see [`parse_ini_file()`](#parse_ini_file) |
-| `highlight_string()` | `highlight_string(string $string, bool $return = false): string\|true` | Print PHP source as HTML coloured by the `highlight.*` directives, as PHP's `zend_highlight()` writes it, and answer `true`; with `$return`, answer that HTML instead. See [Source highlighting](#source-highlighting) |
-| `highlight_file()` | `highlight_file(string $filename, bool $return = false): string\|bool` | `highlight_string()` for a file opened as PHP's `include` opens it, past a leading `#!` line; `false` and a `Failed opening '…' for highlighting` warning when it cannot be opened |
-| `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
-| `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
-| `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
-| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive changes only where `parse_ini_file()`, `highlight_file()`, `show_source()` and `php_strip_whitespace()` look for a file |
-| `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
-| `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. The description binds first, so an array, a resource, a Closure or an object without `__toString()` (under `strict_types`, anything but a string, a Throwable or null) throws `TypeError` even when the assertion holds. See the assertion directives below |
-| `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
-| `get_cfg_var()` | `get_cfg_var(string $option): string\|array\|false` | The configured value of a directive as `--ini` / `elephc.toml` gave it (the last one for a repeated name), or `false`. Outside `--web` it also answers the entries the PHP CLI configures itself (`display_errors` `1`, `html_errors` `0`, `implicit_flush` `1`, `output_buffering` `0`, `max_execution_time` `0`, `max_input_time` `-1`), which `--ini` overrides. Array entries (`name[]=value`) are not modeled and read as `false` |
-| `php_ini_loaded_file()` | `php_ini_loaded_file(): string\|false` | `false`: a compiled program loads no php.ini |
-| `php_ini_scanned_files()` | `php_ini_scanned_files(): string\|false` | `false`: no additional .ini directory is scanned |
-| `error_get_last()` | `error_get_last(): ?array` | The last error that reached PHP's default error path, as `["type", "message", "file", "line"]`, or `null`. As in php-src, an error is recorded under `@` and when `error_reporting()` masks its level, and when a handler from `set_error_handler()` returns `false`, but not when the handler handles it. Diagnostics raised inside `eval()` are recorded too. The record is cleared at the end of every `--web` request |
-| `error_clear_last()` | `error_clear_last(): void` | Forget the last error, so `error_get_last()` returns `null` until the next one |
-| `register_shutdown_function()` | `register_shutdown_function(callable $callback, mixed ...$args): void` | Queue a callback, with the extra arguments, to run when the script ends: after the last statement, on `exit()`/`die()`, after an uncaught exception and after a fatal error, before destructors and the output-buffer flush, in registration order. A callback registered while the queue runs runs in the same pass; `exit()` inside one skips the rest. An exception escaping a callback is reported as uncaught and ends the queue, unless `set_exception_handler()` installed a handler: the handler receives it and the remaining callbacks still run. The callback is resolved where it is registered, so a private method named from inside its class works; a value that is not callable there raises PHP's `TypeError` with php-src's reason, except that a method that exists but that the registering scope cannot call reports `class C does not have a method "m"` instead of PHP's visibility or static-call reason. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the queue runs at the end of every request; with `--web-lifecycle=application` it runs once, when the worker shuts down. Not available inside `eval()`, through a run-time function name or as a first-class callable, and a `--emit phpext` extension never runs the queue |
-| `register_tick_function()` | `register_tick_function(callable $callback, mixed ...$args): bool` | Add a callback, with the extra arguments, to the functions [`declare(ticks=N)`](./control-structures.md#ticks) code runs every N statements, and return `true`. The same callback may be registered more than once; one registered while the list runs runs in the same pass. The callback is resolved where it is registered, and a value that is not callable there raises PHP's `TypeError`, as for `register_shutdown_function()`. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the list and the tick counter are reset at the end of every request. Not available inside `eval()`, through a run-time function name or as a first-class callable |
-| `unregister_tick_function()` | `unregister_tick_function(callable $callback): void` | Remove the first registered tick function that is the same callable, compared as PHP compares them: function and class names in any case, the called class of a static method, the object of an object method, and a Closure or an invokable object only with itself. Removing the tick function that is running raises PHP's `Error` "Registered tick function cannot be unregistered while it is being executed", after removing a later registration of the same callable. Two names of one class made with `class_alias()` count as two classes (#1584). Not available inside `eval()`, through a run-time function name or as a first-class callable |
-| `dl()` | `dl(string $extension_filename): bool` | A compiled program has no PHP extension to load at runtime (extensions are linked at build time), so it answers as php-src does with `enable_dl` off: the warning `dl(): Dynamically loaded extensions aren't enabled` and `false` |
+| `ini_restore()` | `ini_restore(string $option): void` | Restore a directive to its startup value — a no-op, see below |
 | `exec()` | `exec($command): string` | Execute command, return output |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
 | `system()` | `system($command): string` | Execute, output to stdout |
 | `passthru()` | `passthru($command): void` | Execute, pass raw output |
-| `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
-| `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
-
-`escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
-active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
-that starts no valid character is dropped. A compiled program starts with PHP's
-`LC_CTYPE=C.UTF-8` (or `C` where the C library has no such locale), so UTF-8 text survives
-and stray bytes such as `"\xFF"` disappear until `setlocale()` selects another locale. On
-macOS, as for PHP there, `mblen()` keeps a sequence that a string ends in the middle of and
-joins it with the first bytes the next call classifies; glibc starts every call afresh. Both
-throw PHP's `ValueError` for a NUL byte, for an argument longer than the platform's
-`ARG_MAX` minus 3, and for an escaped result longer than `ARG_MAX` plus 1.
-
-`phpcredits()` prints the text `php -r 'phpcredits();'` prints. Combine the `CREDITS_*`
-flags to print only some sections:
-
-```php
-<?php
-// "PHP Credits", then the PHP Group and the Quality Assurance team.
-phpcredits(CREDITS_GROUP | CREDITS_QA);
-```
 
 ## The environment and the CLI superglobals
 
@@ -90,10 +44,9 @@ putenv("APP_MODE");             // a bare name REMOVES the variable
 var_dump(getenv("APP_MODE"));   // bool(false)
 ```
 
-With no name, `getenv()` returns a snapshot of the environment. Elephc infers
-`array<string, string>`, so a function can return it as `array` or `?array`.
-The optional `$local_only` flag has no effect in the CLI SAPI, which reads
-only the process environment.
+Called with no argument it answers the whole environment as a string-keyed array,
+and the optional `$local_only` argument is accepted and has no effect — in the CLI
+SAPI there is no environment separate from the process's, so both forms agree:
 
 ```php
 $env = getenv();
@@ -125,10 +78,6 @@ HTTP request instead.
 Seeding is pay-for-use: only the superglobals a program actually spells are built,
 which is what PHP's `auto_globals_jit` does for the same reason.
 
-`$_ENV` is populated only when `variables_order` contains `E`, and `$_SERVER` only when it
-contains `S`; the CLI default `EGPCS` populates both, and an override without `E` leaves
-`$_ENV` empty, as PHP does.
-
 `$_ENV` and `$_SERVER` are **snapshots taken before the program ran**, so a later
 `putenv()` does not reach them — only `getenv()`. PHP has the same asymmetry:
 
@@ -143,253 +92,19 @@ that names one the compiled program never spelled gets it created with these
 same contents when the fragment starts; see
 [Scope behavior](eval.md#scope-behavior) for how such a value is shared.
 
-### `$GLOBALS`
+#### Known limitation
 
-A `$GLOBALS` read projects the global symbol table as a `string => mixed`
-associative array. At the top level it contains every initialized top-level
-variable; inside a function it contains the `global $name` aliases, the
-superglobals spelled in that body, and every literal name the program creates
-through `$GLOBALS['name']` or `global`. A name is listed only after the
-statement that defines it has run, so a global created by a function appears
-once that function executes. This is what lets an ordinary program hand the
-global table to a function such as `array_merge_recursive()`:
+Reading an **element** of the nested `$_SERVER['argv']` does not work: the index
+returns a raw pointer as an `int` and `foreach` over it iterates zero times, while
+`count($_SERVER['argv'])` is correct. This is a general limitation of a typed
+array held inside a `mixed` value rather than anything specific to `argv`, and it
+predates the CLI superglobals. Read `$argv` directly, which is unaffected:
 
 ```php
-$root = simplexml_load_string('<root><child/></root>');
-var_dump(array_merge_recursive($GLOBALS, $GLOBALS)["root"]);
-```
-
-A literal `$GLOBALS['name']` write updates the shared program storage from any
-scope, including a name created only by a function. A same-named ordinary local
-keeps its own value unless it is declared `global` or bound with a reference:
-
-```php
-$x = 1;
-function update() {
-    $GLOBALS["x"] = 5;          // updates the top-level $x
-    $GLOBALS["new"] = 7;       // creates a program global
+foreach ($argv as $i => $arg) {   // correct
+    echo $i, ": ", $arg, "\n";
 }
-update();
-echo $x, "|", $GLOBALS["new"];  // 5|7
-
-$local =& $GLOBALS["x"];       // aliases the same storage
-$local = 8;
 ```
-
-A direct read of a name that was never defined emits PHP's `Warning: Undefined
-global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
-removes the binding, and `global $name` creates it with a `null` payload.
-
-A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes,
-appends, compound assignments and `unset()` through a literal key
-(`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
-listed by `get_defined_vars()`, matching its special engine role rather than a
-normal variable.
-
-### `getopt()`
-
-`getopt()` follows php-src's parser rule for rule, quirks included:
-
-```php
-// ./tool -v -o out.txt --mode=fast input.txt
-$options = getopt("vo:", ["mode:", "dry-run"], $rest);
-// ["v" => false, "o" => "out.txt", "mode" => "fast"]
-echo $argv[$rest];               // input.txt
-```
-
-- A flag answers `false`; an option given more than once answers a list of every value.
-- A required value is the rest of the argument (`-oout.txt`, `-o=out.txt`, `--mode=fast`) or
-  the next argument, even one that starts with `-`. An optional value (`::`) is only taken
-  when it is attached, so `--mode fast` sets `mode` to `false` and stops at `fast`.
-- Parsing stops at the first argument that is not an option, at a lone `-`, and after `--`;
-  an unknown option is skipped.
-- An option name that is an integer, such as `1` or `--42`, is an integer key.
-- Each long option is converted to a string as PHP converts it: an array becomes `Array`
-  with the `Array to string conversion` warning, an object goes through `__toString()`, and
-  an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
-  php-src.
-
-It reads the arguments the program was started with, as the PHP CLI does: assigning
-`$argv` or `$_SERVER['argv']` does not change what it parses. Under
-[`--web`](../beyond-php/web.md) there are no program arguments: `getopt()` answers `false`
-and sets `$rest_index` to 1, like PHP-FPM and `php -S`.
-
-**Known incompatibility:** compiled with an `--ini variables_order=...` override that leaves
-out `S`, PHP has no startup copy of the arguments and parses the global `$argv` as it stands
-at the call (answering `false` when it is not an array). elephc still parses the program's
-arguments.
-
-`$rest_index` must be a plain variable, as for `similar_text()`'s `$percent`: an array
-element or a property is a compile error. `getopt()` is not yet available inside `eval()`.
-
-### `parse_ini_string()`
-
-`parse_ini_string()` runs php-src's ini scanner and grammar, so a text parses, and fails, as it
-does in PHP:
-
-```php
-const APP = "inventory";
-$ini = <<<'INI'
-[app]
-name = APP
-level = E_ALL & ~E_DEPRECATED
-home = ${HOME}
-INI;
-$config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
-// ["app" => ["name" => "inventory", "level" => 22527, "home" => "/home/me"]]
-```
-
-- `INI_SCANNER_NORMAL` turns `true`, `on` and `yes` into `"1"` and `false`, `off`, `no`,
-  `none` and `null` into `""`. `INI_SCANNER_TYPED` turns the same words into `true`, `false`
-  and (for `null`) `null`, and an unquoted plain number (`42`, `-3`, `012`, `1.5`) into an int
-  or a float; `1e3`, `0x1A` and an integer past `PHP_INT_MAX` stay strings, as in PHP.
-  `INI_SCANNER_RAW` keeps every value as written. Any other mode warns `Invalid scanner mode`
-  and answers `false`.
-- A constant reads as its value: the program's own constants and PHP's predefined ones, a
-  float at `precision` 14, an array as `Array` after the `Array to string conversion`
-  warning. A name the compilation does not know stays as text.
-- `${NAME}` reads the `get_cfg_var()` configuration first, then the environment, then the
-  `:-` fallback, as in PHP.
-- A syntax error warns `syntax error, unexpected …, expecting … in Unknown on line N` and
-  answers `false`, as does nesting deeper than bison's stack (`memory exhausted`).
-- The text ends at its first NUL byte, as in PHP.
-
-**Known incompatibility:** the constants are the ones the compilation knows, so a constant
-`define()` gives a value only at run time reads as its name, and a constant defined after the
-call is already known before it.
-
-### `parse_ini_file()`
-
-`parse_ini_file()` parses a file with `parse_ini_string()`'s scanner and grammar, so the
-sections flag, the scanner modes, constants and `${NAME}` references behave the same. It opens
-the file the way PHP's `include` opens one, so a relative name does not depend on the working
-directory alone:
-
-```php
-// config/app.ini sits beside this script; profiles/ is on the include_path.
-$settings = parse_ini_file("config/app.ini", true, INI_SCANNER_TYPED);
-set_include_path(__DIR__ . "/profiles" . PATH_SEPARATOR . get_include_path());
-$profile = parse_ini_file("staging.ini", true);
-```
-
-- A plain name is looked up under each `include_path` entry, then beside the running script
-  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
-  names inside that archive, as in PHP; a name that is a directory there (or an entry that
-  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
-  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
-  name while `include_path` is empty, resolve against the working directory only. A name that
-  resolves nowhere is tried against the working directory and warns `Failed to open stream:
-  No such file or directory`, naming the path as PHP does.
-- `php://memory` and `php://temp` read as an empty file, `php://stdout` and `php://stderr`
-  read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
-  `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
-- `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
-  same way, through `include_path` and with the same refusals (an inner resource found in a
-  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
-  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
-- `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
-  server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
-  a `file://` URL with a host warns `Remote host file access not supported`, and an unknown
-  scheme warns `Unable to find the wrapper` twice before the name is tried as a path.
-- A directory or another file that is not a regular file warns `Failed to open stream` and
-  answers `false`. A read that fails raises PHP's `E_NOTICE` (`Read of N bytes failed with
-  errno=...`) and answers `false`.
-- An empty name or one holding a NUL byte throws `ValueError`, and so does a negative
-  `php://temp/maxmemory:` size.
-
-**Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
-`Failed to open stream: operation failed` without calling the wrapper
-([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
-does not open warns `operation failed` instead of PHP's `phar error: ...` text
-([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
-(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
-stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
-known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
-`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
-when the program links their readers, as it does once it calls `parse_ini_file()` with a
-name that can reach them; in any other program such a name fails to open. Like
-`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
-compile-time `open_basedir`, where PHP refuses a file outside it
-([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
-
-### Source highlighting
-
-`highlight_string()`, `highlight_file()` and `show_source()` write PHP source as HTML the way
-PHP's `zend_highlight()` does, and `php_strip_whitespace()` writes it the way `zend_strip()`
-does. Both read the source with PHP's own scanner, so every token gets the class PHP gives it:
-
-```php
-highlight_string('<?php echo "Hi"; // greet');
-// <pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php </span>
-// <span style="color: #007700">echo </span><span style="color: #DD0000">"Hi"</span>
-// <span style="color: #007700">; </span><span style="color: #FF8000">// greet</span></code></pre>
-// (one line in the real output)
-ini_set("highlight.keyword", "purple");
-$html = highlight_file(__DIR__ . "/example.php", true);
-echo php_strip_whitespace(__DIR__ . "/example.php");
-```
-
-- The colours are the `highlight.comment`, `highlight.default`, `highlight.html`,
-  `highlight.keyword` and `highlight.string` directives: PHP's defaults, or the startup values
-  `--ini` / `elephc.toml` give. `ini_set()` stores any text and answers the previous one,
-  `ini_get_all()` lists them under Core with access `7`, and, as in PHP, `ini_restore()` does
-  not change them at run time; they return to their startup values at the end of every `--web`
-  request.
-- `<`, `>`, `&` and a tab (four spaces) are escaped, and the output is written as PHP writes
-  it, one byte at a time, so a chunked output buffer sees the same writes.
-- `$return` makes the call answer the HTML instead of printing it, through an output buffer of
-  its own above the caller's; a flag known only at run time works too. `highlight_string()`
-  runs with `error_reporting()` at `E_ERROR`, as in PHP, and puts the mask back afterwards.
-- The arguments bind by PHP's parameter rules, left to right, in direct calls, through
-  callables and inside `eval()`: `$string` / `$filename` takes a `Stringable` object through
-  its `__toString()` and refuses an array or another object with a `TypeError`, a name with a
-  NUL byte is refused before `$return` binds, and `$return` converts a scalar (`null` after
-  PHP's deprecation). Under `strict_types=1` only a string and a `bool` bind.
-- A file opens as `parse_ini_file()` opens one (see [`parse_ini_file()`](#parse_ini_file)):
-  through `include_path`, beside the running script and through the same wrappers. A leading
-  `#!` line is skipped through its newline, or the whole file when it has none.
-  `highlight_string()` never skips one.
-- A file that cannot be opened warns as the open does, then `highlight_file()` and
-  `show_source()` warn `Failed opening '…' for highlighting` and answer `false`, and
-  `php_strip_whitespace()` answers `""`. Those warnings reach the caller's output even in return
-  mode, and like every stream warning they show a URL without its password
-  (`http://...@host/x`), as in PHP. An empty name or a negative `php://temp/maxmemory:` size
-  throws `ValueError` after the
-  "Failed opening" warning, which a user error handler then does not see, as in PHP; a name with
-  a NUL byte throws before any open.
-- An output callback that throws while the HTML is written does not stop it: as in PHP, the
-  call writes the rest and answers its usual result, that buffer and any user handler below it
-  pass the bytes through unchanged from then on, and the exception is discarded. In return
-  mode and in `php_strip_whitespace()` the text goes to the call's own buffer, which runs no
-  callback.
-- Return mode and `php_strip_whitespace()` inside a running output handler stop the program
-  with PHP's fatal error `highlight_string(): Cannot use output buffering in output buffering
-  display handlers` (naming the builtin called), with its location and `Stack trace:`: the open
-  buffers are dropped, the shutdown functions run and the exit status is 255. Echo mode works
-  there, its output discarded with the rest of the handler's.
-- The scanner's one warning in this mode, `Octal escape sequence overflow \400 is greater than
-  \377`, is an `E_COMPILE_WARNING`: it goes out between the tokens around it, names the calling
-  line, never reaches a user error handler, and is recorded by `error_get_last()`.
-- The four builtins work inside `eval()` and through a name known only at run time.
-
-**Known incompatibilities:** PHP opens a new `<span>` whenever a token's colour is a different
-string in memory, so two classes set to the same text by `ini_set()` with a value built at run
-time get a span each; elephc compares the colours' text and gives them one. The open shares
-`parse_ini_file()`'s limits: a scheme registered with `stream_wrapper_register()` is not called
-([#2943](https://github.com/illegalstudio/elephc/issues/2943)) and `open_basedir` is not applied
-([#2567](https://github.com/illegalstudio/elephc/issues/2567)). A diagnostic raised inside
-`eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
-Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
-buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
-`Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
-an output handler lists the frames elephc's traces list: not the builtin's own frame nor the
-handler's `[internal function]` frame, and none at all in a program that neither throws nor
-reads a backtrace. The source is scanned into a list of four 64-bit words per token before it
-is written, charged against `memory_limit` together with the scanner's own list while it is
-built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
-of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
-within.
 
 ## PHP version surface
 
@@ -476,122 +191,11 @@ margin, answers correctly either way.
 
 ### `ini_restore()`
 
-`ini_restore()` returns `void` (reference PHP returns `void` too). Every
-compiled INI value is baked into the binary at compile time and cannot change at
-runtime, so restoring one is an exact no-op rather than an approximation.
-`memory_limit` is the exception: it is runtime-mutable through `ini_set()`, and
-`ini_restore('memory_limit')` reinstalls the startup raw string and ceiling. A startup or
-runtime limit above 1 GiB is reported verbatim, but the reserved arena is capped at 1 GiB,
-the largest layout every supported target can address; an attempt to grow past the arena
-keeps PHP's `Failed to set memory limit` warning and leaves the previous ceiling in place.
-When the reserved arena is smaller than the compiled startup value, restore uses
-the arena's actual startup ceiling instead of leaving a lowered limit in place,
-and the reported string changes only after that restore succeeds.
-
-`include_path` is runtime-mutable too: `set_include_path()`, `ini_set()` and
-`ini_alter()` move it, `ini_restore('include_path')` reinstalls the startup value, and
-`ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
-a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
-directive returns to its startup value at the end of every `--web` request.
-
-The `highlight.*` colours are runtime-mutable through `ini_set()` and `ini_alter()`, but, as in
-php-src, `ini_restore()` leaves them as they are: php registers them without a handler, which a
-run-time restore refuses. See [Source highlighting](#source-highlighting).
-
-`max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
-`ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
-max_execution_time=…` sets another). As in php-src the directive keeps the text it was given
-and reads its seconds as `strtol()` does, so `" 12x"` arms twelve seconds and `"abc"` none; a
-value below zero or above 999999999 arms nothing. Setting it restarts the limit from zero. The
-limit counts CPU time on `ITIMER_PROF`, like PHP on Linux and macOS, and a program that reaches
-it ends with PHP's `Fatal error: Maximum execution time of N seconds exceeded` and status 255,
-written where `display_errors` sends errors and only when `error_reporting` includes `E_ERROR`.
-As in php-src, child processes (`exec()`, `proc_open()`, `pcntl_fork()`) start without the
-timer, but `pcntl_exec()` keeps it: the program that replaces the process still receives the
-signal when the remaining time runs out, and ends on it without PHP's error.
-The differences from php-src:
-
-- the error reports `in Unknown on line 0`, because the signal that ends the program does not
-  know the statement it interrupted, and prints no `Stack trace:` block;
-- the program ends at once, so shutdown functions, destructors, the output-buffer flush and
-  `error_get_last()` never see the error;
-- a `--with-monitoring` build counts user CPU time only (`ITIMER_VIRTUAL`), because its sampler
-  owns `ITIMER_PROF`;
-- a library (`--emit cdylib`, `staticlib` or `phpext`) and a `--web` application lifecycle never arm the
-  limit, and a `--web` request writes the error to the server's stdout or stderr rather than the
-  response. A request lifecycle arms the startup limit for each request, counts only the time
-  that request runs, and returns the directive to its startup value when the request ends; an
-  application lifecycle starts every request at the startup value.
-
-### Assertions
-
-**A compiled program runs its assertions unless it is built with `zend.assertions=-1`.** It
-reads no `php.ini`, so `zend.assertions` starts from PHP's built-in default, `1`, as under
-`php -n`, and not from the `-1` of PHP's `php.ini-production`. Code that production PHP compiles
-without its `assert()` calls, as many libraries expect, runs every one of them in an elephc
-binary built without a setting: each costs the time of its arguments, and a failing one throws
-`AssertionError`. Build production binaries with
-`--ini zend.assertions=-1`, or `"zend.assertions" = -1` in the `[ini]` table of `elephc.toml`
-(see [Assertions](../compiling/cli-reference.md#assertions)).
-
-`zend.assertions` and the deprecated `assert.active`, `assert.bail`, `assert.warning`,
-`assert.exception` and `assert.callback` are runtime-mutable too, through `ini_set()`,
-`ini_alter()`, `ini_restore()` and `assert_options()`, and `ini_get_all()` reports them in the
-Core and standard rows with access `7`. As in php-src the switches keep the text they were
-given and read it as `zend_ini_parse_bool()` does (`on`, `yes`, `true`, otherwise the
-integer prefix), `zend.assertions` is parsed as a quantity, and `ini_set()` raises php-src's
-`ini_set(): assert.X INI setting is deprecated` after storing a value that turns a switch away
-from its default or sets a callback. `zend.assertions` cannot cross 0 at run time: php-src's
-warning `zend.assertions may be completely enabled or disabled only in php.ini` and `false`.
-A startup value from `--ini zend.assertions=-1` compiles every `assert()` call away, its
-arguments included, as php does for a php.ini value; `0` keeps the calls but skips them and
-their arguments. A `--web` request starts from the startup values.
-
-When an assertion fails with a Throwable description, `assert()` throws that Throwable as it
-is, with no callback and no bail. On any other failure it first calls the `assert.callback`
-callback, as php-src does: with the file, the line, `null` and, when there is one, the whole
-description (NUL bytes included), ignoring what it returns. A function name, a `Class::method`
-string, an array callable, a closure and a first-class callable all work, and an empty or null
-run-time value falls back to the startup callback. A value that cannot be called raises
-php-src's `Invalid callback NAME, REASON` `Error`. That `Error`, or an exception the callback
-throws, becomes the previous exception of the `AssertionError`; under `assert.exception=0` it
-propagates from `assert()`, and the warning is skipped when an error handler would receive it.
-Under `assert.bail`, the default `assert.exception=1` reports the `AssertionError`, with that
-exception before it, as a fatal uncaught exception, runs the shutdown functions and exits with
-status 255. With `assert.exception=0` the callback's exception is reported as
-`Warning: Uncaught ...`, which follows `display_errors` (stderr included) and which `@`, an
-`error_reporting()` mask without `E_WARNING` and `display_errors=0` hide; then the shutdown
-functions run and the program exits with status 0.
-
-The differences from php-src:
-
-- the deprecations of startup values (`--ini assert.exception=0`) are printed by the compiler,
-  not by the program at startup;
-- the stack trace of an uncaught `AssertionError` has no `#0 … assert(…)` frame, and the trace
-  of an exception the callback throws has no `[internal function]` frame for the call;
-- `ini_get_all('standard')` lists only the `assert.*` directives;
-- `ini_alter()` names `ini_set()` in its deprecation;
-- a callback an error handler installs while the `assert.callback` deprecation runs is
-  released when `ini_set()` stores its own value; php-src overwrites it without releasing it,
-  so its destructor runs only at shutdown. An exception that destructor throws leaves
-  `ini_set()` with the handler's exception, if any, as its previous;
-- a description given to `assert()` through `call_user_func()`, a variable function or
-  `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
-  `strict_types` (php binds those calls by the calling file); an object of a class declared in
-  `eval()` is converted instead of refused when it has no `__toString()`;
-- the callback is resolved once, when it is installed, not where `assert()` runs. A direct
-  `assert_options()` call resolves it in its own scope, so a private method it installs inside
-  its class as an array callable stays callable (a `'Class::method'` string naming one is
-  refused, #2504). `ini_set()`, `ini_alter()` and `ini_restore()` resolve it in the
-  global scope, whether they are called directly, through `call_user_func()`,
-  `forward_static_call()`, a variable function or `eval()`, so a private or protected method
-  is refused there (#2824). The startup callback is resolved when `{main}` starts. A callback
-  `assert_options()` stores through `call_user_func()`, `forward_static_call()`, a variable
-  function or `eval()` is called only after a later direct `assert_options()` call or an
-  `ini_set()`, `ini_alter()` or `ini_restore()` of `zend.assertions` or an `assert.*`
-  directive (#2875).
-- `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
-  exception report (#2785).
+`ini_restore()` is a no-op returning `void` (reference PHP returns `void` too).
+Every INI value in elephc is baked into the binary at compile time and nothing
+can change it at runtime — `ini_set()` already reports failure for every key for
+that reason — so a directive is *always already* at its startup value. "Restore
+it to the startup value" is therefore an exact no-op, not an approximation.
 
 ### Availability
 
@@ -623,10 +227,6 @@ default-profile CLI binary that is identical to the compiled surface.
 |---|---|---|
 | `date()` | `date($format [, $timestamp]): string` | Format a timestamp (or the current time) in the default timezone using the specifiers below. |
 | `gmdate()` | `gmdate($format [, $timestamp]): string` | Same as `date()` but formats in UTC, so the result is independent of the configured timezone. |
-
-`date()`, `gmdate()`, `getdate()` and `localtime()` accept every 64-bit timestamp, like PHP: they never depend on libc's `gmtime`/`localtime` succeeding. `date('Y-m-d', PHP_INT_MAX)` is `292277026596-12-04`, years past 9999 print all their digits, negative years print with PHP's widths (`Y` `-0001`, `y` `-1`, `c`/`r` `-001`), and `U` is signed. Passing `-1` formats 1969-12-31 23:59:59 (an omitted or `null` timestamp is the only way to ask for "now"). For local time at timestamps beyond libc's range the UTC offset and DST flag are those of the same calendar date in an equivalent year (the Gregorian calendar repeats every 400 years), which PHP only approximates for timestamps near `PHP_INT_MIN`/`PHP_INT_MAX` in zones other than UTC.
-
-Remaining differences: `idate()` is `(int) date()`, so it does not truncate to 32 bits or return `false` for `-1` as PHP does for years beyond the `int` range, and `mktime()`/`gmmktime()` still normalize through libc's `int` year.
 | `idate()` | `idate($format [, $timestamp]): int` | Like `date()` for a single integer-valued specifier, returning an `int` instead of a string (e.g. `idate("Y")`, `idate("U")`). Equivalent to `(int) date($format, $timestamp)`. |
 | `date_default_timezone_set()` | `date_default_timezone_set($timezoneId): bool` | Set the default timezone used by `date()` (and `DateTime::format()`). Accepts any IANA identifier (e.g. `"Europe/Paris"`, `"UTC"`); the UTC offset and daylight-saving transitions are resolved from the system timezone database. Returns `true`. |
 | `date_default_timezone_get()` | `date_default_timezone_get(): string` | Return the current default timezone identifier (defaults to `"UTC"` when none has been set). |
@@ -674,8 +274,6 @@ Procedural date/time aliases (`date_create`, `date_create_immutable`, `date_crea
 | `u` / `v` | microseconds / milliseconds; always `000000` / `000` (whole-second timestamps) |
 | `X` / `x` | expanded ISO-8601 year — `X` is always signed (`+2024`); `x` is signed only outside `[0, 9999]` (`1970`, `+10000`, `-0005`) |
 
-The predefined `DATE_*` constants (`DATE_ATOM`, `DATE_RFC2822`, `DATE_RFC3339_EXTENDED`, and the rest of PHP's set) hold these format strings. Each value matches the `DateTimeInterface` constant of the same suffix. See [Format constants](datetime.md#format-constants).
-
 A backslash escapes the next character so it is emitted literally instead of being treated as a specifier (e.g. `date('Y-m-d\TH:i:s')` → `2023-11-14T22:13:20`). Use single-quoted format strings so PHP's double-quoted escapes (`\t`, `\n`, …) don't interfere. (A lone trailing backslash emits nothing, rather than PHP's NUL byte.)
 
 `strtotime()` accepts the following shapes (input is case-insensitive for keywords/unit names/weekday names, and leading/trailing ASCII whitespace is trimmed):
@@ -698,11 +296,11 @@ An ISO 8601 datetime may carry a trailing explicit timezone: a **numeric UTC off
 
 | Function | Signature | Description |
 |---|---|---|
-| `json_encode()` | `json_encode($value, $flags = 0, $depth = 512): string\|false` | Encode as JSON. Supports int, float, string, bool, null, arrays, mixed payloads, and objects (public properties + `JsonSerializable::jsonSerialize()` dispatch). Multibyte UTF-8 characters are escaped to lowercase-hex `\uXXXX` by default (`é` → `\u00e9`, surrogate pairs for codepoints ≥ U+10000), while the `JSON_HEX_*` replacements use PHP's literal uppercase-hex forms (`<` → `\u003C`). `$flags` observes `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE`, `JSON_UNESCAPED_LINE_TERMINATORS`, `JSON_PRETTY_PRINT`, `JSON_FORCE_OBJECT`, `JSON_NUMERIC_CHECK`, `JSON_PRESERVE_ZERO_FRACTION`, `JSON_HEX_TAG`, `JSON_HEX_AMP`, `JSON_HEX_APOS`, `JSON_HEX_QUOT`, `JSON_PARTIAL_OUTPUT_ON_ERROR`, and `JSON_THROW_ON_ERROR` (Inf/NaN trigger `JSON_ERROR_INF_OR_NAN`, and `$depth` overrun triggers `JSON_ERROR_DEPTH`; the throw flag promotes both to `JsonException`, while partial-output keeps the substituted JSON string). `$depth` defaults to 512 and is enforced for every container encoder (assoc arrays, indexed arrays, objects). The remaining `JSON_INVALID_UTF8_*` flags are accepted and observed for malformed UTF-8 strings. |
-| `json_decode()` | `json_decode($json, $associative = null, $depth = 512, $flags = 0): mixed` | Full structural decoder. Returns a boxed `Mixed` cell whose runtime tag matches the decoded JSON value (null/bool/int/float/string/array/object). For JSON objects, `$associative` selects the shape: the PHP default (`null`/`false`) returns a `stdClass` instance whose properties are accessible with `$obj->name`; `true` returns an associative array indexable with `$obj["name"]`. Property access on the decoded `Mixed` is supported directly — codegen unboxes the cell, checks the stdClass class_id, and routes through the dynamic-property hash. `$depth` is enforced (`JSON_ERROR_DEPTH` on overflow). Failed decodes of nonempty input record Elephc one-based line/column data for `json_last_error_msg()` and `JSON_THROW_ON_ERROR`. `$flags` observes `JSON_THROW_ON_ERROR` (raises `JsonException` on syntax/depth failure) and `JSON_BIGINT_AS_STRING` (integer tokens overflowing PHP_INT return as preserved-digit strings instead of wrapping through `__rt_atoi`). |
+| `json_encode()` | `json_encode($value, $flags = 0, $depth = 512): string\|false` | Encode as JSON. Supports int, float, string, bool, null, arrays, mixed payloads, and objects (public properties + `JsonSerializable::jsonSerialize()` dispatch). Multibyte UTF-8 characters are escaped to lowercase-hex `\uXXXX` by default (`é` → `\u00e9`, surrogate pairs for codepoints ≥ U+10000), while the `JSON_HEX_*` replacements use PHP's literal uppercase-hex forms (`<` → `\u003C`). `$flags` observes `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE`, `JSON_PRETTY_PRINT`, `JSON_FORCE_OBJECT`, `JSON_NUMERIC_CHECK`, `JSON_PRESERVE_ZERO_FRACTION`, `JSON_HEX_TAG`, `JSON_HEX_AMP`, `JSON_HEX_APOS`, `JSON_HEX_QUOT`, `JSON_PARTIAL_OUTPUT_ON_ERROR`, and `JSON_THROW_ON_ERROR` (Inf/NaN trigger `JSON_ERROR_INF_OR_NAN`, and `$depth` overrun triggers `JSON_ERROR_DEPTH`; the throw flag promotes both to `JsonException`, while partial-output keeps the substituted JSON string). `$depth` defaults to 512 and is enforced for every container encoder (assoc arrays, indexed arrays, objects). The remaining `JSON_INVALID_UTF8_*` flags are accepted and observed for malformed UTF-8 strings. |
+| `json_decode()` | `json_decode($json, $associative = null, $depth = 512, $flags = 0): mixed` | Full structural decoder. Returns a boxed `Mixed` cell whose runtime tag matches the decoded JSON value (null/bool/int/float/string/array/object). For JSON objects, `$associative` selects the shape: the PHP default (`null`/`false`) returns a `stdClass` instance whose properties are accessible with `$obj->name`; `true` returns an associative array indexable with `$obj["name"]`. Property access on the decoded `Mixed` is supported directly — codegen unboxes the cell, checks the stdClass class_id, and routes through the dynamic-property hash. `$depth` is enforced (`JSON_ERROR_DEPTH` on overflow). Failed decodes record PHP 8.6-style one-based line/column data for `json_last_error_msg()` and `JSON_THROW_ON_ERROR`. `$flags` observes `JSON_THROW_ON_ERROR` (raises `JsonException` on syntax/depth failure) and `JSON_BIGINT_AS_STRING` (integer tokens overflowing PHP_INT return as preserved-digit strings instead of wrapping through `__rt_atoi`). |
 | `json_last_error()` | `json_last_error(): int` | Returns the runtime's last JSON error code (`JSON_ERROR_*`). |
-| `json_last_error_msg()` | `json_last_error_msg(): string` | Returns the PHP-compatible message for `json_last_error()` (e.g. `"No error"`, `"Syntax error"`). After nonempty `json_decode()` or `json_validate()` failures, Elephc adds a `" near location line:column"` suffix while numeric error codes stay unchanged. Empty input has no suffix. Coordinates follow PHP 8.6 token positions and count Unicode code points rather than bytes; unterminated strings and string control/UTF-8/UTF-16 errors point at the opening quote. PHP 8.2-8.5 itself returns only the base message. |
-| `json_validate()` | `json_validate($json, $depth = 512, $flags = 0): bool` | RFC 8259 validator. Returns whether `$json` is syntactically valid, sets `json_last_error()` on failure, and accepts only `0` or `JSON_INVALID_UTF8_IGNORE` for `$flags` (matching PHP 8.3). Nonempty failures include the same Elephc location suffix as decode; empty input returns `"Syntax error"` without a location. |
+| `json_last_error_msg()` | `json_last_error_msg(): string` | Returns the PHP-compatible message for `json_last_error()` (e.g. `"No error"`, `"Syntax error"`). After `json_decode()` failures, syntax/control-character/depth/UTF-8/UTF-16 messages include a `" near location line:column"` suffix while numeric error codes stay unchanged. |
+| `json_validate()` | `json_validate($json, $depth = 512, $flags = 0): bool` | RFC 8259 validator. Returns whether `$json` is syntactically valid, sets `json_last_error()` on failure, and accepts only `0` or `JSON_INVALID_UTF8_IGNORE` for `$flags` (matching PHP 8.3). |
 
 ### Constants
 
@@ -721,7 +319,6 @@ The full PHP `JSON_*` family is exposed and can be combined with the bitwise OR 
 | `JSON_UNESCAPED_UNICODE` | 256 | | |
 | `JSON_PARTIAL_OUTPUT_ON_ERROR` | 512 | | |
 | `JSON_PRESERVE_ZERO_FRACTION` | 1024 | | |
-| `JSON_UNESCAPED_LINE_TERMINATORS` | 2048 | | |
 | `JSON_INVALID_UTF8_IGNORE` | 1048576 | | |
 | `JSON_INVALID_UTF8_SUBSTITUTE` | 2097152 | | |
 | `JSON_THROW_ON_ERROR` | 4194304 | | |
@@ -733,25 +330,7 @@ The full PHP `JSON_*` family is exposed and can be combined with the bitwise OR 
 | `JSON_ERROR_STATE_MISMATCH` | 2 | `JSON_ERROR_UNSUPPORTED_TYPE` | 8 |
 | `JSON_ERROR_CTRL_CHAR` | 3 | `JSON_ERROR_INVALID_PROPERTY_NAME` | 9 |
 | `JSON_ERROR_SYNTAX` | 4 | `JSON_ERROR_UTF16` | 10 |
-| `JSON_ERROR_UTF8` | 5 | `JSON_ERROR_NON_BACKED_ENUM` | 11 |
-
-`JSON_UNESCAPED_LINE_TERMINATORS` keeps U+2028 (line separator) and U+2029
-(paragraph separator) literal only when combined with `JSON_UNESCAPED_UNICODE`.
-Without both flags, those characters use `\u2028` and `\u2029` escapes,
-including in object keys and nested values.
-
-Backed enum cases encode as their integer or string backing value, including in
-nested containers. An enum implementing `JsonSerializable` uses `jsonSerialize()`
-instead, for both unit and backed cases. If it returns the enum receiver itself,
-the result exposes `name`, followed by `value` for backed cases. The serializer
-runs once and the result consumes one object depth level.
-
-Encoding a unit enum without `JsonSerializable` fails with
-`JSON_ERROR_NON_BACKED_ENUM` (11) and the message
-`"Non-backed enums have no default serialization"`.
-`JSON_PARTIAL_OUTPUT_ON_ERROR` substitutes `0`, including in containers, and
-takes precedence over `JSON_THROW_ON_ERROR`. Without partial output, the throw
-flag raises `JsonException` with code 11.
+| `JSON_ERROR_UTF8` | 5 | | |
 
 ### Classes and interfaces
 
@@ -767,12 +346,12 @@ flag raises `JsonException` with code 11.
 
 Encoding rules for objects:
 
-- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively. If the serializer returns its own receiver (`$this`), the receiver's **public** properties are walked once instead of re-entering the serializer; enum self-returns expose `name` and `value` as described above.
+- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively.
 - Classes that **do not** implement `JsonSerializable` are encoded as a JSON object whose keys are the **public** properties (private and protected properties are skipped), in declaration order, including inherited public properties.
 
 ### Current limitations
 
-- `json_decode()` is a full checked structural decoder: every JSON value type round-trips through a real recursive-descent parser into a boxed `Mixed` cell, and valid input completes without a separate full-buffer validation pass. After a structural syntax failure, the shared validator identifies the failing token in the original source before the location is materialized. Nonempty decode and validate failures also record the source offset and format the Elephc location suffix (`near location line:column`) for `json_last_error_msg()` and `JsonException` messages without changing `json_last_error()` codes. `null` → `Mixed(null)`, `true`/`false` → `Mixed(bool)`, integers → `Mixed(int)`, floats → `Mixed(float)`, strings → `Mixed(str)` with full escape decoding (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` including surrogate pairs), arrays → `Mixed(array<Mixed>)` with each element recursively decoded, and objects → either a `stdClass` instance (PHP default, `assoc=false`/`null`) or `Mixed(assoc)` (`assoc=true`). The associativity flag is threaded through `_json_decode_assoc` so nested objects share the caller's choice. Container parsing uses a depth-and-string-aware boundary scanner so commas and brackets inside string values never confuse the element/pair detection. Property access (`$obj->name`), `[]` indexing (`$arr["k"]`, `$arr[0]`), and `count()` all work directly on Mixed-typed `json_decode` results: codegen routes through `__rt_mixed_property_get` / `__rt_mixed_array_get` / `__rt_mixed_count` which unbox the cell, dispatch by runtime tag (indexed array / assoc / stdClass), and re-box typed payloads back into a Mixed cell. Missing keys, out-of-bounds indices, and unknown properties all return `Mixed(null)` instead of erroring, mirroring PHP's quiet "undefined index" / "property on non-object" warnings. Use `intval()` / `floatval()` or explicit `(int)` / `(float)` / `(string)` casts to lift a `Mixed` payload back to a typed value before arithmetic since elephc's type system requires numeric operands for `+` and Mixed alone does not satisfy the contract.
+- `json_decode()` is a full checked structural decoder: every JSON value type round-trips through a real recursive-descent parser into a boxed `Mixed` cell, and malformed input records the JSON error inside the decode walk instead of running a separate full-buffer validation pass first. Decode failures also record the source offset and format the PHP 8.6 location suffix (`near location line:column`) for `json_last_error_msg()` and `JsonException` messages without changing `json_last_error()` codes. `null` → `Mixed(null)`, `true`/`false` → `Mixed(bool)`, integers → `Mixed(int)`, floats → `Mixed(float)`, strings → `Mixed(str)` with full escape decoding (`\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, `\uXXXX` including surrogate pairs), arrays → `Mixed(array<Mixed>)` with each element recursively decoded, and objects → either a `stdClass` instance (PHP default, `assoc=false`/`null`) or `Mixed(assoc)` (`assoc=true`). The associativity flag is threaded through `_json_decode_assoc` so nested objects share the caller's choice. Container parsing uses a depth-and-string-aware boundary scanner so commas and brackets inside string values never confuse the element/pair detection. Property access (`$obj->name`), `[]` indexing (`$arr["k"]`, `$arr[0]`), and `count()` all work directly on Mixed-typed `json_decode` results: codegen routes through `__rt_mixed_property_get` / `__rt_mixed_array_get` / `__rt_mixed_count` which unbox the cell, dispatch by runtime tag (indexed array / assoc / stdClass), and re-box typed payloads back into a Mixed cell. Missing keys, out-of-bounds indices, and unknown properties all return `Mixed(null)` instead of erroring, mirroring PHP's quiet "undefined index" / "property on non-object" warnings. Use `intval()` / `floatval()` or explicit `(int)` / `(float)` / `(string)` casts to lift a `Mixed` payload back to a typed value before arithmetic since elephc's type system requires numeric operands for `+` and Mixed alone does not satisfy the contract.
 - `json_encode()` observes `JSON_UNESCAPED_SLASHES` (default escapes `/` as `\/`), `JSON_UNESCAPED_UNICODE` (default escapes multibyte UTF-8 to lowercase-hex `\uXXXX` — `é` → `\u00e9` — with surrogate pairs for codepoints ≥ U+10000), `JSON_PRETTY_PRINT` (4-space indentation, newlines between elements, single space after `:`), `JSON_FORCE_OBJECT` (indexed arrays encode as `{"0":val,"1":val,...}`), `JSON_NUMERIC_CHECK` (numeric-looking strings encode as raw JSON numbers per RFC 8259 grammar), `JSON_PRESERVE_ZERO_FRACTION` (integer-valued floats stay `1.0` instead of collapsing to `1`), the full `JSON_HEX_TAG/AMP/APOS/QUOT` family (replaces `<`/`>`, `&`, `'`, `"` with PHP's literal uppercase-hex forms, e.g. `<` → `\u003C`), Inf/NaN detection (sets `JSON_ERROR_INF_OR_NAN`; under `JSON_THROW_ON_ERROR` raises `JsonException`, otherwise returns `false` unless `JSON_PARTIAL_OUTPUT_ON_ERROR` is set), and **malformed UTF-8 detection**: every multibyte byte is validated (lead-byte range, continuation bytes, truncated sequences). Without sanitization flags this sets `JSON_ERROR_UTF8` and returns `false`; `JSON_INVALID_UTF8_IGNORE` drops malformed bytes silently without raising the error code; `JSON_INVALID_UTF8_SUBSTITUTE` replaces malformed bytes with `�` (or the U+FFFD UTF-8 bytes when `JSON_UNESCAPED_UNICODE` is also set). `JSON_PARTIAL_OUTPUT_ON_ERROR` keeps the partial output for errors that can be substituted.
 
 - `JSON_THROW_ON_ERROR` is observed by `json_encode()` for non-finite floats (Inf/NaN trigger `JSON_ERROR_INF_OR_NAN`), for malformed UTF-8 input (`JSON_ERROR_UTF8`), and by `json_decode()` (`JSON_ERROR_SYNTAX`, `JSON_ERROR_DEPTH`, `JSON_ERROR_UTF16`). Decode exceptions use the same location-aware message string as `json_last_error_msg()` when the failing byte offset is known. PHP does not allow this flag for `json_validate()`; elephc rejects it at compile time when the flag expression is static. The throw helper records the error code in `_json_last_error` so `json_last_error()` / `json_last_error_msg()` keep working when the flag is clear.
@@ -851,7 +430,7 @@ wrappers are documented in [Streams](streams.md).
 
 | Function | Signature | Description |
 |---|---|---|
-| `file_get_contents()` | `file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $length = null): string\|false` | Read a file, or `false` if it cannot be opened. `$offset` starts the read at a byte position, counting from the end of the data when negative; a negative offset that reaches before the first byte emits `file_get_contents(): Failed to seek to position N in the stream` and returns `false`, while an offset past the end simply returns `""`. `$length` caps the bytes returned and is bounded by what is actually available; `null` reads to the end and a negative `$length` throws `\ValueError` before the file is opened. `$use_include_path` is accepted and behaves as `false`, because elephc resolves paths against the current directory only (the same result an include path of `"."` gives). A non-null `$context` is honored for a literal `zip://` path through elephc's single active context slot (the injected user-space wrapper). Every other literal path uses a built-in reader that does not consume the options, so it is a compile error rather than a silent drop. A non-literal path may resolve to that user wrapper at run time, where the context is honored; it may also resolve to a built-in reader, which currently ignores the context. Use a literal `zip://` path or omit the context when that matters. A literal `phar://` URL is decoded at compile time; non-literal `phar://` is read at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native gzip/bzip2 entries and ZIP deflate entries are decoded transparently. Literal and runtime-string `http://`, `https://`, `ftp://`, and `ftps://` URLs open the matching wrapper, read the whole body, and return it (`false` on a failed open). Registered userspace wrappers are opened through `stream_open()` and drained through `stream_read()`/`stream_eof()`; a refused open returns `false` after the failed-open warning. |
+| `file_get_contents()` | `file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $length = null): string\|false` | Read a file, or `false` if it cannot be opened. `$offset` starts the read at a byte position, counting from the end of the data when negative; a negative offset that reaches before the first byte emits `file_get_contents(): Failed to seek to position N in the stream` and returns `false`, while an offset past the end simply returns `""`. `$length` caps the bytes returned and is bounded by what is actually available; `null` reads to the end and a negative `$length` throws `\ValueError` before the file is opened. `$use_include_path` is accepted and behaves as `false`, because elephc resolves paths against the current directory only (the same result an include path of `"."` gives). `$context` must be `null`: elephc has no stream-context plumbing on the read path, so a non-null one is a compile error rather than a silently dropped option set. A literal `phar://` URL is decoded at compile time; non-literal `phar://` is read at runtime. Native PHAR, tar-based PHAR, and zip-based PHAR containers are readable; native gzip/bzip2 entries and ZIP deflate entries are decoded transparently. Literal and runtime-string `http://`, `https://`, `ftp://`, and `ftps://` URLs open the matching wrapper, read the whole body, and return it (`false` on a failed open). |
 | `file_put_contents()` | `file_put_contents($filename, $data, $flags = 0): int` | Write a file and return the byte count. `$flags` accepts `FILE_APPEND`, which extends the file instead of truncating it, and `LOCK_EX`, which takes an exclusive `flock` on the descriptor for the duration of the write; the two combine. `LOCK_EX` without `FILE_APPEND` opens the file without truncating it and truncates only once the lock is held, so a writer waiting for the lock cannot have its contents erased first; a lock that cannot be taken is a failed write, not an unlocked one. Every other `FILE_*` flag is ignored. A `phar://` destination rejects a non-zero `$flags`: a phar entry is rewritten whole, so there is nothing for `FILE_APPEND` to append to — a literal `phar://` path is a compile error and a runtime one returns `-1`, rather than silently truncating what the caller asked to extend. |
 | `file()` | `file($filename [, $flags]): array\|false` | Read into array of lines, or `false` when the file cannot be read — the only way to tell a failed read from a genuinely empty file, which returns `[]`. `$flags` accepts `FILE_IGNORE_NEW_LINES`, `FILE_SKIP_EMPTY_LINES` and `FILE_USE_INCLUDE_PATH` (accepted, no effect). The stream-context parameter is not supported. |
 | `file_exists()` | `file_exists($filename): bool` | Check exists |
@@ -862,7 +441,6 @@ wrappers are documented in [Streams](streams.md).
 | `filesize()` | `filesize($filename): int\|false` | File size in bytes; `false` when the path cannot be stat'ed. An empty file is `0`, not `false` |
 | `filemtime()` | `filemtime($filename): int\|false` | Modification time as a Unix timestamp; `false` when the path cannot be stat'ed |
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
-| `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
 | `copy()` | `copy($source, $dest): bool` | Copy file |
 | `rename()` | `rename($old, $new): bool` | Rename/move |
@@ -877,22 +455,8 @@ wrappers are documented in [Streams](streams.md).
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
-| `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
+| `tempnam()` | `tempnam($dir, $prefix): string` | Create temp filename |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
-
-### Null bytes in paths and commands
-
-A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
-
-- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
-- **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
-- **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
-
-The policy is declared once per builtin in the neutral builtin contract (`crates/elephc-builtin-contract/src/path_arguments.rs`), and both backends read that table. The compiler guards the arguments in the shared registry lowering, so a direct call, a first-class callable, `call_user_func()` and a string callable all apply it. The `eval()` interpreter applies the same policy once, where it dispatches a builtin call with evaluated arguments, so interpreted code throws the same `ValueError` or answers the same `false` (the by-reference `fsockopen()` route included). Only `string` operands are checked; an `int` or a `Stringable` object keeps its usual conversion. A literal path without a NUL costs nothing at run time. `hash_file()` follows PHP's wording for the active `--php-version`: up to 8.5 the message names `Argument #1 ($algo)` (php/php-src#23534), from 8.6 `Argument #2 ($filename)`.
-
-The built-in classes and prelude functions that take a path refuse it the same way and name themselves, not the inner builtin, matching php: `SplFileInfo`, `SplFileObject`, `DirectoryIterator`, `FilesystemIterator`, `RecursiveDirectoryIterator`, `GlobIterator` (`<Class>::__construct(): Argument #1 ($filename|$directory|$pattern)`), `Phar` and `PharData`, `ZipArchive::open/addFile/replaceFile/extractTo/addGlob` and `zip_open()`, `getimagesize()`, `exif_imagetype()`, `exif_read_data()`, `exif_thumbnail()`, `iptcembed()`, `imagecreatefrom*()`, `mime_content_type()`, `finfo_open()/finfo_file()/finfo::file()`, `tidy_parse_file()/tidy_repair_file()` and the `tidy` methods, `simplexml_load_file()`, `XMLWriter::openUri()/toUri()` and `xmlwriter_open_uri()`, and `DOMDocument::load()`. The `image<format>()` writers raise php's `TypeError` (`Argument #2 ($file) must not contain null bytes`) for a NUL in `$file`.
-
-Still different from php: the missing `Warning` lines (see above) and a few corners outside this table. `new SimpleXMLElement($file, 0, true)` and `PDO("sqlite:...")` with a NUL byte keep their own diagnostics (php truncates the first and words the second `SQLSTATE[HY000] [14]`), `ZipArchive::addFromString()` and the entry name of `addFile()` return `false` for a NUL byte in the entry name where php returns `true`, and the `opcache_*` file functions are not refused.
 
 ## Symbolic links
 
@@ -974,10 +538,9 @@ Still different from php: the missing `Warning` lines (see above) and a few corn
 
 | Function | Signature | Description |
 |---|---|---|
-| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys; `DateTime` and `DateTimeImmutable` render PHP's virtual `date`, `timezone_type` and `timezone` fields instead of compiler backing slots. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
-| `debug_zval_dump()` | `debug_zval_dump(mixed $value, mixed ...$values): void` | Prints each argument as `var_dump()` does, with PHP 8.5's reference-count annotations: ` refcount(N)` or ` interned` after a string, `) packed refcount(N){`, `) refcount(N){` or `) interned {` ending an array header, `) refcount(N){` ending an object or `Closure` header, ` refcount(N)` after a resource, and `reference refcount(N) {` around a value held by a reference. An enum case prints as the object it is, with its `name` (and `value`). The counts are elephc's own and can differ from PHP's: PHP's by-value parameter holds the argument too, so PHP usually prints one more, and elephc copies a string stored into an array or property where PHP shares it. An empty array is `interned` and an array with keys `0..n-1` in order is `packed`; PHP also keeps ascending integer keys with gaps packed (`[0 => 'a', 2 => 'b']`), which elephc prints as `refcount(N)`. A string literal written in the call is `interned`; stored in a variable or an array element first, it prints `refcount(N)`, because elephc dumps its own copy where PHP still prints `interned`. Not available in `eval()` yet. |
-| `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`, and `Resource id #N` for a resource, open or closed, at any depth). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed. Rendering uses growable heap storage and completes before output is emitted. With `$return = false`, the function prints the rendering and returns `true`. |
-| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. `DateTime` and `DateTimeImmutable` export their virtual `date`, `timezone_type` and `timezone` fields, and a subclass keeps its public properties first. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
+| `var_dump()` | `var_dump(mixed ...$values): void` | Output the type and value of each argument in source order. Homogeneous indexed arrays of `int`, `string`, `bool`, or `float` and associative arrays (hashes) print full per-element bodies (`[N]=>\n  int(V)\n`, `["key"]=>\n  string(…)\n`, etc.). Objects print `object(C)#N (n) { … }` with PHP's visibility-annotated keys. An enum case prints `enum(Enum::Case)` at any depth, for pure and backed enums alike. Nested arrays/objects inside a Mixed-element array or hash print `NULL` (recursive nesting into those layouts is still pending). |
+| `print_r()` | `print_r(mixed $value, bool $return = false): string\|true` | Human-readable output. Indexed arrays, associative arrays, and arbitrarily nested arrays print PHP's recursive `Array\n(\n    [key] => value\n)\n` layout (unquoted keys, 4 spaces of indentation per level, `1`/empty for bool `true`/`false`, empty for `null`). Objects print `ClassName Object\n(\n    [prop] => value\n)\n` with PHP's `[prop:protected]` / `[prop:Class:private]` key annotations, arbitrary array/object nesting, and PHP's ` *RECURSION*` marker for a revisited instance; an enum case prints `Enum Enum`, `Enum Enum:int` or `Enum Enum:string` with its `name` (and `value`). With `$return = true`, the rendering is returned instead of printed; captures are limited to 64 KiB. With `$return = false`, the function prints the rendering and returns `true`. |
+| `var_export()` | `var_export($value, $return = false): ?string` | Parsable representation. Renders scalars (`'…'`-quoted strings with `\\`/`\'` escaping, `true`/`false`, `NULL`, integers, and floats — an integer-valued float gains a `.0`) and arbitrarily nested arrays in PHP's `array (\n  key => value,\n)` layout (2 spaces of indentation per level, integer keys bare and string keys quoted, nested arrays on their own line). Objects render as PHP does: `stdClass` as `(object) array(\n   'p' => …,\n)`, any other class as `\Class::__set_state(array(\n   'p' => …,\n))`, and an enum case as `\Enum::Case`. Object property names are printed bare, without a visibility suffix, matching PHP. With `$return = true` the rendering is returned instead of printed. Floats use PHP's `serialize_precision = -1` semantics — the shortest decimal that round-trips back to the same `double` (so `1/3` renders as `0.3333333333333333`, not the 14-digit `(string)` form), with the same scientific layout as PHP (`1.0E+17`, `1.0E-6`), an integer-valued float gaining `.0` (`1.0`, `100.0`), and `-0.0`, `INF`, `-INF`, `NAN` preserved. This is independent of the default `precision` used by `echo`/`(string)`. |
 
 ```php
 <?php
@@ -1022,9 +585,8 @@ matching PHP.
 | `ob_end_flush()` | `ob_end_flush(): bool` | Flush the active buffer's contents to the parent sink (enclosing buffer or stdout) and pop the buffer |
 | `ob_flush()` | `ob_flush(): bool` | Flush the active buffer's contents to the parent sink while keeping the buffer active |
 | `ob_get_status()` | `ob_get_status(bool $full_status = false): array` | Status of the active buffer (or an empty array without one): `name`, `type`, `flags`, `level`, `chunk_size`, `buffer_size`, `buffer_used`. With `$full_status = true`, one entry per nesting level |
-| `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does, and a later `header()` reports headers already sent (the default `worker` model buffers the whole response). Like PHP's, it leaves the `ob_*` buffers alone |
 | `ob_implicit_flush()` | `ob_implicit_flush(bool $enable = true): bool` | Stores the flag and returns `true`. Semantically inert: elephc terminal writes are unbuffered syscalls, so implicit flushing is always effectively on |
-| `ob_list_handlers()` | `ob_list_handlers(): array` | One entry per active buffer level: the handler's name as `ob_get_status()` reports it (`C::m` for a method-backed closure such as `(new C)->m(...)`), or `"default output handler"` for a buffer started without a callback |
+| `ob_list_handlers()` | `ob_list_handlers(): array` | One `"default output handler"` entry per active buffer level |
 
 ```php
 <?php
@@ -1045,40 +607,9 @@ Output buffering state is shared between statically compiled code and
 `eval()`'d code: a buffer started inside `eval()` captures static echoes and
 vice versa, and handlers registered inside `eval()` run on flushes triggered
 from static code or at script end. Output produced inside a handler is
-discarded and calling `ob_start()` from inside a handler is PHP's fatal error
-`ob_start(): Cannot use output buffering in output buffering display handlers`, with its
-location and `Stack trace:` (the open buffers are dropped, the shutdown functions run and the
-exit status is 255), matching PHP; its trace lacks PHP's `ob_start()` and
-`[internal function]` frames, as elephc's traces do. `fwrite(STDOUT, ...)` writes to the real file descriptor and
+discarded and calling `ob_start()` from inside a handler is a fatal error,
+matching PHP. `fwrite(STDOUT, ...)` writes to the real file descriptor and
 bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000
 disabled bit.
-
-## Broken pipes
-
-A compiled executable ignores `SIGPIPE` at startup, as the PHP CLI does, so a
-write to a pipe or socket whose reader has gone away fails with `EPIPE` instead
-of killing the program:
-
-- `echo`, `print`, and every other write to the program's standard output that
-  fails aborts the script with exit status 255, like php-cli's aborted
-  connection. Partial writes are completed, `EINTR` is retried, and a full
-  non-blocking stdout is waited on first. `print_r()` output behaves the same.
-- `fwrite()` and `fputcsv()` return `false`, `fprintf()`/`vfprintf()` return the
-  formatted length, and `stream_copy_to_stream()` stops and returns `false`,
-  each after PHP's notice, for example
-  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`
-  (`Send of` for sockets); the script keeps running. Code run through `eval()`
-  reports the same notices for streams it opened itself.
-- A write to a full non-blocking stream returns `0` without a notice, as in PHP.
-- Commands started with `popen()`, `proc_open()`, `exec()`, and friends
-  inherit the ignored disposition, so a `yes | head -1` style pipeline ends
-  with `EPIPE` in the writer, exactly as under PHP.
-
-`pcntl_signal(SIGPIPE, SIG_DFL)` restores the default disposition. Libraries
-built with `--emit cdylib`, `--emit staticlib`, or `--emit phpext` leave the
-host's disposition unchanged, and `--web` servers ignore `SIGPIPE` in the
-server bridge. Known divergence: on the aborted-output exit, PHP still runs
-`__destruct()` methods of live objects; elephc exits without running them, like
-its `exit()` path.

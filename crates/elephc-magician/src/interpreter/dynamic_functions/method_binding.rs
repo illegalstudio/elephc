@@ -7,8 +7,6 @@
 //! Key details:
 //! - Reference targets, scalar coercion, defaults, and object type checks stay aligned by index.
 //! - Extra positional arguments to user-defined callables are evaluated but ignored like PHP.
-//! - A parameter default's deprecation notices are raised on the first evaluation of its
-//!   declaration site only, keyed by callable name and position.
 
 use super::*;
 use crate::context::EvalFunctionArgsFrame;
@@ -27,7 +25,6 @@ pub(in crate::interpreter) struct BoundEvalFunctionArgs {
 /// `ArgumentCountError` reports.
 pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
     callee: &str,
-    default_site: &str,
     params: &[String],
     parameter_types: &[Option<EvalParameterType>],
     parameter_defaults: &[Option<EvalExpr>],
@@ -63,7 +60,6 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
     }
     let args = match bind_evaluated_method_args_with_ref_mode(
         callee,
-        default_site,
         params,
         parameter_types,
         parameter_defaults,
@@ -95,7 +91,6 @@ pub(in crate::interpreter) fn bind_evaluated_function_args_with_ref_mode(
         })();
         if let Err(status) = snapshot {
             for cell in surplus { let _ = eval_release_value(context, values, cell); }
-            let _ = release_native_bound_args(&args, context, values);
             return Err(status);
         }
     }
@@ -161,7 +156,6 @@ fn eval_actual_argument_shape(
 /// Binds evaluated method arguments using a selected by-reference target policy.
 pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
     callee: &str,
-    default_site: &str,
     params: &[String],
     parameter_types: &[Option<EvalParameterType>],
     parameter_defaults: &[Option<EvalExpr>],
@@ -172,131 +166,103 @@ pub(in crate::interpreter) fn bind_evaluated_method_args_with_ref_mode(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<BoundMethodArg>, EvalStatus> {
-    // Caller operands keep their evaluation leases. Only defaults, coercions and collectors
-    // created by this binder are released with the bound argument list.
-    let mut evaluated_args = evaluated_args;
-    for arg in &mut evaluated_args { arg.value = arg.value.borrowed(); }
     let mut bound_args = vec![None; params.len()];
-    let binding_result = (|| {
-        let variadic_index = parameter_is_variadic
-            .iter()
-            .position(|is_variadic| *is_variadic);
-        let required_count =
-            method_required_param_count(params.len(), parameter_defaults, parameter_is_variadic);
-        let mut next_positional = 0;
-        let mut next_variadic_index = 0_i64;
-        let mut variadic_named_args = std::collections::HashSet::new();
-        let mut staged_variadic = Vec::new();
-        let passed = evaluated_args.len();
-        let named_call = evaluated_args.iter().any(|arg| arg.name.is_some());
+    let variadic_index = parameter_is_variadic
+        .iter()
+        .position(|is_variadic| *is_variadic);
+    let required_count =
+        method_required_param_count(params.len(), parameter_defaults, parameter_is_variadic);
+    let mut next_positional = 0;
+    let mut next_variadic_index = 0_i64;
+    let mut variadic_named_args = std::collections::HashSet::new();
+    let passed = evaluated_args.len();
+    let named_call = evaluated_args.iter().any(|arg| arg.name.is_some());
 
-        if let Some(index) = variadic_index {
-            let array = if evaluated_args_contain_named_variadic_values(
+    if let Some(index) = variadic_index {
+        let array = if evaluated_args_contain_named_variadic_values(
+            params,
+            variadic_index,
+            &evaluated_args,
+        ) {
+            values.assoc_new(evaluated_args.len())?
+        } else {
+            values.array_new(evaluated_args.len())?
+        };
+        bound_args[index] = Some(BoundMethodArg {
+            value: array,
+            ref_target: None,
+            variadic_ref_targets: Vec::new(),
+        });
+    }
+
+    for arg in evaluated_args {
+        if let Some(name) = arg.name {
+            bind_dynamic_named_method_arg(
                 params,
+                parameter_types,
+                parameter_is_by_ref,
                 variadic_index,
-                &evaluated_args,
-            ) {
-                values.assoc_new(evaluated_args.len())?
-            } else {
-                values.array_new(evaluated_args.len())?
+                &mut bound_args,
+                &name,
+                arg.value,
+                arg.ref_target,
+                by_ref_mode,
+                &mut variadic_named_args,
+                context,
+                values,
+            )?;
+        } else {
+            bind_dynamic_positional_method_arg(
+                params,
+                &mut bound_args,
+                parameter_types,
+                parameter_is_by_ref,
+                variadic_index,
+                &mut next_positional,
+                &mut next_variadic_index,
+                arg.value,
+                arg.ref_target,
+                by_ref_mode,
+                context,
+                values,
+            )?;
+        }
+    }
+
+    for (position, value) in bound_args.iter_mut().enumerate() {
+        if Some(position) == variadic_index {
+            continue;
+        }
+        if value.is_none() {
+            if position < required_count {
+                let message = missing_argument_message(
+                    callee,
+                    named_call.then(|| (position, params[position].as_str())),
+                    passed,
+                    required_count,
+                    variadic_index.unwrap_or(params.len()),
+                );
+                return eval_throw_argument_count_error(&message, context, values);
+            }
+            let Some(Some(default)) = parameter_defaults.get(position) else {
+                return Err(EvalStatus::RuntimeFatal);
             };
-            bound_args[index] = Some(BoundMethodArg {
-                value: array,
+            *value = Some(BoundMethodArg {
+                value: eval_method_parameter_default(default, context, values)?,
                 ref_target: None,
                 variadic_ref_targets: Vec::new(),
             });
         }
-
-        for arg in evaluated_args {
-            if let Some(name) = arg.name {
-                bind_dynamic_named_method_arg(
-                    params,
-                    parameter_is_by_ref,
-                    variadic_index,
-                    next_variadic_index,
-                    &mut bound_args,
-                    &mut staged_variadic,
-                    &name,
-                    arg.value,
-                    arg.ref_target,
-                    by_ref_mode,
-                    &mut variadic_named_args,
-                    values,
-                )?;
-            } else {
-                bind_dynamic_positional_method_arg(
-                    params,
-                    &mut bound_args,
-                    &mut staged_variadic,
-                    parameter_is_by_ref,
-                    variadic_index,
-                    &mut next_positional,
-                    &mut next_variadic_index,
-                    arg.value,
-                    arg.ref_target,
-                    by_ref_mode,
-                    values,
-                )?;
-            }
+        if let Some(param_type) = parameter_types.get(position).and_then(Option::as_ref) {
+            let bound = value.as_mut().ok_or(EvalStatus::RuntimeFatal)?;
+            bound.value = eval_method_parameter_value(param_type, bound.value, context, values)?;
         }
-
-        for (position, value) in bound_args.iter_mut().enumerate() {
-            if Some(position) == variadic_index {
-                continue;
-            }
-            if value.is_none() {
-                if position < required_count {
-                    let message = missing_argument_message(
-                        callee,
-                        named_call.then(|| (position, params[position].as_str())),
-                        passed,
-                        required_count,
-                        variadic_index.unwrap_or(params.len()),
-                    );
-                    return eval_throw_argument_count_error(&message, context, values);
-                }
-                let Some(Some(default)) = parameter_defaults.get(position) else {
-                    return Err(EvalStatus::RuntimeFatal);
-                };
-                *value = Some(BoundMethodArg {
-                    value: eval_method_parameter_default_at(
-                        default,
-                        &format!("{default_site}#{position}"),
-                        context,
-                        values,
-                    )?,
-                    ref_target: None,
-                    variadic_ref_targets: Vec::new(),
-                });
-            }
-            if let Some(param_type) = parameter_types.get(position).and_then(Option::as_ref) {
-                let bound = value.as_mut().ok_or(EvalStatus::RuntimeFatal)?;
-                let previous = bound.value;
-                eval_reject_null_object_argument(callee, position + 1, Some(&params[position]),
-                    param_type, previous, context, values)?;
-                bound.value = eval_method_parameter_value_or_throw(
-                    callee,
-                    position + 1,
-                    Some(&params[position]),
-                    param_type,
-                    previous,
-                    context,
-                    values,
-                )?;
-                if bound.value != previous { release_expr_result(previous, context, values)?; }
-            }
-        }
-        bind_dynamic_variadic_args(callee, parameter_types, variadic_index, staged_variadic,
-            &mut bound_args, context, values)?;
-
-        Ok(())
-    })();
-    if let Err(status) = binding_result {
-        let prepared = bound_args.into_iter().flatten().collect::<Vec<_>>();
-        let _ = release_native_bound_args(&prepared, context, values);
-        return Err(status);
     }
-    bound_args.into_iter().collect::<Option<Vec<_>>>().ok_or(EvalStatus::RuntimeFatal)
+
+    bound_args
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(EvalStatus::RuntimeFatal)
 }
 
 /// Words PHP's `ArgumentCountError` for a user callable missing a required argument.
@@ -355,7 +321,7 @@ fn evaluated_args_contain_named_variadic_values(
 fn bind_dynamic_positional_method_arg(
     params: &[String],
     bound_args: &mut [Option<BoundMethodArg>],
-    staged: &mut Vec<(usize, EvaluatedCallArg)>,
+    parameter_types: &[Option<EvalParameterType>],
     parameter_is_by_ref: &[bool],
     variadic_index: Option<usize>,
     next_positional: &mut usize,
@@ -363,6 +329,7 @@ fn bind_dynamic_positional_method_arg(
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if variadic_index.is_some_and(|index| *next_positional >= index) {
@@ -374,9 +341,17 @@ fn bind_dynamic_positional_method_arg(
             })
             .and_then(|index| index.checked_add(1))
             .ok_or(EvalStatus::RuntimeFatal)?;
-        let following_index = next_variadic_index
+        let key = values.int(*next_variadic_index)?;
+        *next_variadic_index = next_variadic_index
             .checked_add(1)
             .ok_or(EvalStatus::RuntimeFatal)?;
+        let value = eval_variadic_method_parameter_value(
+            parameter_types,
+            variadic_index,
+            value,
+            context,
+            values,
+        )?;
         let ref_target = method_parameter_ref_target(
             params,
             parameter_is_by_ref,
@@ -386,9 +361,14 @@ fn bind_dynamic_positional_method_arg(
             by_ref_mode,
             values,
         )?;
-        *next_variadic_index = following_index;
-        staged.push((argument_number, EvaluatedCallArg { evaluation_owner: None, name: None, value, ref_target }));
-        return Ok(());
+        return bind_dynamic_variadic_arg(
+            bound_args,
+            variadic_index,
+            key,
+            value,
+            ref_target,
+            values,
+        );
     }
     let param_index = *next_positional;
     if param_index >= bound_args.len() {
@@ -421,16 +401,16 @@ fn bind_dynamic_positional_method_arg(
 /// Binds one named method argument to a fixed parameter or variadic array.
 fn bind_dynamic_named_method_arg(
     params: &[String],
+    parameter_types: &[Option<EvalParameterType>],
     parameter_is_by_ref: &[bool],
     variadic_index: Option<usize>,
-    next_variadic_index: i64,
     bound_args: &mut [Option<BoundMethodArg>],
-    staged: &mut Vec<(usize, EvaluatedCallArg)>,
     name: &str,
     value: RuntimeCellHandle,
     ref_target: Option<EvalReferenceTarget>,
     by_ref_mode: EvalByRefBindingMode<'_>,
     variadic_named_args: &mut std::collections::HashSet<String>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     if let Some(param_index) = regular_method_param_index(params, variadic_index, name) {
@@ -456,9 +436,17 @@ fn bind_dynamic_named_method_arg(
     if variadic_index.is_none() || !variadic_named_args.insert(name.to_string()) {
         return Err(EvalStatus::RuntimeFatal);
     }
+    let key = values.string(name)?;
+    let value = eval_variadic_method_parameter_value(
+        parameter_types,
+        variadic_index,
+        value,
+        context,
+        values,
+    )?;
     let argument_number = variadic_index
-        .and_then(|index| usize::try_from(next_variadic_index).ok().and_then(|tail| index.checked_add(tail)))
-        .and_then(|index| index.checked_add(1)).ok_or(EvalStatus::RuntimeFatal)?;
+        .and_then(|index| index.checked_add(1))
+        .ok_or(EvalStatus::RuntimeFatal)?;
     let ref_target = method_parameter_ref_target(
         params,
         parameter_is_by_ref,
@@ -468,8 +456,7 @@ fn bind_dynamic_named_method_arg(
         by_ref_mode,
         values,
     )?;
-    staged.push((argument_number, EvaluatedCallArg { evaluation_owner: None, name: Some(name.to_string()), value, ref_target }));
-    Ok(())
+    bind_dynamic_variadic_arg(bound_args, variadic_index, key, value, ref_target, values)
 }
 
 /// Returns the caller writeback target required by a by-reference method parameter.
@@ -532,41 +519,20 @@ pub(in crate::interpreter) fn method_scope_parameter_ref_flags(
         .collect()
 }
 
-/// Validates staged caller borrows after fixed parameters, then inserts each tail exactly once.
-fn bind_dynamic_variadic_args(
-    callee: &str,
+/// Applies a variadic parameter type to one captured argument value.
+fn eval_variadic_method_parameter_value(
     parameter_types: &[Option<EvalParameterType>],
     variadic_index: Option<usize>,
-    staged: Vec<(usize, EvaluatedCallArg)>,
-    bound_args: &mut [Option<BoundMethodArg>],
+    value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    for (number, arg) in staged {
-        let index = variadic_index.ok_or(EvalStatus::RuntimeFatal)?;
-        let original = arg.value;
-        let value = if let Some(param_type) = parameter_types.get(index).and_then(Option::as_ref) {
-            eval_reject_null_object_argument(
-                callee, number, None, param_type, original, context, values,
-            )?;
-            // PHP omits the parameter name from a variadic argument TypeError: the slot has
-            // no single declared `$name`, so the message names only the argument position.
-            eval_method_parameter_value_or_throw(
-                callee, number, None, param_type, original, context, values,
-            )?
-        } else { original };
-        let inserted = (|| {
-            let key = match arg.name {
-                Some(name) => values.string(&name)?,
-                None => values.int(i64::try_from(number.checked_sub(index + 1)
-                    .ok_or(EvalStatus::RuntimeFatal)?).map_err(|_| EvalStatus::RuntimeFatal)?)?,
-            };
-            bind_dynamic_variadic_arg(bound_args, variadic_index, key, value, arg.ref_target, values)
-        })();
-        let released = if value != original { release_expr_result(value, context, values) } else { Ok(()) };
-        inserted.and(released)?;
-    }
-    Ok(())
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let Some(param_type) =
+        variadic_index.and_then(|index| parameter_types.get(index).and_then(Option::as_ref))
+    else {
+        return Ok(value);
+    };
+    eval_method_parameter_value(param_type, value, context, values)
 }
 
 /// Returns the matching non-variadic parameter index for one PHP named argument.
@@ -592,9 +558,7 @@ fn bind_dynamic_variadic_arg(
 ) -> Result<(), EvalStatus> {
     let index = variadic_index.ok_or(EvalStatus::RuntimeFatal)?;
     let bound = bound_args[index].as_mut().ok_or(EvalStatus::RuntimeFatal)?;
-    let inserted = values.array_set(bound.value, key, value);
-    if ref_target.is_none() || inserted.is_err() { values.release(key)?; }
-    bound.value = inserted?;
+    bound.value = values.array_set(bound.value, key, value)?;
     if let Some(ref_target) = ref_target {
         bound.variadic_ref_targets.push((key, ref_target));
     }
@@ -608,90 +572,24 @@ pub(in crate::interpreter) fn eval_method_parameter_value(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_method_parameter_value_with_error(
-        param_type, value, None, context, values,
-    )
-}
-
-/// Applies one eval parameter type and reports a strict rejection as PHP's `TypeError`.
-///
-/// `callee`, `number`, and `parameter` describe the source call so PHP code can catch the
-/// thrown `TypeError` with the same message php-src builds at a call boundary.
-pub(in crate::interpreter) fn eval_method_parameter_value_or_throw(
-    callee: &str,
-    number: usize,
-    parameter: Option<&str>,
-    param_type: &EvalParameterType,
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_method_parameter_value_with_error(
-        param_type,
-        value,
-        Some((callee, number, parameter)),
-        context,
-        values,
-    )
-}
-
-/// Applies one eval method parameter type, optionally raising a PHP argument `TypeError`.
-fn eval_method_parameter_value_with_error(
-    param_type: &EvalParameterType,
-    value: RuntimeCellHandle,
-    error: Option<(&str, usize, Option<&str>)>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
     if eval_method_parameter_type_accepts_exact(param_type, value, context, values)? {
         return Ok(value);
     }
     if param_type.is_intersection() {
-        if context.current_function().is_some_and(|name| name.contains('<')) {
-            return eval_throw_type_error("Value does not satisfy the specialized intersection type", context, values);
-        }
         return Err(EvalStatus::RuntimeFatal);
     }
-    if context.strict_types() {
-        // PHP's strict mode accepts only exact types plus the int-to-float widening. Every
-        // other scalar conversion (`"42"` to `int`, `true` to `int`, ...) is a type error.
-        if values.type_tag(value)? == EVAL_TAG_INT
-            && param_type
-                .variants()
-                .iter()
-                .any(|variant| matches!(variant, EvalParameterTypeVariant::Float))
+    for variant in param_type.variants() {
+        if let Some(coerced) =
+            eval_method_parameter_scalar_coercion(variant, value, context, values)?
         {
-            return values.cast_float(value);
+            return Ok(coerced);
         }
-        if let Some((callee, number, parameter)) = error {
-            return eval_throw_argument_type_error(
-                callee,
-                number,
-                parameter,
-                param_type,
-                value,
-                context,
-                values,
-            );
-        }
-    } else {
-        for variant in param_type.variants() {
-            if let Some(coerced) =
-                eval_method_parameter_scalar_coercion(variant, value, context, values)?
-            {
-                return Ok(coerced);
-            }
-        }
-    }
-    if param_type.variants().iter().any(|ty| matches!(ty, EvalParameterTypeVariant::Generic(_)))
-        || context.current_function().is_some_and(|name| name.contains('<')) {
-        return eval_throw_type_error(&format!("Value does not satisfy {}", crate::eval_ir::generic_type(param_type)), context, values);
     }
     Err(EvalStatus::RuntimeFatal)
 }
 
 /// Returns whether a value satisfies one eval parameter type without scalar coercion.
-pub(in crate::interpreter) fn eval_method_parameter_type_accepts_exact(
+fn eval_method_parameter_type_accepts_exact(
     param_type: &EvalParameterType,
     value: RuntimeCellHandle,
     context: &ElephcEvalContext,
@@ -726,7 +624,6 @@ fn eval_method_parameter_variant_accepts_exact(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     match variant {
-        EvalParameterTypeVariant::Generic(ty) => generic_value_accepts(ty, value, context, values),
         EvalParameterTypeVariant::Array => Ok(matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)),
         EvalParameterTypeVariant::Bool => Ok(tag == EVAL_TAG_BOOL),
         EvalParameterTypeVariant::Callable => Ok(matches!(
@@ -762,9 +659,6 @@ fn eval_method_parameter_class_accepts(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    if let Some(template) = context.generic_template(class_name).filter(|template| !matches!(template.prototype.as_ref(), EvalStmt::FunctionDecl { .. })) {
-        return generic_value_accepts(&erased_generic_type(template), value, context, values);
-    }
     let target = eval_method_parameter_runtime_class_name(class_name, context)?;
     if tag == EVAL_TAG_CALLABLE {
         return Ok(target.eq_ignore_ascii_case("Closure"));
@@ -779,7 +673,7 @@ fn eval_method_parameter_class_accepts(
 }
 
 /// Resolves late-bound class keywords inside eval method parameter type checks.
-pub(in crate::interpreter) fn eval_method_parameter_runtime_class_name(
+fn eval_method_parameter_runtime_class_name(
     class_name: &str,
     context: &ElephcEvalContext,
 ) -> Result<String, EvalStatus> {
@@ -861,7 +755,11 @@ pub(in crate::interpreter) fn eval_method_parameter_scalar_coercion(
 /// deciding whether to reject them is asking a different question (`null`, `int`, `float` and
 /// `bool` all coerce to `string` under PHP's coercive typing).
 ///
-/// Shared by ordinary builtin string-union binding and optional curl argument validation.
+/// Feature-gated for the same reason as `throwables::eval_throw_runtime_exception`: today's
+/// only caller is `builtins::curl::handle::eval_curl_string_argument`, which exists only under
+/// the `curl` feature. The gate comes off as soon as the sibling typed-string builtins named in
+/// issue #872 (`urlencode`, `date`) get the same guard.
+#[cfg(feature = "curl")]
 pub(in crate::interpreter) fn eval_object_has_to_string(
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
@@ -874,10 +772,7 @@ pub(in crate::interpreter) fn eval_object_has_to_string(
     if let Some(class) = context.dynamic_object_class(identity) {
         let called_class_name = class.name().to_string();
         let Some((_, method)) = context.class_method(&called_class_name, "__toString") else {
-            return match context.class_native_parent_name(&called_class_name) {
-                Some(parent) => eval_native_class_has_tostring(&parent, context, values),
-                None => Ok(false),
-            };
+            return Ok(false);
         };
         return Ok(method.visibility() == EvalVisibility::Public
             && !method.is_static()
@@ -888,7 +783,10 @@ pub(in crate::interpreter) fn eval_object_has_to_string(
     if eval_runtime_object_has_interpreter_tostring(identity, &class_name, context) {
         return Ok(true);
     }
-    eval_native_class_has_tostring(&class_name, context, values)
+    Ok(
+        eval_aot_method_dispatch_metadata_in_hierarchy(&class_name, "__toString", context, values)?
+            .is_some(),
+    )
 }
 
 /// Converts objects in string contexts through the applicable `__toString()` dispatch path.
@@ -901,33 +799,6 @@ pub(in crate::interpreter) fn eval_string_context_value(
         return Ok(value);
     }
     eval_dynamic_object_string_context_value(value, context, values)
-}
-
-/// Applies an internal class scalar-cast adapter when the object's native hierarchy declares
-/// one (`__elephc_to_int`, `__elephc_to_float`, `__elephc_to_bool`).
-///
-/// Returns `None` for non-objects and ordinary objects, so callers keep PHP's generic scalar
-/// cast semantics. The adapter is what makes `(int) new GMP("42")` and `intval($gmp)` agree
-/// with compiled code instead of treating the object as `1`/`0`.
-pub(in crate::interpreter) fn eval_object_scalar_adapter(
-    value: RuntimeCellHandle,
-    adapter: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    if values.type_tag(value)? != EVAL_TAG_OBJECT {
-        return Ok(None);
-    }
-    let class_name = runtime_object_class_name(value, values)?;
-    if context
-        .native_method_signature(&class_name, adapter)
-        .is_none()
-        && eval_aot_method_dispatch_metadata_in_hierarchy(&class_name, adapter, context, values)?
-            .is_none()
-    {
-        return Ok(None);
-    }
-    eval_method_call_result(value, adapter, Vec::new(), context, values).map(Some)
 }
 
 /// Invokes `__toString()` for eval-declared objects or throws PHP's missing-hook error.
@@ -943,14 +814,6 @@ fn eval_dynamic_object_string_context_value(
     let called_class_name = class.name().to_string();
     let Some((declaring_class, method)) = context.class_method(&called_class_name, "__toString")
     else {
-        if let Some(parent) = context.class_native_parent_name(&called_class_name) {
-            if eval_native_class_has_tostring(&parent, context, values)? {
-                let result = eval_method_call_result_with_evaluated_args(
-                    value, "__toString", Vec::new(), context, values,
-                )?;
-                return eval_tostring_result_to_string(result, values);
-            }
-        }
         return eval_throw_object_to_string_error(&called_class_name, context, values);
     };
     if method.visibility() != EvalVisibility::Public
@@ -981,7 +844,13 @@ fn eval_runtime_object_string_context_value(
     let identity = values.object_identity(value)?;
     let class_name = runtime_object_class_name(value, values)?;
     if !eval_runtime_object_has_interpreter_tostring(identity, &class_name, context)
-        && !eval_native_class_has_tostring(&class_name, context, values)?
+        && eval_aot_method_dispatch_metadata_in_hierarchy(
+            &class_name,
+            "__toString",
+            context,
+            values,
+        )?
+        .is_none()
     {
         return eval_throw_object_to_string_error(&class_name, context, values);
     }
@@ -993,20 +862,6 @@ fn eval_runtime_object_string_context_value(
         values,
     )?;
     eval_tostring_result_to_string(result, values)
-}
-
-/// Checks the native hierarchy shared by runtime objects and eval-declared subclasses.
-fn eval_native_class_has_tostring(
-    class_name: &str,
-    context: &ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    if context.native_method_signature(class_name, "__toString").is_some() {
-        return Ok(true);
-    }
-    Ok(eval_aot_method_dispatch_metadata_in_hierarchy(
-        class_name, "__toString", context, values,
-    )?.is_some())
 }
 
 /// Returns whether eval owns a synthetic `__toString()` implementation for the runtime object.
@@ -1086,8 +941,7 @@ fn eval_method_numeric_coercible_value(
     }
 }
 
-/// Evaluates a parameter default outside a call binding (reflection, `get_class_vars()`),
-/// raising its deprecation notices on every evaluation.
+/// Materializes a supported eval method parameter default expression.
 pub(in crate::interpreter) fn eval_method_parameter_default(
     default: &EvalExpr,
     context: &mut ElephcEvalContext,
@@ -1097,54 +951,12 @@ pub(in crate::interpreter) fn eval_method_parameter_default(
         return Err(EvalStatus::UnsupportedConstruct);
     }
     let mut default_scope = ElephcEvalScope::new();
-    context.enter_constant_expression();
-    let value = eval_owned_expr(default, context, &mut default_scope, values);
-    context.leave_constant_expression();
-    value
-}
-
-/// Evaluates the default of parameter `site` (`callable#position`) for a call that omitted
-/// it. php-src evaluates a default, raising its deprecation notices at the reads, until a
-/// successful evaluation yields a value that is not refcounted; it caches that value and the
-/// site never reports again. A default that throws, or whose value is refcounted, is evaluated
-/// (and reports) again on the next call. The site names the declaration, since a callable is
-/// copied for each call.
-pub(in crate::interpreter) fn eval_method_parameter_default_at(
-    default: &EvalExpr,
-    site: &str,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if !eval_method_default_expr_is_supported(default) {
-        return Err(EvalStatus::UnsupportedConstruct);
-    }
-    let cached = context.default_site_reported(site);
-    let mut default_scope = ElephcEvalScope::new();
-    if cached {
-        context.begin_deprecation_silence();
-    }
-    context.enter_constant_expression();
-    let value = eval_owned_expr(default, context, &mut default_scope, values);
-    context.leave_constant_expression();
-    if cached {
-        context.end_deprecation_silence();
-    }
-    let value = value?;
-    if !cached
-        && !context.deprecations_silenced()
-        && !super::super::statements::eval_parameter_default_is_refcounted(default, value, context, values)?
-    {
-        context.first_default_site_report(site);
-    }
-    Ok(value)
+    eval_owned_expr(default, context, &mut default_scope, values)
 }
 
 /// Returns whether an EvalIR expression can be safely evaluated as a method default.
 fn eval_method_default_expr_is_supported(expr: &EvalExpr) -> bool {
     match expr {
-        EvalExpr::ArrayGet { array, index } => {
-            eval_method_default_expr_is_supported(array) && eval_method_default_expr_is_supported(index)
-        }
         EvalExpr::Array(elements) => elements
             .iter()
             .all(eval_method_default_array_element_is_supported),

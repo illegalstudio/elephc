@@ -1,12 +1,14 @@
 ---
 title: "mysqli_affected_rows()"
 description: "Returns how many rows the last write affected."
+sidebar:
+  order: 99
 ---
 
 ## mysqli_affected_rows()
 
 ```php
-function mysqli_affected_rows(mixed $mysql): mixed
+function mysqli_affected_rows(mixed $mysql): int
 ```
 
 Returns how many rows the last write affected.
@@ -14,13 +16,12 @@ Returns how many rows the last write affected.
 **Parameters**:
 - `$mysql` (`mixed`)
 
-**Returns**: `mixed`
+**Returns**: `int`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

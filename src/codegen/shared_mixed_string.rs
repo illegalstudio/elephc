@@ -69,41 +69,12 @@ pub(super) fn module_shares_mixed_string_ladder(
 /// Returns whether any class publishes a no-argument `__toString`, the arms' source.
 fn module_has_tostring_candidate(module: &Module) -> bool {
     let method_key = crate::names::php_symbol_key("__toString");
-    module.class_infos.iter().any(|(class_name, class_info)| {
-        if !module.required_runtime_features.phar_archive
-            && phar_archive_helper_class(module, class_name)
-        {
-            return false;
-        }
+    module.class_infos.values().any(|class_info| {
         class_info
             .methods
             .get(&method_key)
             .is_some_and(|signature| signature.params.is_empty())
     })
-}
-
-/// Returns whether a class's emitted `__toString` can reach the optional elephc-phar bridge.
-fn phar_archive_helper_class(module: &Module, class_name: &str) -> bool {
-    let key = class_name.trim_start_matches('\\').to_ascii_lowercase();
-    if matches!(key.as_str(), "phar" | "phardata" | "pharfileinfo") {
-        return true;
-    }
-    let mut current = Some(class_name.trim_start_matches('\\'));
-    let mut seen = std::collections::HashSet::new();
-    while let Some(name) = current {
-        if name.eq_ignore_ascii_case("Phar") {
-            return true;
-        }
-        if !seen.insert(name.to_string()) {
-            break;
-        }
-        current = module
-            .class_infos
-            .get(name)
-            .and_then(|info| info.parent.as_deref())
-            .map(|parent| parent.trim_start_matches('\\'));
-    }
-    false
 }
 
 /// Counts the string contexts of one mode across every body this module emits.
@@ -127,11 +98,21 @@ fn mixed_string_site_count(module: &Module, mode: &MixedStringContextMode) -> us
         .sum()
 }
 
-/// Returns whether one instruction is a boxed-Mixed string context of the given mode.
+/// Returns whether an instruction reaches the `__toString` ladder in either mode.
 ///
-/// An inline ladder holds its receiver in the reserved nested-call register. Neither `Cast`
-/// nor `EchoValue` is register-neutral in `frame::function_may_use_nested_call_reg`, so every
-/// frame containing such a site saves that register.
+/// The ladder holds its receiver in the reserved nested-call register, so a function
+/// containing one of these must reserve a save slot for it — see
+/// `frame::function_uses_nested_call_reg`, whose own test only knows about Mixed-receiver
+/// METHOD calls and therefore missed every string context.
+pub(super) fn instruction_uses_mixed_string_ladder(
+    function: &Function,
+    inst: &crate::ir::Instruction,
+) -> bool {
+    instruction_is_mixed_string_site(function, inst, &MixedStringContextMode::Result)
+        || instruction_is_mixed_string_site(function, inst, &MixedStringContextMode::Stdout)
+}
+
+/// Returns whether one instruction is a boxed-Mixed string context of the given mode.
 fn instruction_is_mixed_string_site(
     function: &Function,
     inst: &crate::ir::Instruction,
@@ -189,7 +170,6 @@ pub(super) fn emit_shared_mixed_string_helpers(
     shared: &mut SharedCodegenState,
     regalloc_linear: bool,
 ) -> Result<()> {
-    let mut emitted = false;
     if module_shares_mixed_string_ladder(module, &MixedStringContextMode::Result, shared) {
         emit_one_helper(
             module,
@@ -201,7 +181,6 @@ pub(super) fn emit_shared_mixed_string_helpers(
             MixedStringContextMode::Result,
             PhpType::Str,
         )?;
-        emitted = true;
     }
     if module_shares_mixed_string_ladder(module, &MixedStringContextMode::Stdout, shared) {
         emit_one_helper(
@@ -214,13 +193,6 @@ pub(super) fn emit_shared_mixed_string_helpers(
             MixedStringContextMode::Stdout,
             PhpType::Void,
         )?;
-        emitted = true;
-    }
-    if emitted {
-        // The ladder raises a PHP Error on an unconvertible object and preserves the throwable
-        // frame on that path, so the runtime needs the handler-pop and shallow-clone families
-        // even when the source module itself never used them.
-        shared.require_mixed_string_runtime();
     }
     Ok(())
 }

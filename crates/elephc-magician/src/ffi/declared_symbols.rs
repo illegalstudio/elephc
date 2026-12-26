@@ -32,11 +32,10 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_class_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Class)
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated interface name for eval `get_declared_interfaces()`.
@@ -50,11 +49,10 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_interface_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Interface)
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Registers one generated trait name for eval `get_declared_traits()`.
@@ -68,11 +66,10 @@ pub unsafe extern "C" fn __elephc_eval_register_declared_trait_name(
     name_ptr: *const u8,
     name_len: u64,
 ) -> i32 {
-    let status = std::panic::catch_unwind(|| unsafe {
+    std::panic::catch_unwind(|| unsafe {
         register_declared_symbol_inner(ctx, name_ptr, name_len, DeclaredSymbolKind::Trait)
     })
-    .unwrap_or(0);
-    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+    .unwrap_or(0)
 }
 
 /// Runs declared-name registration after installing a panic boundary.

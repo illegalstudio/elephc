@@ -14,7 +14,6 @@ pub(super) fn lower_pipe(ctx: &mut LoweringContext<'_, '_>, value: &Expr, callab
     match &callable.kind {
         ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
             let arg = lower_pipe_value_temp(ctx, value, expr);
-            let arg_span = arg.span;
             let synthetic = Expr::new(
                 ExprKind::FunctionCall {
                     name: name.clone(),
@@ -22,11 +21,10 @@ pub(super) fn lower_pipe(ctx: &mut LoweringContext<'_, '_>, value: &Expr, callab
                 },
                 expr.span,
             );
-            lower_pipe_synthetic_call(ctx, &synthetic, arg_span)
+            lower_expr(ctx, &synthetic)
         }
         ExprKind::FirstClassCallable(CallableTarget::StaticMethod { receiver, method }) => {
             let arg = lower_pipe_value_temp(ctx, value, expr);
-            let arg_span = arg.span;
             let synthetic = Expr::new(
                 ExprKind::StaticMethodCall {
                     receiver: receiver.clone(),
@@ -35,11 +33,10 @@ pub(super) fn lower_pipe(ctx: &mut LoweringContext<'_, '_>, value: &Expr, callab
                 },
                 expr.span,
             );
-            lower_pipe_synthetic_call(ctx, &synthetic, arg_span)
+            lower_expr(ctx, &synthetic)
         }
         ExprKind::FirstClassCallable(CallableTarget::Method { object, method }) => {
             let arg = lower_pipe_value_temp(ctx, value, expr);
-            let arg_span = arg.span;
             let synthetic = Expr::new(
                 ExprKind::MethodCall {
                     object: object.clone(),
@@ -48,24 +45,11 @@ pub(super) fn lower_pipe(ctx: &mut LoweringContext<'_, '_>, value: &Expr, callab
                 },
                 expr.span,
             );
-            lower_pipe_synthetic_call(ctx, &synthetic, arg_span)
+            lower_expr(ctx, &synthetic)
         }
         ExprKind::Variable(name) => lower_pipe_callable_variable(ctx, value, name, expr),
-        _ => {
-            let arg = lower_pipe_value_temp(ctx, value, expr);
-            lower_pipe_runtime_call(ctx, &arg, callable, expr)
-        }
+        _ => lower_pipe_runtime_call(ctx, value, callable, expr),
     }
-}
-
-/// Lowers the direct call a pipe to a first-class callable becomes. The checker records no
-/// argument site for the piped temp, so its scalar-parameter check is requested by span; a
-/// call nested in the receiver keeps its own recorded sites.
-fn lower_pipe_synthetic_call(ctx: &mut LoweringContext<'_, '_>, call: &Expr, arg_span: Span) -> LoweredValue {
-    let previous = ctx.pipe_guard_arg_span.replace(arg_span);
-    let lowered = lower_expr(ctx, call);
-    ctx.pipe_guard_arg_span = previous;
-    lowered
 }
 
 /// Lowers `value |> $callable` when the local still has straight-line callable metadata.
@@ -125,23 +109,15 @@ pub(super) fn lower_pipe_runtime_call(
 ) -> LoweredValue {
     let result_type = pipe_runtime_result_type(ctx, callable, expr);
     let value = lower_expr(ctx, value);
-    let result_staging = prepublish_call_result(ctx, &result_type, expr.span);
     let callable = lower_expr(ctx, callable);
-    let callable = super::declared_callables::normalize_declared_callable(ctx, callable, expr.span);
-    let (callable, callable_owner) = root_owned_call_operand(ctx, callable, expr.span);
-    let result = emit_descriptor_invoker_value(
+    emit_descriptor_invoker_value(
         ctx,
         Op::PipeCall,
         vec![value.value, callable.value],
         None,
         result_type,
         expr.span,
-    );
-    stage_call_result(ctx, result_staging.as_ref(), result, expr.span);
-    if let Some(owner) = callable_owner {
-        retire_owned_call_operand(ctx, owner, expr.span);
-    }
-    take_prepublished_call_result(ctx, result_staging, result, expr.span)
+    )
 }
 
 /// Returns the best known result type for a runtime-lowered pipe call.
@@ -154,10 +130,6 @@ pub(super) fn pipe_runtime_result_type(
         ExprKind::Variable(name) => ctx
             .static_callable_local(name)
             .map(|target| static_callable_return_type(ctx, &target))
-            .or_else(|| {
-                ctx.callable_param_signature(name)
-                    .map(|sig| sig.return_type.erase_declared_callable())
-            })
             .unwrap_or_else(|| fallback_expr_type(expr)),
         _ => fallback_expr_type(expr),
     }

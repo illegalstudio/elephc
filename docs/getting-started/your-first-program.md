@@ -17,7 +17,7 @@ echo "Hello, World!\n";
 Compile it:
 
 ```bash
-elephc build hello.php
+elephc hello.php
 ```
 
 This produces a native binary called `hello` in the same directory. Run it:
@@ -50,7 +50,7 @@ echo "Hello, " . strtoupper($name) . "!\n";
 Compile and run:
 
 ```bash
-elephc build greet.php
+elephc greet.php
 ./greet elephc
 ```
 
@@ -80,13 +80,13 @@ for ($i = 1; $i <= 100; $i++) {
 ```
 
 ```bash
-elephc build fizzbuzz.php
+elephc fizzbuzz.php
 ./fizzbuzz
 ```
 
 ## What happens under the hood
 
-When you run `elephc build hello.php`, the compiler:
+When you run `elephc hello.php`, the compiler:
 
 1. **Lexes** the source into tokens
 2. **Parses** tokens into an AST (Abstract Syntax Tree)
@@ -103,7 +103,7 @@ When you run `elephc build hello.php`, the compiler:
 13. **Prepares** or reuses the cached runtime object
 14. **Assembles and links** the `.s` / `.o` files into a native executable
 
-The intermediate `.o` file is cleaned up automatically. The generated assembly stays next to the source as `hello.s`, so you're left with the executable and the assembly it was built from.
+The intermediate `.s` and `.o` files are cleaned up automatically. You're left with a single executable.
 
 ## Useful inspection flags
 
@@ -111,17 +111,17 @@ If you want to inspect the compile more closely, these flags are a good starting
 
 ```bash
 # Print per-phase compiler timings to stderr
-elephc build --timings hello.php
+elephc --timings hello.php
 
 # Emit assembly only, plus a sidecar source-map file
-elephc build --emit-asm --source-map hello.php
+elephc --emit-asm --source-map hello.php
 ```
 
 `--timings` reports phases such as lexing, parsing, early optimization, type checking, constant propagation, post-check pruning, control-flow normalization, dead-code elimination, runtime-cache preparation, code generation, assembling, and linking.
 
 `--source-map` writes a `hello.map` JSON file next to `hello.s`. The map records which emitted assembly lines came from which PHP source lines and columns.
 
-If you want to compare elephc against the PHP interpreter and equivalent C fixtures, see the [benchmark suite](https://github.com/illegalstudio/elephc/blob/main/benchmark/README.md).
+If you want to compare elephc against the PHP interpreter and equivalent C fixtures, see the [benchmark suite](https://github.com/illegalstudio/elephc/blob/main/benchmarks/README.md).
 
 ## Next steps
 

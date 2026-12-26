@@ -16,16 +16,13 @@ use elephc_builtin_contract::{RuntimeBuiltinId, RuntimeBuiltinStatus};
 use elephc_builtin_contract::output_abi::OutputAction;
 use crate::errors::EvalStatus;
 use crate::eval_ir::EvalBinOp;
-use crate::interpreter::{
-    NativeCallableParameterMetadata, NativeCallableSignatureMetadata, RuntimeValueOps,
-};
+use crate::interpreter::RuntimeValueOps;
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 
 mod collection_calls;
 mod construction_raw;
 mod lifecycle_scalars;
 mod native_results;
-mod object_operators;
 mod numeric_string;
 mod output;
 mod reflection;
@@ -38,42 +35,6 @@ use reflection::impl_reflection_ops;
 
 #[cfg(not(test))]
 impl RuntimeValueOps for ElephcRuntimeOps {
-    /// Keeps generated helper authorization independent of the adapter's original context pointer.
-    fn replace_native_class_scope(&mut self, scope: Option<String>) -> Option<String> {
-        std::mem::replace(&mut self.native_class_scope, scope)
-    }
-
-    /// Uses the native Mixed cast after internal-class adapters have been checked.
-    fn cast_array(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        Self::handle(unsafe { __elephc_eval_value_cast_array(value.as_ptr()) })
-    }
-
-    /// Checks native recursion before invoking an eval or AOT debug hook.
-    fn debug_guard_find(&mut self, object: RuntimeCellHandle) -> Result<bool, EvalStatus> {
-        Ok(unsafe { __elephc_eval_debug_guard(object.as_ptr(), 0, 0) } != 0)
-    }
-
-    /// Saves and extends the same native guard used by AOT formatters.
-    fn debug_guard_push(&mut self, object: RuntimeCellHandle) -> Result<Option<u64>, EvalStatus> {
-        Ok(Some(unsafe { __elephc_eval_debug_guard(object.as_ptr(), 1, 0) }))
-    }
-
-    /// Restores the native guard even when a projection or nested renderer failed.
-    fn debug_guard_restore(&mut self, depth: u64) -> Result<(), EvalStatus> {
-        unsafe { __elephc_eval_debug_guard(std::ptr::null_mut(), 2, depth); }
-        Ok(())
-    }
-
-    /// Binds source operands through the shared native method argument planner.
-    fn operator_static_call(&mut self, class: &str, method: &str, args: Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.call_static_operator(class, method, args)
-    }
-
-    /// Binds source operands through the shared native instance method planner.
-    fn operator_method_call(&mut self, object: RuntimeCellHandle, method: &str, args: Vec<RuntimeCellHandle>) -> Result<RuntimeCellHandle, EvalStatus> {
-        self.call_instance_operator(object, method, args)
-    }
-
     /// Marks the canonical cell and native inventory closed after Magician released its handle.
     fn resource_closed(&mut self, resource: RuntimeCellHandle) -> Result<(), EvalStatus> {
         unsafe { __elephc_eval_resource_state(resource.as_ptr(), -1); }
@@ -83,21 +44,6 @@ impl RuntimeValueOps for ElephcRuntimeOps {
     /// Keeps trigger_error's precise level and avoids redispatching default formatted text.
     fn warning_unhandled(&mut self, message: &str) -> Result<(), EvalStatus> {
         unsafe { __elephc_eval_warning_raw(message.as_ptr(), message.len() as u64); }
-        Ok(())
-    }
-
-    /// Hands a default-path diagnostic to the host's `error_get_last()` record.
-    fn record_last_error(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
-        unsafe {
-            __elephc_eval_record_last_error(
-                level,
-                message.as_ptr(),
-                message.len() as u64,
-                file.as_ptr(),
-                file.len() as u64,
-                line,
-            );
-        }
         Ok(())
     }
 
@@ -220,11 +166,6 @@ impl RuntimeValueOps for ElephcRuntimeOps {
             )
         };
         self.release(arg_array)?;
-        if status == EvalStatus::UncaughtThrowable.code() {
-            let thrown = self.take_pending_native_throwable().ok_or(EvalStatus::RuntimeFatal)?;
-            self.schedule_pending_throw(thrown)?;
-            return Err(EvalStatus::UncaughtThrowable);
-        }
         if status != EvalStatus::Ok.code() {
             return Err(EvalStatus::RuntimeFatal);
         }

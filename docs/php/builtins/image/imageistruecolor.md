@@ -1,6 +1,8 @@
 ---
 title: "imageistruecolor()"
 description: "Reports whether an image is truecolor rather than palette-based."
+sidebar:
+  order: 514
 ---
 
 ## imageistruecolor()
@@ -18,9 +20,8 @@ Reports whether an image is truecolor rather than palette-based.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

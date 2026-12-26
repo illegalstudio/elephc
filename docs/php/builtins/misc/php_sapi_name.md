@@ -1,6 +1,8 @@
 ---
 title: "php_sapi_name()"
 description: "Returns the name of the server API this build runs under."
+sidebar:
+  order: 678
 ---
 
 ## php_sapi_name()
@@ -17,9 +19,8 @@ Returns the name of the server API this build runs under.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected version prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -2,7 +2,7 @@
 //! End-to-end heap-ownership tests for `print_r`'s two capture-buffer modes, both of which
 //! leaked exactly one heap block per call.
 //!
-//! `print_r` renders into a growable raw capture buffer and `__rt_pr_finish` copies
+//! `print_r` renders into the static `_print_r_buf` capture buffer and `__rt_pr_finish` copies
 //! those bytes out through `__rt_str_persist`, so EVERY capture mode hands back a freshly
 //! allocated heap block. Two independent defects dropped that block on the floor:
 //!
@@ -21,7 +21,7 @@
 //!   box owns its copy.
 //!
 //! Called from:
-//! - `cargo test --test integration print_r_return_mode_heap_tests::` through Rust's test harness.
+//! - `cargo test --test print_r_return_mode_heap_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Harness style mirrors `tests/null_coalesce_merge_tests.rs`: the elephc CLI
@@ -55,11 +55,13 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 const ITERATIONS: usize = 8;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -98,9 +100,7 @@ fn compile_with_heap_debug(dir: &Path, source: &str, stem: &str) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     cmd.arg("--heap-debug");
@@ -157,6 +157,7 @@ fn assert_output_and_no_leak(prefix: &str, source: &str, expected_stdout: &str) 
         summary.ends_with("clean"),
         "expected a clean heap after {ITERATIONS} calls, got: {summary}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// BUG A regression: `print_r($v, true)` in a loop must free every rendered string.

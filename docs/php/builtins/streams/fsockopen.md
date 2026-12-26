@@ -1,12 +1,14 @@
 ---
 title: "fsockopen()"
 description: "Open Internet or Unix domain socket connection."
+sidebar:
+  order: 778
 ---
 
 ## fsockopen()
 
 ```php
-function fsockopen(string $hostname, int $port, int &$error_code = null, string &$error_message = null, float $timeout = null): mixed
+function fsockopen(string $hostname, int $port, int $error_code = null, string $error_message = null, float $timeout = null): mixed
 ```
 
 Open Internet or Unix domain socket connection.
@@ -22,9 +24,8 @@ Open Internet or Unix domain socket connection.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/fsockopen.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/fsockopen.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

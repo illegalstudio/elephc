@@ -13,19 +13,11 @@ use crate::parser::ast::{Expr, ExprKind};
 use crate::span::Span;
 use crate::types::{PhpType, TypeEnv};
 mod assignments;
-mod array_access;
 mod basic;
-mod buffer_merges;
 mod class_refs;
-mod conditional_flow;
-mod conditional_operands;
-pub(in crate::types::checker) use conditional_flow::{ConditionalFlow, FlowSnapshot};
 mod effects;
-mod eager_operands;
 mod calls_objects;
-mod match_true_guards;
 mod null_coalesce;
-mod stored_value_proofs;
 mod static_closure;
 use super::super::Checker;
 use super::syntactic::null_coalesce_merge_type;
@@ -42,12 +34,6 @@ impl Checker {
     /// validation, and optimizer-visible type metadata.
     pub fn infer_type(&mut self, expr: &Expr, env: &TypeEnv) -> Result<PhpType, CompileError> {
         match &expr.kind {
-            ExprKind::Runtime(_) => Err(CompileError::new(expr.span, "Runtime fragment syntax must be lowered by Magician")),
-            ExprKind::Reference(inner) => {
-                // `[&$x]` and `['k' => &$x]` reach here through the literal's elements.
-                self.record_reference_element_local(inner);
-                self.infer_type(inner, env)
-            }
             ExprKind::IncludeValue { .. }
             | ExprKind::BoolLiteral(_)
             | ExprKind::Null
@@ -88,7 +74,6 @@ impl Checker {
             | ExprKind::BinaryOp { .. }
             | ExprKind::InstanceOf { .. }
             | ExprKind::NewObject { .. }
-            | ExprKind::NewGeneric { .. }
             | ExprKind::Clone(_)
             | ExprKind::NewDynamic { .. }
             | ExprKind::NewDynamicObject { .. }
@@ -109,11 +94,8 @@ impl Checker {
             | ExprKind::NewScopedObject { .. }
             | ExprKind::Yield { .. }
             | ExprKind::YieldFrom(_)
-            | ExprKind::MagicConstant(_) => {
-                let result = self.infer_call_or_object_expr_type(expr, env);
-                self.observe_callable_value_call(expr, env);
-                result
-            }
+            | ExprKind::MagicConstant(_) =>
+                self.infer_call_or_object_expr_type(expr, env),
         }
     }
     /// Returns a variable type, allowing dynamic eval-created locals after an eval barrier.
@@ -124,45 +106,27 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         env.get(name)
-            .map(|ty| self.binding_read_type(name, ty, env))
+            .cloned()
             .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
             .ok_or_else(|| CompileError::new(span, &format!("Undefined variable: ${}", name)))
     }
 
     /// Merges ordinary elements and spread values for a literal that may carry string keys.
-    ///
-    /// `scanned_sources` holds, in order, the results for the spread sources the caller's
-    /// hash-spread scan typed already: always a leading run of the literal's spreads, up to the
-    /// first hash source. Those results are reused, so no spread source is typed twice; typing
-    /// it again doubled the work at every level of a nested literal.
-    fn assoc_spread_literal_value_type(
-        &mut self,
-        elems: &[Expr],
-        scanned_sources: Vec<Result<PhpType, CompileError>>,
-        env: &TypeEnv,
-    ) -> PhpType {
-        let mut scanned_sources = scanned_sources.into_iter();
+    fn assoc_spread_literal_value_type(&mut self, elems: &[Expr], env: &TypeEnv) -> PhpType {
         let mut value_ty = PhpType::Never;
         for elem in elems {
             let next = match &elem.kind {
-                ExprKind::Spread(inner) => {
-                    match scanned_sources
-                        .next()
-                        .unwrap_or_else(|| self.infer_type(inner, env))
-                    {
-                        Ok(PhpType::Array(elem)) => *elem,
-                        Ok(PhpType::AssocArray { value, .. }) => *value,
-                        _ => PhpType::Mixed,
-                    }
-                }
+                ExprKind::Spread(inner) => match self.infer_type(inner, env) {
+                    Ok(PhpType::Array(elem)) => *elem,
+                    Ok(PhpType::AssocArray { value, .. }) => *value,
+                    _ => PhpType::Mixed,
+                },
                 _ => self.infer_type(elem, env).unwrap_or(PhpType::Mixed),
             };
             if matches!(value_ty, PhpType::Never) {
                 value_ty = next;
             } else if value_ty != next {
-                // Pointers and `null` share one pointer-word element.
-                value_ty = crate::types::merge_pointer_elements(&value_ty, &next)
-                    .unwrap_or(PhpType::Mixed);
+                value_ty = PhpType::Mixed;
             }
         }
         if matches!(value_ty, PhpType::Never) {
@@ -179,9 +143,6 @@ impl Checker {
     /// to the `ArrayAccess` interface. Used when indexing an `Object` that
     /// implements `ArrayAccess`.
     fn array_access_offset_get_type(&self, class_name: &str) -> PhpType {
-        if crate::types::builtin_classes::has_native_dimensions(class_name, &self.classes) {
-            return PhpType::Union(vec![PhpType::Object(class_name.to_string()), PhpType::Void]);
-        }
         self.classes
             .get(class_name)
             .and_then(|class_info| class_info.methods.get("offsetget"))
@@ -215,15 +176,11 @@ impl Checker {
 /// Returns `true` if `index` is a valid string offset index for a string receiver.
 ///
 /// A valid index is an integer or float type, or a string literal whose value
-/// can be parsed as a PHP string offset (e.g. `"0"`, `"-1"`, `"10"`). Shared by string offset
-/// reads and writes (`$s[$i] = $v`), so both accept the same offsets.
-pub(crate) fn is_valid_string_offset_index(index: &Expr, idx_ty: &PhpType) -> bool {
+/// can be parsed as a PHP string offset (e.g. `"0"`, `"-1"`, `"10"`).
+fn is_valid_string_offset_index(index: &Expr, idx_ty: &PhpType) -> bool {
     *idx_ty == PhpType::Int
         || *idx_ty == PhpType::Float
-        // A boxed offset is decided at runtime, and a union IS boxed — `int|float`, what an
-        // incremented counter carries, reaches `$s[$i]` in several preludes. Refusing it while
-        // accepting `mixed` would make the narrower type the stricter one.
-        || matches!(idx_ty.codegen_repr(), PhpType::Mixed)
+        || *idx_ty == PhpType::Mixed
         || matches!(
             &index.kind,
             ExprKind::StringLiteral(value)
@@ -231,25 +188,12 @@ pub(crate) fn is_valid_string_offset_index(index: &Expr, idx_ty: &PhpType) -> bo
         )
 }
 
-/// Removes null and false from the arm a short ternary selects only when truthy.
-fn truthy_short_ternary_type(checker: &Checker, ty: PhpType) -> PhpType {
-    match ty {
-        PhpType::Void | PhpType::False => PhpType::Never,
-        PhpType::Union(members) => {
-            let members: Vec<_> = members.into_iter()
-                .filter(|ty| !matches!(ty, PhpType::Void | PhpType::False)).collect();
-            if members.is_empty() { PhpType::Never } else { checker.normalize_union_type(members) }
-        }
-        other => other,
-    }
-}
-
 /// Merges two match arm result types: identical arms keep their type,
 /// `Never`-typed arms (`throw`, normalized at the call site) defer to the
 /// other arm's type, `Void`-typed arms (checker `null`) keep the merge
 /// nullable so the null arm's value survives return-type-driven coercion.
-/// Array pairs widen their element types while keeping the array container, and a declared
-/// `array` beside any array stays a declared `array`; array/false pairs retain the declared PHP sentinel union instead of collapsing to bare Mixed.
+/// Array pairs widen their element types while keeping the array container; array/false pairs
+/// retain the declared PHP sentinel union instead of collapsing to bare Mixed.
 /// Object pairs, including supported `false`/null sentinels, retain a normalized
 /// union so declared object-union returns and member validation remain precise;
 /// every other heterogeneous pair widens to `Mixed` so each arm's runtime value
@@ -272,14 +216,6 @@ fn merge_match_arm_result_type(checker: &Checker, acc: PhpType, next: PhpType) -
     }
     if let Some(merged) = merge_array_branch_types(&acc, &next) {
         return merged;
-    }
-    // A declared `array` (or an `is_array()` narrowing) beside any array is still an array of
-    // either storage shape: `is_array($v) ? $v : []`.
-    let array_shaped = |ty: &PhpType| {
-        ty.is_php_array() || matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
-    };
-    if (acc.is_php_array() || next.is_php_array()) && array_shaped(&acc) && array_shaped(&next) {
-        return PhpType::php_array();
     }
     if matches!(acc, PhpType::Array(_) | PhpType::AssocArray { .. })
         && next == PhpType::False
@@ -572,34 +508,14 @@ impl Checker {
         ))
     }
 
-    /// Rejects native object counters whose referenced or static storage cannot change shape.
-    fn reject_unboxable_native_incdec(&self, name: &str, ty: &PhpType, span: Span) -> Result<(), CompileError> {
-        let storage = if self.active_ref_params.contains(name) { "a by-reference parameter" }
-            else if self.active_statics.contains(name) { "a static local" }
-            else { return Ok(()); };
-        Err(CompileError::new(span, &format!(
-            "Cannot increment/decrement ${name} of type {ty}: it is {storage}, and the native operator replaces the object with a number, which that storage cannot hold. Copy it into a plain local first.",
-        )))
-    }
-
-    /// Records that `name` is a local whose `++` / `--` can RETYPE it, in the function-like
-    /// scope currently being checked.
-    ///
-    /// Two reasons, one contract. A `string` target changes type outright — `"9"++` is
-    /// `int(10)` — and an `int` target promotes at the overflow boundary, where
-    /// `PHP_INT_MAX++` is `float(9.223372036854776E+18)` in php-src and in elephc.
+    /// Records that `name` is a `string` local used as a `++` / `--` target in the
+    /// function-like scope currently being checked.
     ///
     /// EIR lowering reads this contract (through `CheckResult::string_incdec_locals`) and
     /// gives the local boxed `Mixed` frame storage from its first store. Without it the
-    /// slot only widens at the increment, and every earlier or later concretely typed read
-    /// of the same slot reads the wrong representation: the string case leaked one heap
-    /// block per read, and the int case TRUNCATED the promoted float back into the raw
-    /// slot, so `for ($i = PHP_INT_MAX - 1; …; $i++)` wrapped to the negative minimum.
-    ///
-    /// The cost is recovered by `checked_int_sink`, which narrows the slot back to `I64`
-    /// when every access to it observes an int — measured: an ordinary counter loop keeps a
-    /// raw slot and an `ichecked_add_to_int`, while a loop whose counter reaches `var_dump`
-    /// keeps the box and prints php's float.
+    /// slot only widens at the increment, and every earlier or later `string`-typed read
+    /// of the same slot has to detach an owned copy out of the boxed cell — one leaked
+    /// heap block per executed read, unbounded inside a loop.
     fn record_string_incdec_local(&mut self, name: &str) {
         self.string_incdec_locals
             .insert((self.current_loop_storage_scope.clone(), name.to_string()));

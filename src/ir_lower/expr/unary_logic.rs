@@ -18,46 +18,25 @@ pub(super) fn lower_numeric_unary(
     expr: &Expr,
 ) -> LoweredValue {
     let value = lower_expr(ctx, inner);
-    let operand_type = ctx.builder.value_php_type(value.value);
-    let number_class = crate::types::object_operators::binary_plan_with_classes(
-        &BinOp::Mul, &PhpType::Int, &operand_type, ctx.classes,
-    ).is_some_and(|plan| plan.class.operators.is_some_and(|operators|
-        operators.arithmetic_result == elephc_builtin_contract::ObjectArithmeticResult::Number));
-    if int_op == Op::INeg && (number_class || crate::types::object_operators::operator_class(&operand_type).is_some()) {
-        let factor = lower_int_literal(ctx, if number_class { -1 } else { 0 }, expr);
-        let operation = if number_class { BinOp::Mul } else { BinOp::Sub };
-        if let Some(result) = object_operators::lower_object_binary_values(ctx, factor, &operation, value, expr) {
-            return result;
-        }
-    }
     match value.ir_type {
         IrType::F64 => ctx.emit_value(float_op, vec![value.value], None, PhpType::Float, float_op.default_effects(), Some(expr.span)),
         IrType::I64 => {
-            if int_op == Op::INeg && !negation_cannot_overflow(inner) {
-                return lower_checked_int_negation(ctx, value, expr);
+            // Check if the type checker promoted this to Mixed (non-constant int negate
+            // can overflow PHP_INT_MIN to float).
+            let result_php_type = fallback_expr_type(expr);
+            if result_php_type == PhpType::Mixed && int_op == Op::INeg {
+                // Emit a checked negate via the mixed numeric sub helper: 0 - value
+                let zero = lower_int_literal(ctx, 0, expr);
+                return lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
             }
             ctx.emit_value(int_op, vec![value.value], None, PhpType::Int, int_op.default_effects(), Some(expr.span))
         }
         IrType::TaggedScalar => {
             let narrowed = lower_tagged_scalar_to_int(ctx, value, Some(expr.span));
-            if int_op == Op::INeg && !negation_cannot_overflow(inner) {
-                return lower_checked_int_negation(ctx, narrowed, expr);
-            }
             ctx.emit_value(int_op, vec![narrowed.value], None, PhpType::Int, int_op.default_effects(), Some(expr.span))
         }
         _ if int_op == Op::INeg => {
             let zero = lower_int_literal(ctx, 0, expr);
-            if let Some(result) = object_operators::lower_dynamic_object_negate(
-                ctx, zero, value, expr, |ctx| object_operators::lower_with_borrowed_operands(
-                    ctx, zero, value, expr.span, |ctx, zero, value| {
-                        let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
-                        release_binary_operand_temporary(ctx, value, expr.span);
-                        result
-                    },
-                ),
-            ) {
-                return result;
-            }
             let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
             // Mirror the binary mixed-op path: an owning boxed operand (e.g.
             // `-($i * 7 + 1)`, issue #500) must be released once consumed.
@@ -68,63 +47,16 @@ pub(super) fn lower_numeric_unary(
     }
 }
 
-/// Returns whether negating `operand` always yields an `int`: an integer literal other than
-/// `PHP_INT_MIN`. The checker types every other int negation `mixed` for that overflow.
-fn negation_cannot_overflow(operand: &Expr) -> bool {
-    matches!(operand.kind, ExprKind::IntLiteral(value) if value != i64::MIN)
-}
-
-/// Negates an `i64` as PHP does, `0 - value`: `-PHP_INT_MIN` promotes to the float `2^63`
-/// instead of wrapping back to `PHP_INT_MIN`, so a declared `int` local or `array<int>`
-/// element that stores the result can refuse it. It is the checked subtraction `0 - $x`
-/// lowers to, so the checked-integer passes narrow and fuse it the same way.
-fn lower_checked_int_negation(
-    ctx: &mut LoweringContext<'_, '_>,
-    value: LoweredValue,
-    expr: &Expr,
-) -> LoweredValue {
-    let zero = lower_int_literal(ctx, 0, expr);
-    ctx.emit_value(
-        Op::ICheckedSub,
-        vec![zero.value, value.value],
-        None,
-        PhpType::Mixed,
-        Op::ICheckedSub.default_effects(),
-        Some(expr.span),
-    )
-}
-
-/// Returns the PHP type `lower_int_unary` stamps for `~` and the other integer unaries.
-///
-/// An `i64` or tagged scalar is `int`. A float or any other operand is the mixed runtime
-/// call, not an int: `~` does not coerce the way `%` and the bitwise binaries do.
-pub(super) fn int_unary_result_type(ir_type: IrType) -> PhpType {
-    if ir_type == IrType::I64 || ir_type == IrType::TaggedScalar {
-        PhpType::Int
-    } else {
-        PhpType::Mixed
-    }
-}
-
 /// Lowers an integer unary operation.
 pub(super) fn lower_int_unary(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, op: Op, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
-    if op == Op::IBitNot {
-        if let Some(result) = crate::ir_lower::string_bitwise::lower_not(ctx, value, expr) {
-            return result;
-        }
-        if let Some(result) = object_operators::lower_object_bitnot(ctx, value, expr) {
-            return result;
-        }
-    }
-    let result_ty = int_unary_result_type(value.ir_type);
     if value.ir_type == IrType::I64 {
-        ctx.emit_value(op, vec![value.value], None, result_ty, op.default_effects(), Some(expr.span))
+        ctx.emit_value(op, vec![value.value], None, PhpType::Int, op.default_effects(), Some(expr.span))
     } else if value.ir_type == IrType::TaggedScalar {
         let narrowed = lower_tagged_scalar_to_int(ctx, value, Some(expr.span));
-        ctx.emit_value(op, vec![narrowed.value], None, result_ty, op.default_effects(), Some(expr.span))
+        ctx.emit_value(op, vec![narrowed.value], None, PhpType::Int, op.default_effects(), Some(expr.span))
     } else {
-        ctx.emit_value(Op::RuntimeCall, vec![value.value], None, result_ty, Effects::all(), Some(expr.span))
+        ctx.emit_value(Op::RuntimeCall, vec![value.value], None, PhpType::Mixed, Effects::all(), Some(expr.span))
     }
 }
 
@@ -159,7 +91,7 @@ pub(super) fn lower_not(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &
     )
 }
 
-/// Lowers throw used as an expression and returns a boxed placeholder for unreachable consumers.
+/// Lowers throw used as an expression and returns a placeholder null value.
 pub(super) fn lower_throw_expr(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
     // Match statement-form `throw`: transfer owning temps, but retain loads that
@@ -178,7 +110,7 @@ pub(super) fn lower_throw_expr(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, 
         Op::ThrowException.default_effects(),
         Some(expr.span),
     );
-    lower_boxed_null(ctx, expr)
+    lower_null(ctx, expr)
 }
 
 /// Lowers an error-suppressed expression.
@@ -223,65 +155,32 @@ pub(super) fn lower_logical_binary(
         else_args: Vec::new(),
     });
 
-    // Only one path evaluates the right operand, so an assignment inside it must not leak into
-    // the facts after the merge as though it always ran.
-    let mut join = crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx);
-
     ctx.builder.position_at_end(rhs_block);
-    join.enter_arm(ctx);
     let rhs = lower_expr(ctx, right);
     let rhs = ctx.truthy_consuming(rhs, Some(right.span));
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, rhs, expr.span);
-    join.leave_arm(ctx);
+    branch_to(ctx, merge);
 
     ctx.builder.position_at_end(const_block);
-    join.enter_arm(ctx);
     let const_value = emit_bool_literal(ctx, matches!(op, BinOp::Or), Some(expr.span));
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, const_value, expr.span);
-    join.leave_arm(ctx);
+    branch_to(ctx, merge);
 
-    join.finish(ctx, merge, expr.span);
+    ctx.builder.position_at_end(merge);
     take_owned_temp(ctx, &temp_name, expr.span)
 }
 
-/// Lowers eager PHP logical `xor`, preserving native boolean handlers and operand owners.
+/// Lowers non-short-circuiting PHP logical `xor`.
 pub(super) fn lower_logical_xor(
     ctx: &mut LoweringContext<'_, '_>,
     left: &Expr,
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let native_boolean = ctx.classes.keys().any(|name|
-        elephc_builtin_contract::lookup_class(name)
-            .and_then(|class| class.operators).and_then(|operators| operators.boolean).is_some());
-    let (lhs, rhs) = if native_boolean {
-        // XOR evaluates both operands before either native conversion can throw.
-        let lhs = lower_expr(ctx, left);
-        let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
-        let rhs = lower_expr(ctx, right);
-        let (rhs, right_pins) = object_operators::capture_left_operand(ctx, rhs, expr, right.span);
-        let left_input = LoweredValue {
-            value: pinned_transfer_owner(ctx, &left_pins, left.span).unwrap_or(lhs.value),
-            ..lhs
-        };
-        let right_input = LoweredValue {
-            value: pinned_transfer_owner(ctx, &right_pins, right.span).unwrap_or(rhs.value),
-            ..rhs
-        };
-        let lhs = ctx.truthy(left_input, Some(left.span));
-        let lhs = lower_truthy_bool(ctx, lhs, Some(left.span));
-        let rhs = ctx.truthy(right_input, Some(right.span));
-        let rhs = lower_truthy_bool(ctx, rhs, Some(right.span));
-        release_pinned_in_flight_owners(ctx, right_pins, right.span);
-        release_pinned_in_flight_owners(ctx, left_pins, left.span);
-        (lhs, rhs)
-    } else {
-        let lhs = lower_expr(ctx, left);
-        let lhs = lower_truthy_bool(ctx, lhs, Some(left.span));
-        let rhs = lower_expr(ctx, right);
-        let rhs = lower_truthy_bool(ctx, rhs, Some(right.span));
-        (lhs, rhs)
-    };
+    let lhs = lower_expr(ctx, left);
+    let lhs = lower_truthy_bool(ctx, lhs, Some(left.span));
+    let rhs = lower_expr(ctx, right);
+    let rhs = lower_truthy_bool(ctx, rhs, Some(right.span));
     ctx.emit_value(
         Op::ICmp,
         vec![lhs.value, rhs.value],
@@ -293,7 +192,7 @@ pub(super) fn lower_logical_xor(
 }
 
 /// Converts a lowered PHP value into a canonical boolean and releases an owned input.
-pub(crate) fn lower_truthy_bool(
+pub(super) fn lower_truthy_bool(
     ctx: &mut LoweringContext<'_, '_>,
     input: LoweredValue,
     span: Option<crate::span::Span>,

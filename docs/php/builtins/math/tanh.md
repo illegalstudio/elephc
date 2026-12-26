@@ -1,6 +1,8 @@
 ---
 title: "tanh()"
 description: "Returns the hyperbolic tangent of a number."
+sidebar:
+  order: 602
 ---
 
 ## tanh()
@@ -18,9 +20,8 @@ Returns the hyperbolic tangent of a number.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/math/tanh.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/math/tanh.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

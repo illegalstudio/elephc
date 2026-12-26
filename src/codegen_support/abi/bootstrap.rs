@@ -71,58 +71,18 @@ pub fn emit_copy_frame_pointer(emitter: &mut Emitter, dest: &str) {
 ///
 /// Executable mode never returns. An active cdylib boundary records
 /// `ELEPHC_STATUS_RUNTIME_FAILURE` and unwinds through `__rt_throw_current` instead.
-///
-/// Functions queued by `register_shutdown_function()` run first, before the output buffers are
-/// flushed, as php-src runs them for `exit()` and fatal errors; a run already in progress makes
-/// that call return at once, so `exit()` inside a shutdown function skips the rest.
 pub fn emit_exit(emitter: &mut Emitter, code: u32) {
-    emit_exit_sequence(emitter, code, false);
-}
-
-/// Emit the process-exit sequence of [`emit_exit`] from a runtime helper.
-///
-/// The runtime object is shared between programs, so its emitter knows no program's exit hook:
-/// the hosted-extension shutdown runs through `__rt_run_exit_hook` instead, which reads
-/// `_php_exit_hook` at run time and does nothing when the program hosts no extension, as the
-/// uncaught-exception exit does.
-pub fn emit_runtime_exit(emitter: &mut Emitter, code: u32) {
-    emit_exit_sequence(emitter, code, true);
-}
-
-/// Emits the exit sequence: the shutdown functions, the output flush, the hosted-extension
-/// shutdown (the program's hook, or `__rt_run_exit_hook` when `runtime_hook`), then the exit.
-fn emit_exit_sequence(emitter: &mut Emitter, code: u32, runtime_hook: bool) {
     emit_cdylib_exit_escape(emitter);
     match (emitter.target.platform, emitter.target.arch) {
         (super::super::platform::Platform::MacOS, Arch::AArch64)
         | (super::super::platform::Platform::Linux, Arch::AArch64) => {
-            emit_shutdown_functions_call(emitter, false);
             emitter.instruction("bl __rt_ob_flush_all");                        // drain still-active output buffers to stdout before terminating
-            if runtime_hook {
-                emitter.instruction(&format!("mov x0, #{}", code));             // the exit hook is told the exit status
-                emitter.instruction("bl __rt_run_exit_hook");                   // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-            } else {
-                if emitter.exit_hook.is_some() {
-                    emitter.instruction(&format!("mov x0, #{}", code));         // the exit hook is told the exit status
-                }
-                emit_exit_hook(emitter);
-            }
             emitter.instruction(&format!("mov x0, #{}", code));                 // load the requested process exit code into the ABI return register
             emitter.syscall(1);
         }
         (super::super::platform::Platform::Linux, Arch::X86_64) => {
             emitter.instruction("and rsp, -16");                                // realign the stack for the flush call (this path never returns)
-            emit_shutdown_functions_call(emitter, false);
             emitter.instruction("call __rt_ob_flush_all");                      // drain still-active output buffers to stdout before terminating
-            if runtime_hook {
-                emitter.instruction(&format!("mov edi, {}", code));             // the exit hook is told the exit status
-                emitter.instruction("call __rt_run_exit_hook");                 // shut hosted PHP extensions down (RSHUTDOWN, MSHUTDOWN)
-            } else {
-                if emitter.exit_hook.is_some() {
-                    emitter.instruction(&format!("mov edi, {}", code));         // the exit hook is told the exit status
-                }
-                emit_exit_hook(emitter);
-            }
             emitter.instruction(&format!("mov edi, {}", code));                 // load the requested process exit code into the SysV first-argument register
             emitter.instruction("mov eax, 231");                                // Linux x86_64 syscall 231 = exit_group
             emitter.instruction("syscall");                                     // terminate the process through the Linux x86_64 syscall ABI
@@ -132,44 +92,6 @@ fn emit_exit_sequence(emitter: &mut Emitter, code: u32, runtime_hook: bool) {
         }
         (super::super::platform::Platform::Windows, _) => {
             panic!("Windows target is not yet supported (see issue #379)");
-        }
-    }
-}
-
-/// Runs the functions `register_shutdown_function()` queued, through `__rt_shutdown_hook`.
-///
-/// `force` keeps draining a run already in progress; only the uncaught-exception dispatcher sets
-/// it, after the user's exception handler, so the callbacks after a throwing one still run. The
-/// stack must be 16-byte aligned, as for any runtime call.
-pub fn emit_shutdown_functions_call(emitter: &mut Emitter, force: bool) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("mov x0, #{}", u8::from(force)));      // keep draining a run in progress only when forced
-            emitter.instruction("bl __rt_shutdown_hook");                       // run the register_shutdown_function() callbacks
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("mov edi, {}", u8::from(force)));      // keep draining a run in progress only when forced
-            emitter.instruction("call __rt_shutdown_hook");                     // run the register_shutdown_function() callbacks
-        }
-    }
-}
-
-/// Calls the hosted-extension shutdown routine on a process-exit path, after output buffers are
-/// flushed and before the exit syscall; emits nothing for a program that hosts no extension.
-///
-/// The routine is a C function that preserves the callee-saved registers the callers rely on
-/// (`x19` / `rbx` carry the exit code across it), and the stack is already 16-byte aligned for
-/// the flush call that precedes it.
-pub fn emit_exit_hook(emitter: &mut Emitter) {
-    let Some(symbol) = emitter.exit_hook.clone() else {
-        return;
-    };
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("bl {symbol}"));                       // run request and module shutdown of the hosted PHP extensions
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("call {symbol}"));                     // run request and module shutdown of the hosted PHP extensions
         }
     }
 }
@@ -241,10 +163,6 @@ pub fn emit_exit_with_result_reg(emitter: &mut Emitter) {
         | (super::super::platform::Platform::Linux, Arch::AArch64) => {
             emitter.instruction("mov x19, x0");                                 // stash the exit code in a callee-saved register (this path never returns)
             emitter.instruction("bl __rt_ob_flush_all");                        // drain still-active output buffers to stdout before terminating
-            if emitter.exit_hook.is_some() {
-                emitter.instruction("mov x0, x19");                             // the exit hook is told the exit status (review: it was told whatever the flush left)
-            }
-            emit_exit_hook(emitter);
             emitter.instruction("mov x0, x19");                                 // restore the exit code into the syscall argument register
             emitter.syscall(1);
         }
@@ -252,10 +170,6 @@ pub fn emit_exit_with_result_reg(emitter: &mut Emitter) {
             emitter.instruction("mov rbx, rax");                                // stash the exit code in a callee-saved register (this path never returns)
             emitter.instruction("and rsp, -16");                                // realign the stack for the flush call (this path never returns)
             emitter.instruction("call __rt_ob_flush_all");                      // drain still-active output buffers to stdout before terminating
-            if emitter.exit_hook.is_some() {
-                emitter.instruction("mov edi, ebx");                            // the exit hook is told the exit status (review: it was told whatever the flush left)
-            }
-            emit_exit_hook(emitter);
             emitter.instruction("mov edi, ebx");                                // move the stashed return value into the SysV exit argument register
             emitter.instruction("mov eax, 231");                                // Linux x86_64 syscall 231 = exit_group
             emitter.instruction("syscall");                                     // terminate the process with the bridge return code

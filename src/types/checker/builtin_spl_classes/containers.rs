@@ -12,7 +12,8 @@
 use std::collections::HashMap;
 
 use crate::parser::ast::{
-    BinOp, ClassConst, ClassMethod, ClassProperty, Expr, ExprKind, Stmt, TypeExpr, Visibility,
+    BinOp, CastType, ClassConst, ClassMethod, ClassProperty, Expr, ExprKind, Stmt, TypeExpr,
+    Visibility,
 };
 use crate::types::traits::FlattenedClass;
 
@@ -269,11 +270,13 @@ fn spl_fixed_array_methods() -> Vec<ClassMethod> {
         ),
         method("toArray", Vec::new(), Some(array_type())),
         method("getSize", Vec::new(), Some(TypeExpr::Int)),
-        method(
+        method_with_body(
             "setSize",
-            vec![param("size", TypeExpr::Int)],
+            vec![param("size", mixed_type())],
             Some(TypeExpr::Void),
+            fixed_array_set_size_body(),
         ),
+        method("__elephcSetSizeRaw", vec![param("size", TypeExpr::Int)], Some(TypeExpr::Void)),
         method(
             "offsetExists",
             vec![param("index", mixed_type())],
@@ -296,6 +299,34 @@ fn spl_fixed_array_methods() -> Vec<ClassMethod> {
         ),
         method("jsonSerialize", Vec::new(), Some(array_type())),
     ]
+}
+
+/// Builds the `SplFixedArray::setSize()` body.
+///
+/// php 8.1+ deprecates a null size and treats it as 0; the raw intrinsic expects a real int.
+fn fixed_array_set_size_body() -> Vec<Stmt> {
+    vec![
+        fixed_array_null_size_guard("SplFixedArray::setSize(): Passing null to parameter #1 ($size) of type int is deprecated"),
+        expr_stmt(method_call(this_expr(), "__elephcSetSizeRaw", vec![var_expr("size")])),
+    ]
+}
+
+/// Returns the shared null-to-zero size guard statement used by setSize.
+fn fixed_array_null_size_guard(message: &str) -> Stmt {
+    if_stmt(
+        binary_expr(var_expr("size"), BinOp::StrictEq, null_expr()),
+        vec![
+            expr_stmt(function_call(
+                "trigger_error",
+                vec![
+                    string_expr(message),
+                    crate::synthetic_class::e_const("E_USER_DEPRECATED"),
+                ],
+            )),
+            assign_stmt("size", int_expr(0)),
+        ],
+        None,
+    )
 }
 
 /// Provides the SPL doubly linked list constants helper used by the containers module.
@@ -391,60 +422,33 @@ fn dll_serialize_array_body() -> Vec<Stmt> {
 }
 
 /// Builds the synthetic method body for dll debug info.
-///
-/// PHP returns the PHYSICAL storage order (`[0 => first pushed, ...]`), not the LIFO/FIFO
-/// `offsetGet()` order. The old body called `setIteratorMode(0)` so `offsetGet()` walked storage
-/// order and restored the mode afterwards; a fixed-mode list (`SplStack` mode 6, `SplQueue` mode
-/// 4) now rejects that LIFO/FIFO flip with a RuntimeException. `__serialize()` already walks the
-/// physical storage (its `SplDllSerializeArray` intrinsic maps to `__rt_spl_dll_serialize_array`),
-/// so reuse it instead of touching the iterator mode.
 fn dll_debug_info_body() -> Vec<Stmt> {
-    vec![
-        assign_stmt("data", method_call(this_expr(), "__serialize", Vec::new())),
-        return_stmt(expr(ExprKind::ArrayLiteralAssoc(vec![
-            (
-                string_expr("\0SplDoublyLinkedList\0flags"),
-                array_access(var_expr("data"), int_expr(0)),
-            ),
-            (
-                string_expr("\0SplDoublyLinkedList\0dllist"),
-                array_access(var_expr("data"), int_expr(1)),
-            ),
-        ]))),
-    ]
+    let mut body = vec![
+        assign_stmt("mode", method_call(this_expr(), "getIteratorMode", Vec::new())),
+        expr_stmt(method_call(this_expr(), "setIteratorMode", vec![int_expr(0)])),
+    ];
+    body.extend(dll_items_snapshot_prelude());
+    body.push(expr_stmt(method_call(
+        this_expr(),
+        "setIteratorMode",
+        vec![var_expr("mode")],
+    )));
+    body.push(return_stmt(expr(ExprKind::ArrayLiteralAssoc(vec![
+        (
+            string_expr("\0SplDoublyLinkedList\0flags"),
+            var_expr("mode"),
+        ),
+        (
+            string_expr("\0SplDoublyLinkedList\0dllist"),
+            var_expr("items"),
+        ),
+    ]))));
+    body
 }
 
 /// Builds the synthetic method body for dll unserialize.
 fn dll_unserialize_body() -> Vec<Stmt> {
-    let missing = |index: i64| {
-        not_expr(function_call("array_key_exists", vec![int_expr(index), var_expr("data")]))
-    };
     vec![
-        // PHP's `SplDoublyLinkedList::__unserialize()` requires `[int flags, array elements, array members]`.
-        if_stmt(
-            binary_expr(
-                binary_expr(missing(0), BinOp::Or, missing(1)),
-                BinOp::Or,
-                binary_expr(
-                    binary_expr(
-                        missing(2),
-                        BinOp::Or,
-                        not_expr(function_call("is_int", vec![array_access(var_expr("data"), int_expr(0))])),
-                    ),
-                    BinOp::Or,
-                    binary_expr(
-                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(1))])),
-                        BinOp::Or,
-                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(2))])),
-                    ),
-                ),
-            ),
-            vec![throw_stmt(new_object_expr(
-                "UnexpectedValueException",
-                vec![string_expr("Incomplete or ill-typed serialization data")],
-            ))],
-            None,
-        ),
         expr_stmt(method_call(
             this_expr(),
             "setIteratorMode",

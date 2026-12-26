@@ -1,6 +1,8 @@
 ---
 title: "array_replace()"
 description: "Replaces elements from passed arrays into the first array."
+sidebar:
+  order: 33
 ---
 
 ## array_replace()
@@ -19,9 +21,8 @@ Replaces elements from passed arrays into the first array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

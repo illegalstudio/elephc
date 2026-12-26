@@ -241,7 +241,7 @@ fn materialize_outgoing_args_with_layout(
             | PhpType::Int
             | PhpType::Resource(_)
             | PhpType::Iterable
-            | PhpType::Mixed | PhpType::DeclaredCallable
+            | PhpType::Mixed
             | PhpType::Union(_)
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
@@ -249,8 +249,7 @@ fn materialize_outgoing_args_with_layout(
             | PhpType::Callable
             | PhpType::Object(_)
             | PhpType::Packed(_)
-            | PhpType::Pointer(_)
-            | PhpType::Narrow(_) => {
+            | PhpType::Pointer(_) => {
                 emit_load_temporary_stack_slot(
                     emitter,
                     int_arg_reg_name(emitter.target, assignment.start_reg),

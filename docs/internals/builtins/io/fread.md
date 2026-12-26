@@ -1,6 +1,8 @@
 ---
 title: "fread() - internals"
 description: "Compiler internals for fread(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 325
 ---
 
 ## `fread()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for fread(): lowering path, type checks, and ru
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/fread.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/fread.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,7 +25,7 @@ description: "Compiler internals for fread(): lowering path, type checks, and ru
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `independent`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`

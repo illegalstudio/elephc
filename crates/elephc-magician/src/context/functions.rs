@@ -17,8 +17,6 @@ pub enum EvalNativeGlobalConstant {
     Int(i64),
     Float(f64),
     String(String),
-    /// Binary PHP string constant with a payload that is not valid UTF-8.
-    Bytes(Vec<u8>),
     Resource(i64),
 }
 
@@ -130,8 +128,6 @@ impl ElephcEvalContext {
         {
             return false;
         }
-        self.constant_names
-            .insert(key.clone(), name.trim_start_matches('\\').to_string());
         self.constants.insert(key, value);
         true
     }
@@ -151,15 +147,7 @@ impl ElephcEvalContext {
         let mut entries = self
             .constants
             .iter()
-            .map(|(name, value)| {
-                (
-                    self.constant_names
-                        .get(name)
-                        .cloned()
-                        .unwrap_or_else(|| name.clone()),
-                    *value,
-                )
-            })
+            .map(|(name, value)| (name.clone(), *value))
             .collect::<Vec<_>>();
         entries.sort_by(|left, right| left.0.cmp(&right.0));
         entries
@@ -169,15 +157,7 @@ impl ElephcEvalContext {
     pub(crate) fn constant_inventory_entry(&self, index: usize) -> Option<(&str, RuntimeCellHandle)> {
         let mut entries = self.constants.iter().collect::<Vec<_>>();
         entries.sort_by(|left, right| left.0.cmp(right.0));
-        entries.get(index).map(|(name, cell)| {
-            (
-                self.constant_names
-                    .get(*name)
-                    .map(String::as_str)
-                    .unwrap_or(name.as_str()),
-                **cell,
-            )
-        })
+        entries.get(index).map(|(name, cell)| (name.as_str(), **cell))
     }
 
     /// Borrows one eval-only function name, excluding native registrations and closures.
@@ -232,7 +212,6 @@ impl ElephcEvalContext {
         identity: u64,
         target: EvalClosureObjectTarget,
     ) {
-        self.may_have_foreign_pcntl_callables |= target.contains_foreign_context();
         self.closure_objects.insert(identity, target);
     }
 
@@ -248,9 +227,6 @@ impl ElephcEvalContext {
             .and_then(|target| match target {
                 EvalClosureObjectTarget::Named(name)
                 | EvalClosureObjectTarget::BoundNamed { name, .. } => Some(name.as_str()),
-                EvalClosureObjectTarget::NativeDescriptor { display_name, .. } => {
-                    Some(display_name.as_str())
-                }
                 _ => None,
             })
     }
@@ -336,14 +312,6 @@ impl ElephcEvalContext {
             .is_some_and(|function| function.set_param_default(index, default))
     }
 
-    /// Retains source default names separately from native executable values and Error data.
-    pub fn define_native_function_param_default_constant_name(
-        &mut self, function_name: &str, index: usize, name: String,
-    ) -> bool {
-        self.native_functions.get_mut(function_name)
-            .is_some_and(|function| function.set_param_default_constant_name(index, name))
-    }
-
     /// Records whether one native AOT callback parameter is by-reference.
     pub fn define_native_function_param_by_ref(
         &mut self,
@@ -356,22 +324,6 @@ impl ElephcEvalContext {
             .is_some_and(|function| function.set_param_by_ref(index, by_ref))
     }
 
-    /// Records a native reference parameter's compiled nullable-integer storage shape.
-    pub fn define_native_function_param_tagged_scalar_ref(
-        &mut self, function_name: &str, index: usize, tagged: bool,
-    ) -> bool {
-        self.native_functions.get_mut(function_name)
-            .is_some_and(|function| function.set_param_tagged_scalar_ref(index, tagged))
-    }
-
-    /// Records a native reference parameter's physical boxed pointer-slot ABI.
-    pub fn define_native_function_param_boxed_ref(
-        &mut self, function_name: &str, index: usize, boxed: bool,
-    ) -> bool {
-        self.native_functions.get_mut(function_name)
-            .is_some_and(|function| function.set_param_boxed_ref(index, boxed))
-    }
-
     /// Records which native AOT callback parameter is variadic.
     pub fn define_native_function_variadic_param(
         &mut self,
@@ -381,15 +333,6 @@ impl ElephcEvalContext {
         self.native_functions
             .get_mut(function_name)
             .is_some_and(|function| function.set_variadic_index(index))
-    }
-
-    /// Retains one attribute on an already registered native AOT function.
-    pub fn define_native_function_attribute(&mut self, function_name: &str, attribute: EvalAttribute) -> bool {
-        let key = function_name.trim_start_matches('\\').to_ascii_lowercase();
-        self.native_functions.get_mut(&key).is_some_and(|function| {
-            function.add_attribute(attribute);
-            true
-        })
     }
 
     /// Records that one native AOT callback is declared `function &name()`.

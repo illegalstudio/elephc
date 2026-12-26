@@ -47,9 +47,6 @@ pub enum BackendImplementation {
     Interpreter,
     /// Name-resolver rewrite onto a builtin class (the `date_*` / `cal_*` families).
     NameResolverRewrite,
-    /// Compiled runtime routine Magician reaches through the native-function catalog: the
-    /// eval host registers the builtin's callable wrapper, so both backends run one routine.
-    RuntimeBridge,
 }
 
 /// Why a shared catalog surface is deliberately absent from one backend.
@@ -145,16 +142,11 @@ pub fn aot_support(contract: &BuiltinContract) -> BackendSupport {
 
 /// Returns the expected Magician route for one shared contract.
 pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
-    if matches!(runtime_builtin_id(contract.id), Some(RuntimeBuiltinId::SharedIni | RuntimeBuiltinId::TokenizerErrorLocation)) {
+    if runtime_builtin_id(contract.id) == Some(RuntimeBuiltinId::SharedIni) {
         return BackendSupport::Implemented(BackendImplementation::Registry);
     }
     if contract.internal {
         return BackendSupport::Unsupported(UnsupportedReason::InternalCompilerSurface);
-    }
-    // The Intl surface runs through the managed ICU bridge and the synthetic class prelude,
-    // neither of which Magician can reach from an `eval()` program.
-    if matches!(contract.area, Area::Intl) {
-        return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
     }
     if EVAL_IMPLEMENTATION_PENDING
         .iter()
@@ -162,27 +154,15 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
     }
-    if EVAL_RUNTIME_BRIDGE.binary_search(&contract.name).is_ok() {
-        return BackendSupport::Implemented(BackendImplementation::RuntimeBridge);
-    }
     // Prelude-declared and name-resolver-rewritten functions exist in eval only where
-    // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml,
-    // tidy, filter, ftp, pgsql and readline preludes (whose eval homes forward to the
-    // compiled declarations through the native-function bridge). The sodium mutators are native prelude functions, not registry
-    // bindings. The rest (mysqli, PDO, sessions, image, date/calendar procedural families,
-    // and the core password provider) is an explicit, auditable absence rather than a missing
-    // binding.
-    if NATIVE_EVAL_PRELUDE_SURFACES.contains(&contract.name)
-        || contract.requirements.contains(&crate::BuiltinRequirement::Bridge("elephc_sysv"))
-    {
-        return BackendSupport::Implemented(BackendImplementation::Prelude);
-    }
+    // Magician binds them: the whole `ext/curl` surface, the hash prelude, and the xml
+    // prelude (whose eval homes forward to the compiled declarations through the
+    // native-function bridge). The rest (mysqli, PDO, sessions, image, date/calendar
+    // procedural families) is an explicit, auditable absence rather than a missing binding.
     if matches!(
         contract.kind,
         BuiltinKind::PreludeProvided | BuiltinKind::NameResolverRewrite
-    ) && !matches!(contract.area, Area::Curl | Area::Xml | Area::Tidy | Area::Filter | Area::Ftp)
-        && contract.module != crate::PhpModule::Pgsql
-        && contract.module != crate::PhpModule::Readline
+    ) && !matches!(contract.area, Area::Curl | Area::Xml)
         && !EVAL_IMPLEMENTED_PRELUDE_SURFACES.contains(&contract.name)
     {
         return BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending);
@@ -190,31 +170,15 @@ pub fn eval_support(contract: &BuiltinContract) -> BackendSupport {
     BackendSupport::Implemented(BackendImplementation::Registry)
 }
 
-/// Prelude-provided sodium mutators resolved by eval as native prelude functions.
-///
-/// They are not Magician registry bindings: eval calls the same synthetic PHP function the
-/// AOT program calls, so named and dynamic calls keep the shared by-reference machinery.
-const NATIVE_EVAL_PRELUDE_SURFACES: &[&str] = &[
-    "sodium_add",
-    "sodium_crypto_generichash_final",
-    "sodium_crypto_generichash_update",
-    "sodium_crypto_secretstream_xchacha20poly1305_pull",
-    "sodium_crypto_secretstream_xchacha20poly1305_push",
-    "sodium_crypto_secretstream_xchacha20poly1305_rekey",
-    "sodium_increment",
-    "sodium_memzero",
-];
-
+/// Prelude-provided surfaces outside `ext/curl` that Magician binds with its own eval homes.
 const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
-    &["hash_copy", "hash_final", "hash_hkdf", "hash_hmac_algos", "hash_hmac_file", "hash_init", "hash_pbkdf2", "hash_update", "hash_update_file", "hash_update_stream", "md5_file", "mhash", "mhash_count", "mhash_get_block_size", "mhash_get_hash_name", "mhash_keygen_s2k", "sha1_file", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo", "socket_set_timeout"];
+    &["hash_copy", "hash_final", "hash_init", "hash_update", "zend_version"];
 
 /// Returns the documented execution route for an eval-supported contract.
 pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
     if !matches!(
         eval_support(contract),
-        BackendSupport::Implemented(
-            BackendImplementation::Registry | BackendImplementation::Prelude
-        )
+        BackendSupport::Implemented(BackendImplementation::Registry)
     ) {
         return None;
     }
@@ -223,7 +187,6 @@ pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
         return Some(if matches!(
             runtime_builtin,
             RuntimeBuiltinId::Intval | RuntimeBuiltinId::Round
-                | RuntimeBuiltinId::MemoryGetUsage | RuntimeBuiltinId::MemoryGetPeakUsage
         ) {
             EvalExecution::Adapter {
                 runtime_builtin: Some(runtime_builtin),
@@ -324,9 +287,6 @@ pub fn eval_constant_support(constant: &ConstantContract) -> BackendSupport {
     }
     match constant.route {
         ConstantRoute::Predefined => BackendSupport::Implemented(BackendImplementation::Interpreter),
-        ConstantRoute::Prelude if constant.module == crate::PhpModule::Pgsql => {
-            BackendSupport::Implemented(BackendImplementation::Prelude)
-        }
         ConstantRoute::Prelude | ConstantRoute::Dynamic => {
             BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending)
         }
@@ -337,88 +297,16 @@ pub fn eval_constant_support(constant: &ConstantContract) -> BackendSupport {
 /// class audit; every name here fails `class_exists()` inside `eval()` today.
 const EVAL_CLASS_IMPLEMENTATION_PENDING: &[&str] = &[];
 
-/// PHP-visible registry builtins that eval runs on their compiled runtime routine.
-///
-/// Magician has no implementation of its own for these: the eval host registers each one's
-/// callable wrapper in the native-function catalog, the same wrapper a compiled program uses
-/// when the builtin is called through a callable. Keep the list sorted.
-const EVAL_RUNTIME_BRIDGE: &[&str] = &[
-    "array_change_key_case",
-    "array_diff_uassoc",
-    "array_diff_ukey",
-    "array_find_key",
-    "array_intersect_uassoc",
-    "array_intersect_ukey",
-    "array_udiff_assoc",
-    "array_udiff_uassoc",
-    "array_uintersect_assoc",
-    "array_uintersect_uassoc",
-    "assert",
-    "assert_options",
-    "convert_uudecode",
-    "convert_uuencode",
-    "dl",
-    "error_clear_last",
-    "error_get_last",
-    "escapeshellarg",
-    "escapeshellcmd",
-    "get_cfg_var",
-    "get_html_translation_table",
-    "get_include_path",
-    "hebrev",
-    "highlight_file",
-    "highlight_string",
-    "htmlspecialchars_decode",
-    "http_build_query",
-    "ini_parse_quantity",
-    "levenshtein",
-    "metaphone",
-    "parse_ini_file",
-    "parse_ini_string",
-    "php_ini_loaded_file",
-    "php_ini_scanned_files",
-    "php_strip_whitespace",
-    "quoted_printable_decode",
-    "set_include_path",
-    "set_time_limit",
-    "show_source",
-    "similar_text",
-    "soundex",
-    "str_decrement",
-    "str_increment",
-    "str_shuffle",
-    "strcoll",
-    "strcspn",
-    "stripcslashes",
-    "strnatcasecmp",
-    "strnatcmp",
-    "strrchr",
-    "strspn",
-    "strtok",
-    "substr_compare",
-    "unpack",
-    "utf8_decode",
-    "utf8_encode",
-    "version_compare",
-];
-
-/// Returns the builtins an eval host must register through the runtime bridge, sorted.
-pub fn eval_runtime_bridge_names() -> &'static [&'static str] {
-    EVAL_RUNTIME_BRIDGE
-}
-
 /// PHP-visible AOT contracts that do not yet have a Magician implementation binding.
 const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "array_all",
     "array_any",
     "array_diff_assoc",
     "array_find",
-    "array_first",
     "array_intersect_assoc",
     "array_is_list",
     "array_key_first",
     "array_key_last",
-    "array_last",
     "array_merge_recursive",
     "array_multisort",
     "array_replace",
@@ -427,25 +315,15 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "array_uintersect",
     "array_walk_recursive",
     "bindec",
-    "debug_zval_dump",
     "decbin",
     "dechex",
     "decoct",
-    // getopt() writes `$rest_index` through a by-reference output Magician cannot bind yet.
-    "getopt",
     "hexdec",
+    "join",
     "octdec",
-    "phpcredits",
-    // The proc_open() family is AOT-only for now (`.plans/proc-open.md`).
-    "proc_close",
-    "proc_get_status",
-    "proc_nice",
-    "proc_open",
-    "proc_terminate",
-    "register_shutdown_function",
-    "register_tick_function",
+    "serialize",
     "substr_count",
-    "unregister_tick_function",
+    "unserialize",
     "zval_free",
     "zval_pack",
     "zval_type",
@@ -457,26 +335,10 @@ mod tests {
     use super::*;
     use crate::{contracts, lookup};
 
-    // Gates on the backend partition. Floors and the ceiling move only when a change
-    // deliberately removes surface or adds eval debt: a change that just adds builtins
-    // edits none of them, so sibling Pull Requests never collide here. All four hold
-    // without the `curl` feature, which only adds eval-bound contracts.
-
-    /// Fewest ordinary AOT registry builtins the catalog may declare.
-    const AOT_REGISTRY_FLOOR: usize = 1106;
-    /// Fewest contracts eval may bind through its own registry.
-    const EVAL_REGISTRY_FLOOR: usize = 1118;
-    /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
-    const SHARED_RUNTIME_FLOOR: usize = 91;
-    /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 599;
-
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]
     fn every_contract_has_a_backend_support_record() {
         let mut eval_registry = 0;
-        let mut eval_native_prelude = 0;
-        let mut eval_runtime_bridge = 0;
         let mut eval_internal = 0;
         let mut eval_pending = 0;
         let mut aot_registry = 0;
@@ -486,12 +348,6 @@ mod tests {
             match eval_support(contract) {
                 BackendSupport::Implemented(BackendImplementation::Registry) => {
                     eval_registry += 1;
-                }
-                BackendSupport::Implemented(BackendImplementation::Prelude) => {
-                    eval_native_prelude += 1;
-                }
-                BackendSupport::Implemented(BackendImplementation::RuntimeBridge) => {
-                    eval_runtime_bridge += 1;
                 }
                 BackendSupport::Unsupported(UnsupportedReason::InternalCompilerSurface) => {
                     eval_internal += 1;
@@ -510,26 +366,41 @@ mod tests {
             }
         }
 
-        // Every contract landed in exactly one bucket per backend: an unexpected route
-        // panics above. The totals below are cross-checks between independent sources, not
-        // snapshots, so a change that adds builtins does not edit them.
-        assert_eq!(eval_runtime_bridge, EVAL_RUNTIME_BRIDGE.len());
-        assert_eq!(aot_registry + aot_external, contracts().len());
-        assert_eq!(
-            eval_registry + eval_native_prelude + eval_runtime_bridge + eval_internal + eval_pending,
-            contracts().len()
-        );
-        // The ordinary registries are the surface both backends actually bind.
-        assert!(aot_registry >= AOT_REGISTRY_FLOOR, "AOT registry shrank to {aot_registry}");
-        assert!(eval_registry >= EVAL_REGISTRY_FLOOR, "eval registry shrank to {eval_registry}");
-        // PHP-visible contracts eval cannot run are debt. Adding one is a decision, so the
-        // change that does it raises the ceiling; everything else leaves it alone.
-        assert!(
-            eval_pending <= EVAL_PENDING_CEILING,
-            "{eval_pending} PHP-visible contracts have no eval implementation, above the \
-             ceiling of {EVAL_PENDING_CEILING}: give the new builtin an eval home, or raise \
-             EVAL_PENDING_CEILING in this change if the gap is intended"
-        );
+        // The thirty-four prelude-provided `curl_*` contracts are published only
+        // with the `curl` feature; see `crate::catalog_curl`'s module doc.
+        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        // The shared INI helper is internal but participates in both runtime registries.
+        // Sixty-four of these are the `xml_*` / `xmlwriter_*` contracts, which eval binds
+        // through forwarding homes (see `eval_support`).
+        assert_eq!(eval_registry, 682 + curl_surface);
+        // 83 compiler-internal registry helpers plus the 17 `_`-prefixed helper functions the
+        // image prelude declares for its own use, plus the ELEVEN
+        // `__elephc_opcache_rt_*` runtime script-cache helpers this branch adds.
+        //
+        // Six REPORT on the cache: `_stat`, `_script_field` and `_script_path`, which the
+        // injected `opcache_get_status()` body reads; `_blacklist_entry`, which
+        // `opcache_get_configuration()` uses to list the resolved patterns; `_swap`, which
+        // `ini_set()` uses to install a directive on the live cache; and `_reset`, which
+        // `opcache_reset()` uses to schedule its restart.
+        //
+        // Five ACT on it, by path: `_is_cached`, `_discard`, `_soft_invalidate`, `_compile`
+        // and `_in_file_cache`. They are what let the natively compiled bodies answer about
+        // a dynamically included file, and about the on-disk cache, instead of only about
+        // the manifest. `opcache_invalidate` needs TWO of them because php-src's predicate
+        // differs by `$force` and the non-forced arm reads the cache's recorded mtime.
+        //
+        // None of the eleven is callable from eval'd code.
+        assert_eq!(eval_internal, 111);
+        // 28 registry builtins awaiting eval homes, plus the 325 PHP-visible prelude-provided
+        // and name-resolver-rewritten functions eval does not reach (see `eval_support`).
+        assert_eq!(eval_pending, 353);
+        // The shared mbstring catalog adds sixty-four registry contracts, including
+        // its internal INI helper, to the prior compiler registry surface; the eleven
+        // `__elephc_opcache_rt_*` runtime script-cache helpers rolled through above add the rest.
+        assert_eq!(aot_registry, 737);
+        // Compiler transforms, constructs, dedicated syntax, preludes, and
+        // name-resolver rewrites remain outside the ordinary AOT registry.
+        assert_eq!(aot_external, 409 + curl_surface);
     }
 
     /// Verifies representative exceptional routes are attached to their contracts.
@@ -547,26 +418,6 @@ mod tests {
             eval_support(lookup("array_all").expect("array_all contract")),
             BackendSupport::Unsupported(UnsupportedReason::EvalImplementationPending)
         );
-    }
-
-    /// Verifies the bridge list is sorted, unique, and names only ordinary registry functions.
-    #[test]
-    fn runtime_bridge_names_are_sorted_registry_functions() {
-        assert!(EVAL_RUNTIME_BRIDGE.windows(2).all(|pair| pair[0] < pair[1]));
-        for name in eval_runtime_bridge_names() {
-            let contract = lookup(name).unwrap_or_else(|| panic!("{name} has no contract"));
-            assert!(!contract.internal, "{name} must be PHP-visible");
-            assert_eq!(
-                aot_support(contract),
-                BackendSupport::Implemented(BackendImplementation::Registry),
-                "{name} must be an ordinary registry builtin"
-            );
-            assert_eq!(
-                eval_support(contract),
-                BackendSupport::Implemented(BackendImplementation::RuntimeBridge)
-            );
-            assert!(eval_execution(contract).is_none(), "{name} has no interpreter binding");
-        }
     }
 
     /// Verifies runtime-only, hybrid, and interpreter adapter routes cover all eval bindings.
@@ -593,23 +444,13 @@ mod tests {
             }
         }
 
-        // An execution route exists exactly for the contracts eval binds itself (registry
-        // or native prelude); runtime-bridge, internal and pending contracts have none.
-        let mut bound = 0;
-        for contract in contracts() {
-            if matches!(
-                eval_support(contract),
-                BackendSupport::Implemented(
-                    BackendImplementation::Registry | BackendImplementation::Prelude
-                )
-            ) {
-                bound += 1;
-            }
-        }
-        assert_eq!(shared_runtime + hybrid_adapter + interpreter_adapter, bound);
-        assert_eq!(unsupported, contracts().len() - bound);
-        // Shared runtime helpers are the route new eval bindings should prefer.
-        assert!(shared_runtime >= SHARED_RUNTIME_FLOOR, "shared runtime routes shrank to {shared_runtime}");
+        let curl_surface = if cfg!(feature = "curl") { 34 } else { 0 };
+        assert_eq!(shared_runtime, 85);
+        assert_eq!(hybrid_adapter, 2);
+        assert_eq!(interpreter_adapter, 595 + curl_surface);
+        // Includes the eleven `__elephc_opcache_rt_*` helpers: they lower to an eval-bridge
+        // call from AOT code and have no eval execution route of their own.
+        assert_eq!(unsupported, 464);
         assert_eq!(
             eval_execution(lookup("strval").expect("strval contract")),
             Some(EvalExecution::Adapter {

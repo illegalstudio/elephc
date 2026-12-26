@@ -1,6 +1,8 @@
 ---
 title: "iconv_mime_decode_headers()"
 description: "Decodes a block of MIME header fields into an associative array."
+sidebar:
+  order: 814
 ---
 
 ## iconv_mime_decode_headers()
@@ -20,9 +22,8 @@ Decodes a block of MIME header fields into an associative array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/iconv_mime_decode_headers.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/iconv_mime_decode_headers.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

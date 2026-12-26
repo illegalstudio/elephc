@@ -47,10 +47,7 @@ impl Checker {
             Visibility::Protected => self.current_class.as_deref().is_some_and(|current| {
                 current == declaring_class || self.is_subclass_of(current, declaring_class)
             }),
-            Visibility::Private => self.current_class.as_deref() == Some(declaring_class)
-                || (crate::strict_php::is_internal_source()
-                    && self.internal_class_decls.contains(declaring_class)
-                    && crate::ftp_prelude::owns_private_members(declaring_class)),
+            Visibility::Private => self.current_class.as_deref() == Some(declaring_class),
         }
     }
 
@@ -66,88 +63,42 @@ impl Checker {
     /// Returns true if `class_name` is or inherits from `ancestor_name` (excluding self equality).
     /// Walks the parent chain via `class_info.parent`.
     pub(crate) fn is_subclass_of(&self, class_name: &str, ancestor_name: &str) -> bool {
-        // A class under construction is absent from `classes` but its parent is already known;
-        // override covariance is validated during that window.
-        let mut current = self.parent_of(class_name);
-        let mut seen = std::collections::HashSet::new();
+        let mut current = self
+            .classes
+            .get(class_name)
+            .and_then(|class| class.parent.clone());
         while let Some(parent_name) = current {
             if parent_name == ancestor_name {
                 return true;
             }
-            if !seen.insert(parent_name.clone()) {
-                return false;
-            }
-            current = self.parent_of(&parent_name);
+            current = self
+                .classes
+                .get(&parent_name)
+                .and_then(|class| class.parent.clone());
         }
         false
     }
 
-    /// The parent of `class_name`: from its built `ClassInfo`, else from the class being built
-    /// (`pending_class_parents`), else from its declaration while schemas are still being built
-    /// (`declared_class_ancestry`).
-    fn parent_of(&self, class_name: &str) -> Option<String> {
-        if let Some(class) = self.classes.get(class_name) {
-            return class.parent.clone();
-        }
-        self.pending_class_parents.get(class_name).cloned().or_else(|| {
-            self.declared_class_ancestry.get(class_name).and_then(|(parent, _)| parent.clone())
-        })
-    }
-
-    /// Whether a class that is declared but not built yet implements `interface_name`, through
-    /// its own declaration or an ancestor's (built or declared).
-    fn declared_class_implements_interface(&self, class_name: &str, interface_name: &str) -> bool {
-        let mut current = Some(class_name.to_string());
-        let mut seen = HashSet::new();
+    /// Returns true if `class_name` directly implements `interface_name` (not via inheritance).
+    pub(crate) fn class_implements_interface(&self, class_name: &str, interface_name: &str) -> bool {
+        let mut current = Some(class_name);
+        let mut seen = std::collections::HashSet::new();
         while let Some(name) = current {
-            if !seen.insert(name.clone()) {
+            if !seen.insert(name) {
                 return false;
             }
-            if self.classes.contains_key(&name) {
-                return self.class_implements_interface(&name, interface_name);
-            }
-            let Some((parent, implements)) = self.declared_class_ancestry.get(&name) else {
+            let Some(info) = self.classes.get(name) else {
                 return false;
             };
-            if implements.iter().any(|implemented| {
-                implemented == interface_name
-                    || self.interface_extends_interface(implemented, interface_name)
+            if info.interfaces.iter().any(|interface| {
+                interface == interface_name
+                    || self.interface_extends_interface(interface, interface_name)
             }) {
                 return true;
             }
-            current = parent.clone();
+            current = info.parent.as_deref();
         }
         false
-    }
-
-    /// Returns true when `class_name` is `ancestor_name` or nominally extends or implements it.
-    ///
-    /// These are the relations for which `common_object_type` keeps the ancestor side, so an
-    /// object slot typed as the ancestor can hold the class without changing its view. Generic
-    /// variance and the non-nominal `object` type are deliberately excluded: EIR lowering keeps
-    /// an indexed object element only for this same nominal relation
-    /// (`ir_lower::stmt::array_write_storage`).
-    pub(crate) fn object_is_a(&self, class_name: &str, ancestor_name: &str) -> bool {
-        class_name == ancestor_name
-            || self.is_subclass_of(class_name, ancestor_name)
-            || (self.interfaces.contains_key(ancestor_name)
-                && (self.class_implements_interface(class_name, ancestor_name)
-                    || self.interface_extends_interface(class_name, ancestor_name)))
-    }
-
-    /// Returns true if `class_name` implements `interface_name`: from the built class's
-    /// flattened interface list (parents and interface parents included), or, for a class the
-    /// build walk has not reached yet, from its declared ancestry.
-    pub(crate) fn class_implements_interface(&self, class_name: &str, interface_name: &str) -> bool {
-        if !self.classes.contains_key(class_name) {
-            return self.declared_class_implements_interface(class_name, interface_name);
-        }
-        self.classes.get(class_name).is_some_and(|class_info| {
-            class_info
-                .interfaces
-                .iter()
-                .any(|name| name == interface_name)
-        })
     }
 
     /// Returns true if `type_name` (a class or interface) implements `interface_name`,
@@ -164,13 +115,7 @@ impl Checker {
             return type_name == interface_name
                 || self.interface_extends_interface(type_name, interface_name);
         }
-        self.class_implements_interface(type_name, interface_name)
-    }
-
-    /// Accepts ordinary ArrayAccess objects and reviewed internal dimension handlers.
-    pub(crate) fn object_type_supports_dimensions(&self, type_name: &str) -> bool {
-        crate::types::builtin_classes::has_native_dimensions(type_name, &self.classes)
-            || self.object_type_implements_interface(type_name, "ArrayAccess")
+        false
     }
 
     /// Returns true if `interface_name` is or transitively extends `ancestor_name`.
@@ -224,19 +169,20 @@ impl Checker {
 
     /// Returns true if `type_name` (a class or interface) implements `Iterator` or
     /// `IteratorAggregate`, which are the interfaces that make a type usable in `foreach`.
-    /// A class the build walk has not reached yet answers from its declared ancestry, so an
-    /// `iterable` return may be narrowed to it.
     pub(crate) fn object_type_implements_iterable(&self, type_name: &str) -> bool {
         let type_name = type_name.trim_start_matches('\\');
         if canonical_builtin_iterable_interface_name(type_name).is_some() {
             return true;
         }
+        if self.classes.contains_key(type_name) {
+            return self.class_implements_interface(type_name, "Iterator")
+                || self.class_implements_interface(type_name, "IteratorAggregate");
+        }
         if self.interfaces.contains_key(type_name) {
             return self.interface_extends_interface(type_name, "Iterator")
                 || self.interface_extends_interface(type_name, "IteratorAggregate");
         }
-        self.class_implements_interface(type_name, "Iterator")
-            || self.class_implements_interface(type_name, "IteratorAggregate")
+        false
     }
 
     /// Finds the most specific common ancestor object type shared by all type names in
@@ -425,34 +371,6 @@ impl Checker {
         None
     }
 
-    /// The classes whose `prop_name` slot is the one `declaring_class` declares (see
-    /// `Checker::property_sharers_index`).
-    fn property_sharers(&mut self, prop_name: &str, declaring_class: &str) -> Vec<String> {
-        let class_count = self.classes.len();
-        if self
-            .property_sharers_index
-            .as_ref()
-            .is_none_or(|(built_for, _)| *built_for != class_count)
-        {
-            let mut index: std::collections::HashMap<(String, String), Vec<String>> =
-                std::collections::HashMap::new();
-            for (name, info) in &self.classes {
-                for (property, owner) in &info.property_declaring_classes {
-                    index
-                        .entry((property.clone(), owner.clone()))
-                        .or_default()
-                        .push(name.clone());
-                }
-            }
-            self.property_sharers_index = Some((class_count, index));
-        }
-        self.property_sharers_index
-            .as_ref()
-            .and_then(|(_, index)| index.get(&(prop_name.to_string(), declaring_class.to_string())))
-            .cloned()
-            .unwrap_or_default()
-    }
-
     /// Propagates a resolved constructor argument type into the corresponding constructor
     /// parameter and property slot for all classes that share an inherited property from
     /// `declaring_class`. Used to sharpen types across an inheritance hierarchy after
@@ -490,67 +408,25 @@ impl Checker {
             return;
         };
 
-        // The promoted property has no default expression, so this write types its slot, and
-        // the backend builds the slot's reads and writes from it: an `array<int|null>` argument
-        // (`new Holder($a)` after `$a[] = $n ?? null`) is stored with boxed elements, as every
-        // other untyped slot update does (#1944). The parameter takes the same type so the
-        // constructor body's `$this->items = $items` sees no change.
-        let stored_ty = if param_is_ref {
-            PhpType::Mixed
-        } else {
-            crate::types::box_tagged_scalar_array_elements(arg_ty.clone())
-        };
-        let hydrates_objects = self.program_can_hydrate_objects;
-        // Every `new` site, every parameter default and every null write of another method is a
-        // writer of this slot: the first site types it, a site with another type (or a null
-        // write the slot never saw) widens it, so no writer's value is read back as another type.
-        let slot_key = (declaring_class.clone(), prop_name.clone());
-        let first_site = self.promoted_property_arg_seen.insert(slot_key.clone());
-        let null_written = self.null_written_properties.contains(&slot_key);
-        let site_ty = stored_ty;
-        for sharer in self.property_sharers(&prop_name, &declaring_class) {
-            // A compiler-declared class (`is_internal`) owns its storage layout: its slot types are
-            // patched to the representation its own bodies read and write (`$callback` is a
-            // `Callable` descriptor), and its only writers are those bodies, so the argument
-            // types of user `new` sites are not extra writers to widen the slot for.
-            // A declared property type is a contract, not an inferred slot: the parameter keeps
-            // this site's argument type so the constructor body's assignment is still checked
-            // against the declaration instead of being widened past it.
-            let current = self.classes.get(&sharer).and_then(|class_info| {
-                if class_info.is_internal || class_info.visible_property_is_declared(&prop_name) {
-                    return None;
-                }
-                class_info
-                    .visible_property_index(&prop_name)
-                    .and_then(|slot| class_info.properties.get(slot))
-                    .map(|prop| prop.1.clone())
-            });
-            let stored_ty = match current {
-                Some(PhpType::Void) if first_site => {
-                    if null_written && site_ty != PhpType::Void { PhpType::Mixed } else { site_ty.clone() }
-                }
-                Some(current) if current == site_ty => site_ty.clone(),
-                Some(current) if self.type_accepts(&current, &site_ty) => current,
-                Some(_) => PhpType::Mixed,
-                None => site_ty.clone(),
-            };
-            let Some(class_info) = self.classes.get_mut(&sharer) else {
+        for class_info in self.classes.values_mut() {
+            let shares_inherited_property = class_info
+                .property_declaring_classes
+                .get(&prop_name)
+                .is_some_and(|owner| owner == &declaring_class);
+
+            if !shares_inherited_property {
                 continue;
-            };
+            }
 
             let property_has_declared_type = class_info.visible_property_is_declared(&prop_name);
-            // A program that can hydrate objects keeps its untyped slots Mixed (the argument is
-            // not the only writer), so the slot is not rebound to the argument's type.
-            let hydration_keeps_mixed = hydrates_objects
-                && !class_info.is_internal
-                && class_info
-                    .visible_property_index(&prop_name)
-                    .and_then(|slot| class_info.properties.get(slot))
-                    .is_some_and(|prop| prop.1 == PhpType::Mixed);
-            if !property_has_declared_type && !hydration_keeps_mixed {
+            if !property_has_declared_type {
                 if let Some(slot) = class_info.visible_property_index(&prop_name) {
                     if let Some(prop) = class_info.properties.get_mut(slot) {
-                        prop.1 = stored_ty.clone();
+                        prop.1 = if param_is_ref {
+                            PhpType::Mixed
+                        } else {
+                            arg_ty.clone()
+                        };
                     }
                 }
             }
@@ -563,7 +439,11 @@ impl Checker {
                 if let Some(sig) = class_info.methods.get_mut("__construct") {
                     if !sig.declared_params.get(param_index).copied().unwrap_or(false) {
                         if let Some((_, param_ty)) = sig.params.get_mut(param_index) {
-                            *param_ty = stored_ty.clone();
+                            *param_ty = if param_is_ref {
+                                PhpType::Mixed
+                            } else {
+                                arg_ty.clone()
+                            };
                         }
                     }
                 }

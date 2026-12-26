@@ -1,25 +1,26 @@
 ---
 title: "opcache_get_configuration()"
-description: "Returns the OPcache directives, blacklist, and version, or false when API access is restricted."
+description: "Returns the OPcache directives, blacklist, and version."
+sidebar:
+  order: 638
 ---
 
 ## opcache_get_configuration()
 
 ```php
-function opcache_get_configuration(): array|false
+function opcache_get_configuration(): array
 ```
 
-Returns the OPcache directives, blacklist, and version, or false when API access is restricted.
+Returns the OPcache directives, blacklist, and version.
 
 **Parameters**: none.
 
-**Returns**: `array|false`
+**Returns**: `array`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,6 +1,8 @@
 ---
 title: "get_required_files()"
 description: "Returns the files included or required by the current program."
+sidebar:
+  order: 630
 ---
 
 ## get_required_files()
@@ -17,9 +19,8 @@ Returns the files included or required by the current program.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/core/get_required_files.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/core/get_required_files.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

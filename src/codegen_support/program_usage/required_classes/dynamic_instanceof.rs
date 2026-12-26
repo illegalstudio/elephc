@@ -136,8 +136,6 @@ fn stmt_has_dynamic_instanceof(stmt: &Stmt) -> bool {
 /// Scans an expression tree for an instanceof with a dynamic target or nested dynamic instanceof.
 fn expr_has_dynamic_instanceof(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_has_dynamic_instanceof),
-        ExprKind::Reference(inner) => expr_has_dynamic_instanceof(inner),
         // `IncludeValue` is a transient parser node fully expanded by the resolver;
         // it can never reach this pass.
         ExprKind::IncludeValue { .. } => unreachable!(
@@ -148,7 +146,6 @@ fn expr_has_dynamic_instanceof(expr: &Expr) -> bool {
                 || expr_has_dynamic_instanceof(value)
                 || match target {
                     InstanceOfTarget::Name(_) => false,
-                    InstanceOfTarget::Generic(_) => false,
                     InstanceOfTarget::Expr(expr) => expr_has_dynamic_instanceof(expr),
                 }
         }
@@ -192,8 +189,7 @@ fn expr_has_dynamic_instanceof(expr: &Expr) -> bool {
         ExprKind::FunctionCall { args, .. }
         | ExprKind::ClosureCall { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
-        | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. } => args.iter().any(expr_has_dynamic_instanceof),
+        | ExprKind::NewObject { args, .. } => args.iter().any(expr_has_dynamic_instanceof),
         ExprKind::NewDynamic { name_expr, args } => {
             expr_has_dynamic_instanceof(name_expr) || args.iter().any(expr_has_dynamic_instanceof)
         }

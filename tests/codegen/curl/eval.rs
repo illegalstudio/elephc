@@ -5,7 +5,7 @@
 //! request against the local fixture works from inside `eval()`.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext curl` through Rust's test harness.
+//! - `cargo test --test codegen_tests curl` through Rust's test harness.
 //!
 //! Key details:
 //! - Every fixture here ALSO calls a real (non-`eval()`) curl function at the top level.
@@ -138,7 +138,7 @@ fn eval_rejects_the_stream_options_with_a_warning_not_a_fatal() {
     }
     let server = LocalHttpServer::spawn_hello();
     let url = server.url("/hello");
-    let output = compile_and_run_capture_raw(&format!(
+    let output = compile_and_run_capture(&format!(
         r#"<?php
         // A real top-level curl call, so the prelude is injected and the bridge linked
         // (see this file's header).
@@ -171,18 +171,20 @@ fn eval_rejects_the_stream_options_with_a_warning_not_a_fatal() {
         echo "alive\n";
         "#
     ));
-    // This fixture pins the raw display surface: PHP's display copy of each eval warning
-    // stays interleaved on stdout with the program markers.
-    let stdout = output.stdout;
-    assert!(stdout.contains("aot=hello-curl"), "{stdout:?}");
-    assert!(stdout.contains("eval=ffff"), "{stdout:?}");
-    assert!(stdout.contains("alive"), "{stdout:?}");
+    assert_eq!(output.stdout, "aot=hello-curl\neval=ffff\nalive\n");
+    // The MESSAGE is the AOT one verbatim. The `Warning: ` PREFIX is not: the interpreter
+    // emits through its own generic warning channel, which does not prepend the label
+    // the compiled `__elephc_curl_setopt_unsupported_warning` does. That is a
+    // pre-existing eval-vs-AOT formatting difference across every eval warning, not
+    // something these four options introduce, so it is asserted as-is rather than
+    // papered over.
     for option in ["10001", "10029", "10009", "10037"] {
         assert!(
-            stdout.contains(&format!(
+            output.stderr.contains(&format!(
                 "curl_setopt(): Option {option} is not supported by this build"
             )),
-            "each stream option must warn in eval(); stdout was: {stdout:?}"
+            "each stream option must warn in eval(); stderr was: {}",
+            output.stderr
         );
     }
 }
@@ -1719,112 +1721,3 @@ fn eval_rejected_curl_init_leaves_the_handle_surface_healthy() {
 // `..._are_visible_on_85` (magician unit tests, `--features curl`), which drive the profile
 // directly through `eval_php_profile::scoped_profile`. The AOT half already has its own
 // coverage in `tests/error_tests/curl.rs`.
-
-/// Array-method receivers survive clearing their own slot and are retired after each transfer.
-#[test]
-fn eval_curl_array_callback_receiver_ownership() {
-    if skip_without_curl_native("eval_curl_array_callback_receiver_ownership") {
-        return;
-    }
-    let server = LocalHttpServer::spawn_hello();
-    let source = r#"
-class CurlReceiverOwnership {
-    public string $label = "alive";
-    public function write($handle, $chunk) {
-        $self = $this;
-        echo "callback\n";
-        curl_setopt($handle, CURLOPT_WRITEFUNCTION, null);
-        echo "cleared:" . $self->label . "\n";
-        return strlen($chunk);
-    }
-    public function __destruct() { echo "drop\n"; }
-}
-for ($i = 0; $i < 3; $i++) {
-    $handle = curl_init("__URL__");
-    $receiver = new CurlReceiverOwnership();
-    curl_setopt($handle, CURLOPT_WRITEFUNCTION, [$receiver, "write"]);
-    unset($receiver);
-    var_dump(curl_exec($handle));
-    unset($handle);
-}
-echo "DONE\n";
-"#.replace("__URL__", &server.url("/hello"));
-    let variants = [
-        source.replace("$i < 3", "$i < 0"),
-        source.replace("$i < 3", "$i < 1"),
-        source.clone(),
-    ];
-    let args: Vec<_> = variants.iter().map(|code| [code.as_str()]).collect();
-    let argvs: Vec<_> = args.iter().map(|arg| arg.as_slice()).collect();
-    let outputs = compile_and_run_with_heap_debug_per_argv(
-        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
-        &argvs,
-    );
-    for (out, transfers) in outputs.iter().zip([0, 1, 3]) {
-        assert!(out.success, "{}", out.stderr);
-        assert_eq!(out.stdout, format!("{}DONE\n", "callback\ncleared:alive\ndrop\nbool(true)\n".repeat(transfers)));
-        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-    }
-}
-
-/// Curl callbacks retire arguments/results on borrowed string returns and thrown exceptions.
-#[test]
-fn eval_curl_array_callback_result_and_throw_ownership() {
-    if skip_without_curl_native("eval_curl_array_callback_result_and_throw_ownership") {
-        return;
-    }
-    let server = LocalHttpServer::spawn_hello();
-    let cases = [
-        (r#"class CurlUploadReceiver {
- public string $payload = "uploaded-by-eval";
- public bool $done = false;
- public function read($handle, $fd, $maximum) {
-  if ($this->done) { return ""; }
-  $this->done = true;
-  return $this->payload;
- }
- public function __destruct() { echo "drop\n"; }
-}
-$handle=curl_init("__URL__");
-curl_setopt($handle,CURLOPT_UPLOAD,true);
-curl_setopt($handle,CURLOPT_INFILESIZE,16);
-curl_setopt($handle,CURLOPT_RETURNTRANSFER,true);
-$receiver=new CurlUploadReceiver();
-curl_setopt($handle,CURLOPT_READFUNCTION,[$receiver,"read"]);
-unset($receiver);
-$response=curl_exec($handle);
-echo str_contains($response,"uploaded-by-eval") ? "uploaded\n" : "missing\n";
-curl_setopt($handle,CURLOPT_READFUNCTION,null);
-unset($response,$handle);
-echo "DONE\n";
-"#, "uploaded\ndrop\nDONE\n"),
-        (r#"class CurlThrowReceiver {
- public function write($handle,$chunk) {
-  curl_setopt($handle,CURLOPT_WRITEFUNCTION,null);
-  throw new RuntimeException("stop");
- }
- public function __destruct() { echo "drop\n"; }
-}
-$handle=curl_init("__URL__");
-curl_setopt($handle,CURLOPT_WRITEFUNCTION,[new CurlThrowReceiver(),"write"]);
-try { curl_exec($handle); } catch (RuntimeException $error) {
- echo "caught:",$error->getMessage(),"\n";
- unset($error);
-}
-unset($handle);
-echo "DONE\n";
-"#, "drop\ncaught:stop\nDONE\n"),
-    ];
-    let sources: Vec<_> = cases.iter().map(|(source, _)| source.replace("__URL__", &server.url("/echo"))).collect();
-    let args: Vec<_> = sources.iter().map(|source| [source.as_str()]).collect();
-    let argvs: Vec<_> = args.iter().map(|arg| arg.as_slice()).collect();
-    let outputs = compile_and_run_with_heap_debug_per_argv(
-        "<?php if ($argc < 0) { curl_version(); } eval($argv[1]);",
-        &argvs,
-    );
-    for (out, (_, expected)) in outputs.iter().zip(cases) {
-        assert!(out.success, "{}", out.stderr);
-        assert_eq!(out.stdout, expected);
-        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-    }
-}

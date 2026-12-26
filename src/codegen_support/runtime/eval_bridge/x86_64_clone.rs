@@ -15,7 +15,7 @@
 use super::*;
 
 /// Emits the x86_64 native wrapper for cloning boxed object cells.
-pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, native_validation: bool) {
+pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter) {
     emitter.label_global("__rt_object_clone_shallow_boxed");
     emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across clone calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable clone wrapper frame pointer
@@ -39,14 +39,23 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     abi::emit_load_symbol_to_reg(emitter, "r11", "_class_gc_desc_count", 0);
     emitter.instruction("cmp rax, r11");                                        // is this class id inside the descriptor table?
     emitter.instruction("jae __rt_object_clone_shallow_boxed_null_x86");        // unknown class layouts cannot be cloned by the eval bridge
+    // -- an intrinsic container supplies its own clone adapter --
+    abi::emit_symbol_address(emitter, "r11", "_class_clone_adapter_ptrs");
+    emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");                  // load this class's clone adapter, or 0
+    emitter.instruction("test r11, r11");                                       // does this class have a clone adapter?
+    emitter.instruction("jz __rt_object_clone_shallow_boxed_generic_x86");      // no adapter: fall through to the generic property copy
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the source payload to the adapter
+    emitter.instruction("call r11");                                            // adapter returns the finished clone payload
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the clone payload for the shared boxing step
+    emitter.instruction("jmp __rt_object_clone_shallow_boxed_box_x86");         // box the adapter's clone
+    emitter.label("__rt_object_clone_shallow_boxed_generic_x86");
     abi::emit_symbol_address(emitter, "r11", "_class_gc_desc_ptrs");
     emitter.instruction("mov r11, QWORD PTR [r11 + rax * 8]");                  // load the class property-tag descriptor pointer
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // save descriptor pointer for the property-copy loop
     abi::emit_symbol_address(emitter, "r11", "_class_object_payload_sizes");
     emitter.instruction("mov rcx, QWORD PTR [r11 + rax * 8]");                  // load the class-declared object payload size
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save payload size for allocation and dyn-prop detection
-    abi::emit_symbol_address(emitter, "r11", "_class_object_allocation_sizes");
-    emitter.instruction("mov rax, QWORD PTR [r11 + rax * 8]");                  // include ordinary Throwable construction metadata in the allocation
+    emitter.instruction("mov rax, rcx");                                        // pass the source payload size to the heap allocator
     emitter.instruction("call __rt_heap_alloc");                                // allocate a clone object payload with the same byte size
     emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(4))); // materialize the x86_64 object heap kind word
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the uniform object heap header
@@ -54,15 +63,6 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // reload the source class id
     emitter.instruction("mov QWORD PTR [rax], rcx");                            // store the class id at the clone payload head
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the clone object payload pointer
-    abi::emit_symbol_address(emitter, "r11", "_class_throwable_line_offsets");
-    emitter.instruction("mov r11, QWORD PTR [r11 + rcx * 8]");                  // locate optional ordinary Throwable construction metadata
-    emitter.instruction("test r11, r11");                                       // ordinary classes do not carry Throwable metadata
-    emitter.instruction("jz __rt_clone_line_copied_x86");                       // skip the metadata copy for non-Throwable classes
-    emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the source object independently of its physical layout
-    super::super::exceptions::emit_creation_line_load(emitter, "r8", "rax", "r10", "__rt_clone_source");
-    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // recover the clone pointer after reading the source line
-    emitter.instruction("mov QWORD PTR [r8 + r11], rax");                       // copy metadata outside the clone's PHP property region
-    emitter.label("__rt_clone_line_copied_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the payload size
     emitter.instruction("sub r10, 8");                                          // remove the leading class id field from the clone layout
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the source class id for dynamic-property metadata
@@ -116,6 +116,8 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.label("__rt_object_clone_shallow_boxed_string_x86");
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve property index across string persistence
     emitter.instruction("mov QWORD PTR [rbp - 64], rcx");                       // preserve the low-word slot offset across the helper
+    emitter.instruction("test rax, rax");                                       // is this string slot actually null?
+    emitter.instruction("jz __rt_object_clone_shallow_boxed_next_x86");         // a null string slot stays null on the clone instead of dereferencing null
     emitter.instruction("call __rt_str_persist");                               // duplicate the string payload for clone ownership
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // restore the low-word slot offset after persistence
     emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // reload the clone object pointer after persistence
@@ -157,10 +159,6 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("mov QWORD PTR [r11 + r10], 0");                        // clear the clone's dynamic-property hash slot
 
     emitter.label("__rt_object_clone_shallow_boxed_box_x86");
-    if native_validation {
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // register the completed clone before exposing its owning box
-        abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
-    }
     emitter.instruction("mov rax, 24");                                         // a Mixed cell stores a runtime tag and two payload words
     emitter.instruction("call __rt_heap_alloc");                                // allocate the Mixed cell that will own the fresh clone
     emitter.instruction(&x86_64_mixed_heap_kind_instruction());                 // materialize the Mixed-cell heap kind marker

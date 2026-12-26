@@ -1,6 +1,8 @@
 ---
 title: "cairo_set_matrix()"
 description: "Replaces the context's transformation with the given matrix."
+sidebar:
+  order: 438
 ---
 
 ## cairo_set_matrix()
@@ -19,9 +21,8 @@ Replaces the context's transformation with the given matrix.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

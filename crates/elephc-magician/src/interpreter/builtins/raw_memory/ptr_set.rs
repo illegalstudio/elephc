@@ -79,16 +79,6 @@ pub(super) fn eval_pointer_write_result(
     values.null()
 }
 
-/// Casts one eval value to PHP float and returns its exact IEEE 754 payload.
-///
-/// Raw memory stores need every bit of the double, which `eval_float_value()` preserves.
-pub(super) fn eval_exact_float_payload(
-    value: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<f64, EvalStatus> {
-    eval_float_value(value, values)
-}
-
 /// Widths supported by pointer write helpers.
 pub(super) enum PointerWriteWidth {
     Byte,

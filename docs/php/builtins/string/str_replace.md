@@ -1,6 +1,8 @@
 ---
 title: "str_replace()"
 description: "Replaces all occurrences of a search string with a replacement string."
+sidebar:
+  order: 916
 ---
 
 ## str_replace()
@@ -21,9 +23,8 @@ Replaces all occurrences of a search string with a replacement string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/str_replace.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/str_replace.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

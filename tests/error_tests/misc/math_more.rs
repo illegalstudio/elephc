@@ -1,5 +1,5 @@
 //! Purpose:
-//! Integration tests for missing operands, read-only empty dimensions, and malformed instanceof.
+//! Integration or regression tests for diagnostic coverage of misc additional math diagnostics, including compound assignment missing rhs, compound assignment rejects append target, and instanceof missing class name.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
@@ -24,44 +24,10 @@ fn test_error_compound_assignment_missing_rhs() {
     }
 }
 
-/// Empty dimensions are forbidden for real reads, isset/empty probes and null-coalescing writes.
+/// Tests that array-append target (`$items[]`) is rejected as an invalid compound assignment target.
 #[test]
-fn test_error_append_review_read_contexts() {
-    for source in [
-        "<?php $items = []; echo $items[];",
-        "<?php $items = []; echo $items[]['k'];",
-        "<?php $items = []; isset($items[]);",
-        "<?php $items = []; empty($items[]);",
-        "<?php $items = []; $items[] ??= 2;",
-        "<?php $items = []; echo ($items[] ??= 2);",
-        "<?php $items = []; echo $items[] ?? 2;",
-        "<?php echo [1][];",
-        "<?php class Box { public array $items = []; } $box = new Box(); $box->items[] ??= 2;",
-        "<?php class Box { public static array $items = []; } Box::$items[] ??= 2;",
-        "<?php $items = []; echo $items[]->x;",
-        "<?php $items = []; echo $items[]->x + 1;",
-        "<?php $items = []; isset($items[]->x);",
-        "<?php $items = []; $items[]->x();",
-        "<?php $items = []; $items[]->{name()}();",
-        "<?php $items = []; $items[]->x ??= 1;",
-    ] {
-        expect_error(source, "Cannot use [] for reading");
-    }
-}
-
-/// Unsupported null decrement semantics must not silently compile as integer subtraction.
-#[test]
-fn test_error_append_review_post_decrement_unsupported() {
-    expect_error("<?php $items = []; $items[]--;",
-        "Post-decrement on an append dimension is not supported");
-}
-
-/// Prefix append decrement reports the unsupported operation rather than a missing variable.
-#[test]
-fn test_error_append_followup_prefix_decrement_unsupported() {
-    for source in ["<?php $items = []; --$items[];", "<?php $items = []; --$items[]['k'];"] {
-        expect_error(source, "Pre-decrement on an append dimension is not supported");
-    }
+fn test_error_compound_assignment_rejects_append_target() {
+    expect_error("<?php $items = [1]; $items[] += 2;", "Invalid assignment target");
 }
 
 /// Tests that `instanceof` with a non-class RHS (integer literal) produces the expected error.
@@ -120,48 +86,6 @@ expect_builtin_arity_error!(
     test_error_atan_wrong_args,
     "<?php atan();",
     "atan() takes exactly 1 argument"
-);
-
-// Tests `acosh()` arity error when called with no arguments.
-expect_builtin_arity_error!(
-    test_error_acosh_wrong_args,
-    "<?php acosh();",
-    "acosh() takes exactly 1 argument"
-);
-
-// Tests `asinh()` arity error when called with no arguments.
-expect_builtin_arity_error!(
-    test_error_asinh_wrong_args,
-    "<?php asinh();",
-    "asinh() takes exactly 1 argument"
-);
-
-// Tests `atanh()` arity error when called with no arguments.
-expect_builtin_arity_error!(
-    test_error_atanh_wrong_args,
-    "<?php atanh();",
-    "atanh() takes exactly 1 argument"
-);
-
-// Tests `expm1()` arity error when called with no arguments.
-expect_builtin_arity_error!(
-    test_error_expm1_wrong_args,
-    "<?php expm1();",
-    "expm1() takes exactly 1 argument"
-);
-
-// Tests `log1p()` arity error when called with no arguments.
-expect_builtin_arity_error!(
-    test_error_log1p_wrong_args,
-    "<?php log1p();",
-    "log1p() takes exactly 1 argument"
-);
-
-// Tests `fpow()` arity error when called with one argument.
-expect_builtin_arity_error!(
-    test_error_fpow_wrong_args,
-    "<?php fpow(2);",
-    "fpow() takes exactly 2 arguments"
 );
 
 // Tests `sinh()` arity error when called with no arguments.

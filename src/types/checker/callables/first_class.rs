@@ -36,9 +36,6 @@ impl Checker {
     ) -> Result<FunctionSig, CompileError> {
         match target {
             CallableTarget::Function(name) => {
-                if !self.can_name_function_at(name.as_str(), span) {
-                    return Err(self.unresolved_function_call_error(name.as_str(), span));
-                }
                 let canonical_function_name = self
                     .canonical_function_name_folded(name.as_str())
                     .unwrap_or_else(|| name.as_str().to_string());
@@ -136,27 +133,9 @@ impl Checker {
                 ))
             }
             CallableTarget::StaticMethod { receiver, method } => {
-
                 let method_key = crate::names::php_symbol_key(method);
-
-                // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-                // it, and this pass can run on a generic function's template body — which is
-                // walked and then stripped, never instantiated.
-                let receiver = &receiver.written_class_receiver();
-
                 let resolved_class_name = match receiver {
-                    // A generic receiver is instantiated into an ordinary named one before type checking;
-                    // a template has no class to reach through.
-                    StaticReceiver::Generic(_) => unreachable!(
-                        "StaticReceiver::Generic must be instantiated by generics::classes"
-                    ),
                     StaticReceiver::Named(class_name) => class_name.as_str().to_string(),
-                    StaticReceiver::Dynamic(_) => {
-                        return Err(CompileError::new(
-                            span,
-                            "Dynamic class access is not supported for a first-class callable",
-                        ));
-                    }
                     StaticReceiver::Self_ => {
                         self.current_class.as_ref().cloned().ok_or_else(|| {
                             CompileError::new(
@@ -325,9 +304,6 @@ impl Checker {
         span: crate::span::Span,
         env: &TypeEnv,
     ) -> Result<FunctionSig, CompileError> {
-        if let CallableTarget::Function(name) = target {
-            self.rewalk_marked_callable_target(name.as_str(), args, span, env)?;
-        }
         let base_sig = self.resolve_first_class_callable_sig(target, span, env)?;
         if base_sig.declared_params.iter().all(|is_declared| *is_declared) {
             return Ok(base_sig);
@@ -352,12 +328,7 @@ impl Checker {
                     span,
                     env,
                 )?;
-                self.specialize_untyped_function_params(
-                    &function_name,
-                    &normalized_args,
-                    &plan,
-                    env,
-                )?;
+                self.specialize_untyped_function_params(&function_name, &normalized_args, env)?;
             }
             CallableTarget::StaticMethod { receiver, method } => {
                 let call_expr = Expr::new(
@@ -451,7 +422,7 @@ impl Checker {
                 promoted |= self.promote_declared_variadic_container(variant)?;
             }
             if promoted {
-                self.remove_function_signature(name);
+                self.functions.remove(name);
                 self.completed_function_signatures.remove(name);
                 self.ensure_function_variant_group_signature(name, crate::span::Span::dummy())?;
             }
@@ -661,12 +632,6 @@ impl Checker {
     ) -> Option<String> {
         match receiver {
             StaticReceiver::Named(class_name) => Some(class_name.as_str().to_string()),
-            StaticReceiver::Dynamic(_) => None,
-            // Same contract every other checker site states: a generic receiver is instantiated
-            // into an ordinary named one before type checking, so a template never reaches here.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
             StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.clone(),
             StaticReceiver::Parent => self
                 .classes

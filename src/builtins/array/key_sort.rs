@@ -29,7 +29,26 @@ pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         && !ty.is_php_array()
         && !accepts_mixed_nested_element
     {
-        return Err(CompileError::new(cx.span, &format!("{}() argument must be array", cx.name)));
+        // php defers the argument TypeError of these internal functions to run time; a
+        // statically-decidable mismatch becomes a runtime throw site, and `mixed` is
+        // judged at run time.
+        if matches!(ty, PhpType::Mixed | PhpType::Never | PhpType::Void) {
+            return Ok(PhpType::Bool);
+        }
+        let message = format!(
+            "{}(): Argument #1 ($array) must be of type array, {} given",
+            cx.name,
+            crate::types::checker::Checker::php_error_type_name(&ty),
+        );
+        crate::types::checker::record_throw_access_site(
+            &mut cx.checker.throw_access_sites,
+            cx.span,
+            crate::types::ThrowAccessInfo {
+                span: cx.span,
+                kind: crate::types::ThrowAccessKind::ParamType { message },
+            },
+        );
+        return Ok(PhpType::Bool);
     }
     Ok(PhpType::Bool)
 }

@@ -4,7 +4,7 @@
 //! by autovivifying the parent element as an array (issue #555).
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_data arrays::nested_autovivify`.
+//! - `cargo test --test codegen_tests arrays::nested_autovivify`.
 //!
 //! Key details:
 //! - Before the fix, the parent chain of a nested assignment was lowered as a
@@ -60,6 +60,7 @@ echo $a[7][1] . "\n";
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
+    let _ = std::fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

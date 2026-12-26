@@ -23,7 +23,6 @@ use super::plan::{
     SpreadBoundsCheck,
 };
 use super::static_spread::{expand_static_assoc_spread_args_with_origins, ExpandedArgOrigin};
-use elephc_chopper::syntax::call_args::CallArgumentOrderError;
 
 /// Validates and normalizes call-site arguments against `sig`, inferring the
 /// caller-visible regular parameter count from the signature.
@@ -62,7 +61,6 @@ pub(crate) fn plan_call_args_with_regular_param_count(
 ) -> Result<CallArgPlan, CallArgPlanError> {
     validate_no_spread_after_named(args)?;
     validate_positional_spread_order(args)?;
-    validate_static_unpack_order(args)?;
     let expanded = expand_static_assoc_spread_args_with_origins(args);
     let assoc_spread_sources = vec![false; expanded.args.len()];
     let (source_args, source_origins, assoc_spread_sources) =
@@ -80,7 +78,6 @@ pub(crate) fn plan_call_args_with_regular_param_count(
         return Ok(CallArgPlan {
             passthrough_args: Some(source_args.clone()),
             source_args,
-            source_origins,
             regular_args: Vec::new(),
             variadic_args: Vec::new(),
             source_values: Vec::new(),
@@ -119,7 +116,6 @@ pub(crate) fn plan_call_args_with_regular_param_count_and_assoc_spreads(
 ) -> Result<CallArgPlan, CallArgPlanError> {
     validate_no_spread_after_named(args)?;
     validate_positional_spread_order(args)?;
-    validate_static_unpack_order(args)?;
     let expanded = expand_static_assoc_spread_args_with_origins(args);
     let expanded_assoc_spread_sources = (0..expanded.args.len())
         .map(|idx| assoc_spread_sources.get(idx).copied().unwrap_or(false))
@@ -139,7 +135,6 @@ pub(crate) fn plan_call_args_with_regular_param_count_and_assoc_spreads(
         return Ok(CallArgPlan {
             passthrough_args: Some(source_args.clone()),
             source_args,
-            source_origins,
             regular_args: Vec::new(),
             variadic_args: Vec::new(),
             source_values: Vec::new(),
@@ -163,24 +158,6 @@ pub(crate) fn plan_call_args_with_regular_param_count_and_assoc_spreads(
     )
 }
 
-/// Maps one shared syntactic ordering error to the planner's error type.
-fn call_order_error(error: CallArgumentOrderError) -> CallArgPlanError {
-    match error {
-        CallArgumentOrderError::SpreadAfterNamed { span } => {
-            CallArgPlanError::SpreadAfterNamed { span }
-        }
-        CallArgumentOrderError::PositionalAfterNamed { span } => {
-            CallArgPlanError::PositionalAfterNamed { span }
-        }
-        CallArgumentOrderError::PositionalAfterSpread { span } => {
-            CallArgPlanError::PositionalAfterSpread { span }
-        }
-        CallArgumentOrderError::PositionalAfterNamedUnpack { span } => {
-            CallArgPlanError::PositionalAfterNamedUnpack { span }
-        }
-    }
-}
-
 /// Returns `Ok` unless an argument-unpacking (`...`) expression appears after a
 /// named argument, in which case it returns `SpreadAfterNamed` for the offending
 /// spread.
@@ -194,18 +171,36 @@ fn call_order_error(error: CallArgumentOrderError) -> CallArgPlanError {
 /// would otherwise hide the `Spread` node from the ordering check inside
 /// `plan_named_call_args`. Only literal `name:` syntax counts as a preceding
 /// named argument, matching PHP: `f(...["a" => 1], ...$rest)` stays legal.
-fn validate_no_spread_after_named(args: &[Expr]) -> Result<(), CallArgPlanError> {
-    elephc_chopper::syntax::call_args::validate_spread_after_named(args).map_err(call_order_error)
+///
+/// Exposed so call surfaces whose callee is unknown at compile time (string
+/// callables, `new $class(...)`) can enforce the same rule without a signature
+/// to plan against; every other surface gets it through `plan_call_args*`.
+pub(crate) fn validate_no_spread_after_named(args: &[Expr]) -> Result<(), CallArgPlanError> {
+    let mut seen_named = false;
+    for arg in args {
+        match &arg.kind {
+            ExprKind::NamedArg { .. } => seen_named = true,
+            ExprKind::Spread(_) if seen_named => {
+                return Err(CallArgPlanError::SpreadAfterNamed { span: arg.span });
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
-/// Validates that no positional argument follows an unpack.
+/// Returns `Ok` if no positional argument appears after a spread expression,
+/// otherwise returns `PositionalAfterSpread` for the offending argument.
 fn validate_positional_spread_order(args: &[Expr]) -> Result<(), CallArgPlanError> {
-    elephc_chopper::syntax::call_args::validate_positional_spread_order(args).map_err(call_order_error)
-}
-
-/// Validates the order of a statically known associative unpack.
-fn validate_static_unpack_order(args: &[Expr]) -> Result<(), CallArgPlanError> {
-    elephc_chopper::syntax::call_args::validate_static_unpack_order(args).map_err(call_order_error)
+    let mut seen_spread = false;
+    for arg in args {
+        if matches!(arg.kind, ExprKind::Spread(_)) {
+            seen_spread = true;
+        } else if seen_spread && !matches!(arg.kind, ExprKind::NamedArg { .. }) {
+            return Err(CallArgPlanError::PositionalAfterSpread { span: arg.span });
+        }
+    }
+    Ok(())
 }
 
 /// Core named-argument planning: resolves named params, spreads, positional prefixes,
@@ -508,7 +503,6 @@ fn plan_named_call_args(
 
     Ok(CallArgPlan {
         source_args,
-        source_origins: source_origins.to_vec(),
         regular_args,
         variadic_args,
         source_values: source_values.into_iter().flatten().collect(),

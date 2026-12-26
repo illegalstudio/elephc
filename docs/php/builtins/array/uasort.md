@@ -1,12 +1,14 @@
 ---
 title: "uasort()"
 description: "Sorts an array with a user-defined comparison function and maintains index association."
+sidebar:
+  order: 69
 ---
 
 ## uasort()
 
 ```php
-function uasort(array &$array, callable $callback): bool
+function uasort(array $array, callable $callback): bool
 ```
 
 Sorts an array with a user-defined comparison function and maintains index association.
@@ -19,9 +21,8 @@ Sorts an array with a user-defined comparison function and maintains index assoc
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/uasort.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/uasort.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

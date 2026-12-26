@@ -149,122 +149,12 @@ fn registry() -> &'static HashMap<String, BuiltinDef> {
     REGISTRY.get_or_init(build_registry)
 }
 
-/// Returns the prelude functions a builtin's runtime callable wrapper calls directly.
-///
-/// A wrapper may only be emitted when those callees are declared in the lowered module:
-/// retaining the prelude is what makes the helper exist, and a program that only builds the
-/// callable name at run time never injects it.
-pub fn dynamic_wrapper_prelude_callees(name: &str) -> &'static [&'static str] {
-    match crate::names::php_symbol_key(name.trim_start_matches('\\')).as_str() {
-        "array_rand" => &[crate::random_prelude::ARRAY_RAND_HELPER],
-        key => crate::builtins::proc::dynamic_wrapper_helpers(key),
-    }
-}
-
-/// Returns every compiler prelude function a builtin's callable wrapper may call directly: the
-/// runtime-selected wrapper callees, and the XML and GMP helpers their lowerings forward to.
-///
-/// A wrapper can only be built when all of them are declared, which happens when the program
-/// calls the builtin or names it as a literal where a declared `callable` keeps the string.
-pub fn callable_wrapper_prelude_helpers(name: &str) -> Vec<&'static str> {
-    let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
-    let mut helpers = dynamic_wrapper_prelude_callees(&key).to_vec();
-    helpers.extend_from_slice(crate::builtins::xml::prelude_helpers_for(&key));
-    helpers.extend(crate::builtins::gmp::prelude_helpers_for(&key));
-    helpers
-}
-
-/// Returns whether a builtin links nothing beyond its own wrapper: no bridge, system or macOS
-/// library and no runtime feature, as resolved for a call with no static arguments.
-pub fn builtin_requirements_are_empty(def: &BuiltinDef) -> bool {
-    match def.spec.semantics.requirements {
-        crate::builtins::semantics::BuiltinRequirements::Static(requirements) => requirements.is_empty(),
-        crate::builtins::semantics::BuiltinRequirements::Shared(resolve) => {
-            resolve(&crate::builtins::semantics::BuiltinRequirementInput { args: &[] }).is_empty()
-        }
-    }
-}
-
 /// Looks up a PHP builtin by name, using case-insensitive matching.
 ///
 /// Returns `None` if the name is not registered in the inventory.
 pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     let lower = name.to_ascii_lowercase();
     registry().get(&lower)
-}
-
-/// Returns PHP's `Function NAME() is deprecated since V[, REASON]` for a registry builtin
-/// whose contract deprecation is active under the selected PHP profile.
-///
-/// Direct calls raise it while lowering the call, and the callable wrapper raises it for
-/// every dynamic call form, so both read the message from here.
-pub(crate) fn active_deprecation_message(
-    def: &BuiltinDef,
-    profile: crate::php_version::PhpVersion,
-) -> Option<String> {
-    let deprecation = def.spec.deprecation?;
-    if !deprecation.is_active_for(profile) {
-        return None;
-    }
-    deprecation.function_message(def.name)
-}
-
-/// Eval-bridge builtins whose callable wrapper publishes its readers' entry points only when
-/// the program links them (`LinkedStreamReaders`), so the wrapper links nothing of its own: a
-/// call through it fails to open what an unlinked reader serves, the documented limit of a
-/// name known only at run time. Their libraries stay out of the eval host's link.
-const LINKED_ONLY_WRAPPER_LIBRARIES: &[&str] = &[
-    "parse_ini_file",
-    // The highlighters' wrappers publish the tokenizer bridge's scan only when the program links
-    // it; an eval host takes Magician's scan instead (`__elephc_eval_install_highlight_scan_hook_v1`).
-    "highlight_file",
-    "highlight_string",
-    "php_strip_whitespace",
-    "show_source",
-];
-
-/// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
-///
-/// An eval host registers the callable wrapper of every builtin in
-/// `elephc_builtin_contract::eval_runtime_bridge_names()`, and each wrapper references the
-/// bridge entry points its builtin calls. The usage scan sees only the calls the program
-/// itself writes, so the host links these libraries because eval is linked. A
-/// source-dependent resolver is asked with an empty argument list, the conservative branch
-/// it already answers for a non-literal argument. A builtin in
-/// [`LINKED_ONLY_WRAPPER_LIBRARIES`] adds nothing: its wrapper references only what the
-/// program already links.
-pub fn eval_runtime_bridge_libraries() -> Vec<&'static str> {
-    let mut libraries = Vec::new();
-    for name in elephc_builtin_contract::eval_runtime_bridge_names() {
-        if LINKED_ONLY_WRAPPER_LIBRARIES.contains(name) {
-            continue;
-        }
-        let Some(def) = lookup(name) else {
-            continue;
-        };
-        let requirements = match def.spec.semantics.requirements {
-            crate::builtins::semantics::BuiltinRequirements::Static(requirements) => {
-                requirements.to_vec()
-            }
-            crate::builtins::semantics::BuiltinRequirements::Shared(resolve) => {
-                resolve(&crate::builtins::semantics::BuiltinRequirementInput { args: &[] })
-            }
-        };
-        for requirement in requirements {
-            match requirement {
-                crate::builtins::semantics::BuiltinRequirement::Bridge(library)
-                | crate::builtins::semantics::BuiltinRequirement::BridgeIdentity(library)
-                | crate::builtins::semantics::BuiltinRequirement::SystemLibrary(library) => {
-                    libraries.push(library);
-                }
-                crate::builtins::semantics::BuiltinRequirement::MacOsLibrary(_)
-                | crate::builtins::semantics::BuiltinRequirement::RuntimeFeature(_) => {}
-            }
-        }
-    }
-    libraries.sort_unstable();
-    libraries.dedup();
-    libraries
 }
 
 /// Looks up the AOT binding for a boxed-runtime builtin without PHP-name dispatch.
@@ -390,7 +280,7 @@ pub fn function_sig(name: &str) -> Option<FunctionSig> {
         ref_params: def.ref_params.clone(),
         declared_params: vec![false; def.params.len()],
         variadic: def.variadic.clone(),
-        deprecation: def.spec.deprecation.map(|deprecation| deprecation.message.to_string()),
+        deprecation: def.spec.deprecation.map(str::to_string),
         is_generator: false,
     })
 }
@@ -480,21 +370,6 @@ fn truncate_callable_sig_to_enforced_arity(def: &BuiltinDef, sig: &mut FunctionS
     sig.defaults.truncate(max);
     sig.ref_params.truncate(max);
     sig.declared_params.truncate(max);
-}
-
-/// Returns `sig` cut to the parameters `name`'s enforced arity accepts, or `None` when the
-/// builtin is unknown or accepts every declared parameter.
-///
-/// A named call fills every parameter of the signature it is planned against, defaults
-/// included, so planning one against the uncapped signature hands the typed backend the
-/// same surplus operand a callable wrapper would (`str_replace(search: ..., replace: ...,
-/// subject: ...)` lowered `$count`, `hash(algo: ..., data: ...)` lowered `$options`). The
-/// direct named call therefore uses the accepted prefix too.
-pub fn sig_within_enforced_arity(name: &str, sig: &FunctionSig) -> Option<FunctionSig> {
-    let def = lookup(name.trim_start_matches('\\'))?;
-    let mut accepted = sig.clone();
-    truncate_callable_sig_to_enforced_arity(def, &mut accepted);
-    (accepted.params.len() < sig.params.len()).then_some(accepted)
 }
 
 /// Returns PHP's diagnostic for a builtin that forbids first-class invocation.
@@ -619,17 +494,6 @@ pub fn check_arity(name: &str, arg_count: usize, span: Span) -> Result<(), Compi
 
     if in_range {
         return Ok(());
-    }
-
-    // PHP names the received count only in its `expects at most` wording. Keep that form for
-    // `phpinfo()`, whose argument check is user-visible in the migration corpus, and for its
-    // sibling `phpcredits()`, while the rest of the catalog keeps elephc's established
-    // "takes …" diagnostics.
-    if matches!(name, "phpinfo" | "phpcredits") && max == Some(1) && arg_count > 1 {
-        return Err(CompileError::new(
-            span,
-            &format!("{name}() expects at most 1 argument, {arg_count} given"),
-        ));
     }
 
     // Use a custom verbatim message if the spec provides one; otherwise derive
@@ -901,22 +765,6 @@ mod tests {
         );
         // A call within the cap (2 args) is accepted.
         assert!(check_arity("__registry_probe_capped", 2, crate::span::Span::dummy()).is_ok());
-    }
-
-    /// Verifies `sig_within_enforced_arity` hands a named call the accepted parameter
-    /// prefix of a capped builtin (2 of the probe's 3) and reports nothing to cut for a
-    /// builtin whose arity is its declared parameter list, or for an unknown name.
-    #[test]
-    fn sig_within_enforced_arity_cuts_only_capped_builtins() {
-        // __registry_probe_capped: params [a, b, c=0], max_args=2.
-        let sig = function_sig("__registry_probe_capped").expect("probe registered");
-        let accepted = sig_within_enforced_arity("\\__registry_probe_capped", &sig)
-            .expect("the cap is below the declared parameter count");
-        assert_eq!(accepted.params.len(), 2);
-        assert_eq!(accepted.defaults.len(), 2);
-        let strlen = function_sig("strlen").expect("strlen registered");
-        assert!(sig_within_enforced_arity("strlen", &strlen).is_none());
-        assert!(sig_within_enforced_arity("__no_such_builtin", &sig).is_none());
     }
 
     /// Verifies `min_args` raises the enforced minimum above the param-derived count,
@@ -1257,12 +1105,8 @@ mod tests {
         for (name, expected) in [
             ("count", BuiltinArgumentLowering::Count),
             ("date", BuiltinArgumentLowering::Date),
-            ("json_decode", BuiltinArgumentLowering::JsonSource),
-            ("json_validate", BuiltinArgumentLowering::JsonSource),
+            ("json_decode", BuiltinArgumentLowering::JsonDecode),
             ("getenv", BuiltinArgumentLowering::Getenv),
-            ("strtok", BuiltinArgumentLowering::PreserveNullable),
-            ("http_build_query", BuiltinArgumentLowering::PreserveNullable),
-            ("version_compare", BuiltinArgumentLowering::PreserveNullable),
             ("pcntl_exec", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_signal", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_wait", BuiltinArgumentLowering::PcntlPreserveOmitted),
@@ -1271,9 +1115,6 @@ mod tests {
             ("pcntl_sigprocmask", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_sigwaitinfo", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_sigtimedwait", BuiltinArgumentLowering::PcntlPreserveOmitted),
-            ("str_getcsv", BuiltinArgumentLowering::PreserveOmitted),
-            ("fgetcsv", BuiltinArgumentLowering::PreserveOmitted),
-            ("fputcsv", BuiltinArgumentLowering::PreserveOmitted),
             (
                 "preg_replace_callback",
                 BuiltinArgumentLowering::PregReplaceCallback,

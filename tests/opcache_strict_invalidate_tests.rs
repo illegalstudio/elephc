@@ -23,7 +23,7 @@
 //! single un-honorable request is what keeps the flag from being a blunt "reject opcache" switch.
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_strict_invalidate_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_strict_invalidate_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - THE DEFAULT MUST NOT MOVE. Every assertion here is paired: the same probe is compiled with
@@ -64,13 +64,13 @@ const ENABLED_INI: &[&str] = &["opcache.enable=1", "opcache.enable_cli=1"];
 
 /// Creates an isolated temp dir unique across parallel test threads/processes, CANONICALIZED so
 /// the compiled manifest path matches what `realpath()` returns at runtime.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -90,9 +90,7 @@ fn compile(dir: &Path, stem: &str, source: &str, extra: &[&str]) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.args(extra);
     for assignment in ENABLED_INI {
@@ -134,6 +132,7 @@ fn default_matches_reference_php_for_all_three_shapes() {
         stdout, REFERENCE_STDOUT,
         "the no-flag default must match reference PHP exactly"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// With the flag, a FORCED invalidate of a manifest member throws and the program stops.
@@ -159,6 +158,7 @@ fn strict_flag_throws_only_on_the_forced_manifest_member() {
         stdout.starts_with("A:true\nB:true\nC:"),
         "shapes A and B must still return true; only the forced manifest member throws; got: {stdout:?}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The thrown `RuntimeException` carries a message naming the file and why it cannot be honored.
@@ -184,6 +184,7 @@ try {
 
     assert!(ok, "a caught throw must let the program finish, got:\n{stdout}");
     assert_eq!(stdout, "caught\nnames-flag\nexplains\nnames-file\n");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A DISABLED cache still short-circuits to `false` under the flag, never throwing.
@@ -200,9 +201,8 @@ echo var_export(opcache_invalidate(__FILE__, true), true), "\n";
     let dir = make_test_dir("opcache_strict_disabled");
     let php = dir.join("app.php");
     fs::write(&php, source).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg("--strict-opcache")
         .arg("--ini")
@@ -219,4 +219,5 @@ echo var_export(opcache_invalidate(__FILE__, true), true), "\n";
 
     assert!(ok, "a disabled cache must not throw, got:\n{stdout}");
     assert_eq!(stdout, "false\n", "disabled cache returns false, as reference PHP does");
+    let _ = fs::remove_dir_all(&dir);
 }

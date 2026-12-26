@@ -2,7 +2,7 @@
 //! End-to-end tests for SPL builtin interfaces and their PHP-compatible contracts.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_oop` through Rust's test harness.
+//! - `cargo test --test codegen_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - These fixtures exercise checker validation plus runtime `instanceof` metadata.
@@ -23,6 +23,37 @@ echo $c->count();
 "#,
     );
     assert_eq!(out, "7");
+}
+
+/// Verifies `#[\ReturnTypeWillChange]` lets a class implement an internal interface method without
+/// repeating the return type, matching php's escape hatch for internal contracts.
+#[test]
+fn test_return_type_will_change_suppresses_return_type_requirement() {
+    let out = compile_and_run(
+        r#"<?php
+class Legacy implements Countable {
+    #[\ReturnTypeWillChange]
+    public function count() { return 5; }
+}
+$c = new Legacy();
+echo $c->count(), "|", count($c);
+"#,
+    );
+    assert_eq!(out, "5|5");
+}
+
+/// Verifies a nullable COVARIANT self return satisfies an interface contract (php covariance).
+#[test]
+fn test_nullable_self_return_covariance_against_interface() {
+    let out = compile_and_run(
+        r#"<?php
+interface MyI { public function get(): ?MyI; }
+class MyC implements MyI { public function get(): ?MyC { return null; } }
+$c = new MyC();
+var_dump($c->get());
+"#,
+    );
+    assert_eq!(out, "NULL\n");
 }
 
 /// Verifies `count()` and `[]` reach a PHP `Countable`/`ArrayAccess` held in a MIXED slot.
@@ -197,7 +228,6 @@ function never_called(): void {
     $p = new Plain();
     echo count($p);
 }
-
 echo "ok";
 "#,
     );
@@ -217,19 +247,6 @@ echo count($p);
         ),
         "{reached}"
     );
-}
-
-/// Object unions retain count's runtime TypeError instead of rejecting unreachable calls.
-#[test]
-fn test_count_non_countable_object_union_defers_to_run_time() {
-    let out = compile_and_run(r#"<?php
-function unreachableUnionCount(stdClass|false $value): int { return count($value); }
-function reachedUnionCount(stdClass|false $value): int { return count($value); }
-echo 'compiled|';
-try { reachedUnionCount(new stdClass()); }
-catch (TypeError $exception) { echo $exception->getMessage(); }
-"#);
-    assert_eq!(out, "compiled|count(): Argument #1 ($value) must be of type Countable|array, stdClass given");
 }
 
 /// Verifies counting a non-`Countable` object raises PHP's TypeError, naming the class.
@@ -612,8 +629,7 @@ echo Holder::$staticBox["k"];
 }
 
 /// Verifies subscript assignment expressions (`$b["k"] = 5`), compound assignment
-/// (`+=`), and null-coalescing assignment (`??=`) return the computed value. `??=` reads the
-/// offset in PHP's silent mode, so `offsetExists` answering false skips `offsetGet`.
+/// (`+=`), and null-coalescing assignment (`??=`) return the computed value.
 #[test]
 fn test_array_access_assignment_expression_returns_computed_value() {
     let out = compile_and_run(
@@ -650,6 +666,9 @@ $c = new MaybeBox();
 echo ($c["k"] ??= 3);
 "#,
     );
+    // `??=` on `ArrayAccess` probes `offsetExists()` first: a false answer assigns through
+    // `offsetSet()` without ever reading `offsetGet()`, so the trailing `MaybeBox` case echoes
+    // only `S` (verified against reference PHP: `=S5|GS17|S3`).
     assert_eq!(out, "=S5|GS17|S3");
 }
 
@@ -1093,276 +1112,4 @@ echo $hits, "\n";
         "expected clean heap, got: {}",
         out.stderr
     );
-}
-
-/// Verifies `#[ReturnTypeWillChange]` lets any Countable implementor return a scalar, and that
-/// `count()` coerces string, bool, float and mixed results exactly as PHP does.
-#[test]
-fn test_countable_tentative_return_scalar_coercion() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-class StringCount implements Countable {
-    #[\ReturnTypeWillChange] public function count(): string { return "3"; }
-}
-class BoolCount implements Countable {
-    #[\ReturnTypeWillChange] public function count(): bool { return true; }
-}
-class FloatCount implements Countable {
-    #[\ReturnTypeWillChange] public function count(): float { return 2.9; }
-}
-class MixedCount implements Countable {
-    #[\ReturnTypeWillChange] public function count(): mixed { return 4; }
-}
-function counted(mixed $value): int { return count($value); }
-echo counted(new StringCount()), ':', counted(new BoolCount()), ':';
-echo counted(new FloatCount()), ':', counted(new MixedCount()), "\n";
-"#,
-    );
-    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "3:1:2:4\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// An inherited internal Countable contract retains its tentative return provenance.
-#[test]
-fn test_simplexml_followup_inherited_countable_tentative_return() {
-    let out = compile_and_run_with_heap_debug(r#"<?php
-interface FollowupCountable extends Countable {}
-class FollowupStringCount implements FollowupCountable {
-    #[\ReturnTypeWillChange] public function count(): string { return "7"; }
-}
-function followup_count(mixed $value): int { return count($value); }
-echo followup_count(new FollowupStringCount());
-"#);
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "7");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// Legacy Iterator and ArrayAccess implementations retain values returned by tentative methods.
-#[test]
-fn test_iterator_arrayaccess_return_type_will_change() {
-    let out = compile_and_run(r#"<?php
-class LegacyHookIterator implements Iterator, ArrayAccess {
-    private $items = array('a' => array('one'), 'b' => array('two'));
-    private $keys = array('a', 'b');
-    private $position = 0;
-    #[\ReturnTypeWillChange] public function current() { return isset($this->keys[$this->position]) ? $this->items[$this->keys[$this->position]] : false; }
-    #[\ReturnTypeWillChange] public function next() { ++$this->position; return $this->current(); }
-    #[\ReturnTypeWillChange] public function key() { return $this->keys[$this->position] ?? null; }
-    #[\ReturnTypeWillChange] public function valid() { return isset($this->keys[$this->position]); }
-    #[\ReturnTypeWillChange] public function rewind() { $this->position = 0; }
-    #[\ReturnTypeWillChange] public function offsetExists($offset) { return isset($this->items[$offset]); }
-    #[\ReturnTypeWillChange] public function offsetGet($offset) { return $this->items[$offset] ?? null; }
-    #[\ReturnTypeWillChange] public function offsetSet($offset, $value) { $this->items[$offset] = $value; }
-    #[\ReturnTypeWillChange] public function offsetUnset($offset) { unset($this->items[$offset]); }
-}
-
-$iterator = new LegacyHookIterator();
-echo json_encode($iterator->current()), '|', json_encode($iterator->next()), '|';
-foreach ($iterator as $key => $value) { echo $key, ':', json_encode($value), ';'; }
-$iterator['c'] = array('three');
-echo '|', json_encode($iterator['c']), '|', isset($iterator['c']) ? '1' : '0';
-"#);
-    assert_eq!(out, r#"["one"]|["two"]|a:["one"];b:["two"];|["three"]|1"#);
-}
-
-/// Dimension append passes null to offsetSet for concrete, interface and mixed receivers.
-#[test]
-fn test_array_access_append_uses_null_offset_set() {
-    let out = compile_and_run(r#"<?php
-class AppendBox implements ArrayAccess {
-    public function offsetExists(mixed $key): bool { return false; }
-    public function offsetGet(mixed $key): mixed { return null; }
-    public function offsetSet(mixed $key, mixed $value): void {
-        echo json_encode($key), ':', json_encode($value), '|';
-    }
-    public function offsetUnset(mixed $key): void {}
-    public function append(mixed $value): void { throw new LogicException('wrong append'); }
-}
-function append_interface(ArrayAccess $box): void { $box[] = 'interface'; }
-function append_mixed(mixed $box): void { $box[] = 'mixed'; }
-$box = new AppendBox();
-$box[] = 'concrete';
-append_interface($box);
-append_mixed($box);
-"#);
-    assert_eq!(out, "null:\"concrete\"|null:\"interface\"|null:\"mixed\"|");
-}
-
-/// An append evaluates its RHS once before a throwing offsetSet unwinds normally.
-#[test]
-fn test_array_access_append_preserves_exception_order() {
-    let out = compile_and_run(r#"<?php
-class RejectAppend implements ArrayAccess {
-    public function offsetExists(mixed $key): bool { return false; }
-    public function offsetGet(mixed $key): mixed { return null; }
-    public function offsetSet(mixed $key, mixed $value): void {
-        echo $key === null ? 'N' : 'K';
-        throw new RuntimeException((string)$value);
-    }
-    public function offsetUnset(mixed $key): void {}
-}
-function append_rhs(): string { echo 'R'; return 'caught'; }
-function append_rejected(ArrayAccess $box): void { $box[] = append_rhs(); }
-try { append_rejected(new RejectAppend()); }
-catch (RuntimeException $error) { echo '|', $error->getMessage(); }
-"#);
-    assert_eq!(out, "RN|caught");
-}
-
-/// Existing intrinsic append routes remain usable alongside user ArrayAccess append.
-#[test]
-fn test_array_access_append_keeps_internal_container_routes() {
-    let out = compile_and_run(r#"<?php
-$object = new ArrayObject();
-$object[] = 'object';
-$iterator = new ArrayIterator();
-$iterator[] = 'iterator';
-$list = new SplDoublyLinkedList();
-$list[] = 'list';
-echo $object[0], '|', $iterator[0], '|', $list[0];
-"#);
-    assert_eq!(out, "object|iterator|list");
-}
-
-/// Verifies an object whose class declares `__toString()` is accepted where `Stringable` is
-/// declared: a parameter (plain, nullable, in a union, promoted), a return, inside a function
-/// body, with an untyped `__toString()` and one inherited from a parent class.
-#[test]
-fn test_implicit_stringable_satisfies_declared_stringable_types() {
-    let out = compile_and_run(
-        r#"<?php
-declare(strict_types=1);
-
-final class Text
-{
-    public function __toString(): string
-    {
-        return 'text';
-    }
-}
-
-class Loose
-{
-    public function __toString()
-    {
-        return 'loose';
-    }
-}
-
-class Child extends Loose
-{
-}
-
-final class Label
-{
-    public function __construct(public Stringable $value)
-    {
-    }
-
-    public function show(): string
-    {
-        return 'label ' . $this->value;
-    }
-}
-
-function str(Stringable $s): string
-{
-    return 'got ' . $s;
-}
-
-function maybe(?Stringable $s): string
-{
-    return $s === null ? 'null' : (string) $s;
-}
-
-function either(Stringable|string $s): string
-{
-    return (string) $s;
-}
-
-function pick(bool $loose): Stringable
-{
-    return $loose ? new Loose() : new Text();
-}
-
-function inside(): string
-{
-    return str(new Child()) . ' ' . maybe(new Text());
-}
-
-echo str(new Text()), "\n";
-echo str(new Loose()), "\n";
-echo str(new Child()), "\n";
-echo maybe(new Text()), "\n";
-echo maybe(null), "\n";
-echo either(new Loose()), "\n";
-echo either('plain'), "\n";
-echo (new Label(new Child()))->show(), "\n";
-echo pick(true), ' ', pick(false), "\n";
-echo inside(), "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        "got text\ngot loose\ngot loose\ntext\nnull\nloose\nplain\nlabel loose\nloose text\ngot loose text\n"
-    );
-}
-
-/// Verifies a string conversion of an object typed by an interface or a non-final class runs
-/// the `__toString()` of its runtime class, and throws PHP's catchable `Error` naming that
-/// class when it declares none.
-#[test]
-fn test_string_conversion_dispatches_on_the_runtime_class() {
-    let out = compile_and_run(
-        r#"<?php
-interface I {} class A implements I {} class B implements I { public function __toString(): string { return 'b'; } }
-abstract class Base {} final class Kid extends Base { public function __toString(): string { return 'kid'; } }
-function s(I $i): string { try { return (string) $i; } catch (Error $e) { return $e->getMessage(); } }
-function e(Base $b): void { echo $b, "\n"; }
-echo s(new B()), '|', s(new A()), "\n";
-e(new Kid());
-"#,
-    );
-    assert_eq!(out, "b|Object of class A could not be converted to string\nkid\n");
-}
-
-/// Verifies an implicit `Stringable` object is accepted as a method, constructor, static method
-/// and function parameter default.
-#[test]
-fn test_implicit_stringable_satisfies_a_parameter_default() {
-    let out = compile_and_run(
-        r#"<?php
-class Text { public function __toString(): string { return 'text'; } }
-class Loose { public function __toString() { return 'loose'; } }
-class Consumer {
-    public function __construct(private Stringable $own = new Loose()) {}
-    public function take(Stringable $s = new Text()): string { return 'took ' . $s . ' ' . $this->own; }
-    public static function pick(?Stringable $s = new Loose()): string { return 'picked ' . $s; }
-    public function either(string|Stringable $s = new Text()): string { return 'either ' . $s; }
-}
-function plain(Stringable $s = new Text()): string { return 'plain ' . $s; }
-echo (new Consumer())->take(), '|', (new Consumer(new Text()))->take(new Loose()), '|', Consumer::pick(), '|', plain(), '|', (new Consumer())->either(), "\n";
-"#,
-    );
-    assert_eq!(out, "took text loose|took loose text|picked loose|plain text|either text\n");
-}
-
-/// Verifies echoing an object through an interface or a non-final class releases the string its
-/// `__toString()` built, as echoing a concrete class does.
-#[test]
-fn test_echo_through_an_interface_releases_the_string() {
-    let output = compile_and_run_with_heap_debug(
-        r#"<?php
-class Text { public function __construct(private int $n) {} public function __toString(): string { return str_repeat('ab', $this->n); } }
-final class Kid extends Text {}
-function show(Stringable $s): void { echo $s, "\n"; }
-function base(Text $s): void { echo $s, "\n"; }
-for ($i = 1; $i < 4; $i++) { show(new Text($i)); base(new Kid($i)); }
-"#,
-    );
-    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
-    assert_eq!(output.stdout, "ab\nab\nabab\nabab\nababab\nababab\n");
-    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

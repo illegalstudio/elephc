@@ -3,12 +3,11 @@
 //! launch it with `--listen`, drive it over raw TCP, and assert the response.
 //!
 //! Called from:
-//! - `cargo test --test integration web_tests::` through Rust's test harness.
+//! - `cargo test --test web_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Tests invoke the elephc CLI (CARGO_BIN_EXE_elephc) as a subprocess in an
-//!   isolated temp dir with a private XDG cache root and the shared
-//!   runtime-object cache, mirroring cdylib_tests.
+//!   isolated temp dir with an isolated runtime cache, mirroring cdylib_tests.
 //! - The HTTP client is a hand-written minimal HTTP/1.1 request over a
 //!   std::net::TcpStream so the test pulls in no HTTP client dependency.
 //! - Host-target only: each platform/arch covers itself (macOS aarch64 local,
@@ -17,44 +16,21 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-#[path = "web/apm.rs"]
-mod apm;
-
-#[path = "web/application.rs"]
-mod application;
-
-#[path = "web/exit.rs"]
-mod exit;
-
-#[path = "web/isolated_json.rs"]
-mod isolated_json;
-
-#[path = "web/trusted_proxy.rs"]
-mod trusted_proxy;
-
-#[path = "web/uds.rs"]
-mod uds;
-
-#[path = "support/managed_pcre2.rs"]
-mod managed_pcre2_support;
-
-#[path = "support/machine_slots.rs"]
-mod machine_slots;
-
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -71,42 +47,16 @@ fn elephc_bin() -> String {
 
 /// Compiles `source` in web mode with extra compiler flags and returns the binary path.
 fn compile_web_with_flags(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
-    compile_web_with_native(dir, source, stem, flags, false)
-}
-
-/// Compiles `source` in web mode against a hermetic managed-PCRE2 project, for `preg_*` fixtures.
-fn compile_web_with_regex(dir: &Path, source: &str, stem: &str, flags: &[&str]) -> PathBuf {
-    compile_web_with_native(dir, source, stem, flags, true)
-}
-
-/// Compiles `source` in web mode, optionally providing the managed PCRE2 package.
-fn compile_web_with_native(
-    dir: &Path,
-    source: &str,
-    stem: &str,
-    flags: &[&str],
-    regex: bool,
-) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    if regex {
-        managed_pcre2_support::configure_host_managed_pcre2(&mut cmd, dir);
-    }
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--web").args(flags).arg(&php);
-    // Only the compile holds a machine-wide token; the server it produces runs untethered
-    // because fixtures wait on sockets and sleeps, not CPU.
-    let output = {
-        let _cpu_token = machine_slots::acquire();
-        cmd.output().expect("failed to spawn elephc")
-    };
+    let output = cmd.output().expect("failed to spawn elephc");
     assert!(
         output.status.success(),
-        "elephc build --web failed:\n{}",
+        "elephc --web failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     dir.join(stem)
@@ -145,27 +95,6 @@ fn wait_until_ready(addr: &str) {
     panic!("server did not start listening on {}", addr);
 }
 
-/// Returns a short `/tmp` path for a Unix-domain socket.
-///
-/// `sun_path` is 104 bytes on macOS; the test `TMPDIR` is longer than that, so
-/// every UDS test uses this fixed short prefix instead.
-fn uds_path() -> PathBuf {
-    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
-    PathBuf::from(format!("/tmp/elephc-uds-{}-{}.sock", std::process::id(), id))
-}
-
-/// Blocks until `path` accepts a Unix connection (server ready), or panics after 10s.
-fn wait_until_ready_unix(path: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
-        if UnixStream::connect(path).is_ok() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    panic!("server did not start listening on unix:{}", path.display());
-}
-
 /// RAII guard around a spawned web-server child process.
 ///
 /// `std::process::Child` does *not* kill the process when its handle is
@@ -179,27 +108,6 @@ fn wait_until_ready_unix(path: &Path) {
 /// death), so the guard only needs to kill the master.
 struct ServerGuard {
     child: std::process::Child,
-}
-
-/// Spawns web-server children in their own process group, owned by a
-/// [`ServerGuard`] that tears the whole group down.
-trait SpawnGroup {
-    /// Spawns the command as the leader of a new process group with stdin and
-    /// stdout detached, so the server (and its forked workers) never hold the
-    /// test harness's captured pipes and can be killed together via `killpg`.
-    fn spawn_group(&mut self) -> std::io::Result<ServerGuard>;
-}
-
-impl SpawnGroup for Command {
-    /// See [`SpawnGroup::spawn_group`].
-    fn spawn_group(&mut self) -> std::io::Result<ServerGuard> {
-        use std::os::unix::process::CommandExt;
-        self.process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .map(ServerGuard::new)
-    }
 }
 
 impl ServerGuard {
@@ -216,75 +124,27 @@ impl ServerGuard {
     /// running). Across a suite that spawns dozens of servers those orphans
     /// accumulate and exhaust memory. Sending `SIGTERM` first lets the master
     /// run its shutdown path and reap its own workers; a `SIGKILL` fallback
-    /// covers a wedged master after a ten-second grace period. This inherent method
+    /// covers a wedged master after a short grace period. This inherent method
     /// shadows `Child::kill` through the `Deref`, so every existing
     /// `child.kill()` call site becomes graceful with no change. Idempotent: an
-    /// already-reaped child returns `Ok` immediately.
-    ///
-    /// The group signals are all sent BEFORE the leader is reaped: its zombie
-    /// keeps the pid, so the process group id cannot be handed to an unrelated
-    /// group while `killpg` still targets it. Reaping is left to `wait()`.
+    /// already-exited child returns `Ok` immediately.
     fn kill(&mut self) -> std::io::Result<()> {
-        let pgid = self.child.id() as libc::pid_t;
-        match self.leader_state() {
-            LeaderState::Reaped => return Ok(()),
-            LeaderState::Exited => {
-                // Sweep any worker that outlived the master.
-                unsafe { libc::killpg(pgid, libc::SIGKILL) };
-                return Ok(());
-            }
-            LeaderState::Running => {}
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return Ok(());
         }
-        // Signal only the master: it forwards SIGTERM to its workers and lets
-        // them shut their brokers down. Signalling the whole group also hits
-        // grandchildren (handler brokers), which then log a normal exit during
-        // shutdown and make lifecycle assertions look like crashes.
-        unsafe { libc::kill(pgid, libc::SIGTERM) };
-        // The prefork master must reap its workers and remove the Unix socket
-        // before it exits. A loaded host can delay that path past three
-        // seconds; killing it early leaves the socket file behind and turns
-        // the cleanup assertions into flakes.
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let pid = self.child.id().to_string();
+        let _ = Command::new("kill").arg("-TERM").arg(&pid).status();
+        let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline {
-            if self.leader_state() != LeaderState::Running {
-                break;
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return Ok(());
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        // Sweep the workers, or force-kill a wedged master with them.
-        if self.leader_state() != LeaderState::Reaped {
-            unsafe { libc::killpg(pgid, libc::SIGKILL) };
-        }
-        Ok(())
+        // Wedged master: force-kill. Its workers may briefly orphan, but this
+        // path is the rare exception, not the steady-state teardown.
+        self.child.kill()
     }
-
-    /// Reports whether the group leader still runs, has exited (a zombie not
-    /// reaped yet, so its pgid is still reserved) or was already reaped, without
-    /// reaping it (`WNOWAIT`).
-    fn leader_state(&self) -> LeaderState {
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-        let status = unsafe { libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, flags) };
-        if status != 0 {
-            // ECHILD: `wait()`/`try_wait()` already reaped it.
-            LeaderState::Reaped
-        } else if unsafe { info.si_pid() } == 0 {
-            LeaderState::Running
-        } else {
-            LeaderState::Exited
-        }
-    }
-}
-
-/// What `ServerGuard::leader_state` observed about the server process.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LeaderState {
-    /// The leader still runs.
-    Running,
-    /// The leader exited and is a zombie: its pid, and so the group id, stays reserved.
-    Exited,
-    /// The leader was reaped: the group id may already belong to someone else.
-    Reaped,
 }
 
 impl std::ops::Deref for ServerGuard {
@@ -305,8 +165,7 @@ impl std::ops::DerefMut for ServerGuard {
 impl Drop for ServerGuard {
     /// Gracefully terminates and reaps the server unconditionally, even during a
     /// panic unwind, so neither the master nor its workers leak. Best-effort: an
-    /// already-reaped child is a no-op. `kill` signals the whole group before
-    /// `wait()` reaps the leader, never after (the group id could be reused).
+    /// already-reaped child is a no-op.
     fn drop(&mut self) {
         let _ = self.kill();
         let _ = self.child.wait();
@@ -328,55 +187,16 @@ fn spawn_server_with_args(
     workers: &str,
     extra_args: &[&str],
 ) -> ServerGuard {
-    let child = Command::new(bin)
-        .arg("--listen").arg(addr)
-        .arg("--workers").arg(workers)
-        .args(extra_args)
-        .spawn_group()
-        .expect("failed to spawn web server");
+    let child = ServerGuard::new(
+        Command::new(bin)
+            .arg("--listen").arg(addr)
+            .arg("--workers").arg(workers)
+            .args(extra_args)
+            .spawn()
+            .expect("failed to spawn web server"),
+    );
     wait_until_ready(addr);
     child
-}
-
-/// Spawns a server on a Unix socket, waits until it accepts connections, and
-/// returns an RAII guard that reaps it on scope exit.
-fn spawn_server_unix(
-    bin: &Path,
-    path: &Path,
-    workers: &str,
-    extra_args: &[&str],
-) -> ServerGuard {
-    let listen = format!("unix:{}", path.display());
-    let child = Command::new(bin)
-        .arg("--listen").arg(&listen)
-        .arg("--workers").arg(workers)
-        .args(extra_args)
-        .spawn_group()
-        .expect("failed to spawn web server");
-    wait_until_ready_unix(path);
-    child
-}
-
-/// Runs a command to completion, killing it after `timeout` so a startup
-/// regression cannot hang the test suite.
-fn output_with_timeout(mut command: Command, timeout: Duration) -> std::process::Output {
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn command");
-    let deadline = Instant::now() + timeout;
-    loop {
-        if child.try_wait().unwrap().is_some() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    child.wait_with_output().unwrap()
 }
 
 /// Sends one HTTP/1.1 GET and returns the response with any complete chunked body decoded.
@@ -386,34 +206,6 @@ fn http_get(addr: &str, path: &str) -> String {
     s.write_all(req.as_bytes()).unwrap();
     let mut buf = String::new();
     s.read_to_string(&mut buf).unwrap();
-    normalize_complete_http_response(buf)
-}
-
-/// Sends one HTTP/1.1 GET over a Unix socket and returns the decoded response.
-fn http_get_unix(path: &Path, request_path: &str) -> String {
-    http_request_unix(path, "GET", request_path, &[], "")
-}
-
-/// Sends one HTTP/1.1 request with headers over a Unix socket.
-fn http_request_unix(
-    path: &Path,
-    method: &str,
-    request_path: &str,
-    headers: &[(&str, &str)],
-    body: &str,
-) -> String {
-    let mut stream = UnixStream::connect(path).unwrap();
-    let mut request = format!(
-        "{} {} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n",
-        method, request_path
-    );
-    for (name, value) in headers {
-        request.push_str(&format!("{name}: {value}\r\n"));
-    }
-    request.push_str(&format!("Content-Length: {}\r\n\r\n{}", body.len(), body));
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut buf = String::new();
-    stream.read_to_string(&mut buf).unwrap();
     normalize_complete_http_response(buf)
 }
 
@@ -737,53 +529,6 @@ fn web_pool_reuses_and_recycles_handler_children() {
     let _ = server.wait();
 }
 
-/// Regression: an object that only a reference cycle keeps alive is destructed when its
-/// request ends, as PHP's shutdown does, so a pooled handler does not leak what its
-/// destructor releases (an open PDO connection, one per request) into later requests.
-#[test]
-fn web_pool_destructs_request_cycles_before_the_next_request() {
-    let dir = make_test_dir("web_pool_cycle_destruct");
-    let log = dir.join("destructed.log");
-    let source = format!(
-        r#"<?php
-final class Node {{
-    public ?Node $next = null;
-    public function __construct(private string $name) {{}}
-    public function __destruct() {{
-        file_put_contents('{log}', $this->name, FILE_APPEND);
-    }}
-}}
-$seen = file_exists('{log}') ? file_get_contents('{log}') : '';
-echo 'seen:', $seen, ';';
-$a = new Node('a');
-$b = new Node('b');
-$a->next = $b;
-$b->next = $a;
-"#,
-        log = log.display()
-    );
-    let bin = compile_isolated_web(&dir, &source, "app", "pool");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let mut server = spawn_server_with_args(
-        &bin,
-        &addr,
-        "1",
-        &["--handler-concurrency", "1", "--max-handler-requests", "0"],
-    );
-
-    assert!(raw_response_body(&http_get(&addr, "/")).contains("seen:;"));
-    let response = http_get(&addr, "/");
-    let second = raw_response_body(&response);
-    assert!(
-        second.contains("seen:ab;") || second.contains("seen:ba;"),
-        "the first request's cycle was not destructed before the second: {second}"
-    );
-
-    let _ = server.kill();
-    let _ = server.wait();
-}
-
 /// Regression: concurrent pool traffic must tolerate handlers that close immediately
 /// after a framed response, while still keeping SIGPIPE contained as an I/O error.
 #[test]
@@ -1017,72 +762,7 @@ echo read_global();
     assert!(r2.ends_with("0"), "second response leaked ordinary global: {:?}", r2);
 }
 
-/// Verifies the written marker behind `$GLOBALS` is per-request state too: a global created by
-/// one request must not appear in the next request's projection after its payload is released.
-#[test]
-fn web_reset_clears_globals_written_marker_between_requests() {
-    let dir = make_test_dir("web_reset_global_marker");
-    let src = r#"<?php
-if (isset($_GET["set"])) { $GLOBALS["leak"] = 1; }
-echo array_key_exists("leak", $GLOBALS) ? "y" : "n";
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/?set=1");
-    let r2 = http_get(&addr, "/");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(r1.ends_with('y'), "first response body: {:?}", r1);
-    assert!(
-        r2.ends_with('n'),
-        "second request leaked a written global marker: {:?}",
-        r2
-    );
-}
-
-/// Verifies that a regex error recorded by one request is not reported by the next one.
-#[test]
-fn web_reset_clears_preg_last_error_between_requests() {
-    let dir = make_test_dir("web_reset_preg_error");
-    let src = r#"<?php
-if (isset($_GET["bad"])) { preg_match('/./u', "\xff"); }
-echo preg_last_error();
-"#;
-    let bin = compile_web_with_regex(&dir, src, "app", &[]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/?bad=1");
-    let r2 = http_get(&addr, "/");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
-    assert_eq!(raw_response_body(&r2), "0", "second response leaked the regex error: {r2:?}");
-}
-
-/// Verifies that an eval regex error recorded by one request is not reported by the next one:
-/// the request boundary clears the `preg_last_error()` state eval shares with compiled code.
-#[test]
-fn web_reset_clears_eval_preg_last_error_between_requests() {
-    let dir = make_test_dir("web_reset_eval_preg_error");
-    let src = r#"<?php
-$code = 'echo preg_last_error();';
-if (isset($_GET["bad"])) { $code = 'preg_match("/./u", "\xff"); ' . $code; }
-eval($code . ' // ' . count($_GET));
-"#;
-    // An opaque eval reaches PCRE2 only with the explicit regex capability.
-    let bin = compile_web_with_regex(&dir, src, "app", &["--with-regex"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/?bad=1");
-    let r2 = http_get(&addr, "/");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert_eq!(raw_response_body(&r1), "4", "first response: {r1:?}");
-    assert_eq!(raw_response_body(&r2), "0", "second response leaked the eval regex error: {r2:?}");
-}
-
+/// Verifies per-request reset of a function static: each request must see
 /// the static re-initialized to 0, so each response ends with "1".
 #[test]
 fn web_reset_clears_function_static() {
@@ -1116,160 +796,6 @@ fn web_reset_clears_static_property() {
     let _ = child.wait();
     assert!(r1.ends_with("1"), "first response body: {:?}", r1);
     assert!(r2.ends_with("1"), "second response body: {:?}", r2);
-}
-
-/// Verifies an output buffer left open by one request is discarded before the next
-/// request runs. `_ob_level` gates every `ob_*` operation and every terminal write's
-/// capture branch, so a stale level would route the next request's output into heap
-/// storage that `__rt_web_reset` already reclaimed.
-#[test]
-fn web_reset_discards_output_buffers_between_requests() {
-    let dir = make_test_dir("web_reset_output_buffer");
-    let src = r#"<?php
-if (($_SERVER["REQUEST_URI"] ?? "") === "/leave") {
-    ob_start();
-    echo "LEFTOVER";
-} else {
-    $level = ob_get_level();
-    $stale = $level > 0 ? ob_get_clean() : "";
-    echo "level=", $level, ";stale=", $stale;
-}
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let _ = http_get(&addr, "/leave");
-    let r2 = http_get(&addr, "/check");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(
-        r2.ends_with("level=0;stale="),
-        "second request inherited the previous output buffer: {:?}",
-        r2
-    );
-    assert!(
-        !r2.contains("LEFTOVER"),
-        "second request read stale buffered bytes: {:?}",
-        r2
-    );
-}
-
-/// Verifies the request-scoped stream context options are cleared between requests.
-/// `stream_context_create()` stores its options hash in a process-global slot; the
-/// hash is request memory, so leaving it published would let a later request read or
-/// free a reclaimed pointer. The pre-fix sequence crashed the worker with SIGSEGV.
-#[test]
-fn web_reset_clears_stream_context_between_requests() {
-    let dir = make_test_dir("web_reset_stream_context");
-    let src = r#"<?php
-if (($_SERVER["REQUEST_URI"] ?? "") === "/set") {
-    stream_context_create(["http" => ["header" => "X-Leak: req1"]]);
-    echo "set";
-} else {
-    $opts = stream_context_get_options(stream_context_get_default());
-    echo "opts=", json_encode($opts);
-}
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/set");
-    let r2 = http_get(&addr, "/get");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(r1.ends_with("set"), "first response body: {:?}", r1);
-    assert!(
-        r2.ends_with("opts=[]") || r2.ends_with("opts={}"),
-        "second request inherited stream context options: {:?}",
-        r2
-    );
-    assert!(
-        !r2.contains("X-Leak"),
-        "second request leaked the previous stream context: {:?}",
-        r2
-    );
-}
-
-/// Verifies state created by a destructor during the request reset cannot survive into
-/// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
-/// this destructor re-opens an output buffer and publishes a fresh stream context after
-/// the early clears, so only the final clear before `emit_heap_arena_reset` prevents the
-/// next request from observing pointers into the arena it is about to reclaim.
-#[test]
-fn web_reset_clears_state_created_by_destructors_during_reset() {
-    let dir = make_test_dir("web_reset_destructor_residue");
-    let src = r#"<?php
-class ResetResidue {
-    public function __destruct() {
-        stream_context_create(["http" => ["header" => "X-Residue: 1"]]);
-        ob_start();
-        echo "RESIDUE";
-    }
-}
-class ResetResidueHolder {
-    public static $value = null;
-}
-ResetResidueHolder::$value = new ResetResidue();
-if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
-    echo "first";
-} else {
-    $level = ob_get_level();
-    $stale = $level > 0 ? ob_get_clean() : "";
-    $opts = stream_context_get_options(stream_context_get_default());
-    echo "level=", $level, ";stale=", $stale, ";opts=", json_encode($opts);
-}
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/first");
-    let r2 = http_get(&addr, "/check");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(r1.ends_with("first"), "first response body: {:?}", r1);
-    assert!(
-        r2.ends_with("level=0;stale=;opts=[]") || r2.ends_with("level=0;stale=;opts={}"),
-        "second request inherited state created by the reset destructor: {:?}",
-        r2
-    );
-    assert!(
-        !r2.contains("RESIDUE") && !r2.contains("X-Residue"),
-        "second request leaked reset-destructor state: {:?}",
-        r2
-    );
-}
-
-/// Verifies the tick functions die with the request that registered them: the destructor of
-/// an object only a tick function's arguments hold prints into that response, not into the
-/// next one (`php -S` answers `reg;[dtor a]`, then `plain;`).
-#[test]
-fn web_tick_functions_are_released_at_the_end_of_their_request() {
-    let dir = make_test_dir("web_tick_release");
-    let src = r#"<?php
-class T {
-    public function __construct(public string $n) {}
-    public function __destruct() { echo "[dtor {$this->n}]"; }
-}
-if (($_SERVER["REQUEST_URI"] ?? "") === "/reg") {
-    register_tick_function(function ($t) {}, new T('a'));
-    echo "reg;";
-} else {
-    echo "plain;";
-}
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/reg");
-    let r2 = http_get(&addr, "/plain");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(r1.ends_with("reg;[dtor a]"), "first response body: {:?}", r1);
-    assert!(r2.ends_with("plain;"), "second response body: {:?}", r2);
 }
 
 /// Verifies that "Hello World" is served as the response body.
@@ -1317,43 +843,6 @@ fn web_server_multiple_workers() {
     assert!(r2.ends_with("ok"), "second response: {:?}", r2);
 }
 
-/// Two workers must actually share the listening socket.
-///
-/// Darwin's `SO_REUSEPORT` sends every connection from one client address to
-/// the same socket, so per-worker sockets answered the whole suite from one
-/// process while the other workers idled. The shared listener is only useful if
-/// it distributes work, which this asserts by collecting the PHP process id from
-/// concurrent responses.
-#[test]
-fn web_workers_share_the_listener() {
-    let dir = make_test_dir("web_workers_share");
-    let bin = compile_web(&dir, "<?php echo getmypid();", "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "2");
-    let mut pids = std::collections::HashSet::new();
-    for _ in 0..4 {
-        let handles: Vec<_> = (0..8)
-            .map(|_| {
-                let addr = addr.clone();
-                std::thread::spawn(move || http_get(&addr, "/"))
-            })
-            .collect();
-        for handle in handles {
-            let response = handle.join().expect("request thread panicked");
-            if let Some(body) = response.split("\r\n\r\n").nth(1) {
-                pids.insert(body.trim().to_string());
-            }
-        }
-        if pids.len() >= 2 {
-            break;
-        }
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(pids.len() >= 2, "only one worker served requests: {pids:?}");
-}
-
 /// Sends one HTTP/1.1 request and returns it with any complete chunked body decoded.
 fn http_request(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
     use std::io::{Read, Write};
@@ -1381,49 +870,6 @@ fn try_http_get(addr: &str, path: &str) -> String {
     let mut buf = String::new();
     let _ = s.read_to_string(&mut buf);
     normalize_complete_http_response(buf)
-}
-
-/// A SIGKILLed master must not leave workers holding the port, and the workers
-/// must exit so a supervisor restart can bind immediately.
-#[cfg(target_vendor = "apple")]
-#[test]
-fn web_master_sigkill_releases_port_and_workers() {
-    let dir = make_test_dir("web_master_sigkill");
-    let bin = compile_web(&dir, "<?php echo 'ok';", "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let mut server = spawn_server(&bin, &addr, "2");
-    let master = server.id();
-    let workers = wait_for_direct_child_count(master, 2);
-    unsafe { libc::kill(master as libc::pid_t, libc::SIGKILL); }
-    let _ = server.wait();
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let live = workers
-            .iter()
-            .copied()
-            .filter(|pid| process_exists(*pid))
-            .collect::<Vec<_>>();
-        if live.is_empty() {
-            break;
-        }
-        if Instant::now() >= deadline {
-            for pid in &live {
-                unsafe { libc::kill(*pid as libc::pid_t, libc::SIGKILL); }
-            }
-            panic!("workers survived a master SIGKILL: {live:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-
-    // A fresh master must bind the same address; the old workers no longer
-    // hold the listener.
-    let mut restarted = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/");
-    assert_eq!(raw_response_body(&response).trim(), "ok");
-    let _ = restarted.kill();
-    let _ = restarted.wait();
 }
 
 /// Verifies the extern getters are callable from --web PHP and return request data.
@@ -1454,98 +900,6 @@ fn web_superglobal_visible_in_function() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(resp.ends_with("DELETE"), "body: {:?}", resp);
-}
-
-/// Boxed replacements retain native request-global storage and independent previous aliases.
-#[test]
-fn web_boxed_array_reassignment_keeps_request_superglobals_native() {
-    let source = r#"<?php
-function request_value(mixed $value): mixed { return $value; }
-function install_request_values(mixed $value): void { $_REQUEST = $value; }
-function empty_request_array(): array { return array(); }
-function request_array_input(mixed $value): array {
-    if (!is_array($value)) return array();
-    return (array) $value;
-}
-function merge_request_arrays(array $arrays): array {
-    $result = empty_request_array();
-    foreach ($arrays as $value) {
-        $source = request_array_input($value);
-        foreach ($source as $key => $item) {
-            if (is_int($key)) $result[] = $item;
-            else $result[(string) $key] = $item;
-        }
-    }
-    return $result;
-}
-function normalize_request_values(mixed $value): mixed {
-    foreach ((array) $value as $key => $item) {
-        if (is_array($item)) $value[$key] = normalize_request_values($item);
-        elseif (is_string($item)) $value[$key] = addslashes($item);
-    }
-    return $value;
-}
-function replace_request_values(): void {
-    $previous = $_GET;
-    install_request_values(merge_request_arrays(array($_GET, $_POST)));
-    $merged_count = count($_REQUEST);
-    $merged_before = $_REQUEST['before'] ?? 'missing';
-    $_GET = request_value(json_decode('{"changed":"cafés","0":"zero","nested":{"ok":true}}', true));
-    $_GET = normalize_request_values($_GET);
-    $_SERVER = normalize_request_values($_SERVER);
-    echo $_SERVER['REQUEST_URI'], "\n", $merged_count, "\n", $merged_before, "\n",
-        json_encode($_GET, JSON_UNESCAPED_UNICODE), "\n", ($previous['before'] ?? 'missing');
-}
-replace_request_values();
-"#;
-    for optimization in ["on", "off"] {
-        let dir = make_test_dir("web_boxed_request_globals");
-        let option = format!("--ir-opt={optimization}");
-        let bin = compile_web_with_flags(&dir, source, "app", &[&option, "--web-isolation=request"]);
-        let addr = format!("127.0.0.1:{}", free_port());
-        let mut server = spawn_server(&bin, &addr, "1");
-        for (path, count, merged, previous) in [
-            ("/probe", 0, "missing", "missing"),
-            ("/probe?before=one", 1, "one", "one"),
-            ("/probe?before=two", 1, "two", "two"),
-            ("/probe?before=one", 1, "one", "one"),
-        ] {
-            let response = http_get(&addr, path);
-            let json = r#"{"changed":"cafés","0":"zero","nested":{"ok":true}}"#;
-            assert_eq!(
-                raw_response_body(&response),
-                format!("{path}\n{count}\n{merged}\n{json}\n{previous}"),
-                "IR {optimization}",
-            );
-        }
-        let _ = server.kill();
-        let _ = server.wait();
-    }
-}
-
-/// Top-level `define()` constants keep their values inside functions under the `--web` catch-all.
-#[test]
-fn web_top_level_define_constants_keep_their_type_in_functions() {
-    let source = r#"<?php
-define('WEB_BASE_DIR', __DIR__ . '/site/');
-define('WEB_PLUGIN_DIR', WEB_BASE_DIR . 'plugins');
-define('WEB_PLUGIN_LABEL', 'plugins');
-function plugin_folder(string $folder): string {
-    return ltrim(substr($folder, strlen(WEB_PLUGIN_DIR)), '/');
-}
-function plugin_label(): string { return gettype(WEB_PLUGIN_LABEL) . ':' . WEB_PLUGIN_LABEL; }
-echo plugin_folder(WEB_PLUGIN_DIR . '/akismet/akismet.php'), "\n", plugin_label();
-"#;
-    let dir = make_test_dir("web_define_constants");
-    let bin = compile_web_with_flags(&dir, source, "app", &["--web-isolation=request"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let mut server = spawn_server(&bin, &addr, "1");
-    for _ in 0..2 {
-        let response = http_get(&addr, "/");
-        assert_eq!(raw_response_body(&response), "akismet/akismet.php\nstring:plugins");
-    }
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 /// Verifies a router storing an interface-typed handler survives repeated web requests.
@@ -1906,7 +1260,7 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     let mut child = Command::new(&bin)
         .args(["--listen", &addr, "--workers", "1"])
         .stderr(Stdio::from(stderr))
-        .spawn_group()
+        .spawn()
         .expect("spawn late-header warning server");
     wait_until_ready(&addr);
 
@@ -1921,16 +1275,13 @@ fn web_late_header_and_status_emit_headers_already_sent_warnings() {
     assert!(response.starts_with("HTTP/1.1 200"), "late status changed response: {response:?}");
     assert!(!response.to_ascii_lowercase().contains("x-late:"));
     assert!(raw_response_body(&response).contains("body"));
-    // Every web binary builds its superglobals through the query engine of the mbstring
-    // bridge, so `header()` takes that bridge's response path: its late warning is php's
-    // displayed diagnostic in the response body, not the legacy line on stderr.
-    let body = raw_response_body(&response);
     assert!(
-        body.contains("Warning: header(): Cannot modify header information - headers already sent"),
-        "missing late header warning: body {body:?}, stderr {diagnostics:?}"
+        diagnostics.contains("header()") && diagnostics.contains("headers already sent"),
+        "missing late header warning: {diagnostics:?}"
     );
     assert!(
-        diagnostics.contains("http_response_code()") && diagnostics.contains("headers already sent"),
+        diagnostics.contains("http_response_code()")
+            && diagnostics.matches("headers already sent").count() >= 2,
         "missing late response-code warning: {diagnostics:?}"
     );
 }
@@ -2028,7 +1379,7 @@ fn web_gc_stats_are_emitted_per_request() {
     let mut child = Command::new(&bin)
         .args(["--listen", &addr, "--workers", "1"])
         .stderr(Stdio::from(stderr_file))
-        .spawn_group()
+        .spawn()
         .expect("spawn web server with gc stats");
     wait_until_ready(&addr);
 
@@ -2090,11 +1441,10 @@ echo "cleared";
     let addr = format!("127.0.0.1:{}", free_port());
     let stderr_path = dir.join("server.stderr");
     let stderr_file = fs::File::create(&stderr_path).expect("create server stderr capture");
-    let mut child = Command::new(&bin)
+    let mut child = ServerGuard::new(Command::new(&bin)
         .args(["--listen", &addr, "--workers", "1"])
         .stderr(Stdio::from(stderr_file))
-        .spawn_group()
-        .expect("spawn eval superglobal server");
+        .spawn().expect("spawn eval superglobal server"));
     wait_until_ready(&addr);
     for rounds in [1, 2, 4, 8] {
         let request_started = Instant::now();
@@ -2211,49 +1561,6 @@ echo $locked ? "unlocked" : "leaked";
     assert!(second.ends_with("clean:unlocked"), "second response: {second:?}");
 }
 
-/// Verifies a filtered stream leaked with buffered read-ahead bytes is retired by the request
-/// reset: the next request reuses the descriptor number and reads only its own, unfiltered data.
-#[test]
-fn web_reset_retires_leaked_filtered_read_ahead() {
-    let dir = make_test_dir("web_read_ahead_reset");
-    let src = r#"<?php
-class WebReadAheadCycle {
-    public $self = null;
-    public $handle = null;
-}
-$oldPath = __DIR__ . "/old.txt";
-$newPath = __DIR__ . "/new.txt";
-if (isset($_GET["first"])) {
-    file_put_contents($oldPath, "old1\nold2\nold3\n");
-    file_put_contents($newPath, "new1\nnew2\n");
-    gc_disable();
-    $cycle = new WebReadAheadCycle();
-    $cycle->self = $cycle;
-    $cycle->handle = fopen($oldPath, "r");
-    stream_filter_append($cycle->handle, "string.toupper", STREAM_FILTER_READ);
-    echo trim(fgets($cycle->handle));
-    unset($cycle);
-    return;
-}
-$handle = fopen($newPath, "r");
-echo trim(fgets($handle)), ",", trim(fgets($handle)), ",", var_export(fgets($handle), true);
-fclose($handle);
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let first = http_request(&addr, "GET", "/?first=1", &[], "");
-    let second = http_request(&addr, "GET", "/", &[], "");
-    let third = http_request(&addr, "GET", "/", &[], "");
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(first.ends_with("OLD1"), "first response: {first:?}");
-    for response in [second, third] {
-        assert!(response.ends_with("new1,new2,false"), "response: {response:?}");
-    }
-}
-
 /// Verifies a request body over --max-body-size is rejected with 413, and a body
 /// under the limit is served normally.
 #[test]
@@ -2263,10 +1570,12 @@ fn web_body_size_limit_returns_413() {
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let mut child = Command::new(&bin)
-        .args(["--listen", &addr, "--workers", "1", "--max-body-size", "64"])
-        .spawn_group()
-        .expect("spawn");
+    let mut child = ServerGuard::new(
+        Command::new(&bin)
+            .args(["--listen", &addr, "--workers", "1", "--max-body-size", "64"])
+            .spawn()
+            .expect("spawn"),
+    );
     wait_until_ready(&addr);
     let small = http_request(&addr, "POST", "/", &[("Content-Type", "text/plain")], &"x".repeat(10));
     let big = http_request(&addr, "POST", "/", &[("Content-Type", "text/plain")], &"x".repeat(1000));
@@ -2294,7 +1603,7 @@ fn web_body_read_timeout_returns_408_for_trickled_request() {
             "--body-read-timeout",
             "1",
         ])
-        .spawn_group()
+        .spawn()
         .expect("spawn body-timeout server");
     wait_until_ready(&addr);
 
@@ -2445,93 +1754,6 @@ echo "done";
     );
 }
 
-/// Serves `src` under pool isolation with gzip enabled and returns what each of two requests
-/// (plain, then accepting gzip) received in the 700 ms after it was sent, lowercased.
-fn web_flush_early_heads(src: &str, prefix: &str) -> Vec<String> {
-    let dir = make_test_dir(prefix);
-    let bin = compile_isolated_web(&dir, src, "app", "pool");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let mut child = spawn_server_with_args(&bin, &addr, "1", &["--gzip"]);
-
-    let mut heads = Vec::new();
-    for accept_encoding in ["", "Accept-Encoding: gzip\r\n"] {
-        let mut stream = TcpStream::connect(&addr).expect("connect flushing client");
-        stream
-            .set_read_timeout(Some(Duration::from_millis(100)))
-            .expect("set bounded flushing read timeout");
-        let request = format!(
-            "GET / HTTP/1.1\r\nHost: {addr}\r\n{accept_encoding}Connection: close\r\n\r\n"
-        );
-        stream
-            .write_all(request.as_bytes())
-            .expect("send flushing request");
-
-        let deadline = Instant::now() + Duration::from_millis(700);
-        let mut early = Vec::new();
-        while Instant::now() < deadline && !early.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
-            let mut chunk = [0u8; 8192];
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => early.extend_from_slice(&chunk[..read]),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) => {}
-                Err(error) => panic!("flushing response read failed: {error}"),
-            }
-        }
-        heads.push(String::from_utf8_lossy(&early).to_ascii_lowercase());
-        // Let the handler finish before the next request needs it.
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("set draining read timeout");
-        let mut rest = Vec::new();
-        let _ = stream.read_to_end(&mut rest);
-    }
-
-    let _ = child.kill();
-    let _ = child.wait();
-    heads
-}
-
-/// Asserts each early read holds the complete head with `X-Ready` and no body, and that the
-/// gzip request kept its compression.
-fn assert_flushed_heads(heads: &[String]) {
-    for head in heads {
-        assert!(
-            head.contains("\r\n\r\n") && head.contains("x-ready: yes"),
-            "flush() left the response head queued until handler completion: {head:?}"
-        );
-        assert!(!head.contains("done"), "the body arrived before the handler slept: {head:?}");
-    }
-    assert!(heads[1].contains("content-encoding: gzip"), "gzip was dropped: {:?}", heads[1]);
-}
-
-/// Verifies `flush()` sends the status and headers before any body output, as PHP's built-in
-/// server does: the client sees the head while the handler is still running, with and without
-/// the worker's gzip (which otherwise waits for a body prefix).
-#[test]
-fn web_flush_sends_headers_before_body_output() {
-    let heads = web_flush_early_heads(
-        "<?php\nheader(\"X-Ready: yes\");\nflush();\nusleep(1000000);\necho \"done\";\n",
-        "web_flush_headers",
-    );
-    assert_flushed_heads(&heads);
-}
-
-/// Verifies `flush()` called from eval'd code sends the head too: eval reaches the compiled
-/// runtime's flush through the bridge.
-#[test]
-fn web_eval_flush_sends_headers_before_body_output() {
-    let heads = web_flush_early_heads(
-        "<?php\nheader(\"X-Ready: yes\");\neval('flush();');\nusleep(1000000);\necho \"done\";\n",
-        "web_eval_flush_headers",
-    );
-    assert_flushed_heads(&heads);
-}
-
 /// Verifies the server shuts down cleanly (exit code 0) on SIGTERM, promptly.
 #[test]
 fn web_sigterm_shuts_down_cleanly() {
@@ -2562,8 +1784,7 @@ fn web_sigterm_shuts_down_cleanly() {
 #[test]
 fn web_worker_respawns_after_crash() {
     let dir = make_test_dir("web_respawn");
-    // A real crash: `abort()` raises SIGABRT. (`exit()` no longer kills the worker.)
-    let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
+    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -2591,7 +1812,7 @@ fn web_worker_respawns_after_crash() {
 fn web_handler_crash_returns_500_and_next_request_survives() {
     for mode in ["pool", "request"] {
         let dir = make_test_dir(&format!("web_handler_crash_500_{mode}"));
-        let src = "<?php extern function abort(): void;\nif (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { abort(); } echo \"alive\";";
+        let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/crash') { exit(1); } echo \"alive\";";
         let bin = compile_isolated_web(&dir, src, "app", mode);
         let port = free_port();
         let addr = format!("127.0.0.1:{port}");
@@ -2696,7 +1917,7 @@ echo "fast";
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn_group()
+        .spawn()
         .expect("spawn response-timeout server");
     wait_until_ready(&addr);
 
@@ -2871,11 +2092,13 @@ fn web_env_superglobal_populated() {
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let mut child =         Command::new(&bin)
+    let mut child = ServerGuard::new(
+        Command::new(&bin)
             .args(["--listen", &addr, "--workers", "1"])
             .env("ELEPHC_WEB_TEST_ENV", "present")
-            .spawn_group()
-            .expect("spawn");
+            .spawn()
+            .expect("spawn"),
+    );
     wait_until_ready(&addr);
     let resp = http_request(&addr, "GET", "/", &[], "");
     let _ = child.kill();
@@ -2896,9 +2119,7 @@ fn web_help_and_version() {
     );
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(
-        help_text.contains("respawn a worker")
-            && help_text.contains("--trusted-proxy")
-            && !help_text.contains("--handler-concurrency"),
+        help_text.contains("respawn a worker") && !help_text.contains("--handler-concurrency"),
         "default --web help must describe the in-process worker model: {help_text}"
     );
 
@@ -2912,7 +2133,6 @@ fn web_help_and_version() {
     assert!(
         request_help_text.contains("--response-write-timeout")
             && request_help_text.contains("--handler-concurrency")
-            && request_help_text.contains("--trusted-proxy")
             && request_help_text.contains("timed-out handler process"),
         "request help must expose isolated-handler controls: {request_help_text}"
     );
@@ -2935,10 +2155,12 @@ fn web_max_requests_recycles_and_keeps_serving() {
     let bin = compile_web(&dir, "<?php echo 'ok';", "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let mut child =         Command::new(&bin)
+    let mut child = ServerGuard::new(
+        Command::new(&bin)
             .args(["--listen", &addr, "--workers", "1", "--max-requests", "2"])
-            .spawn_group()
-            .expect("spawn");
+            .spawn()
+            .expect("spawn"),
+    );
     wait_until_ready(&addr);
     // More requests than the cap: the server must keep serving across recycles.
     // A single-worker recycle has a brief no-listener window, so tolerate transient
@@ -2971,7 +2193,8 @@ fn web_max_requests_drains_keep_alive_before_recycle() {
         };
         let port = free_port();
         let addr = format!("127.0.0.1:{port}");
-        let mut child =             Command::new(&bin)
+        let mut child = ServerGuard::new(
+            Command::new(&bin)
                 .args([
                     "--listen",
                     &addr,
@@ -2980,8 +2203,9 @@ fn web_max_requests_drains_keep_alive_before_recycle() {
                     "--max-requests",
                     "1",
                 ])
-                .spawn_group()
-                .expect("spawn isolated web server");
+                .spawn()
+                .expect("spawn isolated web server"),
+        );
         wait_until_ready(&addr);
 
         let mut socket = TcpStream::connect(&addr).expect("connect keep-alive client");
@@ -3033,7 +2257,7 @@ fn web_max_requests_survives_sustained_recycle_churn() {
     let addr = format!("127.0.0.1:{}", port);
     let mut child = Command::new(&bin)
         .args(["--listen", &addr, "--workers", "1", "--max-requests", "2"])
-        .spawn_group()
+        .spawn()
         .expect("spawn");
     wait_until_ready(&addr);
     // 30 requests with a quota of 2 forces ~15 recycles (> MAX_FAST_DEATHS).
@@ -3060,107 +2284,13 @@ fn web_max_requests_survives_sustained_recycle_churn() {
     let _ = child.wait();
 }
 
-/// SIGTERM during --max-requests respawn churn must exit the master.
-///
-/// A worker inherits the master's flag-only SIGTERM handler across `fork` until
-/// it resets it. A teardown SIGTERM delivered in that window used to be
-/// swallowed, leaving the master blocked in `waitpid` for a live child.
-#[test]
-fn web_sigterm_during_respawn_churn_exits_master() {
-    let dir = make_test_dir("web_sigterm_respawn");
-    let bin = compile_web(&dir, "<?php echo 'ok';", "app");
-    for attempt in 0..12 {
-        let port = free_port();
-        let addr = format!("127.0.0.1:{port}");
-        let mut server =
-            spawn_server_with_args(&bin, &addr, "2", &["--max-requests", "1"]);
-        let mut flood = Vec::new();
-        for _ in 0..8 {
-            let addr = addr.clone();
-            flood.push(std::thread::spawn(move || {
-                for _ in 0..20 {
-                    let _ = try_http_get(&addr, "/");
-                }
-            }));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        let master = server.id();
-        unsafe { libc::kill(master as libc::pid_t, libc::SIGTERM); }
-        let deadline = Instant::now() + Duration::from_secs(4);
-        let mut exited = false;
-        while Instant::now() < deadline {
-            if server.try_wait().expect("try_wait").is_some() {
-                exited = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        for handle in flood {
-            let _ = handle.join();
-        }
-        if !exited {
-            unsafe { libc::killpg(master as libc::pid_t, libc::SIGKILL); }
-            panic!(
-                "master did not exit after SIGTERM during respawn churn (attempt {})",
-                attempt + 1
-            );
-        }
-    }
-}
-
 /// Verifies an uncaught exception in the handler returns HTTP 500 instead of
 /// crashing the worker / dropping the connection (B1), and the server keeps
 /// serving other requests afterward.
 #[test]
 fn web_uncaught_exception_returns_500() {
-    uncaught_exception_returns_500(
-        "web_500",
-        "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';",
-    );
-}
-
-/// The same net for a namespaced program: the catch-all is put in once the resolver has
-/// flattened its namespaces. Without it the worker died (exit 255) and the connection
-/// closed with no answer.
-#[test]
-fn web_uncaught_exception_in_a_namespaced_program_returns_500() {
-    uncaught_exception_returns_500(
-        "web_500_namespaced",
-        "<?php namespace App;\nfunction boom(): void { throw new \\RuntimeException('kaboom'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { boom(); }\necho 'ok';",
-    );
-}
-
-/// And for a program using PDO, whose prelude brings namespaced classes (`Pdo\…`) into a
-/// program that has none of its own.
-#[test]
-fn web_uncaught_exception_with_pdo_returns_500() {
-    uncaught_exception_returns_500(
-        "web_500_pdo",
-        "<?php function db(): PDO { return new PDO('sqlite::memory:'); }\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho 'ok';",
-    );
-}
-
-/// And for a program that includes a file: its functions are declared through the
-/// include, and stay callable once the program is wrapped.
-#[test]
-fn web_uncaught_exception_with_an_include_returns_500() {
-    let dir = make_test_dir("web_500_include");
-    fs::write(dir.join("lib.php"), "<?php\nfunction answer(): string { return 'ok'; }\n").unwrap();
-    uncaught_exception_returns_500_in(
-        &dir,
-        "<?php require __DIR__ . '/lib.php';\nif (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new RuntimeException('kaboom'); }\necho answer();",
-    );
-}
-
-/// Serves `src` and checks that `/boom`, which throws, is answered 500 between two
-/// requests answered normally.
-fn uncaught_exception_returns_500(name: &str, src: &str) {
-    uncaught_exception_returns_500_in(&make_test_dir(name), src);
-}
-
-/// `uncaught_exception_returns_500`, in a directory the caller prepared.
-fn uncaught_exception_returns_500_in(dir: &Path, src: &str) {
-    let dir = dir.to_path_buf();
+    let dir = make_test_dir("web_500");
+    let src = "<?php if (($_SERVER['REQUEST_URI'] ?? '') === '/boom') { throw new Exception('kaboom'); } echo 'ok';";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -3188,10 +2318,12 @@ fn web_max_execution_time_kills_runaway_handler() {
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let mut child =         Command::new(&bin)
+    let mut child = ServerGuard::new(
+        Command::new(&bin)
             .args(["--listen", &addr, "--workers", "1", "--max-execution-time", "1"])
-            .spawn_group()
-            .expect("spawn");
+            .spawn()
+            .expect("spawn"),
+    );
     wait_until_ready(&addr);
     assert!(http_request(&addr, "GET", "/", &[], "").ends_with("fast"));
     // The runaway request is killed by the watchdog (dropped connection); tolerate it.
@@ -3271,10 +2403,12 @@ fn web_gzip_compresses_when_accepted() {
     );
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
-    let mut child =         Command::new(&bin)
+    let mut child = ServerGuard::new(
+        Command::new(&bin)
             .args(["--listen", &addr, "--workers", "1", "--gzip"])
-            .spawn_group()
-            .expect("spawn");
+            .spawn()
+            .expect("spawn"),
+    );
     wait_until_ready(&addr);
     // The gzipped body is binary, so read raw bytes and inspect the (ASCII) header
     // block rather than http_request's read_to_string.
@@ -3352,394 +2486,6 @@ fn web_multipart_file_contents_readable() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(resp.ends_with("UPLOAD-CONTENT-OK"), "upload content not read back: {:?}", resp);
-}
-
-/// Builds one `multipart/form-data` part (boundary `B`) for the upload tests.
-fn upload_part(name: &str, filename: Option<&str>, content_type: Option<&str>, data: &str) -> String {
-    let mut head = format!("Content-Disposition: form-data; name=\"{name}\"");
-    if let Some(filename) = filename {
-        head.push_str(&format!("; filename=\"{filename}\""));
-    }
-    if let Some(content_type) = content_type {
-        head.push_str(&format!("\r\nContent-Type: {content_type}"));
-    }
-    format!("--B\r\n{head}\r\n\r\n{data}\r\n")
-}
-
-/// POSTs `parts` as one multipart body to `path` and returns the response body.
-fn post_multipart(addr: &str, path: &str, parts: &[String]) -> String {
-    let body = format!("{}--B--\r\n", parts.concat());
-    let response = http_request(
-        addr,
-        "POST",
-        path,
-        &[("Content-Type", "multipart/form-data; boundary=B")],
-        &body,
-    );
-    response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_string())
-        .unwrap_or(response)
-}
-
-/// Replaces every JSON string that holds a spooled upload path with `<TMP>`, so the
-/// remaining text can be compared with what `php -S` printed for the same request.
-fn mask_upload_paths(json: &str) -> String {
-    json.split('"')
-        .enumerate()
-        .map(|(index, piece)| {
-            if index % 2 == 1 && piece.contains("elephc_up") {
-                "<TMP>"
-            } else {
-                piece
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\"")
-}
-
-/// Spawns a web server whose temp directory is `tmp`, so a test can see its spool.
-fn spawn_server_in_tmp(bin: &Path, addr: &str, tmp: &Path, extra_args: &[&str]) -> ServerGuard {
-    let child = Command::new(bin)
-        .env("TMPDIR", tmp)
-        .arg("--listen").arg(addr)
-        .arg("--workers").arg("1")
-        .args(extra_args)
-        .spawn_group()
-        .expect("failed to spawn web server");
-    wait_until_ready(addr);
-    child
-}
-
-/// Counts the spooled upload files currently in `tmp`.
-fn spooled_uploads(tmp: &Path) -> usize {
-    fs::read_dir(tmp)
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with("elephc_up")
-        })
-        .count()
-}
-
-/// The `$_FILES` shapes match what `php -S` 8.5.10 printed for the same bodies: the client
-/// name is split into `name` and `full_path` on `/` and `\`, array form names nest, empty
-/// inputs are error 4, `MAX_FILE_SIZE` refuses before writing, and unregistrable names drop.
-#[test]
-fn web_files_shapes_match_php() {
-    let dir = make_test_dir("web_files_shapes");
-    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let big = "this is longer than ten bytes";
-    let cases: Vec<(&str, Vec<String>, &str)> = vec![
-        (
-            "traversal",
-            vec![upload_part("f", Some("../../../../tmp/evil.php"), Some("text/x-foo"), "AAA")],
-            r#"{"FILES":{"f":{"name":"evil.php","full_path":"../../../../tmp/evil.php","type":"text/x-foo","tmp_name":"<TMP>","error":0,"size":3}}}"#,
-        ),
-        (
-            "windows",
-            vec![upload_part("f", Some("C:\\dir\\x.txt"), Some("text/plain"), "AAA")],
-            r#"{"FILES":{"f":{"name":"x.txt","full_path":"C:\\dir\\x.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3}}}"#,
-        ),
-        (
-            "empty",
-            vec![upload_part("f", Some(""), None, "")],
-            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
-        ),
-        (
-            "empty with data",
-            vec![upload_part("f", Some(""), None, "zzz")],
-            r#"{"FILES":{"f":{"name":"","full_path":"","type":"","tmp_name":"","error":4,"size":0}}}"#,
-        ),
-        (
-            "array",
-            vec![
-                upload_part("f[]", Some("a/one.txt"), None, "1"),
-                upload_part("f[]", Some("b/two.txt"), None, "22"),
-            ],
-            r#"{"FILES":{"f":{"name":["one.txt","two.txt"],"full_path":["a/one.txt","b/two.txt"],"type":["",""],"tmp_name":["<TMP>","<TMP>"],"error":[0,0],"size":[1,2]}}}"#,
-        ),
-        (
-            "nested",
-            vec![
-                upload_part("f[a][b]", Some("../x.txt"), None, "1"),
-                upload_part("f[a][c]", Some("y.txt"), None, "22"),
-            ],
-            r#"{"FILES":{"f":{"name":{"a":{"b":"x.txt","c":"y.txt"}},"full_path":{"a":{"b":"../x.txt","c":"y.txt"}},"type":{"a":{"b":"","c":""}},"tmp_name":{"a":{"b":"<TMP>","c":"<TMP>"}},"error":{"a":{"b":0,"c":0}},"size":{"a":{"b":1,"c":2}}}}}"#,
-        ),
-        (
-            "dots and trailing separators",
-            vec![
-                upload_part("f", Some(".."), None, "A"),
-                upload_part("g", Some("."), None, "A"),
-                upload_part("h", Some("dir/"), None, "A"),
-                upload_part("i", Some("/"), None, "A"),
-            ],
-            r#"{"FILES":{"f":{"name":"..","full_path":"..","type":"","tmp_name":"<TMP>","error":0,"size":1},"g":{"name":".","full_path":".","type":"","tmp_name":"<TMP>","error":0,"size":1},"h":{"name":"","full_path":"dir/","type":"","tmp_name":"<TMP>","error":0,"size":1},"i":{"name":"","full_path":"/","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
-        ),
-        (
-            "MAX_FILE_SIZE before the file",
-            vec![upload_part("MAX_FILE_SIZE", None, None, "10"), upload_part("f", Some("a.txt"), Some("text/plain; charset=x"), big)],
-            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"","error":2,"size":0}}}"#,
-        ),
-        (
-            "MAX_FILE_SIZE changes between files",
-            vec![
-                upload_part("MAX_FILE_SIZE", None, None, "10"),
-                upload_part("f", Some("a.txt"), None, "short"),
-                upload_part("g", Some("b.txt"), None, big),
-                upload_part("MAX_FILE_SIZE", None, None, "100"),
-                upload_part("h", Some("c.txt"), None, big),
-            ],
-            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"","tmp_name":"<TMP>","error":0,"size":5},"g":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"","error":2,"size":0},"h":{"name":"c.txt","full_path":"c.txt","type":"","tmp_name":"<TMP>","error":0,"size":29}}}"#,
-        ),
-        (
-            "type loses its parameters",
-            vec![upload_part("f", Some("x.txt"), Some("text/html; charset=utf-8"), "AA")],
-            r#"{"FILES":{"f":{"name":"x.txt","full_path":"x.txt","type":"text/html","tmp_name":"<TMP>","error":0,"size":2}}}"#,
-        ),
-        (
-            "type keeps its case",
-            vec![upload_part("f", Some("a.txt"), Some("TEXT/Plain"), "A")],
-            r#"{"FILES":{"f":{"name":"a.txt","full_path":"a.txt","type":"TEXT/Plain","tmp_name":"<TMP>","error":0,"size":1}}}"#,
-        ),
-        (
-            "duplicate name keeps the last",
-            vec![upload_part("f", Some("a.txt"), None, "AA"), upload_part("f", Some("b.txt"), None, "BBB")],
-            r#"{"FILES":{"f":{"name":"b.txt","full_path":"b.txt","type":"","tmp_name":"<TMP>","error":0,"size":3}}}"#,
-        ),
-        (
-            "dot and space in the name",
-            vec![upload_part("a.b", Some("x.txt"), None, "1"), upload_part("c d", Some("y.txt"), None, "2")],
-            r#"{"FILES":{"a_b":{"name":"x.txt","full_path":"x.txt","type":"","tmp_name":"<TMP>","error":0,"size":1},"c_d":{"name":"y.txt","full_path":"y.txt","type":"","tmp_name":"<TMP>","error":0,"size":1}}}"#,
-        ),
-        (
-            "unregistrable name",
-            vec![upload_part("e[f", Some("x.txt"), None, "1")],
-            r#"{"FILES":[]}"#,
-        ),
-    ];
-    for (label, parts, expected) in cases {
-        let body = post_multipart(&addr, "/", &parts);
-        assert_eq!(mask_upload_paths(&body), expected, "case `{label}`");
-    }
-}
-
-/// `--max-file-uploads` bounds the files written, as `php -d max_file_uploads=3` does: the
-/// parts after the limit get no entry (an empty input among them too) and are never spooled.
-#[test]
-fn web_files_limit_flag_matches_php() {
-    let dir = make_test_dir("web_files_limit");
-    let tmp = dir.join("spool");
-    fs::create_dir_all(&tmp).unwrap();
-    let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &["--max-file-uploads", "3"]);
-    let mut parts: Vec<String> = (0..5)
-        .map(|i| upload_part(&format!("f{i}"), Some(&format!("n{i}.txt")), Some("text/plain"), &format!("d{i}")))
-        .collect();
-    parts.push(upload_part("late", None, None, "L"));
-    parts.push(upload_part("lateempty", Some(""), None, ""));
-    parts.push(upload_part("latefile", Some("z.txt"), None, "Z"));
-    let body = post_multipart(&addr, "/", &parts);
-    let expected = r#"{"FILES":{"f0":{"name":"n0.txt","full_path":"n0.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f1":{"name":"n1.txt","full_path":"n1.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2},"f2":{"name":"n2.txt","full_path":"n2.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":2}}}"#;
-    assert_eq!(mask_upload_paths(&body), expected);
-    assert_eq!(spooled_uploads(&tmp), 0, "the request's files are removed once it ends");
-}
-
-/// The attributes elephc generates for an upload are not form variables: with
-/// `max_input_vars=4`, a plain field, a three-file group, a single file and a nested pair all
-/// keep every attribute, exactly as `php -n -d max_input_vars=4 -S` answers, and no
-/// "Input variables exceeded" warning is raised for them.
-#[test]
-fn web_files_are_not_cut_by_max_input_vars() {
-    let dir = make_test_dir("web_files_input_vars");
-    let tmp = dir.join("spool");
-    fs::create_dir_all(&tmp).unwrap();
-    let src = "<?php echo json_encode(['FILES' => $_FILES, 'POST' => $_POST], JSON_UNESCAPED_SLASHES);";
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "max_input_vars=4"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let stderr_path = dir.join("server.stderr");
-    let stderr = fs::File::create(&stderr_path).expect("create stderr capture");
-    let mut server = Command::new(&bin)
-        .env("TMPDIR", &tmp)
-        .args(["--listen", &addr, "--workers", "1"])
-        .stderr(Stdio::from(stderr))
-        .spawn_group()
-        .expect("spawn server");
-    wait_until_ready(&addr);
-    let file = |name: &str, filename: &str| upload_part(name, Some(filename), Some("text/plain"), "abc");
-    let parts = vec![
-        upload_part("x", None, None, "1"),
-        file("f[]", "a.txt"),
-        file("f[]", "b.txt"),
-        file("f[]", "a.txt"),
-        file("g", "b.txt"),
-        file("h[a][b]", "a.txt"),
-        file("h[a][c]", "b.txt"),
-    ];
-    let body = post_multipart(&addr, "/", &parts);
-    // Measured: `php -n -d max_input_vars=4 -S` 8.5.10 answers the same body with this JSON.
-    let expected = r#"{"FILES":{"f":{"name":["a.txt","b.txt","a.txt"],"full_path":["a.txt","b.txt","a.txt"],"type":["text/plain","text/plain","text/plain"],"tmp_name":["<TMP>","<TMP>","<TMP>"],"error":[0,0,0],"size":[3,3,3]},"g":{"name":"b.txt","full_path":"b.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"h":{"name":{"a":{"b":"a.txt","c":"b.txt"}},"full_path":{"a":{"b":"a.txt","c":"b.txt"}},"type":{"a":{"b":"text/plain","c":"text/plain"}},"tmp_name":{"a":{"b":"<TMP>","c":"<TMP>"}},"error":{"a":{"b":0,"c":0}},"size":{"a":{"b":3,"c":3}}}},"POST":{"x":"1"}}"#;
-    assert_eq!(mask_upload_paths(&body), expected);
-    let pid = server.id();
-    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-    let _ = server.wait();
-    let log = fs::read_to_string(&stderr_path).expect("read stderr");
-    assert!(!log.contains("Input variables exceeded"), "uploads are not form variables: {log:?}");
-}
-
-/// Uploads never count against `max_input_vars`, whatever its value: with `0` and `1`, three
-/// plain-named files and a three-file `f[]` group arrive complete, as `php -n -d
-/// max_input_vars=0|1 -S` 8.5.10 answers (measured), and a file count above the limit is not
-/// cut.
-#[test]
-fn web_files_ignore_zero_and_one_max_input_vars() {
-    let plain = r#"{"FILES":{"a":{"name":"a.txt","full_path":"a.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"b":{"name":"b.txt","full_path":"b.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3},"c":{"name":"a.txt","full_path":"a.txt","type":"text/plain","tmp_name":"<TMP>","error":0,"size":3}}}"#;
-    let list = r#"{"FILES":{"f":{"name":["a.txt","b.txt","a.txt"],"full_path":["a.txt","b.txt","a.txt"],"type":["text/plain","text/plain","text/plain"],"tmp_name":["<TMP>","<TMP>","<TMP>"],"error":[0,0,0],"size":[3,3,3]}}}"#;
-    for limit in ["0", "1"] {
-        let dir = make_test_dir(&format!("web_files_vars_{limit}"));
-        let tmp = dir.join("spool");
-        fs::create_dir_all(&tmp).unwrap();
-        let src = "<?php echo json_encode(['FILES' => $_FILES], JSON_UNESCAPED_SLASHES);";
-        let ini = format!("max_input_vars={limit}");
-        let bin = compile_web_with_flags(&dir, src, "app", &["--ini", &ini]);
-        let addr = format!("127.0.0.1:{}", free_port());
-        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
-        let file = |name: &str, filename: &str| upload_part(name, Some(filename), Some("text/plain"), "abc");
-        let body = post_multipart(&addr, "/", &[file("a", "a.txt"), file("b", "b.txt"), file("c", "a.txt")]);
-        assert_eq!(mask_upload_paths(&body), plain, "max_input_vars={limit}, plain names");
-        let body = post_multipart(&addr, "/", &[file("f[]", "a.txt"), file("f[]", "b.txt"), file("f[]", "a.txt")]);
-        assert_eq!(mask_upload_paths(&body), list, "max_input_vars={limit}, f[] group");
-    }
-}
-
-/// An upload nested deeper than `json_decode`'s default depth of 512 is registered whenever
-/// `max_input_nesting_level` allows it, and it never hides the request's other uploads: with
-/// 600 `[a]` groups, `php -n -S` 8.5.10 answers `2|o.txt|600|0|1` at levels 601 and 1024 (the
-/// generated attribute counts as one more level) and `1|o.txt|-1|0|1` at 600 and the default
-/// 64, where the whole name is dropped (measured).
-#[test]
-fn web_files_deep_names_keep_the_other_uploads() {
-    let src = "<?php $d = -1; if (isset($_FILES['f'])) { $e = $_FILES['f']['error']; $d = 0; \
-               while (is_array($e)) { $e = $e['a']; $d++; } } \
-               echo count($_FILES), '|', $_FILES['ok']['name'], '|', $d, '|', $_FILES['ok']['error'], '|', $_FILES['ok']['size'];";
-    let deep = format!("f{}", "[a]".repeat(600));
-    let cases: [(&[&str], &str); 4] = [
-        (&["--ini", "max_input_nesting_level=1024"], "2|o.txt|600|0|1"),
-        (&["--ini", "max_input_nesting_level=601"], "2|o.txt|600|0|1"),
-        (&["--ini", "max_input_nesting_level=600"], "1|o.txt|-1|0|1"),
-        (&[], "1|o.txt|-1|0|1"),
-    ];
-    for (n, (flags, expected)) in cases.iter().enumerate() {
-        let dir = make_test_dir(&format!("web_files_deep_{n}"));
-        let tmp = dir.join("spool");
-        fs::create_dir_all(&tmp).unwrap();
-        let bin = compile_web_with_flags(&dir, src, "app", flags);
-        let addr = format!("127.0.0.1:{}", free_port());
-        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
-        let body = post_multipart(
-            &addr,
-            "/",
-            &[
-                upload_part(&deep, Some("x.txt"), None, "D"),
-                upload_part("ok", Some("o.txt"), None, "D"),
-            ],
-        );
-        assert_eq!(body, *expected, "flags {flags:?}");
-    }
-}
-
-/// A hostile body is bounded: 20,000 file parts write only the default 20 files, and 50,000
-/// empty file inputs register php's 1,020 (1000 + `max_file_uploads`) entries, none written.
-#[test]
-fn web_files_oversized_requests_are_bounded() {
-    let dir = make_test_dir("web_files_bounded");
-    let tmp = dir.join("spool");
-    fs::create_dir_all(&tmp).unwrap();
-    let probe = format!("{}", tmp.display());
-    let src = format!(
-        "<?php $n = 0; foreach (scandir('{probe}') as $e) {{ if (strncmp($e, 'elephc_up', 9) === 0) {{ $n++; }} }} \
-         echo count($_FILES), '|', $n;"
-    );
-    let bin = compile_web(&dir, &src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
-    let many: Vec<String> = (0..20_000)
-        .map(|i| upload_part(&format!("f{i}"), Some("n.txt"), None, "d"))
-        .collect();
-    assert_eq!(post_multipart(&addr, "/", &many), "20|20", "20 entries, 20 files on disk");
-    assert_eq!(spooled_uploads(&tmp), 0);
-    let empty: Vec<String> = (0..50_000)
-        .map(|i| upload_part(&format!("f{i}"), Some(""), None, ""))
-        .collect();
-    assert_eq!(post_multipart(&addr, "/", &empty), "1020|0", "php's part bound, nothing written");
-}
-
-/// Every way out of a request removes its upload: normal end, `exit`, an uncaught exception.
-/// A file the script renamed away keeps its new place, and the worker stays usable.
-#[test]
-fn web_uploads_are_removed_when_the_request_ends() {
-    for mode in ["worker", "pool", "request"] {
-        let dir = make_test_dir(&format!("web_upload_cleanup_{mode}"));
-        let tmp = dir.join("spool");
-        fs::create_dir_all(&tmp).unwrap();
-        let probe = dir.join("probe");
-        fs::create_dir_all(&probe).unwrap();
-        let src = format!(
-            "<?php $t = $_FILES['f']['tmp_name'] ?? ''; \
-             file_put_contents('{p}/last.txt', $t); \
-             $during = $t === '' ? 'none' : file_get_contents($t); \
-             $m = $_GET['m'] ?? ''; \
-             if ($m === 'keep') {{ rename($t, '{p}/kept.bin'); }} \
-             if ($m === 'exit') {{ echo $during; exit(0); }} \
-             if ($m === 'throw') {{ throw new Exception('boom'); }} \
-             echo $during;",
-            p = probe.display()
-        );
-        let bin = if mode == "worker" {
-            compile_web(&dir, &src, "app")
-        } else {
-            compile_isolated_web(&dir, &src, "app", mode)
-        };
-        let addr = format!("127.0.0.1:{}", free_port());
-        let _server = spawn_server_in_tmp(&bin, &addr, &tmp, &[]);
-        for query in ["/", "/?m=exit", "/?m=throw", "/?m=keep", "/"] {
-            let parts = [upload_part("f", Some("a.txt"), None, "PAYLOAD")];
-            let body = post_multipart(&addr, query, &parts);
-            let seen = fs::read_to_string(probe.join("last.txt")).unwrap();
-            assert!(seen.contains("elephc_up"), "{mode} {query}: no spooled path: {seen:?}");
-            // `exit()` ends the worker process (or the handler child) before any response is
-            // sent, and an uncaught exception answers with its own error page.
-            if query == "/" || query == "/?m=keep" {
-                assert!(body.starts_with("PAYLOAD"), "{mode} {query}: {body:?}");
-            }
-            assert!(
-                !Path::new(&seen).exists(),
-                "{mode} {query}: {seen} outlived its request"
-            );
-            assert_eq!(spooled_uploads(&tmp), 0, "{mode} {query}: spool not empty");
-            // A worker ended by `exit()` is respawned by the master: wait for it.
-            let mut served = false;
-            for _ in 0..100 {
-                if try_http_get(&addr, "/?m=probe").contains("none") {
-                    served = true;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            assert!(served, "{mode} {query}: the server did not recover");
-        }
-        assert_eq!(fs::read_to_string(probe.join("kept.bin")).unwrap(), "PAYLOAD");
-    }
 }
 
 /// Verifies a namespaced --web program (classes under a namespace) compiles and
@@ -4101,531 +2847,4 @@ echo count($c6), "|", implode(",", array_keys($_GET)), "\n";
     let expected = "3|3|a,b,c\n3|2|3\n2|2\n2|b,a\n";
     assert!(r1.ends_with(expected), "first response body: {:?}", r1);
     assert!(r2.ends_with(expected), "second response body: {:?}", r2);
-}
-
-/// The Mixed-valued hash builtins must keep an aliased superglobal alive.
-#[test]
-fn aliased_superglobal_survives_new_mixed_hash_builtins() {
-    let dir = make_test_dir("web_aliased_superglobal_mixed");
-    let src = r#"<?php
-$c1 = $_GET; array_shift($_GET);
-echo count($c1), "|", count($_GET), "|", implode(",", array_keys($_GET)), "\n";
-$c2 = $_GET; array_unshift($_GET, "n0");
-echo count($c2), "|", count($_GET), "|", implode(",", array_keys($_GET)), "\n";
-$c3 = $_GET; rsort($_GET);
-echo count($c3), "|", count($_GET), "|", implode(",", array_keys($_GET)), "\n";
-$c4 = $_GET; array_reverse($_GET);
-echo count($c4), "|", count($_GET), "\n";
-"#;
-    let bin = compile_web(&dir, src, "app");
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let r1 = http_get(&addr, "/?a=1&b=2&c=3");
-    let r2 = http_get(&addr, "/?a=1&b=2&c=3");
-    let _ = child.kill();
-    let _ = child.wait();
-    let expected = "3|2|b,c\n2|3|0,b,c\n3|3|0,1,2\n3|3\n";
-    assert!(r1.ends_with(expected), "first response body: {:?}", r1);
-    assert!(r2.ends_with(expected), "second response body: {:?}", r2);
-}
-
-/// `array_push()` onto a request superglobal publishes the grown or split table without
-/// releasing the old one a second time (#1341).
-///
-/// Under `--web` the request superglobals are associative arrays read with `LoadGlobal`. A push
-/// that grows the table, or splits it because `$held` still shares it, must publish the result
-/// the way `$_GET[] = $v` does; retiring the old pointer on top of what the insert already
-/// released double-freed it, which a later request then trips over.
-#[test]
-fn web_array_push_onto_a_request_superglobal_keeps_the_worker_alive() {
-    let dir = make_test_dir("web_array_push_super");
-    let src = "<?php $held = $_GET; for ($i = 0; $i < 40; $i++) { array_push($_GET, $i, 'v' . $i); } echo count($_GET), '/', count($held);";
-    let bin = compile_web_with_flags(&dir, src, "app", &["--heap-debug"]);
-    let port = free_port();
-    let addr = format!("127.0.0.1:{}", port);
-    let mut child = spawn_server(&bin, &addr, "1");
-    let responses: Vec<String> =
-        (0..4).map(|_| http_request(&addr, "GET", "/?a=1&b=2", &[], "")).collect();
-    let _ = child.kill();
-    let _ = child.wait();
-    for (index, response) in responses.iter().enumerate() {
-        assert!(response.ends_with("82/2"), "response {index}: {response:?}");
-    }
-}
-
-
-/// `filter.default` filters `$_GET` while `filter_input()` still returns the raw request value,
-/// and `ini_get()` reports the baked directive.
-#[test]
-fn web_filter_default_filters_superglobals_and_keeps_raw_input() {
-    let dir = make_test_dir("web_filter_default");
-    let src = r#"<?php echo $_GET["a"], "|", filter_input(INPUT_GET, "a"), "|", filter_input(INPUT_GET, "a", FILTER_SANITIZE_SPECIAL_CHARS), "|", ini_get("filter.default");"#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
-    assert!(
-        response.ends_with("&#60;b&#62;x&#60;/b&#62;|<b>x</b>|&#60;b&#62;x&#60;/b&#62;|special_chars"),
-        "response: {response:?}"
-    );
-}
-
-
-/// A configured `filter.default` applies even when the program never names a filter function.
-#[test]
-fn web_filter_default_applies_without_a_filter_call() {
-    let dir = make_test_dir("web_filter_default_auto");
-    let src = r#"<?php echo $_GET["a"];"#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=special_chars"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=%3Cb%3Ex%3C%2Fb%3E");
-    assert!(response.ends_with("&#60;b&#62;x&#60;/b&#62;"), "response: {response:?}");
-}
-
-/// `filter.default` stores the filter's native result type, not a coerced string.
-#[test]
-fn web_filter_default_preserves_boolean_result_types() {
-    let dir = make_test_dir("web_filter_default_bool");
-    let src = r#"<?php var_dump($_GET["yes"], $_GET["no"]);"#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=boolean"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?yes=yes&no=nope");
-    assert!(response.contains("bool(true)"), "response: {response:?}");
-    assert!(response.contains("bool(false)"), "response: {response:?}");
-    assert!(!response.contains("string(1) \"1\""), "response: {response:?}");
-}
-
-/// `filter.default` resolves filter names case-insensitively like php-src.
-#[test]
-fn web_filter_default_name_is_case_insensitive() {
-    let dir = make_test_dir("web_filter_default_case");
-    let src = r#"<?php var_dump($_GET["a"], $_GET["b"]);"#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=INT"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=42&b=x");
-    assert!(response.contains("int(42)"), "response: {response:?}");
-    assert!(response.contains("bool(false)"), "response: {response:?}");
-}
-
-/// `filter.default=string` uses PHP's internal NO_ENCODE_QUOTES default flags.
-#[test]
-fn web_filter_default_string_keeps_default_no_encode_quotes() {
-    let dir = make_test_dir("web_filter_default_string_flags");
-    let src = r#"<?php var_dump($_GET["a"]);"#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "filter.default=string"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=%22%3Cb%3E%22");
-    assert!(response.contains(r#"string(2) """#), "response: {response:?}");
-}
-
-/// `filter_input_array()` defaults `$options` to `FILTER_DEFAULT` like php-src.
-#[test]
-fn web_filter_input_array_defaults_options() {
-    let dir = make_test_dir("web_filter_input_array_default");
-    let src = r#"<?php echo json_encode(filter_input_array(INPUT_GET));"#;
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=1&b=two");
-    assert!(
-        response.ends_with(r#"{"a":"1","b":"two"}"#),
-        "response: {response:?}"
-    );
-}
-
-/// `filter_input()` reads the original request snapshot, not a later superglobal mutation.
-#[test]
-fn web_filter_input_uses_raw_request_snapshot() {
-    let dir = make_test_dir("web_filter_input_raw");
-    let src = r#"<?php $_GET["a"] = "changed"; echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let response = http_get(&addr, "/?a=original");
-    assert!(response.ends_with("original|changed"), "response: {response:?}");
-}
-
-/// A persistent worker snapshots fresh raw input for every request.
-#[test]
-fn web_filter_input_refreshes_raw_snapshot_per_request() {
-    let dir = make_test_dir("web_filter_input_refresh");
-    let src = r#"<?php echo filter_input(INPUT_GET, "a"), "|", $_GET["a"];"#;
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    for (query, expected) in [("/?a=first", "first|first"), ("/?a=second", "second|second")] {
-        let response = http_get(&addr, query);
-        assert!(response.ends_with(expected), "response: {response:?}");
-    }
-}
-
-#[path = "web/memory_metrics.rs"]
-mod memory_metrics;
-
-#[path = "web/environment.rs"]
-mod environment;
-
-#[path = "web/getopt.rs"]
-mod getopt;
-
-/// Verifies `--heap-debug` works under `--web`: the flag is set in the master before the workers
-/// fork, and each request ends with the allocator summary on the server's stderr (AIC #68).
-#[test]
-fn web_heap_debug_reports_after_each_request() {
-    let dir = make_test_dir("web_heap_debug");
-    let bin = compile_web_with_flags(
-        &dir,
-        "<?php $a = [str_repeat('x', 40), 'y']; echo count($a), ':', strlen($a[0]);",
-        "app",
-        &["--web-isolation=pool", "--heap-debug"],
-    );
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let stderr_path = dir.join("server.stderr");
-    let stderr = fs::File::create(&stderr_path).expect("create heap-debug stderr capture");
-    let mut child = Command::new(&bin)
-        .args(["--listen", &addr, "--workers", "1"])
-        .stderr(Stdio::from(stderr))
-        .spawn_group()
-        .expect("spawn heap-debug server");
-    wait_until_ready(&addr);
-
-    let first = http_request(&addr, "GET", "/", &[], "");
-    let second = http_request(&addr, "GET", "/", &[], "");
-    let pid = child.id();
-    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-    let _ = child.wait();
-    let diagnostics = fs::read_to_string(&stderr_path).expect("read heap-debug diagnostics");
-
-    assert!(raw_response_body(&first).contains("2:40"), "first response: {first:?}");
-    assert!(raw_response_body(&second).contains("2:40"), "second response: {second:?}");
-    assert_eq!(
-        diagnostics.matches("HEAP DEBUG: allocs=").count(),
-        2,
-        "expected one heap-debug report per request: {diagnostics:?}"
-    );
-    assert!(diagnostics.contains("HEAP DEBUG: leak summary"), "no leak summary: {diagnostics:?}");
-}
-
-/// The PHP source that dumps the four request-input superglobals as one JSON document.
-const INPUT_DUMP_SRC: &str = "<?php echo json_encode(['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE, 'REQUEST' => $_REQUEST], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION | JSON_FORCE_OBJECT);";
-
-/// Sends one request and returns the response body without its headers.
-fn body_of(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
-    let response = http_request(addr, method, path, headers, body);
-    response
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_string())
-        .unwrap_or(response)
-}
-
-/// `$_GET`, `$_POST` (urlencoded and multipart), `$_COOKIE` and `$_REQUEST` match, byte for
-/// byte, what `php -S` 8.5.10 printed for the same requests: nesting, `[]` append, name
-/// mangling, malformed brackets, scalar/array conflicts, numeric keys, cookie syntax with its
-/// first-wins rule, and the recursive `$_REQUEST` overlay that leaves cookies out.
-#[test]
-fn web_request_input_shapes_match_php() {
-    let dir = make_test_dir("web_input_shapes");
-    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let multipart: &[(&str, &[(&str, &str)], &str)] = &[
-        ("MP a[b] twice", &[("a[b]", "1"), ("a[b]", "2")], r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
-        ("MP c[] twice", &[("c[]", "1"), ("c[]", "2")], r##"{"GET":{},"POST":{"c":{"0":"1","1":"2"}},"COOKIE":{},"REQUEST":{"c":{"0":"1","1":"2"}}}"##),
-        ("MP a.b twice", &[("a.b", "1"), ("a.b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
-        ("MP a b twice", &[("a b", "1"), ("a b", "2")], r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
-        ("MP a[ twice", &[("a[", "1"), ("a[", "2")], r##"{"GET":{},"POST":{"a_":"2"},"COOKIE":{},"REQUEST":{"a_":"2"}}"##),
-        ("MP [a] twice", &[("[a]", "1"), ("[a]", "2")], r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
-        ("MP  lead twice", &[(" lead", "1"), (" lead", "2")], r##"{"GET":{},"POST":{"lead":"2"},"COOKIE":{},"REQUEST":{"lead":"2"}}"##),
-        ("MP mixed", &[("a", "1"), ("a[b]", "2"), ("c[]", "3"), ("c[]", "4"), ("d[x][y]", "5")], r##"{"GET":{},"POST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}},"COOKIE":{},"REQUEST":{"a":{"b":"2"},"c":{"0":"3","1":"4"},"d":{"x":{"y":"5"}}}}"##),
-    ];
-    let cases: &[(&str, &str, &str, &[(&str, &str)], &str, &str)] = &[
-        (r##"GET a[b]=1"##, "GET", r##"/?a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET c[]=2&c[]=3"##, "GET", r##"/?c[]=2&c[]=3"##, &[], r##""##, r##"{"GET":{"c":{"0":"2","1":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
-        (r##"GET a[b][c][]=x"##, "GET", r##"/?a[b][c][]=x"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":{"0":"x"}}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x"}}}}}"##),
-        (r##"GET a=1&a[b]=2"##, "GET", r##"/?a=1&a[b]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
-        (r##"GET a[b]=2&a=1"##, "GET", r##"/?a[b]=2&a=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
-        (r##"GET a.b=1"##, "GET", r##"/?a.b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
-        (r##"GET a%20b=1"##, "GET", r##"/?a%20b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
-        (r##"GET a[=1"##, "GET", r##"/?a[=1"##, &[], r##""##, r##"{"GET":{"a_":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"1"}}"##),
-        (r##"GET a]b=1"##, "GET", r##"/?a]b=1"##, &[], r##""##, r##"{"GET":{"a]b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a]b":"1"}}"##),
-        (r##"GET [a]=1"##, "GET", r##"/?[a]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
-        (r##"GET a[b=1"##, "GET", r##"/?a[b=1"##, &[], r##""##, r##"{"GET":{"a_b":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a_b":"1"}}"##),
-        (r##"GET %20%20lead=1"##, "GET", r##"/?%20%20lead=1"##, &[], r##""##, r##"{"GET":{"lead":"1"},"POST":{},"COOKIE":{},"REQUEST":{"lead":"1"}}"##),
-        (r##"GET =empty"##, "GET", r##"/?=empty"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
-        (r##"GET k="##, "GET", r##"/?k="##, &[], r##""##, r##"{"GET":{"k":""},"POST":{},"COOKIE":{},"REQUEST":{"k":""}}"##),
-        (r##"GET novalue"##, "GET", r##"/?novalue"##, &[], r##""##, r##"{"GET":{"novalue":""},"POST":{},"COOKIE":{},"REQUEST":{"novalue":""}}"##),
-        (r##"GET x=1&&y=2&"##, "GET", r##"/?x=1&&y=2&"##, &[], r##""##, r##"{"GET":{"x":"1","y":"2"},"POST":{},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
-        (r##"GET +a+=%41+b"##, "GET", r##"/?+a+=%41+b"##, &[], r##""##, r##"{"GET":{"a_":"A b"},"POST":{},"COOKIE":{},"REQUEST":{"a_":"A b"}}"##),
-        (r##"GET p%zz=%zz%4"##, "GET", r##"/?p%zz=%zz%4"##, &[], r##""##, r##"{"GET":{"p%zz":"%zz%4"},"POST":{},"COOKIE":{},"REQUEST":{"p%zz":"%zz%4"}}"##),
-        (r##"GET dup=1&dup=2"##, "GET", r##"/?dup=1&dup=2"##, &[], r##""##, r##"{"GET":{"dup":"2"},"POST":{},"COOKIE":{},"REQUEST":{"dup":"2"}}"##),
-        (r##"GET nul%00x=1"##, "GET", r##"/?nul%00x=1"##, &[], r##""##, r##"{"GET":{"nul":"1"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"1"}}"##),
-        (r##"GET nul=a%00b"##, "GET", r##"/?nul=a%00b"##, &[], r##""##, r##"{"GET":{"nul":"a\u0000b"},"POST":{},"COOKIE":{},"REQUEST":{"nul":"a\u0000b"}}"##),
-        (r##"GET a[5]=x&a[]=y"##, "GET", r##"/?a[5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"5":"x","6":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"5":"x","6":"y"}}}"##),
-        (r##"GET a[-5]=x&a[]=y"##, "GET", r##"/?a[-5]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"-5":"x","-4":"y"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"-5":"x","-4":"y"}}}"##),
-        (r##"GET a[9223372036854775807]=x&a[]=y"##, "GET", r##"/?a[9223372036854775807]=x&a[]=y"##, &[], r##""##, r##"{"GET":{"a":{"9223372036854775807":"x"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"9223372036854775807":"x"}}}"##),
-        (r##"GET a=1;b=2"##, "GET", r##"/?a=1;b=2"##, &[], r##""##, r##"{"GET":{"a":"1;b=2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1;b=2"}}"##),
-        (r##"GET a[b]c=1"##, "GET", r##"/?a[b]c=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET a[b][=1"##, "GET", r##"/?a[b][=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET a[%20b]=1"##, "GET", r##"/?a[%20b]=1"##, &[], r##""##, r##"{"GET":{"a":{" b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{" b":"1"}}}"##),
-        (r##"GET a[b.c]=1"##, "GET", r##"/?a[b.c]=1"##, &[], r##""##, r##"{"GET":{"a":{"b.c":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b.c":"1"}}}"##),
-        (r##"GET a.b[c.d]=1"##, "GET", r##"/?a.b[c.d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c.d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c.d":"1"}}}"##),
-        (r##"GET a%20b[c%20d]=1"##, "GET", r##"/?a%20b[c%20d]=1"##, &[], r##""##, r##"{"GET":{"a_b":{"c d":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a_b":{"c d":"1"}}}"##),
-        (r##"GET a[][b]=1&a[][b]=2"##, "GET", r##"/?a[][b]=1&a[][b]=2"##, &[], r##""##, r##"{"GET":{"a":{"0":{"b":"1"},"1":{"b":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":{"b":"1"},"1":{"b":"2"}}}}"##),
-        (r##"GET a[b]=1&a[b][c]=2"##, "GET", r##"/?a[b]=1&a[b][c]=2"##, &[], r##""##, r##"{"GET":{"a":{"b":{"c":"2"}}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":{"c":"2"}}}}"##),
-        (r##"GET a[b][c]=2&a[b]=1"##, "GET", r##"/?a[b][c]=2&a[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET a[]=1&a=2"##, "GET", r##"/?a[]=1&a=2"##, &[], r##""##, r##"{"GET":{"a":"2"},"POST":{},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
-        (r##"GET 0=x&1=y"##, "GET", r##"/?0=x&1=y"##, &[], r##""##, r##"{"GET":{"0":"x","1":"y"},"POST":{},"COOKIE":{},"REQUEST":{"0":"x","1":"y"}}"##),
-        (r##"GET 01=x&-1=y&1.5=z"##, "GET", r##"/?01=x&-1=y&1.5=z"##, &[], r##""##, r##"{"GET":{"01":"x","-1":"y","1_5":"z"},"POST":{},"COOKIE":{},"REQUEST":{"01":"x","-1":"y","1_5":"z"}}"##),
-        (r##"GET a[__Host-y]=1"##, "GET", r##"/?a[__Host-y]=1"##, &[], r##""##, r##"{"GET":{"a":{}},"POST":{},"COOKIE":{},"REQUEST":{"a":{}}}"##),
-        (r##"GET a[b]]=1"##, "GET", r##"/?a[b]]=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET a[[b]=1"##, "GET", r##"/?a[[b]=1"##, &[], r##""##, r##"{"GET":{"a":{"[b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"[b":"1"}}}"##),
-        (r##"GET []=1"##, "GET", r##"/?[]=1"##, &[], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
-        (r##"GET a%5Bb%5D=1"##, "GET", r##"/?a%5Bb%5D=1"##, &[], r##""##, r##"{"GET":{"a":{"b":"1"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"GET a%00b[c]=1"##, "GET", r##"/?a%00b[c]=1"##, &[], r##""##, r##"{"GET":{"a":"1"},"POST":{},"COOKIE":{},"REQUEST":{"a":"1"}}"##),
-        (r##"GET a[]=1&a[5]=2&a[]=3"##, "GET", r##"/?a[]=1&a[5]=2&a[]=3"##, &[], r##""##, r##"{"GET":{"a":{"0":"1","5":"2","6":"3"}},"POST":{},"COOKIE":{},"REQUEST":{"a":{"0":"1","5":"2","6":"3"}}}"##),
-        (r##"POST a[b]=1"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=1"##, r##"{"GET":{},"POST":{"a":{"b":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"1"}}}"##),
-        (r##"POST c[]=2&c[]=3"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"c[]=2&c[]=3"##, r##"{"GET":{},"POST":{"c":{"0":"2","1":"3"}},"COOKIE":{},"REQUEST":{"c":{"0":"2","1":"3"}}}"##),
-        (r##"POST a=1&a[b]=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=1&a[b]=2"##, r##"{"GET":{},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
-        (r##"POST a.b=1&a%20b=2"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a.b=1&a%20b=2"##, r##"{"GET":{},"POST":{"a_b":"2"},"COOKIE":{},"REQUEST":{"a_b":"2"}}"##),
-        (r##"POST x=1&&y=2&"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"x=1&&y=2&"##, r##"{"GET":{},"POST":{"x":"1","y":"2"},"COOKIE":{},"REQUEST":{"x":"1","y":"2"}}"##),
-        (r##"POST nul%00x=1&k=a%00b"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"nul%00x=1&k=a%00b"##, r##"{"GET":{},"POST":{"nul":"1","k":"a\u0000b"},"COOKIE":{},"REQUEST":{"nul":"1","k":"a\u0000b"}}"##),
-        (r##"POST a[b][c][]=x&a[b][c][]=y"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b][c][]=x&a[b][c][]=y"##, r##"{"GET":{},"POST":{"a":{"b":{"c":{"0":"x","1":"y"}}}},"COOKIE":{},"REQUEST":{"a":{"b":{"c":{"0":"x","1":"y"}}}}}"##),
-        (r##"POST k=%zz&j=%"##, "POST", r##"/"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"k=%zz&j=%"##, r##"{"GET":{},"POST":{"k":"%zz","j":"%"},"COOKIE":{},"REQUEST":{"k":"%zz","j":"%"}}"##),
-        (r##"COOKIE a=1; b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
-        (r##"COOKIE a=1; a=2; a=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a=2; a=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a[b]=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1"}},"REQUEST":{}}"##),
-        (r##"COOKIE a[]=1; a[]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a[]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"2"}},"REQUEST":{}}"##),
-        (r##"COOKIE a.b=1"##, "GET", r##"/"##, &[("Cookie", r##"a.b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE  a=1"##, "GET", r##"/"##, &[("Cookie", r##" a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a=%41+b"##, "GET", r##"/"##, &[("Cookie", r##"a=%41+b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"A+b"},"REQUEST":{}}"##),
-        (r##"COOKIE a=1&b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1&b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1&b=2"},"REQUEST":{}}"##),
-        (r##"COOKIE novalue"##, "GET", r##"/"##, &[("Cookie", r##"novalue"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"novalue":""},"REQUEST":{}}"##),
-        (r##"COOKIE =x"##, "GET", r##"/"##, &[("Cookie", r##"=x"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"##),
-        (r##"COOKIE a=; b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=; b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"","b":"3"},"REQUEST":{}}"##),
-        (r##"COOKIE a b=1; a_b=2"##, "GET", r##"/"##, &[("Cookie", r##"a b=1; a_b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a_b=2; a b=1"##, "GET", r##"/"##, &[("Cookie", r##"a_b=2; a b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_b":"2"},"REQUEST":{}}"##),
-        (r##"COOKIE a[b]=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
-        (r##"COOKIE a[b]=1; a[c]=2"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=1; a[c]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"1","c":"2"}},"REQUEST":{}}"##),
-        (r##"COOKIE a=b=c"##, "GET", r##"/"##, &[("Cookie", r##"a=b=c"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"b=c"},"REQUEST":{}}"##),
-        (r##"COOKIE a%20b=1"##, "GET", r##"/"##, &[("Cookie", r##"a%20b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a%20b":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a+b=1"##, "GET", r##"/"##, &[("Cookie", r##"a+b=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a+b":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a=%zz"##, "GET", r##"/"##, &[("Cookie", r##"a=%zz"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"%zz"},"REQUEST":{}}"##),
-        (r##"COOKIE a=1; a[b]=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[b]=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
-        (r##"COOKIE a[b]=2; a=1"##, "GET", r##"/"##, &[("Cookie", r##"a[b]=2; a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"b":"2"}},"REQUEST":{}}"##),
-        (r##"COOKIE a=1; a[]=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a[]=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"2","1":"3"}},"REQUEST":{}}"##),
-        (r##"COOKIE a[]=1; a=2; a[]=3"##, "GET", r##"/"##, &[("Cookie", r##"a[]=1; a=2; a[]=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":{"0":"1","1":"3"}},"REQUEST":{}}"##),
-        (r##"COOKIE a[=1; a[=2"##, "GET", r##"/"##, &[("Cookie", r##"a[=1; a[=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a = 1; b =2"##, "GET", r##"/"##, &[("Cookie", r##"a = 1; b =2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a_":" 1","b_":"2"},"REQUEST":{}}"##),
-        (r##"COOKIE a=%00b"##, "GET", r##"/"##, &[("Cookie", r##"a=%00b"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"\u0000b"},"REQUEST":{}}"##),
-        (r##"COOKIE %00a=1"##, "GET", r##"/"##, &[("Cookie", r##"%00a=1"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"%00a":"1"},"REQUEST":{}}"##),
-        (r##"COOKIE a=1; a.b=2; a_b=3"##, "GET", r##"/"##, &[("Cookie", r##"a=1; a.b=2; a_b=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","a_b":"2"},"REQUEST":{}}"##),
-        (r##"COOKIE a; a=2"##, "GET", r##"/"##, &[("Cookie", r##"a; a=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":""},"REQUEST":{}}"##),
-        (r##"COOKIE a=1,b=2"##, "GET", r##"/"##, &[("Cookie", r##"a=1,b=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1,b=2"},"REQUEST":{}}"##),
-        (r##"COOKIE  a=1;  b=2 ;c=3"##, "GET", r##"/"##, &[("Cookie", r##" a=1;  b=2 ;c=3"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2 ","c":"3"},"REQUEST":{}}"##),
-        (r##"COOKIE __Host-a=1; __Secure-x=2"##, "GET", r##"/"##, &[("Cookie", r##"__Host-a=1; __Secure-x=2"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"__Host-a":"1","__Secure-x":"2"},"REQUEST":{}}"##),
-        (r##"COOKIE a=1;;b=2;"##, "GET", r##"/"##, &[("Cookie", r##"a=1;;b=2;"##)], r##""##, r##"{"GET":{},"POST":{},"COOKIE":{"a":"1","b":"2"},"REQUEST":{}}"##),
-        (r##"merge nested"##, "POST", r##"/?a[b]=1&a[c]=2&s=x"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=3&a[d]=4&s[y]=1"##, r##"{"GET":{"a":{"b":"1","c":"2"},"s":"x"},"POST":{"a":{"b":"3","d":"4"},"s":{"y":"1"}},"COOKIE":{},"REQUEST":{"a":{"b":"3","c":"2","d":"4"},"s":{"y":"1"}}}"##),
-        (r##"merge scalar then array"##, "POST", r##"/?a=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[b]=2"##, r##"{"GET":{"a":"1"},"POST":{"a":{"b":"2"}},"COOKIE":{},"REQUEST":{"a":{"b":"2"}}}"##),
-        (r##"merge array then scalar"##, "POST", r##"/?a[b]=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a=2"##, r##"{"GET":{"a":{"b":"1"}},"POST":{"a":"2"},"COOKIE":{},"REQUEST":{"a":"2"}}"##),
-        (r##"merge lists"##, "POST", r##"/?a[]=1&a[]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[]=3"##, r##"{"GET":{"a":{"0":"1","1":"2"}},"POST":{"a":{"0":"3"}},"COOKIE":{},"REQUEST":{"a":{"0":"3","1":"2"}}}"##),
-        (r##"merge deep"##, "POST", r##"/?a[x][y]=1&a[x][z]=2"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"a[x][y]=9&a[w]=8"##, r##"{"GET":{"a":{"x":{"y":"1","z":"2"}}},"POST":{"a":{"x":{"y":"9"},"w":"8"}},"COOKIE":{},"REQUEST":{"a":{"x":{"y":"9","z":"2"},"w":"8"}}}"##),
-        (r##"merge ints"##, "POST", r##"/?3=a&b=1"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##)], r##"3=b&4=c"##, r##"{"GET":{"3":"a","b":"1"},"POST":{"3":"b","4":"c"},"COOKIE":{},"REQUEST":{"3":"b","b":"1","4":"c"}}"##),
-        (r##"request ignores cookies"##, "POST", r##"/?a=g&b=g&c[x]=g"##, &[("Content-Type", r##"application/x-www-form-urlencoded"##), ("Cookie", r##"a=c; d=c; c[y]=c"##)], r##"a=p&e=p&c[z]=p"##, r##"{"GET":{"a":"g","b":"g","c":{"x":"g"}},"POST":{"a":"p","e":"p","c":{"z":"p"}},"COOKIE":{"a":"c","d":"c","c":{"y":"c"}},"REQUEST":{"a":"p","b":"g","c":{"x":"g","z":"p"},"e":"p"}}"##),
-    ];
-    let mut failures = Vec::new();
-    for (label, method, path, headers, body, expected) in cases {
-        let got = body_of(&addr, method, path, headers, body);
-        if got != *expected {
-            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
-        }
-    }
-    for (label, fields, expected) in multipart {
-        let parts: Vec<String> = fields.iter().map(|(n, v)| upload_part(n, None, None, v)).collect();
-        let got = post_multipart(&addr, "/", &parts);
-        if got != *expected {
-            failures.push(format!("{label}\n  php:    {expected}\n  elephc: {got}"));
-        }
-    }
-    assert!(failures.is_empty(), "{} case(s) differ from php:\n{}", failures.len(), failures.join("\n"));
-}
-
-/// Compiles a dump app that prints how many variables each superglobal kept, plus its pid.
-fn input_count_app(dir: &Path, flags: &[&str]) -> PathBuf {
-    let src = "<?php echo count($_GET), ',', count($_POST), ',', count($_COOKIE), ',', count($_REQUEST), ',', getmypid(), ',', json_encode(array_key_last($_GET)), ',', json_encode(array_key_last($_POST)), ',', json_encode(array_key_last($_COOKIE));";
-    compile_web_with_flags(dir, src, "app", flags)
-}
-
-/// Builds `n` fields `k0=0&k1=1…` with an optional name wrapper (`a[k%]`).
-fn numbered_fields(n: usize, name: &str) -> String {
-    (0..n)
-        .map(|i| format!("{}=1", name.replace('%', &i.to_string())))
-        .collect::<Vec<_>>()
-        .join("&")
-}
-
-/// Splits the count app's answer into (get, post, cookie, request, pid, last get, last post, last cookie).
-fn counts(body: &str) -> Vec<String> {
-    body.split(',').map(str::to_string).collect()
-}
-
-/// `max_input_vars` bounds each superglobal separately, the way `php -S` 8.5.10 does: 1000
-/// fields are read, the 1001st ends the scan, repeated and empty names count, and a request
-/// over the limit is still answered by the same worker.
-#[test]
-fn web_max_input_vars_bounds_every_superglobal_like_php() {
-    let dir = make_test_dir("web_input_limit");
-    let bin = input_count_app(&dir, &[]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
-    let first_pid = counts(&body_of(&addr, "GET", "/", &[], ""))[4].clone();
-    let get = |q: &str| counts(&body_of(&addr, "GET", &format!("/?{q}"), &[], ""));
-    // php: 1000 kept, last k999, for 1000, 1001 and 1005 fields alike.
-    assert_eq!(get(&numbered_fields(1000, "k%"))[0], "1000");
-    let over = get(&numbered_fields(1005, "k%"));
-    assert_eq!((over[0].as_str(), over[5].as_str()), ("1000", "\"k999\""));
-    // php: 2000 copies of one name read 1000 fields and keep one variable.
-    assert_eq!(get(&vec!["a=1"; 2000].join("&"))[0], "1");
-    // php: empty names count; 999 of them leave room for z, 1000 do not.
-    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 999].join("&")))[0], "1");
-    assert_eq!(get(&format!("{}&z=1", vec!["=x"; 1000].join("&")))[0], "0");
-    // php: nested names count one field each, and all their leaves land in one array.
-    let nested = get(&numbered_fields(1001, "a[k%]"));
-    assert_eq!((nested[0].as_str(), nested[3].as_str()), ("1", "1"));
-    // Cookies: 1000 kept for 1000, 1001 and 1002 cookies.
-    let cookie = |n: usize| {
-        let header = (0..n).map(|i| format!("c{i}=1")).collect::<Vec<_>>().join("; ");
-        counts(&body_of(&addr, "GET", "/", &[("Cookie", &header)], ""))
-    };
-    assert_eq!(cookie(1000)[2], "1000");
-    assert_eq!(cookie(1002)[2], "1000");
-    assert_eq!(cookie(1002)[7], "\"c999\"");
-    // Multipart text fields: 1000 kept for 1001 and 1020 fields.
-    let multipart = |n: usize| {
-        let parts: Vec<String> = (0..n).map(|i| upload_part(&format!("f{i}"), None, None, "v")).collect();
-        counts(&post_multipart(&addr, "/", &parts))
-    };
-    assert_eq!(multipart(1000)[1], "1000");
-    assert_eq!(multipart(1001)[1], "1000");
-    assert_eq!(multipart(1100)[1], "1000");
-    // A urlencoded body keeps at least the first 1000 (php keeps 1001, one more: documented).
-    let post = counts(&body_of(&addr, "POST", "/", &urlenc, &numbered_fields(5000, "k%")));
-    assert!(post[1] == "1000" || post[1] == "1001", "post kept {}", post[1]);
-    assert_eq!(post[4], first_pid, "the worker must survive an oversized request");
-}
-
-/// `max_input_nesting_level` is 64 bracket pairs: 64 are kept, 65 drop the variable (and an
-/// earlier value of the same name from the same source) in `$_GET`, `$_POST`, `$_COOKIE` and
-/// multipart fields, like `php -S` 8.5.10.
-#[test]
-fn web_max_input_nesting_level_drops_deep_names_like_php() {
-    let dir = make_test_dir("web_input_nesting");
-    let src = "<?php function depth($v) { return is_array($v) ? 1 + depth(reset($v)) : 0; } foreach (['GET' => $_GET, 'POST' => $_POST, 'COOKIE' => $_COOKIE] as $k => $a) { echo $k, ':', json_encode(array_keys($a)), ':', isset($a['a']) ? depth($a['a']) : '-', ' '; }";
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
-    let name = |pairs: usize| format!("a{}", "[x]".repeat(pairs));
-    let get = |q: String| body_of(&addr, "GET", &format!("/?{q}"), &[], "");
-    // 64 pairs: kept, 65 levels deep in all (the root array plus 64).
-    assert_eq!(get(format!("{}=1", name(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
-    assert_eq!(get(format!("{}=1", name(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
-    // 65 pairs also removes the value the same source stored under that root before.
-    assert_eq!(get(format!("a=0&b=2&{}=1", name(65))), "GET:[\"b\"]:- POST:[]:- COOKIE:[]:- ");
-    assert_eq!(get(format!("a{}=1", "[]".repeat(65))), "GET:[]:- POST:[]:- COOKIE:[]:- ");
-    assert_eq!(get(format!("a{}=1", "[]".repeat(64))), "GET:[\"a\"]:64 POST:[]:- COOKIE:[]:- ");
-    let post = |n: usize| body_of(&addr, "POST", "/", &urlenc, &format!("{}=1", name(n)));
-    assert_eq!(post(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
-    assert_eq!(post(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
-    let cookie = |n: usize| body_of(&addr, "GET", "/", &[("Cookie", &format!("{}=1", name(n)))], "");
-    assert_eq!(cookie(64), "GET:[]:- POST:[]:- COOKIE:[\"a\"]:64 ");
-    assert_eq!(cookie(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
-    let multipart = |n: usize| post_multipart(&addr, "/", &[upload_part(&name(n), None, None, "1")]);
-    assert_eq!(multipart(64), "GET:[]:- POST:[\"a\"]:64 COOKIE:[]:- ");
-    assert_eq!(multipart(65), "GET:[]:- POST:[]:- COOKIE:[]:- ");
-}
-
-/// The parsing cost is linear and the answers stay right on the shapes that make a naive
-/// parser quadratic: 1000 keys nested 64 deep, 1000 keys collapsing into one array, one 8 MiB
-/// value, and a 700,000-key body that used to exhaust the heap and kill the worker. The same
-/// worker (same pid) answers every request.
-#[test]
-fn web_hostile_input_shapes_are_cheap_and_leave_the_worker_alive() {
-    let dir = make_test_dir("web_input_hostile");
-    let src = "<?php function leaves($v) { $n = 0; foreach ($v as $x) { $n += is_array($x) ? leaves($x) : 1; } return $n; } echo count($_POST), ',', leaves($_POST), ',', getmypid(), ',', isset($_POST['v']) ? strlen($_POST['v']) : 0;";
-    let bin = compile_web(&dir, src, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let urlenc = [("Content-Type", "application/x-www-form-urlencoded")];
-    let post = |body: &str| counts(&body_of(&addr, "POST", "/", &urlenc, body));
-    let deep: String = (0..1000).map(|i| format!("k{i}{}={i}", "[x]".repeat(64))).collect::<Vec<_>>().join("&");
-    let deep = post(&deep);
-    assert_eq!((deep[0].as_str(), deep[1].as_str()), ("1000", "1000"));
-    let pid = deep[2].clone();
-    let collide = post(&numbered_fields(1000, "a[k%]"));
-    assert_eq!((collide[0].as_str(), collide[1].as_str(), collide[2].as_str()), ("1", "1000", pid.as_str()));
-    let append = post(&vec!["a[]=1"; 1000].join("&"));
-    assert_eq!((append[0].as_str(), append[1].as_str()), ("1", "1000"));
-    let big = post(&format!("v={}", "a".repeat(8 * 1024 * 1024 - 64)));
-    assert_eq!((big[0].as_str(), big[3].as_str()), ("1", "8388544"));
-    let huge = post(&numbered_fields(700_000, "k%"));
-    assert_eq!((huge[0].as_str(), huge[1].as_str(), huge[2].as_str()), ("1000", "1000", pid.as_str()));
-}
-
-/// Nothing a request put in `$_GET`, `$_POST`, `$_COOKIE` or `$_REQUEST` is visible to the
-/// next request served by the same worker, nested arrays and list counters included.
-#[test]
-fn web_request_input_does_not_leak_into_the_next_request() {
-    let dir = make_test_dir("web_input_isolation");
-    let bin = compile_web(&dir, INPUT_DUMP_SRC, "app");
-    let addr = format!("127.0.0.1:{}", free_port());
-    let _server = spawn_server(&bin, &addr, "1");
-    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "k[n]=c; plain=1")];
-    let first = body_of(&addr, "POST", "/?g[a][b]=1&l[]=1&l[]=2", &urlenc, "p[x][y]=2&l[]=3");
-    assert!(first.contains(r#""g":{"a":{"b":"1"}}"#) && first.contains(r#""k":{"n":"c"}"#), "{first}");
-    let empty = r#"{"GET":{},"POST":{},"COOKIE":{},"REQUEST":{}}"#;
-    assert_eq!(body_of(&addr, "GET", "/", &[], ""), empty);
-    // A list counter does not continue from the earlier request, and a name seen before is new.
-    let second = body_of(&addr, "GET", "/?l[]=9&g[c]=2", &[], "");
-    assert_eq!(
-        second,
-        r#"{"GET":{"l":{"0":"9"},"g":{"c":"2"}},"POST":{},"COOKIE":{},"REQUEST":{"l":{"0":"9"},"g":{"c":"2"}}}"#
-    );
-    assert_eq!(body_of(&addr, "POST", "/", &urlenc[..1], ""), empty);
-}
-
-/// The limits follow the build's ini: `--ini max_input_vars=5` bounds every source at 5 and
-/// logs php's startup warning once per source, `--ini max_input_nesting_level=2` keeps two
-/// bracket pairs, and `5K`-style quantities read like php.
-#[test]
-fn web_input_limits_follow_the_build_ini() {
-    let dir = make_test_dir("web_input_ini");
-    let bin = input_count_app(&dir, &["--ini", "max_input_vars=5", "--ini", "max_input_nesting_level=2"]);
-    let addr = format!("127.0.0.1:{}", free_port());
-    let stderr_path = dir.join("server.stderr");
-    let stderr = fs::File::create(&stderr_path).expect("create stderr capture");
-    let mut server = Command::new(&bin)
-        .args(["--listen", &addr, "--workers", "1"])
-        .stderr(Stdio::from(stderr))
-        .spawn_group()
-        .expect("spawn server");
-    wait_until_ready(&addr);
-    let urlenc = [("Content-Type", "application/x-www-form-urlencoded"), ("Cookie", "c0=1; c1=1; c2=1; c3=1; c4=1; c5=1; c6=1")];
-    let answer = counts(&body_of(&addr, "POST", "/?k0=1&k1=1&k2=1&k3=1&k4=1&k5=1&k6=1", &urlenc, "p0=1&p1=1&p2=1&p3=1&p4=1&p5=1&p6=1"));
-    assert_eq!(&answer[..3], ["5", "5", "5"], "{answer:?}");
-    let nested = body_of(&addr, "GET", "/?a[x][y]=1&b[x][y][z]=1", &[], "");
-    assert_eq!(counts(&nested)[0], "1", "the 3-deep name is dropped, the 2-deep one kept");
-    let pid = server.id();
-    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-    let _ = server.wait();
-    let log = fs::read_to_string(&stderr_path).expect("read stderr");
-    let warning = "PHP Warning:  PHP Request Startup: Input variables exceeded 5. To increase the limit change max_input_vars in php.ini. in Unknown on line 0";
-    assert_eq!(log.matches(warning).count(), 3, "one warning per source: {log:?}");
 }

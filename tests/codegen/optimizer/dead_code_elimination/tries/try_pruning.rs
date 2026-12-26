@@ -47,6 +47,8 @@ echo answer();
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that an empty `try/catch/finally` with pure bodies in try and catch collapses

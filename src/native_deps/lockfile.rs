@@ -108,10 +108,7 @@ impl NativeLock {
                 target: version.supported_targets.iter().map(|target| LockedTarget {
                     name: (*target).to_string(),
                     archives: version.ordered_link_outputs.iter().map(|path| (*path).to_string()).collect(),
-                    system_libraries: version.system_libraries.iter()
-                        .find(|(name, _)| name == target)
-                        .map(|(_, libraries)| libraries.iter().map(|name| (*name).to_string()).collect())
-                        .unwrap_or_default(),
+                    system_libraries: Vec::new(),
                     frameworks: Vec::new(),
                 }).collect(),
             });
@@ -262,18 +259,6 @@ mod tests {
         assert_eq!(lock.package[0].target[0].archives[0], "lib/libelephc_pcre2_shim.a");
     }
 
-    /// Verifies every committed regex example uses the current shim identity on all targets.
-    #[test]
-    fn regex_example_locks_match_current_catalog() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for example in ["hello-preg", "eval_regex", "date-json-regex"] {
-            let directory = root.join("examples").join(example);
-            let manifest = ManifestDocument::load(&directory.join("elephc.toml")).unwrap();
-            let lock = NativeLock::load(&directory.join("elephc.lock")).unwrap();
-            lock.validate_current(&manifest).unwrap();
-        }
-    }
-
     /// Verifies the committed curl example lock includes every current catalog target.
     #[test]
     fn curl_example_lock_matches_current_catalog() {
@@ -284,20 +269,18 @@ mod tests {
         lock.validate_current(&manifest).unwrap();
     }
 
-    /// Verifies both committed XML example locks match the current catalog for every target.
+    /// Verifies the committed xml example lock — the first project declaring libxml2, the
+    /// catalog's first `.tar.xz` source — matches the current catalog for every target.
     #[test]
     fn xml_example_lock_matches_current_catalog() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for example in ["xml", "simplexml"] {
-            let directory = root.join("examples").join(example);
-            let manifest = ManifestDocument::load(&directory.join("elephc.toml")).unwrap();
-            let lock = NativeLock::load(&directory.join("elephc.lock")).unwrap();
-            lock.validate_current(&manifest).unwrap();
-            let package = lock.package("libxml2").expect("libxml2 is locked");
-            assert_eq!(package.version, "2.15.3");
-            assert!(package.source.url.ends_with(".tar.xz"));
-            assert_eq!(package.target[0].archives, ["lib/libelephc_libxml2_shim.a", "lib/libxml2.a"]);
-        }
+        let manifest = ManifestDocument::load(&root.join("examples/xml/elephc.toml")).unwrap();
+        let lock = NativeLock::load(&root.join("examples/xml/elephc.lock")).unwrap();
+        lock.validate_current(&manifest).unwrap();
+        let package = lock.package("libxml2").expect("libxml2 is locked");
+        assert_eq!(package.version, "2.15.3");
+        assert!(package.source.url.ends_with(".tar.xz"));
+        assert_eq!(package.target[0].archives, ["lib/libelephc_libxml2_shim.a", "lib/libxml2.a"]);
     }
 
     /// Verifies every stale catalog dimension and unknown field fails closed.

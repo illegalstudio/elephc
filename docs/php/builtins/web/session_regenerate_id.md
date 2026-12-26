@@ -1,6 +1,8 @@
 ---
 title: "session_regenerate_id()"
 description: "Replaces the session id, optionally deleting the old session's data."
+sidebar:
+  order: 993
 ---
 
 ## session_regenerate_id()
@@ -18,9 +20,8 @@ Replaces the session id, optionally deleting the old session's data.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

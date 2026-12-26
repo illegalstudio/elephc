@@ -18,8 +18,6 @@ pub(super) fn collect_stmt_scope_access(stmt: &Stmt, access: &mut EvalScopeAcces
         | StmtKind::Return(Some(expr)) => collect_expr_scope_access(expr, access),
         StmtKind::Return(None)
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
@@ -217,12 +215,6 @@ pub(super) fn collect_block_scope_access(body: &[Stmt], access: &mut EvalScopeAc
 /// Adds one expression's eval-scope reads and writes to the accumulator.
 pub(super) fn collect_expr_scope_access(expr: &Expr, access: &mut EvalScopeAccess) {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                collect_expr_scope_access(value, access);
-            }
-        },
-        ExprKind::Reference(inner) => collect_expr_scope_access(inner, access),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -321,7 +313,6 @@ pub(super) fn collect_expr_scope_access(expr: &Expr, access: &mut EvalScopeAcces
         | ExprKind::ClosureCall { args, .. }
         | ExprKind::ExprCall { args, .. }
         | ExprKind::NewObject { args, .. }
-        | ExprKind::NewGeneric { args, .. }
         | ExprKind::StaticMethodCall { args, .. }
         | ExprKind::NewScopedObject { args, .. } => {
             if let ExprKind::ExprCall { callee, .. } = &expr.kind {

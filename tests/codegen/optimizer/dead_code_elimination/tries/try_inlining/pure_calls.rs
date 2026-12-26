@@ -43,6 +43,8 @@ try {
         &[],
     );
     assert_eq!(out, "7");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure builtin call inlines the try body, letting the dead catch
@@ -79,6 +81,8 @@ try {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure user function inlines the try body, letting the dead catch
@@ -119,6 +123,8 @@ try {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure static method call inlines the try body. Confirms "3".
@@ -160,6 +166,8 @@ try {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure `self::` static relay call inlines correctly. Confirms "3".
@@ -205,6 +213,8 @@ try {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure private instance method on `$this` inlines correctly.
@@ -252,6 +262,8 @@ echo $util->relay();
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try with a pure closure alias inlines the try body. Confirms "3".
@@ -291,6 +303,8 @@ try {
         &[],
     );
     assert_eq!(out, "3");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a try prefix with a subsequent throw inlines the non-throwing prefix

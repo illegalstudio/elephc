@@ -1,12 +1,11 @@
 //! Purpose:
-//! Home of PHP's `openssl_get_cipher_methods` builtin and default-provider inventory target.
+//! Home of PHP's `openssl_get_cipher_methods` builtin and supported-method inventory target.
 //!
 //! Called from:
 //! - Checker, EIR, optimizer, ownership, and callable consumers through the builtin registry.
 //!
 //! Key details:
-//! - The AOT backend returns the managed OpenSSL 3.6.4 default-provider catalog;
-//!   `eval()` retains its smaller pure-Rust cipher subset.
+//! - The returned indexed array contains only ciphers implemented by elephc-crypto.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;

@@ -1,6 +1,8 @@
 ---
 title: "session_abort()"
 description: "Discards the session changes made in this request and closes the session."
+sidebar:
+  order: 980
 ---
 
 ## session_abort()
@@ -17,9 +19,8 @@ Discards the session changes made in this request and closes the session.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

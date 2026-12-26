@@ -1,6 +1,8 @@
 ---
 title: "xml_set_external_entity_ref_handler() - internals"
 description: "Compiler internals for xml_set_external_entity_ref_handler(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1021
 ---
 
 ## `xml_set_external_entity_ref_handler()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for xml_set_external_entity_ref_handler(): lowe
 ## Where it lives
 
 - **Signature**: [`src/builtins/xml/xml_set_external_entity_ref_handler.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/xml/xml_set_external_entity_ref_handler.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

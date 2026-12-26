@@ -1,6 +1,8 @@
 ---
 title: "pcntl_alarm() - internals"
 description: "Compiler internals for pcntl_alarm(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 645
 ---
 
 ## `pcntl_alarm()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for pcntl_alarm(): lowering path, type checks, 
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/pcntl_alarm.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/pcntl_alarm.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

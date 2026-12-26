@@ -1,6 +1,8 @@
 ---
 title: "urldecode()"
 description: "Decodes a URL-encoded string, including '+' as a space."
+sidebar:
+  order: 941
 ---
 
 ## urldecode()
@@ -18,9 +20,8 @@ Decodes a URL-encoded string, including '+' as a space.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/urldecode.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/urldecode.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

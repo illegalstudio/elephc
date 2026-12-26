@@ -1,6 +1,8 @@
 ---
 title: "gethostbyname() - internals"
 description: "Compiler internals for gethostbyname(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 334
 ---
 
 ## `gethostbyname()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for gethostbyname(): lowering path, type checks
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/gethostbyname.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/gethostbyname.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

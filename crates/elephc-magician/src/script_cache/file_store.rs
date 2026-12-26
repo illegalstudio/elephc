@@ -70,48 +70,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// BUMPED TO 11 when the open-tag separator test moved into `is_open_tag_separator`, shared
 /// with the eval lexer. The accepted bytes did not change; the guard counts code lines, not
 /// shapes, and 10 was never released, so the bump orphans no published cache.
-/// BUMPED TO 12 because direct call names retain source spelling. Older parsed entries
-/// discarded that spelling, so reusing them would keep producing lowercase diagnostics.
-/// BUMPED TO 13 because first-class function callable names now also retain source
-/// spelling. Version-12 entries still discarded capitalization on this expression path.
-/// BUMPED TO 14 for retained generic declarations, structural signatures, and typed locals,
-/// combined with source-spelling preservation from main and qualified PHPDoc inheritance.
-/// Both prior layouts must be refused.
-/// BUMPED TO 15 because native class-like keyword casing now preserves member PHPDoc types.
-/// Stored declarations parsed with the earlier annotation rewrite must be refused.
-/// BUMPED TO 16 because class-reference type-list lookahead now preserves PHP comparisons.
-/// Previously stored parse failures for those valid expressions must be reparsed.
-/// BUMPED TO 17 to combine generic declarations with native deferred-default Error metadata.
-/// Neither branch's earlier serialized layout describes this merged enum shape.
-/// BUMPED TO 18 to combine generic declarations with effective readonly setter metadata
-/// and retained abstract setter contracts. Format 17 already identifies the separate
-/// native deferred-default expression layout, so it cannot identify this branch as well.
-/// BUMPED TO 19 to combine retained readonly setter contracts with main's conservative
-/// caller-scope access mask. Neither earlier branch layout may read this combined format.
-/// BUMPED TO 20 to combine deferred-default errors with main's caller-scope access mask.
-/// BUMPED TO 21 to combine those deferred-default errors with retained readonly setter
-/// contracts, generic declarations, and caller-scope access masks from both branches.
-/// BUMPED TO 22 because retained generic token streams now include ReservedNameHead.
-/// Older token variant indexes must not be decoded as this layout.
-/// Format 23 on the SimpleXML branch added array casts to EvalIR.
-/// Format 24 retained method reference-return flags and dimension-write statements.
-/// Format 23 on main added assignment expressions. Format 25 combines those distinct
-/// serialized layouts, so neither branch's earlier entries can decode as this build.
-/// Format 26 adds property update expressions and preserves computed property name staging.
-/// Format 27 combines SimpleXML property updates with native variable increment statements.
-/// Format 28 records bytecode-backed function metadata in the conservative source guard,
-/// even though serde omits the executable cache from the stored payload.
-/// Format 29 adds `goto` and label statements, and the parse failure for an invalid jump.
-/// Format 31 records each eval function, method, and generic template's defining
-/// `strict_types` mode, which changes the serialized callable layout.
-/// Format 32 rejects a `declare(strict_types=...)` that follows another eval statement.
-/// Format 33 reparses cached scripts and parse failures with the shared Chopper frontend.
-/// Format 34 records the `as final` flag of a trait alias adaptation.
-/// Format 35 adds the `@` and `throw` expressions, `const` statements, the `@` token, and the
-/// by-reference return flag of eval functions and closures.
-/// Format 36 adds the enum-case receiver check of property fetches in `const` initializers.
-/// Format 38 adds the exit status an evaluated `exit` reports to a `--web` handler.
-pub(crate) const FORMAT_VERSION: u32 = 38;
+pub(crate) const FORMAT_VERSION: u32 = 11;
 
 /// Identifies the writer, so one build never reads another's entries.
 ///

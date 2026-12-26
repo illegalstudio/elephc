@@ -18,24 +18,6 @@ use super::super::super::*;
 enum EvalCallableValidationError<'a> {
     CallUserFunc(&'a str),
     ClosureFromCallable,
-    PregReplaceCallback,
-}
-
-/// Validates `preg_replace_callback()`'s callback before the pattern is compiled.
-///
-/// PHP checks the `callable` parameter during argument parsing, so a missing
-/// function is a `TypeError` even when the pattern would also be rejected.
-pub(in crate::interpreter) fn eval_validate_preg_replace_callback(
-    callback: &EvaluatedCallable,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(), EvalStatus> {
-    eval_validate_callback(
-        callback,
-        EvalCallableValidationError::PregReplaceCallback,
-        context,
-        values,
-    )
 }
 
 /// Validates callback targets whose PHP errors depend on method metadata.
@@ -95,7 +77,6 @@ fn eval_validate_callback(
             };
             eval_validate_callback(callback, error, owner_context, values)
         }
-        EvaluatedCallable::NativeDescriptor { .. } => Ok(()),
         EvaluatedCallable::Named { name, display_name } => {
             eval_validate_named_callable(name, display_name, error, context, values)
         }
@@ -145,7 +126,6 @@ fn eval_validate_named_callable(
 ) -> Result<(), EvalStatus> {
     if context.has_closure(name)
         || context.has_function(name)
-        || generic_function_is_callable(name, context)
         || eval_function_probe_exists(context, name)
     {
         return Ok(());
@@ -629,11 +609,6 @@ fn eval_invalid_callback_type_error<T>(
             format!(
                 "{}(): Argument #1 ($callback) must be a valid callback, {}",
                 function_name, reason
-            )
-        }
-        EvalCallableValidationError::PregReplaceCallback => {
-            format!(
-                "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, {reason}"
             )
         }
         EvalCallableValidationError::ClosureFromCallable => {

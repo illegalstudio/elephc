@@ -1,6 +1,8 @@
 ---
 title: "mb_strlen()"
 description: "Returns the character count of a string in the requested encoding."
+sidebar:
+  order: 878
 ---
 
 ## mb_strlen()
@@ -19,9 +21,8 @@ Returns the character count of a string in the requested encoding.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_strlen.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_strlen.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

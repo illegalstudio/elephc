@@ -69,62 +69,8 @@ impl Checker {
         if expected == actual {
             return true;
         }
-        // `int|callable` and other unions with a coercible scalar keep the descriptor-typed
-        // callable member, exactly as `Checker::types_compatible` judges them.
-        if let PhpType::Union(members) = expected {
-            if PhpType::callable_union_needs_descriptor(members) {
-                let members = members
-                    .iter()
-                    .map(|member| match member {
-                        PhpType::DeclaredCallable => PhpType::Callable,
-                        other => other.clone(),
-                    })
-                    .collect();
-                return self.type_accepts(&PhpType::Union(members), actual);
-            }
-        }
-        // A declared `callable` keeps any value PHP could call, and a descriptor-typed slot
-        // takes one by materializing its descriptor (see `Checker::types_compatible`).
-        if matches!(expected, PhpType::DeclaredCallable | PhpType::Callable)
-            && (actual.is_callable_like() || *expected == PhpType::DeclaredCallable)
-            && Self::types_compatible(expected, actual)
-        {
-            return true;
-        }
-        // The arithmetic union is decided by the arms below, not here: this per-member rule asks
-        // whether `int` accepts `float`, which is false, so it would refuse `int|float` at every
-        // position — including the `int` parameters the preludes pass a loop counter to.
         if let PhpType::Union(members) = actual {
-            if !actual.is_int_float_union() {
-                // A factory-style `Object|false` actual reaches an object-only parameter after
-                // an unchecked failure sentinel. PHP accepts the object branch and throws on
-                // `false`, so only the object members must satisfy the expected type.
-                if matches!(expected, PhpType::Object(_))
-                    && members.iter().all(|member| matches!(
-                        member,
-                        PhpType::Object(_) | PhpType::False | PhpType::Void
-                    ))
-                {
-                    return members
-                        .iter()
-                        .filter(|member| matches!(member, PhpType::Object(_)))
-                        .all(|member| self.type_accepts(expected, member));
-                }
-                // Inside a WIDER union the arithmetic pair is still judged as the unit it is:
-                // `$last ? null : -$i` is `int|float|null`, and splitting it asked whether `int`
-                // accepts `float`, so `?int $d` refused what it takes as `int|float` alone and as
-                // `null` alone. Every other member keeps the ordinary per-member rule, which is
-                // what still catches an unchecked `X|false` sentinel.
-                if members.contains(&PhpType::Int) && members.contains(&PhpType::Float) {
-                    let arithmetic = PhpType::Union(vec![PhpType::Int, PhpType::Float]);
-                    return self.type_accepts(expected, &arithmetic)
-                        && members
-                            .iter()
-                            .filter(|member| !matches!(member, PhpType::Int | PhpType::Float))
-                            .all(|member| self.type_accepts(expected, member));
-                }
-                return members.iter().all(|member| self.type_accepts(expected, member));
-            }
+            return members.iter().all(|member| self.type_accepts(expected, member));
         }
         match expected {
             PhpType::Mixed => true,
@@ -138,45 +84,9 @@ impl Checker {
             {
                 true
             }
-
-            // The arithmetic union belongs with `Mixed` at a scalar position, and leaving it out
-            // was inconsistent: `mixed` is the widest type there is, so refusing `int|float`
-            // while accepting `mixed` made the NARROWER type the stricter one. It surfaced the
-            // moment `$i++` started reporting `int|float`: every prelude that passes a loop
-            // counter to an `int` parameter stopped compiling.
-            //
-            // Only THIS union, not unions in general. `string|false` at a `string` parameter
-            // must keep being refused — that diagnostic is how an unchecked `false` sentinel
-            // gets caught, and it is worth more than the symmetry.
-            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
-                if actual.is_int_float_union() =>
-            {
-                true
-            }
-            // An expected UNION containing a number accepts the arithmetic union whole. The
-            // per-member recursion below cannot: it asks whether `int` accepts `float`, which is
-            // false, so `?int $x` refused a counter that a bare `int $x` took. `mixed` was
-            // accepted at all of these positions, so this is the same "narrower type is the
-            // stricter one" hole, one level up.
-            PhpType::Union(members)
-                if actual.is_int_float_union()
-                    && members
-                        .iter()
-                        .any(|member| matches!(member, PhpType::Int | PhpType::Float)) =>
-            {
-                true
-            }
-            PhpType::Union(members) => match actual {
-                PhpType::Union(actual_members) => actual_members.iter().all(|actual_member| {
-                    members
-                        .iter()
-                        .any(|expected_member| self.type_accepts(expected_member, actual_member))
-                }),
-                _ => members
-                    .iter()
-                    .any(|member| self.type_accepts(member, actual)),
-            },
-
+            PhpType::Union(members) => members
+                .iter()
+                .any(|member| self.type_accepts(member, actual)),
             PhpType::Array(expected_elem) => match actual {
                 PhpType::Array(actual_elem) if matches!(actual_elem.as_ref(), PhpType::Never) => {
                     true
@@ -198,13 +108,6 @@ impl Checker {
                     self.type_accepts(expected_key.as_ref(), actual_key.as_ref())
                         && self.type_accepts(expected_value.as_ref(), actual_value.as_ref())
                 }
-                // The empty literal `[]` is `Array(Never)` and carries no keys and no element
-                // storage, so it satisfies EVERY declared container form — including a
-                // string-keyed one, which the `Mixed | Int` case below cannot reach. Mirrors
-                // the same shortcut the indexed arm takes.
-                PhpType::Array(actual_elem) if matches!(actual_elem.as_ref(), PhpType::Never) => {
-                    true
-                }
                 PhpType::Array(actual_elem)
                     if matches!(expected_key.as_ref(), PhpType::Mixed | PhpType::Int)
                         && self.type_accepts(expected_value.as_ref(), actual_elem.as_ref()) =>
@@ -220,27 +123,6 @@ impl Checker {
                         || self.is_subclass_of(actual_name, expected_name)
                         || self.class_implements_interface(actual_name, expected_name)
                         || self.interface_extends_interface(actual_name, expected_name)
-                        // Two instantiations of one template are unrelated classes, so every
-                        // disjunct above has already said no. A variance marker is the only
-                        // thing that can relate them, and it relates them here rather than
-                        // through an inheritance edge — see `generic_variance`.
-                        || self.variance_permits(expected_name, actual_name)
-                }
-                // Factory returns such as `simplexml_load_string(): SimpleXMLElement|false`
-                // reach object-only parameters after an unchecked failure sentinel. PHP's
-                // runtime parameter check accepts the object branch and throws on `false`, so
-                // the static check accepts the object members here; scalar `T|false` unions
-                // stay refused because their unchecked sentinel is a real static bug.
-                PhpType::Union(members)
-                    if members.iter().all(|member| matches!(
-                        member,
-                        PhpType::Object(_) | PhpType::False | PhpType::Void
-                    )) =>
-                {
-                    members
-                        .iter()
-                        .filter(|member| matches!(member, PhpType::Object(_)))
-                        .all(|member| self.type_accepts(expected, member))
                 }
                 _ => false,
             },
@@ -314,6 +196,9 @@ impl Checker {
         matches!(ty, PhpType::Union(_)) && self.type_supports_mixed_numeric_dispatch(ty)
     }
 
+    /// Computes the merged type when assigning `new_ty` to a variable that already has
+    /// `existing` type. Returns `Some(merged)` when types are compatible for compound assignment
+    /// (e.g., `+=`), or `None` when the types cannot be merged (e.g., two incompatible scalars).
     /// Returns whether every runtime value of `actual` is representable in `expected`
     /// WITHOUT a runtime narrowing.
     ///
@@ -330,7 +215,7 @@ impl Checker {
     /// array arms, so an `array<int>` still "contains" an `array<mixed>` — the element-level
     /// instance of the same lie. That family has its own storage-contract machinery
     /// (`loop_carried_storage_types`) and is left for a separate audit.
-    pub(in crate::types::checker) fn type_contains_values(&self, expected: &PhpType, actual: &PhpType) -> bool {
+    fn type_contains_values(&self, expected: &PhpType, actual: &PhpType) -> bool {
         match actual {
             PhpType::Mixed => matches!(expected, PhpType::Mixed),
             PhpType::Union(members) => members
@@ -355,69 +240,14 @@ impl Checker {
         if matches!(existing, PhpType::Mixed) || matches!(new_ty, PhpType::Mixed) {
             return Some(PhpType::Mixed);
         }
-        // The arithmetic union merges with either number it is made of. It is what an
-        // incremented integer local carries, and the checker walks a body more than once: the
-        // first walk sees `$t = $i++` as `int` and the second as `int|float`, so refusing the
-        // merge made a re-walk a hard `cannot reassign` on code that had not changed.
-        if (existing.is_int_float_union()
-            && matches!(new_ty, PhpType::Int | PhpType::Float))
-            || (new_ty.is_int_float_union()
-                && matches!(existing, PhpType::Int | PhpType::Float))
-        {
-            return Some(PhpType::Union(vec![PhpType::Int, PhpType::Float]));
-        }
         if matches!(existing, PhpType::Union(_)) {
-            // Two SCALAR-ONLY boxed unions merge into the union of their members: both sides
-            // are stored as the same `Heap(Mixed)` cell, so the reassignment does not change
-            // the representation, and PHP accepts it. Refusing it turned a loop reassignment
-            // such as `$r = curl_exec(...)` (`string|bool`) then
-            // `$r = curl_multi_getcontent(...)` (`string|null`) into a hard `cannot
-            // reassign`, because a retype inside a loop body is not kill-eligible.
-            //
-            // The members must all be scalars. A declared `array` parameter is itself a
-            // union (`array<mixed>|array<mixed,mixed>`), and merging it with `array|false`
-            // would dissolve the declared contract the checker is there to enforce; a
-            // `TaggedScalar` `int|null` keeps its dedicated storage and the retype path.
-            if let (PhpType::Union(existing_members), PhpType::Union(new_members)) =
-                (existing, new_ty)
-            {
-                let scalar_only = |members: &[PhpType]| {
-                    members.iter().all(|member| {
-                        matches!(
-                            member.codegen_repr(),
-                            PhpType::Int
-                                | PhpType::Float
-                                | PhpType::Str
-                                | PhpType::Bool
-                                | PhpType::Void
-                                | PhpType::Never
-                        )
-                    })
-                };
-                if existing.codegen_repr() == PhpType::Mixed
-                    && new_ty.codegen_repr() == PhpType::Mixed
-                    && scalar_only(existing_members)
-                    && scalar_only(new_members)
-                {
-                    let mut members = existing_members.clone();
-                    for member in new_members {
-                        if !members.contains(member) {
-                            members.push(member.clone());
-                        }
-                    }
-                    return Some(PhpType::Union(members));
-                }
-            }
             return None;
         }
         if existing == new_ty {
             return Some(existing.clone());
         }
-        // An empty-array local takes any array, the any-array union of a bare `array` (or of an
-        // `is_array()` narrowing) included.
         if matches!(existing, PhpType::Array(inner) if matches!(inner.as_ref(), PhpType::Never))
-            && (matches!(new_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
-                || new_ty.is_php_array())
+            && matches!(new_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
         {
             return Some(new_ty.clone());
         }
@@ -499,8 +329,7 @@ impl Checker {
 
         match (existing, new_ty) {
             (PhpType::Object(left), PhpType::Object(right)) => self.common_object_type(left, right),
-            // Pointers and `null` share the pointer word (`?ptr<T>` elements).
-            _ => crate::types::merge_pointer_elements(existing, new_ty),
+            _ => None,
         }
     }
 
@@ -508,41 +337,6 @@ impl Checker {
     /// untyped `array` hint without element type specialization.
     pub(crate) fn is_generic_array_hint(ty: &PhpType) -> bool {
         matches!(ty, PhpType::Array(inner) if matches!(inner.as_ref(), PhpType::Mixed))
-    }
-
-    /// Whether a method's stored parameter may be sharpened to a call site's array shape.
-    ///
-    /// Only an unparameterized hint can be. A WRITTEN `array<mixed>` resolves to the same
-    /// `Array(Mixed)` but is a contract: sharpening the method's stored signature to the first
-    /// call's `array<int>` made every later call check against it, and `$k->g($strings)` was
-    /// refused with `expects array<int>, got array<string>`.
-    pub(crate) fn sharpens_to_call_site_array(sig: &crate::types::FunctionSig, index: usize) -> bool {
-        Self::is_generic_array_hint(&sig.params[index].1)
-            && !matches!(
-                sig.param_type_exprs.get(index),
-                Some(Some(
-                    crate::parser::ast::TypeExpr::Array(_)
-                        | crate::parser::ast::TypeExpr::AssocArray { .. }
-                ))
-            )
-    }
-
-    /// Whether parameter `index` is passed by reference and carries a WRITTEN array type
-    /// (`array<T>` or `array<K, V>`).
-    ///
-    /// Such a parameter is a storage contract in both directions: the callee reads and writes
-    /// the caller's variable with exactly that layout. Call-site specialization must leave it
-    /// alone. Sharpening `array<mixed> &$a` to the first caller's `array<int>` compiled a callee
-    /// that widened the caller's list behind its back, and joining `array<int, int> &$m` with a
-    /// list argument widened the parameter to `mixed`, which then refused the very call that
-    /// caused it. By-value parameters keep the join: it is what protects a body compiled for
-    /// raw slots from a later boxed argument.
-    pub(crate) fn is_written_reference_array_param(
-        ref_params: &[bool],
-        param_type_exprs: &[Option<crate::parser::ast::TypeExpr>],
-        index: usize,
-    ) -> bool {
-        crate::types::is_written_reference_array_param(ref_params, param_type_exprs, index)
     }
 
     /// If `declared_ty` is a generic array hint and `actual_ty` is a concrete array or

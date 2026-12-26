@@ -10,34 +10,11 @@
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
-use crate::types::call_args::CallArgPlan;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::super::{Checker, FnDecl};
 
 impl Checker {
-    /// Walks an already resolved function again after the record of one of its callable
-    /// parameters changed (a second caller's callback made it opaque).
-    ///
-    /// The body and the return type were inferred from the previous record, so
-    /// `return $f($s)` would keep the first callback's result type for every caller. A function
-    /// still being resolved, or a variant group, is left to its own walk.
-    pub(crate) fn reresolve_after_callable_record_change(
-        &mut self,
-        name: &str,
-    ) -> Result<(), CompileError> {
-        if self.resolving_functions.contains(name) {
-            return Ok(());
-        }
-        let (Some(stored_sig), Some(decl)) =
-            (self.functions.get(name).cloned(), self.fn_decls.get(name).cloned())
-        else {
-            return Ok(());
-        };
-        self.resolve_function_signature(name, &decl, stored_sig.params.clone())?;
-        Ok(())
-    }
-
     /// Re-specializes a previously resolved function's signature when call-site type
     /// information allows more precise parameter types than the original declaration.
     ///
@@ -52,7 +29,6 @@ impl Checker {
         &mut self,
         name: &str,
         args: &[Expr],
-        plan: &CallArgPlan,
         caller_env: &TypeEnv,
     ) -> Result<bool, CompileError> {
         let Some(stored_sig) = self.functions.get(name).cloned() else {
@@ -67,19 +43,17 @@ impl Checker {
                     .any(|variant| self.resolving_functions.contains(variant))
             });
         if self.resolving_functions.contains(name) || resolving_variant_group {
-            self.record_in_flight_variadic_tail(name, &stored_sig, plan, caller_env)?;
             return Ok(false);
         }
 
         let Some(param_types) =
-            self.respecialized_param_types_for_call(name, &stored_sig, args, plan, caller_env)?
+            self.respecialized_param_types_for_call(name, &stored_sig, args, caller_env)?
         else {
             return Ok(false);
         };
 
         if let Some(decl) = self.fn_decls.get(name).cloned() {
             self.resolve_function_signature(name, &decl, param_types)?;
-            self.refresh_readers_of_changed_return(name, &stored_sig.return_type)?;
             return Ok(true);
         }
 
@@ -103,7 +77,6 @@ impl Checker {
             let variant_param_types = param_types_for_decl(&decl, &param_types);
             self.resolve_function_signature(variant, &decl, variant_param_types)?;
         }
-        self.reresolve_variants_behind_variadic_tail(&variants)?;
 
         let first_variant = variants.first().ok_or_else(|| {
             CompileError::new(
@@ -142,8 +115,7 @@ impl Checker {
                 ));
             }
         }
-        self.publish_function_signature(name.to_string(), first_sig);
-        self.refresh_readers_of_changed_return(name, &stored_sig.return_type)?;
+        self.functions.insert(name.to_string(), first_sig);
         Ok(true)
     }
 
@@ -152,43 +124,19 @@ impl Checker {
     ///
     /// For functions that were declared without explicit parameter type annotations,
     /// this infers concrete types from the call-site arguments and updates the stored
-    /// signature in place. Handles both regular parameters and the variadic collector
-    /// (`widened_variadic_container`).
+    /// signature in place. Handles both regular parameters and variadic parameters,
+    /// including the special case of unknown-named variadic arguments which widen
+    /// the variadic element type to `Iterable`.
     pub(crate) fn specialize_untyped_function_params(
         &mut self,
         name: &str,
         args: &[Expr],
-        plan: &CallArgPlan,
         caller_env: &TypeEnv,
     ) -> Result<(), CompileError> {
-        let stored = self.functions.get(name).cloned();
-        let regular_count = stored
-            .as_ref()
-            .map(crate::types::call_args::regular_param_count)
-            .unwrap_or(0);
         let actual_arg_types = args
             .iter()
-            .enumerate()
-            .map(|(index, arg)| {
-                match self.infer_type(arg, caller_env) {
-                    Ok(ty) => Ok(ty),
-                    Err(error)
-                        if index < regular_count
-                            && stored.as_ref().is_some_and(|sig| {
-                                sig.ref_params.get(index).copied().unwrap_or(false)
-                            })
-                            && error.message.starts_with("Undefined variable: $") =>
-                    {
-                        Ok(PhpType::Mixed)
-                    }
-                    Err(error) => Err(error),
-                }
-            })
+            .map(|arg| self.infer_type(arg, caller_env))
             .collect::<Result<Vec<_>, CompileError>>()?;
-        let variadic_container = match stored.as_ref() {
-            Some(sig) => self.widened_variadic_container(name, sig, plan, caller_env)?,
-            None => None,
-        };
         if let Some(stored_sig) = self.functions.get_mut(name) {
             let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
             let mut seen_idx = 0usize;
@@ -210,8 +158,28 @@ impl Checker {
                 }
                 seen_idx += 1;
             }
-            if let Some((index, container)) = variadic_container {
-                stored_sig.params[index].1 = container;
+            if stored_sig.variadic.is_some()
+                && seen_idx > regular_param_count
+                && !variadic_param_is_by_ref(stored_sig)
+            {
+                let regular_names: Vec<String> = stored_sig.params[..regular_param_count]
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if Self::has_unknown_named_variadic_arg(args, &regular_names) {
+                    if let Some((_, variadic_ty)) = stored_sig.params.last_mut() {
+                        *variadic_ty = PhpType::Iterable;
+                    }
+                } else {
+                    let mut elem_ty = actual_arg_types[regular_param_count].clone();
+                    for actual_ty in actual_arg_types.iter().skip(regular_param_count + 1) {
+                        elem_ty = Self::wider_type(&elem_ty, actual_ty);
+                    }
+                    elem_ty = Self::variadic_container_elem_ty(elem_ty);
+                    if let Some((_, PhpType::Array(existing_elem_ty))) = stored_sig.params.last_mut() {
+                        **existing_elem_ty = Self::wider_type(existing_elem_ty.as_ref(), &elem_ty);
+                    }
+                }
             }
         }
         Ok(())
@@ -232,7 +200,6 @@ impl Checker {
         name: &str,
         stored_sig: &FunctionSig,
         args: &[Expr],
-        plan: &CallArgPlan,
         caller_env: &TypeEnv,
     ) -> Result<Option<Vec<(String, PhpType)>>, CompileError> {
         let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
@@ -241,43 +208,30 @@ impl Checker {
         let mut seen_idx = 0usize;
 
         for arg in args {
-            let supplied_reference = seen_idx < regular_param_count
-                && stored_sig.ref_params.get(seen_idx).copied().unwrap_or(false)
-                && !stored_sig
-                    .defaults
-                    .get(seen_idx)
-                    .and_then(Option::as_ref)
-                    .is_some();
-            let actual_ty = match self.infer_type(arg, caller_env) {
-                Ok(ty) => ty,
-                Err(error)
-                    if supplied_reference
-                        && error.message.starts_with("Undefined variable: $") =>
-                {
-                    PhpType::Mixed
-                }
-                Err(error) => return Err(error),
-            };
+            let actual_ty = self.infer_type(arg, caller_env)?;
             if matches!(arg.kind, ExprKind::Spread(_)) {
                 continue;
             }
             if seen_idx < regular_param_count && actual_ty == PhpType::Callable {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    let key = (name.to_string(), param_name.clone());
-                    changed |= match self.resolve_expr_callable_sig(arg, caller_env)? {
-                        Some(sig) => self.record_callable_param_sig(key, sig),
-                        // No known signature: the record must stop promising one.
-                        None => self.poison_callable_param_sig(key),
-                    };
+                    if let Some(sig) = self.resolve_expr_callable_sig(arg, caller_env)? {
+                        let key = (name.to_string(), param_name.clone());
+                        if self.callable_param_sigs.get(&key) != Some(&sig) {
+                            self.callable_param_sigs.insert(key, sig);
+                            changed = true;
+                        }
+                    }
                 }
             }
             if seen_idx < regular_param_count && is_callable_array_type(&actual_ty) {
                 if let Some((param_name, _)) = param_types.get(seen_idx) {
-                    let key = (name.to_string(), param_name.clone());
-                    changed |= match self.resolve_expr_callable_array_sig(arg, caller_env)? {
-                        Some(sig) => self.record_callable_param_sig(key, sig),
-                        None => self.poison_callable_param_sig(key),
-                    };
+                    if let Some(sig) = self.resolve_expr_callable_array_sig(arg, caller_env)? {
+                        let key = (name.to_string(), param_name.clone());
+                        if self.callable_param_sigs.get(&key) != Some(&sig) {
+                            self.callable_param_sigs.insert(key, sig);
+                            changed = true;
+                        }
+                    }
                 }
             }
             let undeclared_ref_param = seen_idx < regular_param_count
@@ -292,19 +246,6 @@ impl Checker {
                     param_types[seen_idx].1 = PhpType::Mixed;
                     changed = true;
                 }
-                seen_idx += 1;
-                continue;
-            }
-            // A written by-reference array type (`array<T> &`, `array<K, V> &`) is a storage
-            // contract the caller's variable is converted to or refused against; it is never
-            // sharpened or joined with what a call site passes.
-            if seen_idx < regular_param_count
-                && Self::is_written_reference_array_param(
-                    &stored_sig.ref_params,
-                    &stored_sig.param_type_exprs,
-                    seen_idx,
-                )
-            {
                 seen_idx += 1;
                 continue;
             }
@@ -327,12 +268,9 @@ impl Checker {
                 .is_some_and(|(_, ty)| {
                     matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
                 });
-            // A closure argument widens like any other. Skipping it kept a parameter first
-            // called with an object (or a string callable) at that type, so the body read the
-            // closure descriptor as an object or a function name.
             if seen_idx < regular_param_count
                 && (!declared || generic_array_param)
-                && !matches!(actual_ty, PhpType::Never)
+                && !matches!(actual_ty, PhpType::Never | PhpType::Callable)
                 && (!matches!(actual_ty, PhpType::Void)
                     || crate::codegen::sentinels::null_repr_is_tagged())
             {
@@ -383,11 +321,25 @@ impl Checker {
             seen_idx += 1;
         }
 
-        if let Some((index, container)) =
-            self.widened_variadic_container(name, stored_sig, plan, caller_env)?
+        if !variadic_param_is_by_ref(stored_sig)
+            && function_variadic_tail_needs_iterable(
+            args,
+            stored_sig,
+            regular_param_count,
+            caller_env,
+        )
         {
-            param_types[index].1 = container;
-            changed = true;
+            if let Some(variadic_name) = stored_sig.variadic.as_deref() {
+                if let Some(variadic_index) = param_types
+                    .iter()
+                    .position(|(param_name, _)| param_name == variadic_name)
+                {
+                    if param_types[variadic_index].1 != PhpType::Iterable {
+                        param_types[variadic_index].1 = PhpType::Iterable;
+                        changed = true;
+                    }
+                }
+            }
         }
 
         Ok(changed.then_some(param_types))
@@ -410,6 +362,65 @@ fn is_callable_array_type(ty: &PhpType) -> bool {
         PhpType::Array(elem_ty) => elem_ty.as_ref() == &PhpType::Callable,
         PhpType::AssocArray { value, .. } => value.as_ref() == &PhpType::Callable,
         _ => false,
+    }
+}
+
+/// Returns whether a stored function signature has a by-reference variadic slot.
+fn variadic_param_is_by_ref(sig: &FunctionSig) -> bool {
+    let Some(variadic_name) = sig.variadic.as_ref() else {
+        return false;
+    };
+    sig.params
+        .iter()
+        .position(|(name, _)| name == variadic_name)
+        .and_then(|index| sig.ref_params.get(index))
+        .copied()
+        .unwrap_or(false)
+}
+
+/// Returns whether a function's variadic container must preserve string keys at runtime.
+fn function_variadic_tail_needs_iterable(
+    args: &[Expr],
+    sig: &FunctionSig,
+    regular_param_count: usize,
+    env: &TypeEnv,
+) -> bool {
+    if sig.variadic.is_none() {
+        return false;
+    }
+    if args.iter().any(|arg| {
+        matches!(
+            &arg.kind,
+            ExprKind::Spread(inner) if function_spread_source_keeps_runtime_keys(inner, env)
+        )
+    }) {
+        return true;
+    }
+    args.iter().any(|arg| {
+        matches!(
+            &arg.kind,
+            ExprKind::NamedArg { name, .. }
+                if !sig
+                    .params
+                    .iter()
+                    .take(regular_param_count)
+                    .any(|(param_name, _)| param_name == name)
+        )
+    })
+}
+
+/// Returns whether a spread source can carry string keys into a variadic function tail.
+fn function_spread_source_keeps_runtime_keys(expr: &Expr, env: &TypeEnv) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(name) => matches!(
+            env.get(name),
+            Some(PhpType::AssocArray { .. } | PhpType::Iterable)
+        ),
+        ExprKind::ArrayLiteralAssoc(_) => true,
+        _ => matches!(
+            crate::types::checker::infer_expr_type_syntactic(expr),
+            PhpType::AssocArray { .. } | PhpType::Iterable
+        ),
     }
 }
 

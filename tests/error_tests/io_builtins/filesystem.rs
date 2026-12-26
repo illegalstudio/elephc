@@ -32,7 +32,7 @@ function read_file(): string {
     return file_get_contents("missing.txt");
 }
 "#,
-        "Function 'read_file' return type expects string, got string|false",
+        "Function 'read_file' return type expects Str, got Union([Str, False])",
     );
 }
 
@@ -41,7 +41,7 @@ function read_file(): string {
 fn test_error_hash_file_wrong_args() {
     expect_error(
         r#"<?php hash_file("sha256");"#,
-        "hash_file() takes 2 to 4 arguments",
+        "hash_file() takes 2 or 3 arguments",
     );
 }
 
@@ -60,7 +60,7 @@ function dump_file(): int {
     return readfile("missing.txt");
 }
 "#,
-        "Function 'dump_file' return type expects int, got int|false",
+        "Function 'dump_file' return type expects Int, got Union([Int, False])",
     );
 }
 

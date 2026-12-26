@@ -1,6 +1,8 @@
 ---
 title: "jdtojewish()"
 description: "Converts a Julian Day count into a Jewish date string."
+sidebar:
+  order: 232
 ---
 
 ## jdtojewish()
@@ -20,9 +22,8 @@ Converts a Julian Day count into a Jewish date string.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

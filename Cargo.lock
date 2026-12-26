@@ -64,27 +64,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc-swap"
-version = "1.9.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c049c0be4daef0b145cb3555416b3b8ef5b7888a38aea1a3a155801fe7b0810b"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
-name = "argon2"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c3610892ee6e0cbce8ae2700349fcf8f98adb0dbfbee85aec3c9179d29cc072"
-dependencies = [
- "base64ct",
- "blake2",
- "cpufeatures 0.2.17",
- "password-hash",
-]
-
-[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -138,19 +117,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "bcrypt"
-version = "0.17.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abaf6da45c74385272ddf00e1ac074c7d8a6c1a1dda376902bd6a427522a8b2c"
-dependencies = [
- "base64 0.22.1",
- "blowfish 0.9.1",
- "getrandom 0.3.4",
- "subtle",
- "zeroize",
-]
-
-[[package]]
 name = "bincode"
 version = "1.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -182,21 +148,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bit-set"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
-dependencies = [
- "bit-vec",
-]
-
-[[package]]
-name = "bit-vec"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -218,15 +169,6 @@ dependencies = [
  "radium",
  "tap",
  "wyz",
-]
-
-[[package]]
-name = "blake2"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
-dependencies = [
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -265,16 +207,6 @@ dependencies = [
  "byteorder",
  "cipher 0.2.5",
  "opaque-debug",
-]
-
-[[package]]
-name = "blowfish"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e412e2cd0f2b2d93e02543ceae7917b3c70331573df19ee046bcbc35e45e87d7"
-dependencies = [
- "byteorder",
- "cipher 0.4.4",
 ]
 
 [[package]]
@@ -389,9 +321,9 @@ dependencies = [
 
 [[package]]
 name = "cc"
-version = "1.13.0"
+version = "1.2.63"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+checksum = "556e016178bb5662a08681bbe0f00f8e17631781a4dfc8c45e466e4b185ec27f"
 dependencies = [
  "find-msvc-tools",
  "shlex 2.0.1",
@@ -470,15 +402,6 @@ dependencies = [
  "glob",
  "libc",
  "libloading",
-]
-
-[[package]]
-name = "clipboard-win"
-version = "5.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
-dependencies = [
- "error-code",
 ]
 
 [[package]]
@@ -621,9 +544,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.5"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38d28fb6aa7dd680b3ffd1a3e64e115c177bdba63c0ae7f9cd48129ff05c4fa0"
+checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
 dependencies = [
  "cmov",
 ]
@@ -716,7 +639,6 @@ dependencies = [
  "block-buffer 0.10.4",
  "const-oid 0.9.6",
  "crypto-common 0.1.7",
- "subtle",
 ]
 
 [[package]]
@@ -750,53 +672,32 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elephc"
-version = "0.27.13"
+version = "0.27.1"
 dependencies = [
  "bitflags 2.13.0",
  "bzip2-rs",
  "console",
  "elephc-bcmath",
  "elephc-builtin-contract",
- "elephc-chopper",
  "elephc-crypto",
  "elephc-curl",
- "elephc-ffi",
- "elephc-filter",
- "elephc-ftp",
- "elephc-generics",
- "elephc-gmp",
  "elephc-image",
- "elephc-intl",
  "elephc-magician",
  "elephc-mbstring",
  "elephc-monitoring-contract",
- "elephc-password",
  "elephc-pcntl",
  "elephc-pdo",
  "elephc-phar",
  "elephc-probe",
- "elephc-random",
- "elephc-readline",
- "elephc-reference",
- "elephc-sodium",
- "elephc-tidy",
  "elephc-tls",
  "elephc-tz",
- "elephc-uri",
  "elephc-web",
- "elephc-zend",
- "elephc-zip",
  "flate2",
  "fs2",
  "indicatif",
  "inventory",
  "libc",
  "lzma-rs",
- "memchr",
- "object",
- "proc-macro2",
- "regex",
- "rustc-hash",
  "rustls",
  "rustls-pemfile",
  "serde",
@@ -807,7 +708,7 @@ dependencies = [
  "toml",
  "toml_edit 0.25.12+spec-1.1.0",
  "ureq",
- "webpki-roots",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -816,18 +717,9 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-builtin-contract"
-version = "0.27.13"
+version = "0.1.0"
 dependencies = [
  "serde_json",
-]
-
-[[package]]
-name = "elephc-chopper"
-version = "0.27.13"
-dependencies = [
- "elephc-builtin-contract",
- "serde_json",
- "stacker",
 ]
 
 [[package]]
@@ -841,20 +733,16 @@ dependencies = [
  "crc32fast",
  "ctr",
  "digest 0.10.7",
- "elephc-memory-contract",
  "ghash",
- "gost94",
  "md-5 0.10.6",
  "md2",
  "md4",
- "murmur3",
  "ripemd",
  "sha1",
  "sha2 0.10.9",
  "sha3",
  "subtle",
  "whirlpool",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -865,53 +753,6 @@ dependencies = [
  "libc",
  "serde_json",
 ]
-
-[[package]]
-name = "elephc-ffi"
-version = "0.1.0"
-dependencies = [
- "elephc-memory-contract",
- "libc",
- "libffi",
-]
-
-[[package]]
-name = "elephc-fileinfo"
-version = "0.1.0"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "elephc-filter"
-version = "0.1.0"
-dependencies = [
- "fancy-regex",
- "regex",
- "url",
-]
-
-[[package]]
-name = "elephc-ftp"
-version = "0.1.0"
-dependencies = [
- "elephc-memory-contract",
- "elephc-monitoring-contract",
- "libc",
- "rustls",
- "rustls-pemfile",
-]
-
-[[package]]
-name = "elephc-generics"
-version = "0.27.13"
-dependencies = [
- "serde",
-]
-
-[[package]]
-name = "elephc-gmp"
-version = "0.1.0"
 
 [[package]]
 name = "elephc-iconv"
@@ -935,32 +776,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "elephc-intl"
-version = "0.1.0"
-
-[[package]]
 name = "elephc-magician"
 version = "0.1.0"
 dependencies = [
  "bincode",
  "elephc-bcmath",
  "elephc-builtin-contract",
- "elephc-chopper",
  "elephc-crypto",
- "elephc-generics",
  "elephc-iconv",
  "elephc-mbstring",
- "elephc-memory-contract",
  "elephc-pcntl",
  "elephc-phar",
- "elephc-process-context",
  "flate2",
  "inventory",
  "libc",
- "rustyline",
  "serde",
  "serde_json",
- "stacker",
  "unicode-segmentation",
 ]
 
@@ -975,31 +806,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "elephc-memory-contract"
-version = "0.1.0"
-
-[[package]]
 name = "elephc-monitoring-contract"
-version = "0.27.13"
-
-[[package]]
-name = "elephc-openssl"
 version = "0.1.0"
-
-[[package]]
-name = "elephc-password"
-version = "0.1.0"
-dependencies = [
- "argon2",
- "bcrypt",
- "rand_core 0.6.4",
-]
 
 [[package]]
 name = "elephc-pcntl"
-version = "0.27.13"
+version = "0.1.0"
 dependencies = [
- "elephc-process-context",
  "libc",
 ]
 
@@ -1026,22 +839,13 @@ dependencies = [
  "tokio-postgres",
  "tokio-postgres-rustls",
  "uuid",
- "webpki-roots",
+ "webpki-roots 0.26.11",
  "whoami",
 ]
 
 [[package]]
-name = "elephc-pgsql"
-version = "0.1.0"
-dependencies = [
- "elephc-memory-contract",
- "elephc-monitoring-contract",
- "regex",
-]
-
-[[package]]
 name = "elephc-phar"
-version = "0.27.13"
+version = "0.1.0"
 dependencies = [
  "bzip2",
  "bzip2-rs",
@@ -1054,57 +858,10 @@ dependencies = [
 
 [[package]]
 name = "elephc-probe"
-version = "0.27.13"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "elephc-proc"
-version = "0.1.0"
-dependencies = [
- "elephc-process-context",
- "libc",
-]
-
-[[package]]
-name = "elephc-process-context"
-version = "0.27.13"
-dependencies = [
- "libc",
-]
-
-[[package]]
-name = "elephc-random"
-version = "0.1.0"
-
-[[package]]
-name = "elephc-readline"
 version = "0.1.0"
 dependencies = [
  "libc",
- "unicode-width",
 ]
-
-[[package]]
-name = "elephc-reference"
-version = "0.27.13"
-
-[[package]]
-name = "elephc-sodium"
-version = "0.1.0"
-
-[[package]]
-name = "elephc-sysv"
-version = "0.1.0"
-dependencies = [
- "cc",
- "libc",
-]
-
-[[package]]
-name = "elephc-tidy"
-version = "0.1.0"
 
 [[package]]
 name = "elephc-tls"
@@ -1113,16 +870,7 @@ dependencies = [
  "libc",
  "rustls",
  "rustls-pemfile",
- "webpki-roots",
-]
-
-[[package]]
-name = "elephc-tokenizer"
-version = "0.1.0"
-dependencies = [
- "elephc-builtin-contract",
- "elephc-chopper",
- "elephc-memory-contract",
+ "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -1130,19 +878,9 @@ name = "elephc-tz"
 version = "0.1.0"
 
 [[package]]
-name = "elephc-uri"
-version = "0.1.0"
-dependencies = [
- "idna",
- "punycode",
- "url",
-]
-
-[[package]]
 name = "elephc-web"
 version = "0.1.0"
 dependencies = [
- "elephc-process-context",
  "flate2",
  "http",
  "http-body-util",
@@ -1157,22 +895,6 @@ dependencies = [
 [[package]]
 name = "elephc-xml"
 version = "0.1.0"
-
-[[package]]
-name = "elephc-zend"
-version = "0.1.0"
-dependencies = [
- "cc",
- "syn 2.0.117",
-]
-
-[[package]]
-name = "elephc-zip"
-version = "0.1.0"
-dependencies = [
- "regex",
- "serde_json",
-]
 
 [[package]]
 name = "encode_unicode"
@@ -1257,31 +979,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
-
-[[package]]
-name = "error-code"
-version = "3.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 
 [[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443176a9f2c162692bd3d352d745ef9413eec5782a80d8fd6f8a1ac692a07f7"
-
-[[package]]
-name = "fancy-regex"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e24cb5a94bcae1e5408b0effca5cd7172ea3c5755049c5f3af4cd283a165298"
-dependencies = [
- "bit-set",
- "regex-automata",
- "regex-syntax",
-]
 
 [[package]]
 name = "fdeflate"
@@ -1304,9 +1009,9 @@ dependencies = [
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.17"
+version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "flagset"
@@ -1337,12 +1042,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
-name = "foldhash"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
 name = "font8x8"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1350,9 +1049,9 @@ checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.3"
+version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
+checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
 ]
@@ -1500,15 +1199,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
 
 [[package]]
-name = "gost94"
-version = "0.10.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2f960e0ba8eb5e47a7d45097dc4159b5ef63d82e62dc85894bfcfd8e6b85526c"
-dependencies = [
- "digest 0.10.7",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1523,7 +1213,7 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "foldhash 0.1.5",
+ "foldhash",
 ]
 
 [[package]]
@@ -1948,25 +1638,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 
 [[package]]
-name = "libffi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35c640a983039b35eb10c3123f10c3747f644118421102bb7eedf7366e941034"
-dependencies = [
- "libc",
- "libffi-sys",
-]
-
-[[package]]
-name = "libffi-sys"
-version = "4.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36bb12a232b639906b83e413d25048822ca94e1524b1f05bb61fe34e9ed155c4"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "libloading"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2017,9 +1688,9 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.39.1"
+version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "14a5f01b87b92705d07b433c06f96cbc764637d81a0bffb5734ce17cf0f9a2b3"
+checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
 dependencies = [
  "cc",
  "pkg-config",
@@ -2067,9 +1738,9 @@ checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
 
 [[package]]
 name = "lru"
-version = "0.18.5"
+version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef9ac18847474e638e3702b76c65d4eb93428471a74778ef0f1be711717f89b5"
+checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
 name = "lru-cache"
@@ -2183,12 +1854,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "murmur3"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9252111cf132ba0929b6f8e030cac2a24b507f3a4d6db6fb2896f27b354c714b"
-
-[[package]]
 name = "mutate_once"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2196,9 +1861,8 @@ checksum = "13d2233c9842d08cfe13f9eac96e207ca6a2ea10b80259ebe8ad0268be27d2af"
 
 [[package]]
 name = "mysql"
-version = "28.0.4"
+version = "28.0.0"
 dependencies = [
- "arc-swap",
  "bufstream",
  "bytes",
  "crossbeam-queue",
@@ -2217,7 +1881,7 @@ dependencies = [
  "twox-hash",
  "url",
  "webpki",
- "webpki-roots",
+ "webpki-roots 1.0.7",
 ]
 
 [[package]]
@@ -2253,18 +1917,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ad9c443cce91fc3e12f017290db75dde490d685cdaaf508d7159d7cf41f0eb2b"
 dependencies = [
  "winapi",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags 2.13.0",
- "cfg-if",
- "cfg_aliases",
- "libc",
 ]
 
 [[package]]
@@ -2384,9 +2036,6 @@ version = "0.37.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
- "crc32fast",
- "hashbrown 0.15.5",
- "indexmap",
  "memchr",
 ]
 
@@ -2467,17 +2116,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "password-hash"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "346f04948ba92c43e8469c1ee6736c7563d71012b17d40745260fe106aac2166"
-dependencies = [
- "base64ct",
- "rand_core 0.6.4",
- "subtle",
-]
-
-[[package]]
 name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2491,11 +2129,11 @@ checksum = "19b17cddbe7ec3f8bc800887bab5e717348c95ea2ca0b1bf0837fb964dc67099"
 
 [[package]]
 name = "pem"
-version = "4.0.0"
+version = "3.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
 dependencies = [
- "base64 0.23.1",
+ "base64 0.22.1",
  "serde_core",
 ]
 
@@ -2730,18 +2368,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "punycode"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e9e1dcb320d6839f6edb64f7a4a59d39b30480d4d1765b56873f7c858538a5fe"
-
-[[package]]
 name = "pwhash"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "419a3ad8fa9f9d445e69d9b185a24878ae6e6f55c96e4512f4a0e28cd3bc5c56"
 dependencies = [
- "blowfish 0.7.0",
+ "blowfish",
  "byteorder",
  "hmac 0.10.1",
  "md-5 0.9.1",
@@ -3062,14 +2694,14 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "0d41d731c7d2f962d1ccc364cec258de3c0e93b38c2fb3ba97ac74513048d634"
 dependencies = [
  "log",
  "once_cell",
@@ -3100,9 +2732,9 @@ dependencies = [
 
 [[package]]
 name = "rustls-webpki"
-version = "0.103.16"
+version = "0.103.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
+checksum = "f3c3cf1d8b1e7d4927e2d154c3fcb02979afb9939629c62cd9048d4f07b60ac2"
 dependencies = [
  "ring",
  "rustls-pki-types",
@@ -3114,25 +2746,6 @@ name = "rustversion"
 version = "1.0.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b39cdef0fa800fc44525c84ccb54a029961a8215f9619753635a9c0d2538d46d"
-
-[[package]]
-name = "rustyline"
-version = "18.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53f6a737db68eb1a8ccff86b584b2fc13eca6a7bb6f78ebc7c529547e3ab9684"
-dependencies = [
- "bitflags 2.13.0",
- "cfg-if",
- "clipboard-win",
- "libc",
- "log",
- "memchr",
- "nix",
- "unicode-segmentation",
- "unicode-width",
- "utf8parse",
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "saturating"
@@ -3190,11 +2803,10 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.150"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
 dependencies = [
- "foldhash 0.2.0",
  "indexmap",
  "itoa",
  "memchr",
@@ -3854,7 +3466,7 @@ dependencies = [
  "rustls-pki-types",
  "ureq-proto",
  "utf8-zero",
- "webpki-roots",
+ "webpki-roots 1.0.7",
 ]
 
 [[package]]
@@ -3871,9 +3483,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.9"
+version = "2.5.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
+checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -3892,12 +3504,6 @@ name = "utf8_iter"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6c140620e7ffbb22c2dee59cafe6084a59b5ffc27a8859a5f0d494b5d52b6be"
-
-[[package]]
-name = "utf8parse"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
 
 [[package]]
 name = "uuid"
@@ -4075,9 +3681,18 @@ dependencies = [
 
 [[package]]
 name = "webpki-roots"
-version = "1.0.10"
+version = "0.26.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c1c8e20c8a38fc7d65abfe74eb7280e4aa667e8eec8bc84996d2874810748d9"
+checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
+dependencies = [
+ "webpki-roots 1.0.7",
+]
+
+[[package]]
+name = "webpki-roots"
+version = "1.0.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52f5ee44c96cf55f1b349600768e3ece3a8f26010c05265ab73f945bb1a2eb9d"
 dependencies = [
  "rustls-pki-types",
 ]
@@ -4448,12 +4063,6 @@ dependencies = [
  "libc",
  "rustix 1.1.4",
 ]
-
-[[package]]
-name = "xxhash-rust"
-version = "0.8.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"
 
 [[package]]
 name = "yoke"

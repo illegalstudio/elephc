@@ -11,7 +11,7 @@
 //! - Generator suspension remains an explicit unsupported Phase 04 path.
 
 use crate::codegen::platform::Arch;
-use crate::ir::{BlockId, CmpPredicate, DataId, IrType, Op, SwitchCase, Terminator, ValueId};
+use crate::ir::{BlockId, DataId, IrType, SwitchCase, Terminator, ValueId};
 use crate::types::PhpType;
 
 use crate::codegen::abi;
@@ -22,11 +22,7 @@ use super::return_ownership;
 use super::{CodegenIrError, Result};
 
 /// Lowers one EIR terminator.
-pub(super) fn lower_terminator(
-    ctx: &mut FunctionContext<'_>,
-    source: BlockId,
-    term: &Terminator,
-) -> Result<()> {
+pub(super) fn lower_terminator(ctx: &mut FunctionContext<'_>, term: &Terminator) -> Result<()> {
     match term {
         Terminator::Return { value: None } => {
             if ctx.is_main {
@@ -56,9 +52,8 @@ pub(super) fn lower_terminator(
                 // is what keeps the acquisition and the returned reference identical when a
                 // fallthrough `finally` rebound that variable in between (PHP snapshots the
                 // same way, with `MAKE_REF` before the finally). The frame's lease slot is the
-                // separate managed OWNER. Each return site keeps its own pending lease, and
-                // cleanup retires every lease except the one belonging to this snapshot.
-                // A borrowed cell leaves its lease zero while still returning this snapshot.
+                // separate managed OWNER, which a superseding return replaces and cleanup
+                // retires; a borrowed cell leaves it zero while still returning this snapshot.
                 if !matches!(ctx.value_php_type(*value)?, PhpType::Pointer(_)) {
                     return Err(CodegenIrError::invalid_module(
                         "by-reference return requires a captured pointer value",
@@ -66,12 +61,9 @@ pub(super) fn lower_terminator(
                 }
                 let int_reg = abi::int_result_reg(ctx.emitter);
                 ctx.load_value_to_reg(*value, int_reg)?;
-                let owner = frame::reference_returns::owner_slot(ctx.function, *value)
-                    .ok_or_else(|| CodegenIrError::invalid_module(
-                        "by-reference return snapshot has no matching reference-cell lease slot"))?;
                 frame::emit_function_return_epilogue(
                     ctx,
-                    Some(owner),
+                    None,
                     return_ownership::ReturnOwnershipStatus::Static(false),
                 );
                 return Ok(());
@@ -108,7 +100,7 @@ pub(super) fn lower_terminator(
             Ok(())
         }
         Terminator::Br { target, args } => {
-            lower_branch(ctx, source, *target, args, "br")?;
+            lower_branch(ctx, *target, args, "br")?;
             Ok(())
         }
         Terminator::CondBr {
@@ -118,55 +110,15 @@ pub(super) fn lower_terminator(
             else_target,
             else_args,
         } => {
-            let condition = if let Some((arith, _)) = ctx.machine_layout.fused_overflow {
-                BranchCondition::Overflow {
-                    kind: super::lower_inst::emit_fused_overflow(ctx, arith)?,
-                    inverted: false,
-                }
-            } else {
-                match ctx.machine_layout.fused_compare {
-                Some(compare) => match ctx.function.instruction(compare).map(|inst| inst.op) {
-                    Some(Op::ICmp) => BranchCondition::IntegerFlags(
-                        super::lower_inst::emit_fused_int_compare(ctx, compare)?,
-                    ),
-                    Some(Op::FCmp) => BranchCondition::FloatFlags {
-                        predicate: super::lower_inst::emit_fused_float_compare(ctx, compare)?,
-                        inverted: false,
-                    },
-                    _ => {
-                        return Err(CodegenIrError::invalid_module(
-                            "fused compare must be an integer or float compare",
-                        ));
-                    }
-                },
-                None => {
-                    ctx.load_value_to_result(*cond)?;
-                    BranchCondition::ResultNonzero
-                }
-                }
-            };
+            ctx.load_value_to_result(*cond)?;
             validate_block_args(ctx, *then_target, then_args, "cond_br then")?;
             validate_block_args(ctx, *else_target, else_args, "cond_br else")?;
             let then_label = ctx.block_label_for_id(*then_target)?;
             let else_label = ctx.block_label_for_id(*else_target)?;
             let then_edge = edge_label(ctx, then_args, &then_label, "cond_then_args");
             let else_edge = edge_label(ctx, else_args, &else_label, "cond_else_args");
-            // Edge-copy stubs are emitted right after the branch, so only a stub-free
-            // `cond_br` can fall through into the block laid out next.
-            let fallthrough = if then_args.is_empty() && else_args.is_empty() {
-                ctx.fallthrough_label()
-            } else {
-                None
-            };
-            if fallthrough.as_deref() == Some(then_label.as_str()) {
-                // The then-block is laid out next: branch away only on the inverted condition.
-                emit_conditional_jump(ctx, condition.inverted(), &else_edge)?;
-            } else {
-                emit_conditional_jump(ctx, condition, &then_edge)?;
-                if fallthrough.as_deref() != Some(else_label.as_str()) {
-                    abi::emit_jump(ctx.emitter, &else_edge);
-                }
-            }
+            abi::emit_branch_if_int_result_nonzero(ctx.emitter, &then_edge);
+            abi::emit_jump(ctx.emitter, &else_edge);
             emit_edge_args(ctx, &then_edge, *then_target, then_args, "cond_br then")?;
             emit_edge_args(ctx, &else_edge, *else_target, else_args, "cond_br else")?;
             Ok(())
@@ -263,197 +215,15 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
 }
 
 /// Lowers an unconditional branch and copies any target block parameters.
-///
-/// No jump is emitted when the target block is laid out immediately after this one.
 fn lower_branch(
     ctx: &mut FunctionContext<'_>,
-    source: BlockId,
     target: BlockId,
     args: &[ValueId],
     context: &str,
 ) -> Result<()> {
     materialize_block_args(ctx, target, args, context)?;
-    if try_emit_rotated_loop_branch(ctx, source)? {
-        return Ok(());
-    }
     let label = ctx.block_label_for_id(target)?;
-    if ctx.fallthrough_label().as_deref() != Some(label.as_str()) {
-        abi::emit_jump(ctx.emitter, &label);
-    }
-    Ok(())
-}
-
-/// Re-emits an eligible loop header's integer test at a latch and branches to the
-/// header's then/else targets, skipping the header jump on the back edge.
-fn try_emit_rotated_loop_branch(
-    ctx: &mut FunctionContext<'_>,
-    source: BlockId,
-) -> Result<bool> {
-    let Some(plan) = ctx.rotated_loop_branches.get(&source).copied() else {
-        return Ok(false);
-    };
-    let predicate = super::lower_inst::emit_fused_int_compare(ctx, plan.compare)?;
-    let then_label = ctx.block_label_for_id(plan.then_target)?;
-    let else_label = ctx.block_label_for_id(plan.else_target)?;
-    emit_conditional_jump(
-        ctx,
-        BranchCondition::IntegerFlags(predicate),
-        &then_label,
-    )?;
-    abi::emit_jump(ctx.emitter, &else_label);
-    Ok(true)
-}
-
-/// What a lowered `cond_br` tests to select its then-edge.
-#[derive(Clone, Copy)]
-enum BranchCondition {
-    /// The materialized boolean in the integer result register is nonzero.
-    ResultNonzero,
-    /// The materialized boolean in the integer result register is zero.
-    ResultZero,
-    /// The flags of a fused integer compare satisfy the predicate.
-    IntegerFlags(CmpPredicate),
-    /// The flags of a fused float compare satisfy the predicate or its exact logical inverse.
-    FloatFlags {
-        predicate: CmpPredicate,
-        inverted: bool,
-    },
-    /// The flags of a fused signed overflow test select the then-edge when overflow occurred.
-    Overflow {
-        kind: super::lower_inst::OverflowBranch,
-        inverted: bool,
-    },
-}
-
-impl BranchCondition {
-    /// Returns the condition that holds exactly when `self` does not.
-    fn inverted(self) -> Self {
-        match self {
-            Self::ResultNonzero => Self::ResultZero,
-            Self::ResultZero => Self::ResultNonzero,
-            Self::IntegerFlags(predicate) => {
-                Self::IntegerFlags(invert_int_predicate(predicate))
-            }
-            Self::FloatFlags { predicate, inverted } => {
-                Self::FloatFlags { predicate, inverted: !inverted }
-            }
-            Self::Overflow { kind, inverted } => Self::Overflow { kind, inverted: !inverted },
-        }
-    }
-}
-
-/// Returns the integer predicate that is true exactly when `predicate` is false.
-///
-/// Only used for fused integer compares, where there is no unordered (NaN) outcome.
-fn invert_int_predicate(predicate: CmpPredicate) -> CmpPredicate {
-    use CmpPredicate::*;
-    match predicate {
-        Eq => Ne,
-        Ne => Eq,
-        Slt => Sge,
-        Sge => Slt,
-        Sle => Sgt,
-        Sgt => Sle,
-        Olt => Oge,
-        Oge => Olt,
-        Ole => Ogt,
-        Ogt => Ole,
-    }
-}
-
-/// Branches to `label` when `condition` holds and falls through otherwise.
-///
-/// AArch64 flag branches use the wide form (an inverted short skip over `b`), keeping the full
-/// unconditional range in very large functions; the machine peephole folds it back into one
-/// `b.cond` once the function is proven small enough.
-fn emit_conditional_jump(
-    ctx: &mut FunctionContext<'_>,
-    condition: BranchCondition,
-    label: &str,
-) -> Result<()> {
-    match condition {
-        BranchCondition::ResultNonzero => abi::emit_branch_if_int_result_nonzero(ctx.emitter, label),
-        BranchCondition::ResultZero => abi::emit_branch_if_int_result_zero(ctx.emitter, label),
-        BranchCondition::IntegerFlags(predicate) => {
-            let arch = ctx.emitter.target.arch;
-            match arch {
-                Arch::AArch64 => {
-                    let skip = super::lower_inst::int_condition_suffix(
-                        arch,
-                        invert_int_predicate(predicate),
-                    )?;
-                    ctx.emitter.instruction(&format!("b.{skip} 1f"));           // skip the far branch when the fused compare fails
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by the fused compare
-                    ctx.emitter.label("1");
-                }
-                Arch::X86_64 => {
-                    let taken = super::lower_inst::int_condition_suffix(arch, predicate)?;
-                    ctx.emitter.instruction(&format!("j{taken} {label}"));      // branch on the fused compare flags without a boolean
-                }
-            }
-        }
-        BranchCondition::FloatFlags { predicate, inverted } => {
-            let arch = ctx.emitter.target.arch;
-            ctx.emitter.comment("-- branch on fused float comparison --");
-            match arch {
-                Arch::AArch64 => {
-                    let skip = super::lower_inst::float_branch_condition_suffix(
-                        arch,
-                        predicate,
-                        !inverted,
-                    )?;
-                    ctx.emitter.instruction(&format!("b.{skip} 1f"));           // skip the far branch when the fused float condition fails
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by the fused float compare
-                    ctx.emitter.label("1");
-                }
-                Arch::X86_64 => {
-                    let taken = super::lower_inst::float_branch_condition_suffix(
-                        arch,
-                        predicate,
-                        inverted,
-                    )?;
-                    ctx.emitter.instruction(&format!("j{taken} {label}"));      // branch on float flags with unordered-aware polarity
-                }
-            }
-        }
-        BranchCondition::Overflow { kind, inverted } => {
-            ctx.emitter.comment("-- branch on signed overflow flags --");
-            match (ctx.emitter.target.arch, kind, inverted) {
-                (Arch::AArch64, super::lower_inst::OverflowBranch::Signed, false) => {
-                    ctx.emitter.instruction("b.vc 1f");                         // skip the far branch when the signed result fits
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by signed overflow
-                    ctx.emitter.label("1");
-                }
-                (Arch::AArch64, super::lower_inst::OverflowBranch::Signed, true) => {
-                    ctx.emitter.instruction("b.vs 1f");                         // skip the far branch when the signed result overflows
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by an in-range signed result
-                    ctx.emitter.label("1");
-                }
-                (Arch::AArch64, super::lower_inst::OverflowBranch::NotEqual, false) => {
-                    ctx.emitter.instruction("b.eq 1f");                         // skip the far branch when the product fits
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by a product that does not fit
-                    ctx.emitter.label("1");
-                }
-                (Arch::AArch64, super::lower_inst::OverflowBranch::NotEqual, true) => {
-                    ctx.emitter.instruction("b.ne 1f");                         // skip the far branch when the product does not fit
-                    ctx.emitter.instruction(&format!("b {label}"));             // take the edge selected by a product that fits
-                    ctx.emitter.label("1");
-                }
-                (Arch::X86_64, super::lower_inst::OverflowBranch::Signed, false) => {
-                    ctx.emitter.instruction(&format!("jo {label}"));            // branch when signed arithmetic sets the overflow flag
-                }
-                (Arch::X86_64, super::lower_inst::OverflowBranch::Signed, true) => {
-                    ctx.emitter.instruction(&format!("jno {label}"));           // branch when signed arithmetic fits in an integer
-                }
-                (Arch::X86_64, super::lower_inst::OverflowBranch::NotEqual, false) => {
-                    ctx.emitter.instruction(&format!("jne {label}"));           // branch when the product high half is not a sign extension
-                }
-                (Arch::X86_64, super::lower_inst::OverflowBranch::NotEqual, true) => {
-                    ctx.emitter.instruction(&format!("je {label}"));            // branch when the product high half is a sign extension
-                }
-            }
-        }
-    }
+    abi::emit_jump(ctx.emitter, &label);
     Ok(())
 }
 
@@ -584,9 +354,6 @@ fn materialize_block_args(
     if args.is_empty() {
         return Ok(());
     }
-    if super::parallel_moves::try_emit_scalar_block_moves(ctx, &params, args)? {
-        return Ok(());
-    }
     let mut arg_types = Vec::with_capacity(args.len());
     for arg in args {
         let ty = ctx.load_value_to_result(*arg)?;
@@ -650,7 +417,7 @@ fn pop_result_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
         | PhpType::Int
         | PhpType::Resource(_)
         | PhpType::Iterable
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Union(_)
         | PhpType::Array(_)
         | PhpType::AssocArray { .. }
@@ -658,8 +425,7 @@ fn pop_result_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
         | PhpType::Callable
         | PhpType::Object(_)
         | PhpType::Packed(_)
-        | PhpType::Pointer(_)
-        | PhpType::Narrow(_) => {
+        | PhpType::Pointer(_) => {
             abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
         }
         PhpType::Float => {
@@ -727,13 +493,11 @@ mod tests {
         ] {
             let target = Target::parse(name).expect("supported target");
             let asm = generate_branch_arg_asm(target);
-            let constant_into_home = match target.arch {
-                Arch::AArch64 => "mov x12, #7",
-                Arch::X86_64 => "mov rsi, 7",
+            let move_into_home = match target.arch {
+                Arch::AArch64 => "mov x12, x0",
+                Arch::X86_64 => "mov rsi, rax",
             };
-            // Only the destination parameter needs a home; the constant source is
-            // reconstructed directly in it, with no stack round trip for the edge copy.
-            assert_eq!(asm.matches(constant_into_home).count(), 1, "{name}: {asm}");
+            assert_eq!(asm.matches(move_into_home).count(), 2, "{name}: {asm}");
         }
     }
 
@@ -781,12 +545,7 @@ mod tests {
             let default_edge = find_numbered_label(&asm, "_eir_main_switch_default_args");
             assert_ne!(case_edge, default_edge, "{name}: {asm}");
             assert!(branches_to(&asm, &case_edge), "{name}: {asm}");
-            // The default stub directly follows the last case compare, so it is entered by
-            // fallthrough once the redundant jump to it is removed.
-            assert!(
-                branches_to(&asm, &default_edge) || asm.contains(&format!("{case_edge}\n{default_edge}:")),
-                "{name}: {asm}"
-            );
+            assert!(branches_to(&asm, &default_edge), "{name}: {asm}");
         }
     }
 

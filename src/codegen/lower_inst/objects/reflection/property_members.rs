@@ -37,7 +37,7 @@ pub(super) fn reflection_class_property_member(
         )
     })?;
     let type_metadata = reflection_property_type_metadata(info, property_name);
-    let default_value = reflection_property_default_value(ctx, info, property_name);
+    let default_value = reflection_property_default_value(info, property_name);
     let declaring_class_name = reflection_property_declaring_class_name(info, property_name)
         .or_else(|| {
             (is_reflection_enum(ctx, class_name) && property_name == "name")
@@ -146,14 +146,6 @@ pub(super) fn reflection_property_hook_members(
                 get_by_ref,
                 return_type,
                 None,
-                info.method_attribute_names
-                    .get(&php_symbol_key(&property_hook_get_method(property_name)))
-                    .cloned()
-                    .unwrap_or_default(),
-                info.method_attribute_args
-                    .get(&php_symbol_key(&property_hook_get_method(property_name)))
-                    .cloned()
-                    .unwrap_or_default(),
             ),
         ));
     }
@@ -167,9 +159,7 @@ pub(super) fn reflection_property_hook_members(
             reflection_property_hook_method_member(
                 property_name,
                 "set",
-                if has_concrete_set { declaring_class_name } else {
-                    contract.map(|contract| contract.declaring_type.clone()).or(declaring_class_name)
-                },
+                declaring_class_name,
                 property_flags,
                 !has_concrete_set,
                 false,
@@ -177,14 +167,6 @@ pub(super) fn reflection_property_hook_members(
                     reflection_builtin_named_type("void", false),
                 )),
                 parameter_type,
-                info.method_attribute_names
-                    .get(&php_symbol_key(&property_hook_set_method(property_name)))
-                    .cloned()
-                    .unwrap_or_default(),
-                info.method_attribute_args
-                    .get(&php_symbol_key(&property_hook_set_method(property_name)))
-                    .cloned()
-                    .unwrap_or_default(),
             ),
         ));
     }
@@ -203,8 +185,6 @@ pub(super) fn reflection_property_hook_method_member(
     returns_reference: bool,
     return_type: Option<ReflectionParameterTypeMetadata>,
     parameter_type: Option<ReflectionParameterTypeMetadata>,
-    attr_names: Vec<String>,
-    attr_args: Vec<Option<Vec<crate::types::AttrArgEntry>>>,
 ) -> ReflectionListedMember {
     let visibility = reflection_visibility_from_member_flags(property_flags);
     let flags = reflection_member_flags(false, &visibility, false, is_abstract, false, false);
@@ -213,8 +193,8 @@ pub(super) fn reflection_property_hook_method_member(
     let declaring_function = ReflectionDeclaringFunctionMember::Method {
         name: name.clone(),
         declaring_class_name: declaring_class_name.clone(),
-        attr_names: attr_names.clone(),
-        attr_args: attr_args.clone(),
+        attr_names: Vec::new(),
+        attr_args: Vec::new(),
         flags,
         required_parameter_count,
         type_metadata: return_type.clone(),
@@ -234,8 +214,8 @@ pub(super) fn reflection_property_hook_method_member(
     ReflectionListedMember {
         name,
         declaring_class_name,
-        attr_names,
-        attr_args,
+        attr_names: Vec::new(),
+        attr_args: Vec::new(),
         constant_value: None,
         backing_value: None,
         is_enum_case: false,
@@ -281,22 +261,18 @@ pub(super) fn reflection_property_hook_parameter_member(
         type_metadata,
         default_value: None,
         default_value_constant_name: None,
-        default_value_export: None,
     }
 }
 
 /// Returns supported default metadata for one reflected property.
 pub(super) fn reflection_property_default_value(
-    ctx: &FunctionContext<'_>,
     info: &crate::types::ClassInfo,
     property_name: &str,
 ) -> Option<ReflectionParameterDefaultValue> {
-    if let Some((index, (name, ty))) = info.visible_property(property_name) {
+    if let Some((index, (name, _))) = info.visible_property(property_name) {
         return reflection_property_slot_default_value(
-            ctx, reflection_property_declaring_class_name(info, property_name).as_deref(),
             info.property_slot_is_declared(index, name),
             info.defaults.get(index).and_then(Option::as_ref),
-            ty,
         );
     }
     info.static_properties
@@ -304,48 +280,21 @@ pub(super) fn reflection_property_default_value(
         .position(|(name, _)| name == property_name)
         .and_then(|index| {
             reflection_property_slot_default_value(
-                ctx, reflection_property_declaring_class_name(info, property_name).as_deref(),
                 info.declared_static_properties.contains(property_name),
                 info.static_defaults.get(index).and_then(Option::as_ref),
-                &info.static_properties[index].1,
             )
         })
 }
 
 /// Converts one physical property slot default into PHP Reflection metadata.
 pub(super) fn reflection_property_slot_default_value(
-    ctx: &FunctionContext<'_>,
-    declaring_class: Option<&str>,
     is_declared: bool,
     default: Option<&Expr>,
-    php_type: &PhpType,
 ) -> Option<ReflectionParameterDefaultValue> {
     match default {
-        Some(default) => reflection_deferred_default_value(default)
-            .or_else(|| crate::types::deferred_defaults::unconditional_error_message(default)
-                .map(|message| ReflectionParameterDefaultValue::DeferredError(message.to_string())))
-            .or_else(|| reflection_folded_property_default(ctx, declaring_class, default))
-            .or_else(|| reflection_literal_parameter_default_value(default)),
+        Some(default) => reflection_literal_parameter_default_value(default),
         None if !is_declared => Some(ReflectionParameterDefaultValue::Null),
         None => None,
-    }
-    .map(|value| coerce_reflection_property_default(value, php_type))
-}
-
-/// Applies a float slot's integer coercion, including beneath retained enum reads.
-fn coerce_reflection_property_default(
-    value: ReflectionParameterDefaultValue, php_type: &PhpType,
-) -> ReflectionParameterDefaultValue {
-    match value {
-        ReflectionParameterDefaultValue::Int(value) if php_type.coerces_integer_to_float() => {
-            ReflectionParameterDefaultValue::Float(value as f64)
-        }
-        ReflectionParameterDefaultValue::Evaluated { value, enum_cases } => {
-            ReflectionParameterDefaultValue::Evaluated {
-                value: Box::new(coerce_reflection_property_default(*value, php_type)), enum_cases,
-            }
-        }
-        value => value,
     }
 }
 
@@ -401,12 +350,22 @@ pub(super) fn reflection_property_visibility_label(flags: ReflectionMemberFlags)
 pub(super) fn reflection_type_metadata_to_string(type_metadata: &ReflectionParameterTypeMetadata) -> String {
     match type_metadata {
         ReflectionParameterTypeMetadata::Named(named) => {
-            elephc_builtin_contract::reflection_format::named_type(&named.name, named.allows_null)
+            if named.allows_null && named.name != "mixed" {
+                format!("?{}", named.name)
+            } else {
+                named.name.clone()
+            }
         }
         ReflectionParameterTypeMetadata::Union(union) => {
-            elephc_builtin_contract::reflection_format::union(
-                union.types.iter().map(|ty| ty.name.clone()).collect(), union.allows_null,
-            )
+            let mut names = union
+                .types
+                .iter()
+                .map(|type_metadata| type_metadata.name.clone())
+                .collect::<Vec<_>>();
+            if union.allows_null && names.iter().all(|name| name != "null") {
+                names.push(String::from("null"));
+            }
+            names.join("|")
         }
         ReflectionParameterTypeMetadata::Intersection(intersection) => intersection
             .types
@@ -422,19 +381,14 @@ pub(super) fn reflection_default_value_to_string(
     default: &ReflectionParameterDefaultValue,
 ) -> Option<String> {
     match default {
-        ReflectionParameterDefaultValue::EnumCase(_) => Some(reflection_dump_default_value(default)),
-        ReflectionParameterDefaultValue::Evaluated { value, .. } => reflection_default_value_to_string(value),
         ReflectionParameterDefaultValue::Int(value) => Some(value.to_string()),
         ReflectionParameterDefaultValue::Bool(value) => Some(value.to_string()),
         ReflectionParameterDefaultValue::Float(value) => Some(value.to_string()),
-        ReflectionParameterDefaultValue::Str(value) => Some(elephc_builtin_contract::reflection_format::string(
-            &elephc_builtin_contract::string_literal::literal_bytes(value),
-        )),
+        ReflectionParameterDefaultValue::Str(value) => Some(format!("'{value}'")),
         ReflectionParameterDefaultValue::Null => Some(String::from("NULL")),
         ReflectionParameterDefaultValue::Object { .. }
-        | ReflectionParameterDefaultValue::DeferredError(_)
-        | ReflectionParameterDefaultValue::EirHelper(_)
         | ReflectionParameterDefaultValue::Array(_)
         | ReflectionParameterDefaultValue::AssocArray(_) => None,
     }
 }
+

@@ -27,9 +27,7 @@ pub fn type_spec_to_php(ty: &TypeSpec) -> PhpType {
         TypeSpec::Int => PhpType::Int,
         TypeSpec::Float => PhpType::Float,
         TypeSpec::Str => PhpType::Str,
-        TypeSpec::Bool | TypeSpec::True => PhpType::Bool,
-        TypeSpec::Class(name) => PhpType::Object((*name).to_owned()),
-        TypeSpec::Untyped => PhpType::Mixed,
+        TypeSpec::Bool => PhpType::Bool,
         // The checker model records object types by concrete class name. A neutral `object`
         // declaration therefore remains open until a builtin check hook can refine it.
         TypeSpec::Object => PhpType::Mixed,

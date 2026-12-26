@@ -1,6 +1,8 @@
 ---
 title: "clone()"
 description: "Creates a shallow clone, then initializes selected properties on the clone."
+sidebar:
+  order: 603
 ---
 
 ## clone()
@@ -19,9 +21,8 @@ Creates a shallow clone, then initializes selected properties on the clone.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/symbols/clone.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/symbols/clone.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

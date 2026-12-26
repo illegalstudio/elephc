@@ -2,7 +2,7 @@
 //! Verifies inline container/property read cleanup with EIR optimization enabled and disabled.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_core optimizer::read_result_cleanup`.
+//! - `cargo test --test codegen_tests optimizer::read_result_cleanup`.
 //!
 //! Key details:
 //! - Scalar consumers and independent builtin results must balance read stabilizations.
@@ -60,6 +60,7 @@ fn run_read_result_cleanup_fixture(source: &str, ir_opt: bool) -> (String, Strin
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
+    let _ = fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

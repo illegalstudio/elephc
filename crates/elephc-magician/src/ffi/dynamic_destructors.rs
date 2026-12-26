@@ -50,8 +50,7 @@ pub extern "C" fn __elephc_eval_dynamic_object_owns_properties(identity: u64) ->
     u64::from(context.abi_version() == ABI_VERSION && context.dynamic_object_class(identity).is_some())
 }
 
-/// Installs the eval dynamic object destructor, clone and closure-binding callbacks, and the
-/// highlight scan, into the generated runtime.
+/// Installs the eval dynamic object destructor and clone callbacks into the generated runtime.
 #[cfg(not(test))]
 pub(crate) fn install_dynamic_object_destructor_hook() {
     unsafe {
@@ -65,7 +64,6 @@ pub(crate) fn install_dynamic_object_destructor_hook() {
             crate::ffi::callables::__elephc_eval_closure_bind_this as *const () as usize,
         );
     }
-    runtime_hooks::install_highlight_scan_hook();
 }
 
 /// Records which eval context owns one dynamic object's eval class metadata.
@@ -110,9 +108,6 @@ pub(crate) fn dynamic_object_owner_context(identity: u64) -> Option<*mut ElephcE
 /// Drops final object metadata after receiver release, preserving it during collector destructors.
 #[cfg(not(test))]
 pub(crate) fn forget_released_object(identity: u64) {
-    // A freed reflector's address can identify the next object, so its registry entry goes
-    // first; owners untrack their identities before teardown, so the owner is live.
-    unsafe { crate::context::forget_released_reflection_identity(identity) };
     let Some(context) = dynamic_object_owner_context(identity) else { return; };
     // Context teardown unregisters its identities before freeing the context.
     let Some(context) = (unsafe { context.as_mut() }) else { return; };

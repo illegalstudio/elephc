@@ -1,6 +1,8 @@
 ---
 title: "stream_socket_server() - internals"
 description: "Compiler internals for stream_socket_server(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 392
 ---
 
 ## `stream_socket_server()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for stream_socket_server(): lowering path, type
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/stream_socket_server.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/stream_socket_server.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,21 +39,19 @@ description: "Compiler internals for stream_socket_server(): lowering path, type
 ## Signature summary
 
 ```php
-function stream_socket_server(string $address, mixed &$error_code = null, mixed &$error_message = null): mixed
+function stream_socket_server(string $address): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 1–3 arguments (2 optional).
-- **By-reference parameters**: `$error_code`, `$error_message`.
+- **Arity**: takes exactly 1 argument.
 
 ## Eval interpreter (magician)
 
 - **Declaration**: [`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_server.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_socket_server.rs) (`eval_builtin!`)
 - **Execution**: Magician interpreter adapter.
-- **Adapter reason**: `by-reference-or-lvalue`.
+- **Adapter reason**: `runtime-state-or-resource`.
 - **Dispatch hooks**: `direct`, `values`
-- **By-reference parameters**: `$error_code`, `$error_message`.
 
 ## Cross-references
 

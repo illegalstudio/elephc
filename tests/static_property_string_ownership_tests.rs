@@ -4,7 +4,7 @@
 //! storage, and the store used to move that pointer in instead of persisting it.
 //!
 //! Called from:
-//! - `cargo test --test integration static_property_string_ownership_tests::` through Rust's test harness.
+//! - `cargo test --test static_property_string_ownership_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - Every probe writes the property, then runs an UNRELATED `str_repeat()` whose only job
@@ -20,20 +20,20 @@
 //!   dir. Host-target only.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -53,9 +53,7 @@ fn compile_and_run(dir: &Path, source: &str) -> String {
     let probe = dir.join("main.php");
     fs::write(&probe, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&probe);
     let output = cmd.output().expect("failed to spawn elephc");
@@ -85,9 +83,8 @@ fn compile_and_run(dir: &Path, source: &str) -> String {
 fn static_store_producer(dir: &Path, source: &str) -> String {
     let probe = dir.join("ir.php");
     fs::write(&probe, source).unwrap();
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(dir)
         .arg("--emit-ir")
         .arg(&probe)
@@ -137,9 +134,7 @@ fn run_with_heap_debug(dir: &Path, name: &str, source: &str) -> String {
     let probe = dir.join(format!("{name}.php"));
     fs::write(&probe, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg("--heap-debug");
     cmd.arg(&probe);

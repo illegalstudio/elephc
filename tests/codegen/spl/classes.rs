@@ -3,7 +3,7 @@
 //! Verifies Phase 4 container metadata plus runtime-backed list behavior.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_oop` through the SPL test module.
+//! - `cargo test --test codegen_tests` through the SPL test module.
 //!
 //! Key details:
 //! - Runtime tests cover Phase 4 containers; iterator decorators and heaps remain later roadmap phases.
@@ -184,6 +184,24 @@ echo $list->getIteratorMode();
     assert_eq!(out, "0:a;1:b;2:c;\n2:c;1:b;0:a;\n2");
 }
 
+/// Verifies `prev()` before the first element exhausts the iterator (`current()` is null), like php.
+#[test]
+fn test_phase4_spl_doubly_linked_list_prev_before_start() {
+    let out = compile_and_run(
+        r#"<?php
+$list = new SplDoublyLinkedList();
+$list->push(1);
+$list->push(2);
+$list->rewind();
+$list->prev();
+var_dump($list->current());
+$list->rewind();
+var_dump($list->current());
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\n");
+}
+
 // Tests IT_MODE_DELETE combined with IT_MODE_FIFO and IT_MODE_LIFO: verifies that foreach
 // consumes elements during iteration and that count reaches zero after FIFO traversal but
 // preserves order for LIFO.
@@ -321,112 +339,6 @@ echo count($queue);
 "#,
     );
     assert_eq!(out, "2|1|1\na|b|b|1");
-}
-
-// SplStack array offsets are LIFO: offset 0 is the TOP of the stack, so reads, writes and
-// unset() address the list in reverse storage order (issue #1659). SplQueue stays FIFO.
-/// Verifies that spl stack bracket offsets follow LIFO order.
-#[test]
-fn test_spl_stack_bracket_offsets_are_lifo() {
-    let out = compile_and_run(
-        r#"<?php
-$s = new SplStack();
-$s->push("a"); $s->push("b"); $s->push("c");
-echo $s[0], $s[1], $s[2], "\n";
-echo $s->offsetGet(0), "\n";
-var_dump(isset($s[2]));
-$s[0] = "z";
-echo $s->top(), $s->bottom(), "\n";
-unset($s[0]);
-echo count($s), $s->top(), "\n";
-$q = new SplQueue();
-$q->enqueue("a"); $q->enqueue("b"); $q->enqueue("c");
-echo $q[0], $q[1], $q[2], "\n";
-$q[0] = "z";
-echo $q->bottom(), $q->top(), "\n";
-"#,
-    );
-    assert_eq!(out, "cba\nc\nbool(true)\nza\n2b\nabc\nzc\n");
-}
-
-// `getIteratorMode()` reports PHP's raw mode word: `SplStack` = 6 (FIX|LIFO), `SplQueue` = 4
-// (FIX), `SplDoublyLinkedList` = 0. `setIteratorMode()` freezes the LIFO/FIFO bit on a fixed
-// list (RuntimeException) while allowing the DELETE bit and preserving FIX (issue #1659).
-/// Verifies that spl iterator mode word and freeze.
-#[test]
-fn test_spl_iterator_mode_word_and_freeze() {
-    let out = compile_and_run(
-        r#"<?php
-$s = new SplStack();
-$q = new SplQueue();
-$d = new SplDoublyLinkedList();
-echo $s->getIteratorMode(), $q->getIteratorMode(), $d->getIteratorMode(), "|";
-try { $s->setIteratorMode(SplDoublyLinkedList::IT_MODE_FIFO); echo "no-throw"; }
-catch (RuntimeException $e) { echo "frozen"; }
-$s->setIteratorMode(SplDoublyLinkedList::IT_MODE_LIFO | SplDoublyLinkedList::IT_MODE_DELETE);
-echo "|", $s->getIteratorMode();
-$s->setIteratorMode(SplDoublyLinkedList::IT_MODE_LIFO);
-echo "|", $s->getIteratorMode();
-$q->setIteratorMode(SplDoublyLinkedList::IT_MODE_FIFO | SplDoublyLinkedList::IT_MODE_DELETE);
-echo "|", $q->getIteratorMode();
-$d->setIteratorMode(SplDoublyLinkedList::IT_MODE_LIFO);
-echo "|", $d->getIteratorMode();
-$d->setIteratorMode(4);
-echo "|", $d->getIteratorMode();
-$d->setIteratorMode(2);
-echo "|", $d->getIteratorMode();
-$s->setIteratorMode(PHP_INT_MAX);
-echo "|", $s->getIteratorMode();
-"#,
-    );
-    assert_eq!(out, "640|frozen|7|6|5|2|0|2|7");
-}
-
-// The LIFO default also drives `foreach` traversal order and `serialize()`'s flags byte; both
-// are PHP-parity wins of seeding the mode and were previously unpinned (issue #1659).
-/// Verifies that spl stack traversal and serialize follow lifo.
-#[test]
-fn test_spl_stack_traversal_and_serialize_follow_lifo() {
-    let out = compile_and_run(
-        r#"<?php
-$s = new SplStack();
-$s->push("a"); $s->push("b"); $s->push("c");
-foreach ($s as $k => $v) { echo $k, ":", $v, " "; }
-echo "|", serialize($s), "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        "2:c 1:b 0:a |O:8:\"SplStack\":3:{i:0;i:6;i:1;a:3:{i:0;s:1:\"a\";i:1;s:1:\"b\";i:2;s:1:\"c\";}i:2;a:0:{}}\n"
-    );
-}
-
-// `__debugInfo()` returns the raw mode word and the PHYSICAL storage order (first pushed first),
-// not the LIFO `offsetGet()` order, and must snapshot it WITHOUT flipping the frozen mode: the
-// old body called `setIteratorMode(0)`, which a fixed-mode list now rejects with a
-// RuntimeException (issue #1659).
-/// Verifies that spl debug info reports flags and physical order.
-#[test]
-fn test_spl_debug_info_reports_flags_and_physical_order() {
-    let out = compile_and_run(
-        r#"<?php
-$s = new SplStack();
-$s->push("a"); $s->push("b"); $s->push("c");
-var_dump($s->__debugInfo());
-$q = new SplQueue();
-$q->enqueue("a"); $q->enqueue("b"); $q->enqueue("c");
-var_dump($q->__debugInfo());
-$d = new SplDoublyLinkedList();
-$d->push("a"); $d->push("b"); $d->push("c");
-var_dump($d->__debugInfo());
-"#,
-    );
-    let entry = |flags: i64| {
-        format!(
-            "array(2) {{\n  [\"\0SplDoublyLinkedList\0flags\"]=>\n  int({flags})\n  [\"\0SplDoublyLinkedList\0dllist\"]=>\n  array(3) {{\n    [0]=>\n    string(1) \"a\"\n    [1]=>\n    string(1) \"b\"\n    [2]=>\n    string(1) \"c\"\n  }}\n}}\n"
-        )
-    };
-    assert_eq!(out, format!("{}{}{}", entry(6), entry(4), entry(0)));
 }
 
 // Tests SplFixedArray getSize/setSize, direct bracket read/write, isset/unset, toArray,
@@ -656,6 +568,77 @@ var_dump($it->valid());
     );
 }
 
+/// Verifies a `foreach` over an `SplFixedArray` produced by the static factory still links.
+///
+/// The factory (`SplFixedArray::fromArray`) is not an `ObjectNew`, and the implicit
+/// `getIterator()` call the backend emits for the loop is not an EIR `MethodCall`, so the
+/// reachability scan has to register the aggregate's iterator factory from `IterStart` itself;
+/// otherwise the call site references a `_method_SplFixedArray_getiterator` symbol that is never
+/// emitted and the program fails to link.
+#[test]
+fn test_spl_fixed_array_factory_nested_foreach_links_and_iterates() {
+    let out = compile_and_run(
+        r#"<?php
+$array = SplFixedArray::fromArray([0, 1]);
+foreach ($array as $value1) {
+    foreach ($array as $value2) {
+        echo "$value1 $value2\n";
+    }
+}
+"#,
+    );
+    assert_eq!(out, "0 0\n0 1\n1 0\n1 1\n");
+}
+
+/// Verifies `$fixed[] = v` raises php's catchable `[] operator not supported for SplFixedArray`.
+///
+/// `$obj[] = v` is php's `offsetSet(null, v)`, and `SplFixedArray::offsetSet()` refuses a null
+/// key, so the append slot has to raise the `Error` rather than call a missing `append()`.
+#[test]
+fn test_spl_fixed_array_append_raises_phps_error() {
+    let out = compile_and_run(
+        r#"<?php
+$fixed = new SplFixedArray(10);
+try {
+    $fixed[] = 1;
+} catch (Error $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "[] operator not supported for SplFixedArray\n");
+}
+
+/// Verifies `SplFixedArray` offsets coerce a numeric string the way php does.
+///
+/// php converts `"4"` to the integer offset 4 for every ArrayAccess operation, so a string key
+/// reaches the same slot as the number. A negative numeric string reaches the range check, which
+/// php rejects with `OutOfBoundsException: Index invalid or out of range`.
+#[test]
+fn test_spl_fixed_array_numeric_string_offsets_coerce() {
+    let out = compile_and_run(
+        r#"<?php
+$fixed = new SplFixedArray(5);
+for ($i = 0; $i < 5; $i++) {
+    $fixed[$i] = "v$i";
+}
+$fixed->offsetUnset("4");
+var_dump($fixed[4]);
+var_dump($fixed["3"]);
+var_dump(isset($fixed["2"]));
+try {
+    $fixed["-1"];
+} catch (OutOfBoundsException $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "NULL\nstring(2) \"v3\"\nbool(true)\nIndex invalid or out of range\n"
+    );
+}
+
 // Tests that an SplFixedArray size whose `size * 8` storage payload wraps the machine word is
 // rejected by the shared `__rt_array_new` guard instead of allocating a tiny block behind a header
 // that advertises 2^61 slots. PHP reports the same class of failure as
@@ -678,6 +661,274 @@ echo $fixed->getSize();
 
 // Positive control for the SplFixedArray storage-size guard: an ordinary fixed array still
 // allocates, zero-initializes, and round-trips element writes.
+/// Verifies SplStack/SplQueue freeze their LIFO/FIFO iterator mode while the base list does not.
+///
+/// php fixes the mode bit on the two subclasses: `SplStack` refuses FIFO and `SplQueue` refuses
+/// LIFO with the same `RuntimeException`, while `SplDoublyLinkedList` still switches freely.
+#[test]
+fn test_spl_stack_and_queue_freeze_iterator_mode() {
+    let out = compile_and_run(
+        r#"<?php
+$stack = new SplStack();
+try { $stack->setIteratorMode(SplDoublyLinkedList::IT_MODE_FIFO); }
+catch (RuntimeException $e) { echo "stack: ", $e->getMessage(), "\n"; }
+$stack->setIteratorMode(SplDoublyLinkedList::IT_MODE_LIFO);
+echo "stack lifo ok\n";
+$queue = new SplQueue();
+try { $queue->setIteratorMode(SplDoublyLinkedList::IT_MODE_LIFO); }
+catch (RuntimeException $e) { echo "queue: ", $e->getMessage(), "\n"; }
+$queue->setIteratorMode(SplDoublyLinkedList::IT_MODE_FIFO);
+echo "queue fifo ok\n";
+$dll = new SplDoublyLinkedList();
+$dll->setIteratorMode(SplDoublyLinkedList::IT_MODE_FIFO);
+echo "dll fifo ok\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "stack: Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen\n",
+            "stack lifo ok\n",
+            "queue: Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen\n",
+            "queue fifo ok\n",
+            "dll fifo ok\n",
+        )
+    );
+}
+
+/// Verifies `var_dump` renders an `SplFixedArray` as an indexed array of its backing storage.
+///
+/// The class stores its payload outside the declared-property layout, so without a per-class
+/// var_dump adapter it rendered as `object(SplFixedArray)#1 (0) {}`. PHP prints the element count
+/// in the header and one `[N]=>` line per slot, with unset slots as `NULL`.
+#[test]
+fn test_spl_fixed_array_var_dump_renders_elements() {
+    let out = compile_and_run(
+        r#"<?php
+$a = new SplFixedArray(2);
+$a[0] = "foo";
+var_dump($a);
+$b = SplFixedArray::fromArray([1, "2", false]);
+var_dump($b);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "object(SplFixedArray)#1 (2) {\n",
+            "  [0]=>\n",
+            "  string(3) \"foo\"\n",
+            "  [1]=>\n",
+            "  NULL\n",
+            "}\n",
+            "object(SplFixedArray)#2 (3) {\n",
+            "  [0]=>\n",
+            "  int(1)\n",
+            "  [1]=>\n",
+            "  string(1) \"2\"\n",
+            "  [2]=>\n",
+            "  bool(false)\n",
+            "}\n",
+        )
+    );
+}
+
+/// Verifies `clone` copies the runtime-managed payload of the SPL containers.
+///
+/// These classes keep their elements outside the declared-property layout, so the generic
+/// shallow-clone adapter could not copy them and the operation was rejected. The per-class
+/// adapters duplicate the backing storage, so mutating the clone never reaches the original.
+#[test]
+fn test_spl_container_clone_isolates_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$dll = new SplDoublyLinkedList();
+$dll->push(1);
+$dll->push(2);
+$clone = clone $dll;
+$clone->pop();
+echo count($dll), "|", count($clone), "\n";
+
+$fixed = new SplFixedArray(3);
+$fixed[0] = "a";
+$fixedClone = clone $fixed;
+$fixedClone->setSize(1);
+echo $fixed->getSize(), "|", $fixedClone->getSize(), "\n";
+
+$stack = new SplStack();
+$stack->push("x");
+$stackClone = clone $stack;
+$stackClone->pop();
+echo count($stack), "|", count($stackClone), "\n";
+"#,
+    );
+    assert_eq!(out, "2|1\n3|1\n1|0\n");
+}
+
+/// Verifies the per-class default iterator mode and traversal direction.
+///
+/// php seeds SplStack with LIFO (`getIteratorMode()` 6) and SplQueue with FIFO (4), while the
+/// base SplDoublyLinkedList starts at 0. elephc started every list at 0, so an SplStack iterated
+/// forwards and reported the wrong mode.
+#[test]
+fn test_spl_list_default_iterator_modes() {
+    let out = compile_and_run(
+        r#"<?php
+$stack = new SplStack();
+echo $stack->getIteratorMode(), "\n";
+$queue = new SplQueue();
+echo $queue->getIteratorMode(), "\n";
+$dll = new SplDoublyLinkedList();
+echo $dll->getIteratorMode(), "\n";
+$stack->push(1);
+$stack->push(2);
+foreach ($stack as $v) {
+    echo $v;
+}
+echo "\n";
+$queue->enqueue(1);
+$queue->enqueue(2);
+foreach ($queue as $v) {
+    echo $v;
+}
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "6\n4\n0\n21\n12\n");
+}
+
+/// Verifies `var_dump` renders the SplDoublyLinkedList family's two internal fields.
+///
+/// php prints the list's private `flags` (iterator mode) and `dllist` (element storage) fields;
+/// without a var_dump adapter the class rendered as an empty `(0) {}` object.
+#[test]
+fn test_spl_doubly_linked_list_var_dump_renders_fields() {
+    let out = compile_and_run(
+        r#"<?php
+$dll = new SplDoublyLinkedList();
+$dll->push("hai");
+$dll->push("thar");
+var_dump($dll);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "object(SplDoublyLinkedList)#1 (2) {\n",
+            "  [\"flags\":\"SplDoublyLinkedList\":private]=>\n",
+            "  int(0)\n",
+            "  [\"dllist\":\"SplDoublyLinkedList\":private]=>\n",
+            "  array(2) {\n",
+            "    [0]=>\n",
+            "    string(3) \"hai\"\n",
+            "    [1]=>\n",
+            "    string(4) \"thar\"\n",
+            "  }\n",
+            "}\n",
+        )
+    );
+}
+
+/// Verifies a by-reference `foreach` over an iterator raises php's catchable `Error`.
+///
+/// php refuses to bind a reference to an iterator's element, which is a copy. The loop is now
+/// accepted by the checker and the diagnostic is raised at run time, matching php-src.
+#[test]
+fn test_by_reference_foreach_over_iterator_throws() {
+    let out = compile_and_run(
+        r#"<?php
+$dll = new SplDoublyLinkedList();
+$dll->push(1);
+try {
+    foreach ($dll as &$v) {
+        echo "unreachable";
+    }
+} catch (Error $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "An iterator cannot be used with foreach by reference\n");
+}
+
+/// Verifies an uncaught by-reference `foreach` reports php's source location and stack trace.
+///
+/// php follows the `Fatal error:` line with ` in <file>:<line>`, `Stack trace:`, `#0 {main}` and
+/// `  thrown in <file> on line <line>`. The guard now stamps the `foreach` statement's span on
+/// the throwable, so both the report and `getLine()` name that statement.
+#[test]
+fn test_by_reference_foreach_over_iterator_uncaught_reports_location_and_trace() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+$it = new SplDoublyLinkedList();
+$it->push(1);
+foreach ($it as &$v) {
+    echo "unreachable";
+}
+"#,
+    );
+    assert!(
+        err.contains(
+            "Fatal error: Uncaught Error: An iterator cannot be used with foreach by reference in "
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("Stack trace:\n#0 {main}\n  thrown in "),
+        "{err}"
+    );
+}
+
+/// Verifies `SplObjectStorage::current()` rejects a read on an exhausted iterator.
+///
+/// php raises `RuntimeException: Called current() on invalid iterator` rather than returning null
+/// (which is what `key()` does), so a loop that reads past the end gets the same error as php-src.
+#[test]
+fn test_spl_object_storage_current_on_invalid_iterator_throws() {
+    let out = compile_and_run(
+        r#"<?php
+$s = new SplObjectStorage();
+var_dump($s->valid());
+try {
+    var_dump($s->current());
+} catch (RuntimeException $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "bool(false)\nCalled current() on invalid iterator\n");
+}
+
+/// Verifies `SplObjectStorage::seek()` rejects an out-of-range position.
+///
+/// php raises `OutOfBoundsException: Seek position N is out of range` for a negative offset or one
+/// at/past the storage length, and leaves the current position untouched.
+#[test]
+fn test_spl_object_storage_seek_out_of_range_throws() {
+    let out = compile_and_run(
+        r#"<?php
+$s = new SplObjectStorage();
+$s[new stdClass()] = 1;
+try {
+    $s->seek(1);
+} catch (OutOfBoundsException $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    $s->seek(-1);
+} catch (OutOfBoundsException $e) {
+    echo $e->getMessage(), "\n";
+}
+$s->seek(0);
+var_dump($s->key());
+"#,
+    );
+    assert_eq!(
+        out,
+        "Seek position 1 is out of range\nSeek position -1 is out of range\nint(0)\n"
+    );
+}
+
 /// Verifies that ordinary SplFixedArray allocation is unaffected by the storage-size guard.
 #[test]
 fn test_spl_fixed_array_normal_size_still_works() {
@@ -691,323 +942,84 @@ echo $fixed->getSize(), ":", $fixed[1], ":", $fixed[0] === null ? "null" : "set"
     assert_eq!(out, "3:7:null");
 }
 
-/// `SplFixedArray` accepts an offset the way PHP's `spl_offset_convert_to_long` does: an int, a
-/// bool, a float (truncated) or a canonical integer string such as `"1"` is an index, and every
-/// other offset raises a TypeError naming its type or class. A numeric string that is not a
-/// canonical integer (`"01"`, `"1.0"`, `" 1"`) is rejected like any other string. Covers reads,
-/// writes, `isset()`, `unset()`, the method-call form and a `mixed` cell. Regression for #1623.
+/// Verifies an internal class's constructor arity error is a runtime catchable
+/// ArgumentCountError with php's verbatim wording (php defers it; elephc used to refuse
+/// the `new` at compile time).
 #[test]
-fn test_spl_fixed_array_converts_integer_string_offsets() {
+fn test_internal_constructor_arity_is_a_runtime_argument_count_error() {
     let out = compile_and_run(
         r#"<?php
-class Foo {}
-class Holder { public mixed $bag; }
-$f = new SplFixedArray(3);
-$f["1"] = "one";
-echo $f["1"], "|", $f->offsetGet("1"), "|", var_export(isset($f["1"]), true), "|", $f[true], "|", $f[1.0], "\n";
-unset($f["1"]);
-var_dump($f[1]);
-$f->offsetSet("2", "two");
-$h = new Holder();
-$h->bag = $f;
-echo $h->bag["2"], "\n";
-foreach (["x", "01", "1.0", " 1", "", null, [1], new Foo()] as $k) {
-    try { $v = $f[$k]; echo "read\n"; }
-    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try {
+    new AppendIterator(null);
+} catch (ArgumentCountError $e) {
+    echo $e->getMessage(), "\n";
 }
-try { $f["-1"] = 0; } catch (OutOfBoundsException $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "AppendIterator::__construct() expects exactly 0 arguments, 1 given\n"
+    );
+}
+
+/// Verifies a user-declared subclass that inherits an internal constructor also defers
+/// the arity error to run time, naming the internal declaring class (php-src wording).
+#[test]
+fn test_inherited_internal_constructor_arity_is_a_runtime_argument_count_error() {
+    let out = compile_and_run(
+        r#"<?php
+class MyRecursiveIteratorIterator extends RecursiveIteratorIterator {}
+try {
+    new MyRecursiveIteratorIterator();
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "RecursiveIteratorIterator::__construct() expects at least 1 argument, 0 given\n"
+    );
+}
+
+/// Verifies an internal constructor's parameter TypeError is a runtime catchable TypeError
+/// with php's verbatim wording (SplFixedArray param tests + callable params).
+#[test]
+fn test_internal_constructor_param_type_error_is_a_runtime_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+try {
+    new SplFixedArray("string");
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    new SplFixedArray(["string", 1]);
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    new CallbackFilterIterator(new ArrayIterator([]), 123);
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+try {
+    $it = new RecursiveIteratorIterator(123);
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}
+$info = new SplFileInfo(123);
+echo $info->getPathname(), "\n";
 "#,
     );
     assert_eq!(
         out,
         concat!(
-            "one|one|true|one|one\n",
-            "NULL\n",
-            "two\n",
-            "Cannot access offset of type string on SplFixedArray\n",
-            "Cannot access offset of type string on SplFixedArray\n",
-            "Cannot access offset of type string on SplFixedArray\n",
-            "Cannot access offset of type string on SplFixedArray\n",
-            "Cannot access offset of type string on SplFixedArray\n",
-            "Cannot access offset of type null on SplFixedArray\n",
-            "Cannot access offset of type array on SplFixedArray\n",
-            "Cannot access offset of type Foo on SplFixedArray\n",
-            "OutOfBoundsException: Index invalid or out of range\n",
+            "SplFixedArray::__construct(): Argument #1 ($size) must be of type int, string given\n",
+            "SplFixedArray::__construct(): Argument #1 ($size) must be of type int, array given\n",
+            "CallbackFilterIterator::__construct(): Argument #2 ($callback) must be of type callable, int given\n",
+            "RecursiveIteratorIterator::__construct(): Argument #1 ($iterator) must be of type Traversable, int given\n",
+            "123\n",
         )
     );
-}
-
-/// `SplDoublyLinkedList` declares `int $index` and takes weak-mode coercion: any fully numeric
-/// string (`" 1"`, `"1.0"`, `"+1"`) is an index, a non-numeric string is a TypeError naming
-/// `string`, and null reads as index 0 (except in `offsetSet()`, where it appends). Regression
-/// for #1623.
-#[test]
-fn test_spl_doubly_linked_list_coerces_numeric_string_offsets() {
-    let out = compile_and_run(
-        r#"<?php
-$l = new SplDoublyLinkedList();
-$l->push("a"); $l->push("b"); $l->push("c");
-echo $l["1"], $l[" 1"], $l["1.0"], $l["+1"], $l->offsetGet("2"), "\n";
-unset($l["0"]);
-$l["1"] = "C";
-$l[null] = "d";
-echo count($l), $l[0], $l[1], $l[2], "\n";
-foreach (["x", "1a", ""] as $k) {
-    try { $v = $l[$k]; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-}
-try { $l["zz"] = 1; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-try { unset($l["zz"]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-try { $v = isset($l[[1]]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-$q = new SplQueue();
-$q->push(1); $q->push(2);
-echo $q["1"], "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "bbbbc\n",
-            "3bCd\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, string given\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, string given\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, string given\n",
-            "SplDoublyLinkedList::offsetSet(): Argument #1 ($index) must be of type ?int, string given\n",
-            "SplDoublyLinkedList::offsetUnset(): Argument #1 ($index) must be of type int, string given\n",
-            "SplDoublyLinkedList::offsetExists(): Argument #1 ($index) must be of type int, array given\n",
-            "2\n",
-        )
-    );
-}
-
-/// Converting and rejecting SPL offsets releases every boxed offset and every thrown TypeError's
-/// message, over a loop under `--heap-debug`. Regression for #1623.
-#[test]
-fn test_spl_offset_conversion_heap_is_clean() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-$n = 0;
-for ($i = 0; $i < 40 + ($argc > 5 ? 1 : 0); $i++) {
-    $f = new SplFixedArray(3);
-    $f["1"] = "one" . $i;
-    $n += strlen($f["1"]);
-    $n += isset($f["2"]) ? 1 : 0;
-    unset($f["1"]);
-    try { $f["x" . $i] = 1; } catch (TypeError $e) { $n += 1; }
-    $n += $f[1.0] === null ? 1 : 0;
-    $l = new SplDoublyLinkedList();
-    $l->push("a"); $l->push("b" . $i);
-    $n += strlen($l[" 1"]);
-    unset($l["0"]);
-    try { $l["zz"] = 1; } catch (TypeError $e) { $n += 1; }
-    $l[null] = "c";
-    $n += count($l);
-}
-echo $n, "\n";
-"#,
-    );
-    assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(out.stdout, "500\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// The linked-list family's `int $index` takes a float only when it fits an int: `INF`, `-INF`
-/// and `NAN` are `TypeError(... float given)` and a numeric string spelling an out-of-range
-/// value (`"1e19"`, `"18446744073709551616"`) is `... string given`, where they used to address a
-/// wrapped slot. A lossy float or float-string truncates with PHP's deprecation, and an exact
-/// one (`"1.0"`) converts silently. `SplFixedArray` keeps the array-key float diagnostics PHP 8.4
-/// emits for it. Review follow-up for #1623.
-#[test]
-fn test_spl_offset_float_rules_follow_each_container() {
-    let out = compile_and_run(
-        r#"<?php
-set_error_handler(function (int $no, string $msg) { echo "[diag] ", $msg, "\n"; return true; });
-function mk(): SplDoublyLinkedList { $o = new SplDoublyLinkedList(); $o->push("zero"); $o->push("one"); $o->push("two"); return $o; }
-$l = mk();
-foreach ([INF, -INF, NAN, 1.5] as $k) {
-    try { echo $l[$k], "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-}
-foreach (["1e19", "18446744073709551616", "2.5", "1.0"] as $k) {
-    try { echo $l[$k], "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-}
-try { $l->offsetSet(INF, "x"); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-try { unset($l[NAN]); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
-echo $l[0], count($l), "\n";
-$f = new SplFixedArray(3);
-$f[0] = "zero"; $f[1] = "one";
-echo $f[1.5], "|", $f[INF], "\n";
-"#,
-    );
-    assert_eq!(
-        out,
-        concat!(
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, float given\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, float given\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, float given\n",
-            "[diag] Implicit conversion from float 1.5 to int loses precision\n",
-            "one\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, string given\n",
-            "SplDoublyLinkedList::offsetGet(): Argument #1 ($index) must be of type int, string given\n",
-            "[diag] Implicit conversion from float-string \"2.5\" to int loses precision\n",
-            "two\n",
-            "one\n",
-            "SplDoublyLinkedList::offsetSet(): Argument #1 ($index) must be of type ?int, float given\n",
-            "SplDoublyLinkedList::offsetUnset(): Argument #1 ($index) must be of type int, float given\n",
-            "zero3\n",
-            "[diag] Implicit conversion from float 1.5 to int loses precision\n",
-            "one|[diag] The float INF is not representable as an int, cast occurred\n",
-            "zero\n",
-        )
-    );
-}
-
-/// A float offset's diagnostic runs the user error handler while `offsetSet()` still owns the
-/// value; a handler that throws must not strand it. The value is registered with the unwinder
-/// across the conversion, so both containers stay heap-clean over a loop. Review follow-up for
-/// #1623.
-#[test]
-fn test_spl_offset_set_with_throwing_float_diagnostic_is_heap_clean() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-set_error_handler(function (int $no, string $msg) { throw new RuntimeException($msg); });
-$n = 0;
-for ($i = 0; $i < 40 + ($argc > 5 ? 1 : 0); $i++) {
-    $f = new SplFixedArray(3);
-    try { $f[1.5] = "v" . $i; } catch (RuntimeException $e) { $n += 1; }
-    $l = new SplDoublyLinkedList();
-    $l->push("a"); $l->push("b");
-    try { $l[1.5] = "w" . $i; } catch (RuntimeException $e) { $n += 1; }
-    try { $l["1.5"] = "x" . $i; } catch (RuntimeException $e) { $n += 1; }
-    try { $v = $l["1.5"]; } catch (RuntimeException $e) { $n += 1; }
-    $n += count($l);
-}
-restore_error_handler();
-echo $n, "\n";
-"#,
-    );
-    assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(out.stdout, "240\n");
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// An `offsetSet()` rejection names the rejected offset's type — `resource` here, where `main`
-/// used to print the opaque `non-int`. Regression for #1623. (PHP 8.5 itself converts a resource
-/// offset with a `Resource ID#N used as offset` warning and then raises `OutOfBoundsException`
-/// for an out-of-range index; elephc's rejection of resources is the divergence recorded in
-/// docs/php/types.md.) The other `ArrayAccess` operations are pinned in
-/// `test_spl_fixed_array_converts_integer_string_offsets`; they depend on the offset-variable
-/// handling tracked separately, so they are not asserted here.
-#[test]
-fn test_spl_fixed_array_resource_offset_names_the_type() {
-    let out = compile_and_run(
-        r#"<?php
-$f = new SplFixedArray(3);
-$r = fopen("php://memory", "r+");
-try { $f[$r] = 1; } catch (TypeError $e) { echo "set: ", $e->getMessage(), "\n"; }
-"#,
-    );
-    assert_eq!(
-        out,
-        "set: Cannot access offset of type resource on SplFixedArray\n"
-    );
-}
-
-/// A boxed element handed to a list's `push` family from a function (a `foreach` value, an
-/// `$a[$i]` read) is a borrowed cell. The runtime keeps the cell it is given, so the call must
-/// hand it an owner of its own: without one the caller released the cell after the call and the
-/// list read back the last value, a freed cell, or garbage. Every entry point, every element
-/// representation, and the heap must stay clean. Expected output is PHP 8.5's.
-#[test]
-fn test_spl_dll_entry_points_keep_borrowed_values_in_function_bodies() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-function show($l) { foreach ($l as $x) echo is_array($x) ? 'A'.count($x) : (is_object($x) ? 'O' : var_export($x, true)), ','; echo "\n"; }
-function m_push(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->push($v); } }
-function m_pushfor(SplDoublyLinkedList $l, array $a) { for ($i = 0; $i < count($a); $i++) { $l->push($a[$i]); } }
-function m_unshift(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->unshift($v); } }
-function m_add(SplDoublyLinkedList $l, array $a) { $i = 0; foreach ($a as $v) { $l->add($i++, $v); } }
-function m_offsetSet(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->offsetSet(null, $v); } }
-function m_append(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l[] = $v; } }
-function m_set(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->push(0); } $i = 0; foreach ($a as $v) { $l[$i++] = $v; } }
-function m_enqueue(SplQueue $l, mixed $a) { foreach ($a as $v) { $l->enqueue($v); } }
-function m_spush(SplStack $l, mixed $a) { foreach ($a as $v) { $l->push($v); } }
-function m_mixedparam(SplDoublyLinkedList $l, mixed $a) { foreach ($a as $v) { $l->push($v); } }
-function m_untyped($l, $a) { foreach ($a as $v) { $l->push($v); } }
-function m_copy(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $m = $v; $l->push($m); } }
-function run(array $s) {
-    foreach (['m_push', 'm_pushfor', 'm_unshift', 'm_add', 'm_offsetSet', 'm_append', 'm_set', 'm_mixedparam', 'm_untyped', 'm_copy'] as $fn) {
-        $l = new SplDoublyLinkedList; $fn($l, $s); echo "$fn: "; show($l);
-    }
-    $l = new SplQueue; m_enqueue($l, $s); echo "enqueue: "; show($l);
-    $l = new SplStack; m_spush($l, $s); echo "stackpush: "; show($l);
-}
-run([10, 20, 30]);
-run(['a', 'bb', 'ccc']);
-run([[1], [2, 2], [3, 3, 3]]);
-run([new stdClass, new ArrayObject([1]), new stdClass]);
-"#,
-    );
-    assert!(out.success, "program failed: {}", out.stderr);
-    let mut expected = String::new();
-    for (items, lifo) in [
-        ("10,20,30,", "30,20,10,"),
-        ("'a','bb','ccc',", "'ccc','bb','a',"),
-        ("A1,A2,A3,", "A3,A2,A1,"),
-        ("O,O,O,", "O,O,O,"),
-    ] {
-        for name in [
-            "m_push", "m_pushfor", "m_unshift", "m_add", "m_offsetSet", "m_append", "m_set",
-            "m_mixedparam", "m_untyped", "m_copy", "enqueue", "stackpush",
-        ] {
-            let shown = if name == "m_unshift" || name == "stackpush" { lifo } else { items };
-            expected.push_str(&format!("{name}: {shown}\n"));
-        }
-    }
-    assert_eq!(out.stdout, expected);
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
-}
-
-/// The reproducer recorded for the aliased push: a list filled from a function reads back each
-/// pushed value, whatever the receiver's declared type.
-#[test]
-fn test_spl_dll_push_in_function_reads_back_every_value() {
-    let out = compile_and_run(
-        r#"<?php
-function fill($l, array $a) { foreach ($a as $v) $l->push($v); }
-function fill_typed(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) $l->push($v); }
-$l = new SplDoublyLinkedList;
-fill($l, [10, 20, 30]);
-foreach ($l as $x) echo $x, ',';
-echo "\n";
-$l = new SplDoublyLinkedList;
-fill_typed($l, [10, 20, 30]);
-foreach ($l as $x) echo $x, ',';
-echo "\n";
-"#,
-    );
-    assert_eq!(out, "10,20,30,\n10,20,30,\n");
-}
-
-/// `SplFixedArray::offsetSet` consumes its value the same way: a borrowed boxed value stored
-/// from a function body used to read back as an array of nulls.
-#[test]
-fn test_spl_fixed_array_offset_set_keeps_borrowed_values_in_function_bodies() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-function d($x) { return is_array($x) ? 'A' . count($x) : var_export($x, true); }
-function fill_index(SplFixedArray $s, array $a) { $i = 0; foreach ($a as $v) { $s[$i++] = $v; } }
-function fill_method(SplFixedArray $s, array $a) { $i = 0; foreach ($a as $v) { $s->offsetSet($i++, $v); } }
-function dump(SplFixedArray $s) { $r = []; foreach ($s as $x) { $r[] = d($x); } echo implode(',', $r), "\n"; }
-$f = new SplFixedArray(3); fill_index($f, [10, 20, 30]); dump($f);
-$f = new SplFixedArray(3); fill_method($f, [10, 20, 30]); dump($f);
-$f = new SplFixedArray(3); fill_index($f, ['a', 'bb', 'ccc']); dump($f);
-$f = new SplFixedArray(3); fill_method($f, ['a', 'bb', 'ccc']); dump($f);
-$f = new SplFixedArray(2); fill_index($f, [[1], [2, 2]]); dump($f);
-"#,
-    );
-    assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(
-        out.stdout,
-        "10,20,30\n10,20,30\n'a','bb','ccc'\n'a','bb','ccc'\nA1,A2\n"
-    );
-    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

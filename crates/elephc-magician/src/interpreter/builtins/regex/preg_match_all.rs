@@ -37,89 +37,54 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_all_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    // Releasing the previous `$matches` (at the write, or when the argument owners drop after
-    // the call) can run a destructor whose nested `preg_*` call resets the error state. php-src
-    // empties `$matches` before matching, so the call's own outcome is restored last.
-    let mut outcome = None;
-    let result = with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
+    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
         let (bound, _) = bind_evaluated_ref_builtin_args(
-            &["pattern", "subject", "matches", "flags", "offset"],
+            &["pattern", "subject", "matches", "flags"],
             &evaluated_args,
             false,
         )?;
         let pattern = required_evaluated_ref_arg(&bound, 0)?;
         let subject = required_evaluated_ref_arg(&bound, 1)?;
         let flags = optional_evaluated_ref_arg(&bound, 3).map(|arg| arg.value);
-        let offset = optional_evaluated_ref_arg(&bound, 4).map(|arg| arg.value);
-        let offset = eval_preg_offset_value(offset, values)?;
         let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
-            eval_preg_match_all_require_supported_flags(flags, context, values)?;
-            return eval_preg_match_all_result(pattern.value, subject.value, offset, values);
+            return eval_preg_match_all_result(pattern.value, subject.value, values);
         };
         let target = matches
             .ref_target
             .clone()
             .ok_or(EvalStatus::RuntimeFatal)?;
-        let flags = eval_preg_match_all_require_supported_flags(flags, context, values)?;
-        let (result, matches_array) = eval_preg_match_all_capture_result(
-            pattern.value, subject.value, flags, offset, values,
-        )?;
-        outcome = Some(eval_preg_last_error_code());
+        let (result, matches_array) =
+            eval_preg_match_all_capture_result(pattern.value, subject.value, flags, values)?;
         eval_write_preg_matches_target(&target, matches_array, context, values)?;
         Ok(result)
-    });
-    if let (Some(code), Ok(_)) = (outcome, &result) {
-        eval_preg_set_last_error(code);
-    }
-    result
+    })
 }
 
-/// Counts all non-overlapping regex matches from the PHP `$offset` without building captures.
-///
-/// An offset past the end returns `false`, as PHP does.
+/// Counts all non-overlapping regex matches in one subject string.
 pub(in crate::interpreter) fn eval_preg_match_all_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
-    offset: i64,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
     let subject = values.string_bytes(subject)?;
-    let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
-        return values.bool_value(false);
-    };
-    let count = regex.captures_iter_from(&subject, start).count();
-    if eval_preg_failed() {
-        return values.bool_value(false);
-    }
+    let count = regex.captures_iter(&subject).count();
     values.int(i64::try_from(count).map_err(|_| EvalStatus::RuntimeFatal)?)
 }
 
-/// Returns the match count plus PHP's `$matches` array in the requested order.
-///
-/// The search starts at the PHP `$offset`; an offset past the end returns `false` with
-/// an empty array, as PHP does.
+/// Returns the match count plus PHP's default `PREG_PATTERN_ORDER` `$matches` array.
 pub(in crate::interpreter) fn eval_preg_match_all_capture_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
-    flags: i64,
-    offset: i64,
+    flags: Option<RuntimeCellHandle>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
     let capture_count = regex.captures_len();
     let subject = values.string_bytes(subject)?;
-    let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
-        let matches = values.array_new(0)?;
-        let result = values.bool_value(false)?;
-        return Ok((result, matches));
-    };
-    let captures: Vec<Captures<'_>> = regex.captures_iter_from(&subject, start).collect();
-    let count = if eval_preg_failed() {
-        values.bool_value(false)?
-    } else {
-        values.int(i64::try_from(captures.len()).map_err(|_| EvalStatus::RuntimeFatal)?)?
-    };
+    let captures: Vec<Captures<'_>> = regex.captures_iter(&subject).collect();
+    let count = values.int(i64::try_from(captures.len()).map_err(|_| EvalStatus::RuntimeFatal)?)?;
+    let flags = eval_preg_match_all_flags(flags, values)?;
     let matches = if flags & EVAL_PREG_SET_ORDER != 0 {
         eval_preg_match_all_set_order_array(&subject, &captures, capture_count, flags, values)?
     } else {
@@ -128,7 +93,7 @@ pub(in crate::interpreter) fn eval_preg_match_all_capture_result(
     Ok((count, matches))
 }
 
-/// Reads the flag value before selecting the count-only or capture path.
+/// Returns supported `preg_match_all()` flags.
 pub(in crate::interpreter) fn eval_preg_match_all_flags(
     flags: Option<RuntimeCellHandle>,
     values: &mut impl RuntimeValueOps,
@@ -136,35 +101,15 @@ pub(in crate::interpreter) fn eval_preg_match_all_flags(
     let Some(flags) = flags else {
         return Ok(EVAL_PREG_PATTERN_ORDER);
     };
-    eval_int_value(flags, values)
-}
-
-/// Validates an eval `preg_match_all()` flag set, raising PHP's exact `ValueError`.
-pub(in crate::interpreter) fn eval_preg_match_all_require_supported_flags(
-    flags: Option<RuntimeCellHandle>,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<i64, EvalStatus> {
-    let flags = eval_preg_match_all_flags(flags, values)?;
-    if !eval_preg_match_all_flags_supported(flags) {
-        return eval_throw_builtin_value_error(
-            "preg_match_all(): Argument #4 ($flags) must be a PREG_* constant",
-            context,
-            values,
-        );
-    }
-    Ok(flags)
-}
-
-/// Recognizes the `PREG_*` flag combinations PHP accepts for `preg_match_all()`.
-fn eval_preg_match_all_flags_supported(flags: i64) -> bool {
+    let flags = eval_int_value(flags, values)?;
     let supported = EVAL_PREG_PATTERN_ORDER
         | EVAL_PREG_SET_ORDER
         | EVAL_PREG_OFFSET_CAPTURE
         | EVAL_PREG_UNMATCHED_AS_NULL;
-    flags & !supported == 0
-        && flags & (EVAL_PREG_PATTERN_ORDER | EVAL_PREG_SET_ORDER)
-            != (EVAL_PREG_PATTERN_ORDER | EVAL_PREG_SET_ORDER)
+    if flags & !supported != 0 {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    Ok(flags)
 }
 
 /// Builds PHP's default `preg_match_all()` pattern-order capture matrix.
@@ -212,10 +157,8 @@ pub(in crate::interpreter) fn eval_preg_match_all_set_order_array(
     let unmatched_as_null = flags & EVAL_PREG_UNMATCHED_AS_NULL != 0;
     let mut outer = values.array_new(captures.len())?;
     for (match_index, capture) in captures.iter().enumerate() {
-        // PHP trims trailing unmatched groups from each row unless they become nulls.
-        let row_len = eval_preg_visible_capture_len(capture, unmatched_as_null).min(capture_count);
-        let mut row = values.array_new(row_len)?;
-        for capture_index in 0..row_len {
+        let mut row = values.array_new(capture_count)?;
+        for capture_index in 0..capture_count {
             let key =
                 values.int(i64::try_from(capture_index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
             let value = eval_preg_capture_value(
@@ -237,22 +180,16 @@ pub(in crate::interpreter) fn eval_preg_match_all_set_order_array(
 /// Dispatches by-value `preg_match_all()` calls after argument binding.
 pub(in crate::interpreter) fn eval_preg_match_all_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [pattern, subject] => eval_preg_match_all_result(*pattern, *subject, 0, values),
+        [pattern, subject] => eval_preg_match_all_result(*pattern, *subject, values),
         [pattern, subject, _matches] => {
             values.warning(
                 "preg_match_all(): Argument #3 ($matches) must be passed by reference, value given",
             )?;
-            let (count, matches) = eval_preg_match_all_capture_result(
-                *pattern,
-                *subject,
-                EVAL_PREG_PATTERN_ORDER,
-                0,
-                values,
-            )?;
+            let (count, matches) =
+                eval_preg_match_all_capture_result(*pattern, *subject, None, values)?;
             values.release(matches)?;
             Ok(count)
         }
@@ -260,20 +197,8 @@ pub(in crate::interpreter) fn eval_preg_match_all_values_result(
             values.warning(
                 "preg_match_all(): Argument #3 ($matches) must be passed by reference, value given",
             )?;
-            let flags = eval_preg_match_all_require_supported_flags(Some(*flags), context, values)?;
             let (count, matches) =
-                eval_preg_match_all_capture_result(*pattern, *subject, flags, 0, values)?;
-            values.release(matches)?;
-            Ok(count)
-        }
-        [pattern, subject, _matches, flags, offset] => {
-            values.warning(
-                "preg_match_all(): Argument #3 ($matches) must be passed by reference, value given",
-            )?;
-            let flags = eval_preg_match_all_require_supported_flags(Some(*flags), context, values)?;
-            let offset = eval_preg_offset_value(Some(*offset), values)?;
-            let (count, matches) =
-                eval_preg_match_all_capture_result(*pattern, *subject, flags, offset, values)?;
+                eval_preg_match_all_capture_result(*pattern, *subject, Some(*flags), values)?;
             values.release(matches)?;
             Ok(count)
         }

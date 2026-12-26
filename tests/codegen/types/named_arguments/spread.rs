@@ -130,26 +130,19 @@ show(...[0 => 10, "b" => 20]);
     assert_eq!(out, "10:20");
 }
 
-/// Verifies that an integer key after a string key in one unpacked array is refused, as php refuses
-/// it with "Cannot use positional argument after named argument during unpacking".
-///
-/// This test used to pin `1:2`, the planner reordering the numeric key ahead of the named one;
-/// php 8.5 throws for `show(...["a" => 1, 1 => 2])` instead.
+/// Verifies that in an assoc spread, string keys come first and numeric keys are appended after them;
+/// `show(...["a" => 1, 1 => 2])` outputs "1:2".
 #[test]
-fn test_assoc_spread_literal_rejects_numeric_after_string_key() {
-    let error = compile_cli_file_with_flags_expect_failure(
+fn test_assoc_spread_literal_reorders_numeric_after_string_key() {
+    let out = compile_and_run(
         r#"<?php
 function show($a, $b) {
     echo $a . ":" . $b;
 }
 show(...["a" => 1, 1 => 2]);
 "#,
-        &[],
     );
-    assert!(
-        error.contains("cannot use positional argument after named argument during unpacking"),
-        "{error}"
-    );
+    assert_eq!(out, "1:2");
 }
 
 /// Verifies that duplicate string keys in an assoc spread literal use the last value (PHP behavior);
@@ -571,20 +564,4 @@ try {
 "#,
     );
     assert_eq!(out, "1:2|r1:2|Error|ArgumentCountError");
-}
-
-/// A boxed array element spread into a variadic tail is sliced by the runtime helper instead
-/// of being passed as the collector's raw array payload.
-#[test]
-fn test_variadic_spread_from_boxed_array_element() {
-    let out = compile_and_run(
-        r#"<?php
-function f(string $fmt, ...$values) { echo $fmt, ":"; foreach ($values as $v) { echo $v, ","; } echo "\n"; }
-$case = ["C2X", [1, 2]];
-$args = $case[1];
-f($case[0], ...$args);
-f("x", ...$case[1]);
-"#,
-    );
-    assert_eq!(out, "C2X:1,2,\nx:1,2,\n");
 }

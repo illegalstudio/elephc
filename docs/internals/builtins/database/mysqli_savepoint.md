@@ -1,14 +1,16 @@
 ---
 title: "mysqli_savepoint() - internals"
 description: "Compiler internals for mysqli_savepoint(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 154
 ---
 
 ## `mysqli_savepoint()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_savepoint`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:333](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L333) (`mysqli_savepoint`)
 - **Function symbol**: `mysqli_savepoint()`
 
 

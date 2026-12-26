@@ -1,6 +1,8 @@
 ---
 title: "var_export()"
 description: "Renders a value as parsable PHP code, printed or returned."
+sidebar:
+  order: 975
 ---
 
 ## var_export()
@@ -19,9 +21,8 @@ Renders a value as parsable PHP code, printed or returned.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected var_export prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

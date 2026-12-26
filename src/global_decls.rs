@@ -40,16 +40,6 @@
 use std::collections::HashSet;
 
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
-use crate::span::Span;
-
-/// One shared walk's results: declared global names, names created through `$GLOBALS`, and the
-/// first dynamic `$GLOBALS` key that lowering cannot route.
-#[derive(Default)]
-struct GlobalScan {
-    names: HashSet<String>,
-    writes: HashSet<String>,
-    dynamic_key: Option<Span>,
-}
 
 /// Collects the PHP variable names that any function-like body in `statements` declares `global`.
 ///
@@ -57,35 +47,15 @@ struct GlobalScan {
 /// assignment prelude and an enum method count like any named function — see the module preamble
 /// for why the expression descent is part of the contract.
 pub(crate) fn collect_global_var_names(statements: &[Stmt]) -> HashSet<String> {
-    let mut scan = GlobalScan::default();
-    collect_in_body(statements, &mut scan);
-    scan.names
-}
-
-/// Collects the literal names assigned through `$GLOBALS['name']` anywhere in `statements`.
-///
-/// The write set lets lowering distinguish a global that some body created from a name only
-/// read through `$GLOBALS` (which must keep PHP's undefined-key warning when no storage exists).
-pub(crate) fn collect_global_write_names(statements: &[Stmt]) -> HashSet<String> {
-    let mut scan = GlobalScan::default();
-    collect_in_body(statements, &mut scan);
-    scan.writes
-}
-
-/// Returns the first `$GLOBALS[...]` access whose key is not a string literal.
-///
-/// Program globals live in compile-time-named symbols, so a runtime key cannot address them.
-/// Lowering refuses the program instead of reading or writing a detached `$GLOBALS` projection.
-pub(crate) fn find_dynamic_globals_key(statements: &[Stmt]) -> Option<Span> {
-    let mut scan = GlobalScan::default();
-    collect_in_body(statements, &mut scan);
-    scan.dynamic_key
+    let mut names = HashSet::new();
+    collect_in_body(statements, &mut names);
+    names
 }
 
 /// Recursively scans statement bodies for `global` declarations.
-fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
+fn collect_in_body(statements: &[Stmt], names: &mut HashSet<String>) {
     for stmt in statements {
-        collect_in_stmt(stmt, scan);
+        collect_in_stmt(stmt, names);
     }
 }
 
@@ -93,10 +63,10 @@ fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
 ///
 /// Exhaustive on `StmtKind`: a new statement that can carry a body or an expression has to be
 /// classified here rather than defaulting to "declares nothing".
-fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
+fn collect_in_stmt(stmt: &Stmt, names: &mut HashSet<String>) {
     match &stmt.kind {
         StmtKind::Global { vars } => {
-            scan.names.extend(vars.iter().cloned());
+            names.extend(vars.iter().cloned());
         }
         StmtKind::If {
             condition,
@@ -104,14 +74,14 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             elseif_clauses,
             else_body,
         } => {
-            collect_in_expr(condition, scan);
-            collect_in_body(then_body, scan);
+            collect_in_expr(condition, names);
+            collect_in_body(then_body, names);
             for (condition, body) in elseif_clauses {
-                collect_in_expr(condition, scan);
-                collect_in_body(body, scan);
+                collect_in_expr(condition, names);
+                collect_in_body(body, names);
             }
             if let Some(body) = else_body {
-                collect_in_body(body, scan);
+                collect_in_body(body, names);
             }
         }
         StmtKind::IfDef {
@@ -119,31 +89,31 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             else_body,
             ..
         } => {
-            collect_in_body(then_body, scan);
+            collect_in_body(then_body, names);
             if let Some(body) = else_body {
-                collect_in_body(body, scan);
+                collect_in_body(body, names);
             }
         }
         StmtKind::While { condition, body } | StmtKind::DoWhile { body, condition } => {
-            collect_in_expr(condition, scan);
-            collect_in_body(body, scan);
+            collect_in_expr(condition, names);
+            collect_in_body(body, names);
         }
         StmtKind::Foreach { array, body, .. } => {
-            collect_in_expr(array, scan);
-            collect_in_body(body, scan);
+            collect_in_expr(array, names);
+            collect_in_body(body, names);
         }
         StmtKind::FunctionDecl { params, body, .. } => {
             for (_, _, default, _) in params {
                 if let Some(default) = default {
-                    collect_in_expr(default, scan);
+                    collect_in_expr(default, names);
                 }
             }
-            collect_in_body(body, scan);
+            collect_in_body(body, names);
         }
         StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. }
         | StmtKind::Synthetic(body) => {
-            collect_in_body(body, scan);
+            collect_in_body(body, names);
         }
         StmtKind::For {
             init,
@@ -152,30 +122,30 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             body,
         } => {
             if let Some(init) = init {
-                collect_in_stmt(init, scan);
+                collect_in_stmt(init, names);
             }
             if let Some(condition) = condition {
-                collect_in_expr(condition, scan);
+                collect_in_expr(condition, names);
             }
             if let Some(update) = update {
-                collect_in_stmt(update, scan);
+                collect_in_stmt(update, names);
             }
-            collect_in_body(body, scan);
+            collect_in_body(body, names);
         }
         StmtKind::Switch {
             subject,
             cases,
             default,
         } => {
-            collect_in_expr(subject, scan);
+            collect_in_expr(subject, names);
             for (labels, body) in cases {
                 for label in labels {
-                    collect_in_expr(label, scan);
+                    collect_in_expr(label, names);
                 }
-                collect_in_body(body, scan);
+                collect_in_body(body, names);
             }
             if let Some(body) = default {
-                collect_in_body(body, scan);
+                collect_in_body(body, names);
             }
         }
         StmtKind::Try {
@@ -183,12 +153,12 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             catches,
             finally_body,
         } => {
-            collect_in_body(try_body, scan);
+            collect_in_body(try_body, names);
             for catch in catches {
-                collect_in_body(&catch.body, scan);
+                collect_in_body(&catch.body, names);
             }
             if let Some(body) = finally_body {
-                collect_in_body(body, scan);
+                collect_in_body(body, names);
             }
         }
         // Method bodies are function-like bodies. Enum methods included: they run like class
@@ -198,7 +168,7 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::TraitDecl { methods, .. }
         | StmtKind::EnumDecl { methods, .. } => {
             for method in methods {
-                collect_in_body(&method.body, scan);
+                collect_in_body(&method.body, names);
             }
         }
         // Statements whose children are EXPRESSIONS: a closure literal or an assignment prelude
@@ -207,44 +177,29 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::Throw(expr)
         | StmtKind::ExprStmt(expr)
         | StmtKind::Return(Some(expr))
-        | StmtKind::Include { path: expr, .. } => collect_in_expr(expr, scan),
+        | StmtKind::Include { path: expr, .. } => collect_in_expr(expr, names),
         StmtKind::Assign { value, .. }
         | StmtKind::TypedAssign { value, .. }
         | StmtKind::ConstDecl { value, .. }
         | StmtKind::ListUnpack { value, .. }
         | StmtKind::ArrayPush { value, .. }
         | StmtKind::StaticPropertyAssign { value, .. }
-        | StmtKind::StaticPropertyArrayPush { value, .. } => collect_in_expr(value, scan),
-        StmtKind::RefAssign { source, .. } => {
-            collect_globals_write_root(source, scan);
-            collect_in_expr(source, scan);
-        }
-        StmtKind::StaticVar { init, .. } => collect_in_expr(init, scan),
-        StmtKind::ArrayAssign { array, index, value } => {
-            if array == "GLOBALS" {
-                if !matches!(&index.kind, ExprKind::StringLiteral(_)) {
-                    scan.dynamic_key.get_or_insert(stmt.span);
-                }
-                collect_globals_write_key(index, scan);
-            }
-            collect_in_expr(index, scan);
-            collect_in_expr(value, scan);
-        }
-        StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
-            collect_in_expr(index, scan);
-            collect_in_expr(value, scan);
+        | StmtKind::StaticPropertyArrayPush { value, .. } => collect_in_expr(value, names),
+        StmtKind::RefAssign { source, .. } => collect_in_expr(source, names),
+        StmtKind::StaticVar { init, .. } => collect_in_expr(init, names),
+        StmtKind::ArrayAssign { index, value, .. }
+        | StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
+            collect_in_expr(index, names);
+            collect_in_expr(value, names);
         }
         StmtKind::NestedArrayAssign { target, value } => {
-            if let Some(name) = globals_root_name(target) {
-                collect_globals_name(name, &mut scan.names, &mut scan.writes);
-            }
-            collect_in_expr(target, scan);
-            collect_in_expr(value, scan);
+            collect_in_expr(target, names);
+            collect_in_expr(value, names);
         }
         StmtKind::PropertyAssign { object, value, .. }
         | StmtKind::PropertyArrayPush { object, value, .. } => {
-            collect_in_expr(object, scan);
-            collect_in_expr(value, scan);
+            collect_in_expr(object, names);
+            collect_in_expr(value, names);
         }
         StmtKind::PropertyArrayAssign {
             object,
@@ -252,9 +207,9 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             value,
             ..
         } => {
-            collect_in_expr(object, scan);
-            collect_in_expr(index, scan);
-            collect_in_expr(value, scan);
+            collect_in_expr(object, names);
+            collect_in_expr(index, names);
+            collect_in_expr(value, names);
         }
         // A packed class declares typed FIELDS only — no bodies, no expressions, nothing to walk.
         StmtKind::PackedClassDecl { .. }
@@ -265,8 +220,6 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         // Leaves: no sub-statements and no sub-expressions.
         | StmtKind::Return(None)
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::NamespaceDecl { .. }
@@ -277,78 +230,21 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
     }
 }
 
-/// Records a `$GLOBALS['name']` root that this body writes, adding it to both the global-name
-/// set and the created-global/write set.
-fn collect_globals_name(name: &str, names: &mut HashSet<String>, writes: &mut HashSet<String>) {
-    names.insert(name.to_string());
-    writes.insert(name.to_string());
-}
-
-/// Records a `$GLOBALS['name']` root that this body only READS.
-///
-/// A read must not enter the created-global/write set: PHP does not materialize a key just
-/// because an expression looks it up, and the top-level `$GLOBALS` projection would otherwise
-/// expose a phantom null entry to `array_key_exists`, `count`, and iteration.
-fn collect_globals_read_name(name: &str, names: &mut HashSet<String>) {
-    names.insert(name.to_string());
-}
-
-/// Records the `$GLOBALS['name']` root of a WRITE or reference-binding target.
-fn collect_globals_write_root(expr: &Expr, scan: &mut GlobalScan) {
-    if let Some(name) = globals_root_name(expr) {
-        collect_globals_name(name, &mut scan.names, &mut scan.writes);
-    }
-}
-
-/// Records a `$GLOBALS['name'] = ...` key as a created global.
-fn collect_globals_write_key(index: &Expr, scan: &mut GlobalScan) {
-    if let ExprKind::StringLiteral(name) = &index.kind {
-        collect_globals_name(name, &mut scan.names, &mut scan.writes);
-    }
-}
-
-/// Returns the literal global name addressed by a `$GLOBALS['name']` access chain.
-fn globals_root_name(expr: &Expr) -> Option<&str> {
-    let ExprKind::ArrayAccess { array, index } = &expr.kind else {
-        return None;
-    };
-    if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS") {
-        if let ExprKind::StringLiteral(name) = &index.kind {
-            return Some(name);
-        }
-    }
-    globals_root_name(array)
-}
-
-
 /// Scans one expression for the function-like bodies it holds.
 ///
 /// Only two expression forms carry STATEMENTS: a closure literal's body and an assignment's
 /// synthesized prelude. Every other arm merely recurses into its operands so a closure nested
 /// anywhere inside an expression is still found. Exhaustive on `ExprKind` for the same reason
 /// `collect_in_stmt` is exhaustive on `StmtKind`.
-fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
+fn collect_in_expr(expr: &Expr, names: &mut HashSet<String>) {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                collect_in_expr(value, scan);
-            }
-        },
-        ExprKind::Reference(inner) => collect_in_expr(inner, scan),
-        // `new Box<int>(…)` before instantiation: its arguments are ordinary expressions and the
-        // declarations inside them still count.
-        ExprKind::NewGeneric { args, .. } => {
-            for arg in args {
-                collect_in_expr(arg, scan);
-            }
-        }
         ExprKind::Closure { params, body, .. } => {
             for (_, _, default, _) in params {
                 if let Some(default) = default {
-                    collect_in_expr(default, scan);
+                    collect_in_expr(default, names);
                 }
             }
-            collect_in_body(body, scan);
+            collect_in_body(body, names);
         }
         ExprKind::Assignment {
             target,
@@ -357,17 +253,16 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             prelude,
             ..
         } => {
-            collect_in_body(prelude, scan);
-            collect_globals_write_root(target, scan);
-            collect_in_expr(target, scan);
-            collect_in_expr(value, scan);
+            collect_in_body(prelude, names);
+            collect_in_expr(target, names);
+            collect_in_expr(value, names);
             if let Some(result_target) = result_target {
-                collect_in_expr(result_target, scan);
+                collect_in_expr(result_target, names);
             }
         }
         ExprKind::BinaryOp { left, right, .. } => {
-            collect_in_expr(left, scan);
-            collect_in_expr(right, scan);
+            collect_in_expr(left, names);
+            collect_in_expr(right, names);
         }
         ExprKind::InstanceOf { value, .. }
         | ExprKind::Negate(value)
@@ -386,56 +281,48 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
         | ExprKind::PtrCast { expr: value, .. }
         | ExprKind::BufferNew { len: value, .. }
         | ExprKind::ObjectClassName { object: value }
-        | ExprKind::YieldFrom(value) => collect_in_expr(value, scan),
+        | ExprKind::YieldFrom(value) => collect_in_expr(value, names),
         ExprKind::NullCoalesce { value, default }
         | ExprKind::ShortTernary { value, default } => {
-            collect_in_expr(value, scan);
-            collect_in_expr(default, scan);
+            collect_in_expr(value, names);
+            collect_in_expr(default, names);
         }
         ExprKind::Pipe { value, callable } => {
-            collect_in_expr(value, scan);
-            collect_in_expr(callable, scan);
+            collect_in_expr(value, names);
+            collect_in_expr(callable, names);
         }
         ExprKind::ArrayAccess { array, index } => {
-            if matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
-                && !matches!(&index.kind, ExprKind::StringLiteral(_))
-            {
-                scan.dynamic_key.get_or_insert(expr.span);
-            }
-            if let Some(name) = globals_root_name(expr) {
-                collect_globals_read_name(name, &mut scan.names);
-            }
-            collect_in_expr(array, scan);
-            collect_in_expr(index, scan);
+            collect_in_expr(array, names);
+            collect_in_expr(index, names);
         }
         ExprKind::DynamicPropertyAccess { object, property }
         | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
-            collect_in_expr(object, scan);
-            collect_in_expr(property, scan);
+            collect_in_expr(object, names);
+            collect_in_expr(property, names);
         }
         ExprKind::Ternary {
             condition,
             then_expr,
             else_expr,
         } => {
-            collect_in_expr(condition, scan);
-            collect_in_expr(then_expr, scan);
-            collect_in_expr(else_expr, scan);
+            collect_in_expr(condition, names);
+            collect_in_expr(then_expr, names);
+            collect_in_expr(else_expr, names);
         }
         ExprKind::Match {
             subject,
             arms,
             default,
         } => {
-            collect_in_expr(subject, scan);
+            collect_in_expr(subject, names);
             for (conditions, result) in arms {
                 for condition in conditions {
-                    collect_in_expr(condition, scan);
+                    collect_in_expr(condition, names);
                 }
-                collect_in_expr(result, scan);
+                collect_in_expr(result, names);
             }
             if let Some(default) = default {
-                collect_in_expr(default, scan);
+                collect_in_expr(default, names);
             }
         }
         ExprKind::FunctionCall { args, .. }
@@ -445,26 +332,26 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
         | ExprKind::NewScopedObject { args, .. }
         | ExprKind::ArrayLiteral(args) => {
             for arg in args {
-                collect_in_expr(arg, scan);
+                collect_in_expr(arg, names);
             }
         }
         ExprKind::ArrayLiteralAssoc(entries) => {
             for (key, value) in entries {
-                collect_in_expr(key, scan);
-                collect_in_expr(value, scan);
+                collect_in_expr(key, names);
+                collect_in_expr(value, names);
             }
         }
         ExprKind::ArrayLiteralMixed(entries) => {
             for entry in entries {
                 for operand in entry.exprs() {
-                    collect_in_expr(operand, scan);
+                    collect_in_expr(operand, names);
                 }
             }
         }
         ExprKind::ExprCall { callee, args } => {
-            collect_in_expr(callee, scan);
+            collect_in_expr(callee, names);
             for arg in args {
-                collect_in_expr(arg, scan);
+                collect_in_expr(arg, names);
             }
         }
         ExprKind::NewDynamic {
@@ -486,9 +373,9 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             args,
             ..
         } => {
-            collect_in_expr(receiver, scan);
+            collect_in_expr(receiver, names);
             for arg in args {
-                collect_in_expr(arg, scan);
+                collect_in_expr(arg, names);
             }
         }
         ExprKind::NullsafeDynamicMethodCall {
@@ -496,18 +383,18 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             method,
             args,
         } => {
-            collect_in_expr(object, scan);
-            collect_in_expr(method, scan);
+            collect_in_expr(object, names);
+            collect_in_expr(method, names);
             for arg in args {
-                collect_in_expr(arg, scan);
+                collect_in_expr(arg, names);
             }
         }
         ExprKind::Yield { key, value } => {
             if let Some(key) = key {
-                collect_in_expr(key, scan);
+                collect_in_expr(key, names);
             }
             if let Some(value) = value {
-                collect_in_expr(value, scan);
+                collect_in_expr(value, names);
             }
         }
         // Leaves: literals, names, receivers and constants hold no expression a closure could

@@ -1,6 +1,8 @@
 ---
 title: "__elephc_curl_mime_new() - internals"
 description: "Compiler internals for __elephc_curl_mime_new(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1093
 ---
 
 ## `__elephc_curl_mime_new()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_curl_mime_new(): lowering path, ty
 ## Where it lives
 
 - **Signature**: [`src/builtins/curl/__elephc_curl_mime_new.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/curl/__elephc_curl_mime_new.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

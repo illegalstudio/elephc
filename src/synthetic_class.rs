@@ -45,19 +45,16 @@
 //!   it: the checker resolves a method-body variable's type against top-level variables of the
 //!   same name, so a user global named `$node` would otherwise clash with a plain method-local
 //!   `$node`.
-//! - Most nodes use `node_span()`: dummy for the built-in catalogs, distinct synthetic spans
-//!   when a prelude opts in through `with_synthetic_spans`. Free-function call nodes and loops
-//!   that serve as checker/lowering map keys always use distinct `Span::synthetic()`
-//!   identities instead; those spans still identify generated nodes rather than PHP source.
+//! - Most nodes use `Span::dummy()` because a synthetic declaration has no source location.
+//!   Free-function call nodes and loops that serve as checker/lowering map keys use distinct
+//!   `Span::synthetic()` identities instead; those spans still identify generated nodes rather
+//!   than PHP source.
 
 #[cfg(test)]
 pub mod transcribe;
 
 #[cfg(test)]
 pub mod print;
-
-#[cfg(test)]
-pub(crate) mod oracle;
 
 use crate::names::{Name, NameKind};
 use crate::parser::ast::{
@@ -67,37 +64,6 @@ use crate::parser::ast::{
 };
 use crate::source::{SourceMode, SourceProfile};
 use crate::span::Span;
-
-thread_local! {
-    /// Whether the current builder call should give every node a DISTINCT synthetic span.
-    /// Preludes whose type-checking depends on node identity opt in; the default keeps the
-    /// historical `node_span()` shape for the compiler's built-in class catalogs.
-    static SYNTHETIC_SPANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `build` with distinct synthetic spans for every node it creates, restoring the
-/// previous mode even if construction panics.
-pub fn with_synthetic_spans<R>(build: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        /// Restores the caller's span mode on normal return and unwind.
-        fn drop(&mut self) {
-            SYNTHETIC_SPANS.with(|flag| flag.set(self.0));
-        }
-    }
-    let previous = SYNTHETIC_SPANS.with(|flag| flag.replace(true));
-    let _restore = Restore(previous);
-    build()
-}
-
-/// Returns the span new builder nodes should use: dummy by default, synthetic when opted in.
-fn node_span() -> Span {
-    if SYNTHETIC_SPANS.with(std::cell::Cell::get) {
-        Span::synthetic()
-    } else {
-        Span::dummy()
-    }
-}
 
 /// Builds a prelude's declarations under the internal source mode.
 ///
@@ -125,16 +91,6 @@ pub fn t_mixed() -> TypeExpr {
 /// `TypeExpr::Array` for element-typed forms, so this must not be `TypeExpr::Array`.
 pub fn t_array() -> TypeExpr {
     TypeExpr::Named(Name::unqualified("array"))
-}
-
-/// PHP's `int` type in a synthetic signature.
-pub fn t_int() -> TypeExpr {
-    TypeExpr::Int
-}
-
-/// PHP's `bool` type in a synthetic signature.
-pub fn t_bool() -> TypeExpr {
-    TypeExpr::Bool
 }
 
 /// A class or interface type by name (`DOMNode`, `Iterator`, …).
@@ -210,9 +166,9 @@ pub fn attr(name: &str, args: Vec<Expr>) -> AttributeGroup {
         attributes: vec![Attribute {
             name: class_name(name),
             args,
-            span: node_span(),
+            span: Span::dummy(),
         }],
-        span: node_span(),
+        span: Span::dummy(),
     }
 }
 
@@ -230,12 +186,12 @@ fn name_parts(name: &str) -> Vec<String> {
 
 /// The `null` literal.
 pub fn e_null() -> Expr {
-    Expr::new(ExprKind::Null, node_span())
+    Expr::new(ExprKind::Null, Span::dummy())
 }
 
 /// A `true`/`false` literal.
 pub fn e_bool(value: bool) -> Expr {
-    Expr::new(ExprKind::BoolLiteral(value), node_span())
+    Expr::new(ExprKind::BoolLiteral(value), Span::dummy())
 }
 
 /// An integer literal.
@@ -255,7 +211,7 @@ pub fn e_var(name: &str) -> Expr {
 
 /// `$this`.
 pub fn e_this() -> Expr {
-    Expr::new(ExprKind::This, node_span())
+    Expr::new(ExprKind::This, Span::dummy())
 }
 
 /// `new C(args)`.
@@ -265,7 +221,7 @@ pub fn e_new(class_name: &str, args: Vec<Expr>) -> Expr {
             class_name: class_name_spelled(class_name),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -276,7 +232,7 @@ pub fn e_new_fq(class_name: &str, args: Vec<Expr>) -> Expr {
             class_name: fq_name(class_name),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -287,7 +243,7 @@ pub fn e_new_dynamic(name_expr: Expr, args: Vec<Expr>) -> Expr {
             name_expr: Box::new(name_expr),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -299,7 +255,7 @@ pub fn e_new_self(args: Vec<Expr>) -> Expr {
             receiver: StaticReceiver::Self_,
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -313,7 +269,7 @@ pub fn e_new_static(args: Vec<Expr>) -> Expr {
             receiver: StaticReceiver::Static,
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -361,7 +317,7 @@ pub fn e_static_call(class_name: &str, method_name: &str, args: Vec<Expr>) -> Ex
             method: method_name.to_string(),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -373,7 +329,7 @@ pub fn e_self_call(method_name: &str, args: Vec<Expr>) -> Expr {
             method: method_name.to_string(),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -385,7 +341,7 @@ pub fn e_method_call(object: Expr, method_name: &str, args: Vec<Expr>) -> Expr {
             method: method_name.to_string(),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -396,7 +352,7 @@ pub fn e_null_coalesce(value: Expr, default: Expr) -> Expr {
             value: Box::new(value),
             default: Box::new(default),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -407,7 +363,7 @@ pub fn e_prop(object: Expr, property: &str) -> Expr {
             object: Box::new(object),
             property: property.to_string(),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -423,7 +379,7 @@ pub fn e_dyn_prop(object: Expr, property: Expr) -> Expr {
             object: Box::new(object),
             property: Box::new(property),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -433,17 +389,23 @@ pub fn e_dyn_prop(object: Expr, property: Expr) -> Expr {
 /// `StmtKind` (`s_assign`, `s_prop_assign`); this is the general form the parser falls back to
 /// for targets those do not cover, such as a dynamic property.
 pub fn e_assign(target: Expr, value: Expr) -> Expr {
-    // Assignment lowering derives its hidden capture names from the span. Two independent
-    // builder calls must never mint the same name, so this helper always uses a distinct
-    // synthetic span even when the enclosing declaration keeps the default dummy spans.
-    crate::parser::expr::plain_assignment_expression(target, value, Span::synthetic())
+    Expr::new(
+        ExprKind::Assignment {
+            target: Box::new(target),
+            value: Box::new(value),
+            result_target: None,
+            prelude: Vec::new(),
+            conditional_value_temp: None,
+        },
+        Span::dummy(),
+    )
 }
 
 /// A reference to a global constant (`PHP_INT_MIN`, `STDERR`, …).
 pub fn e_const(name: &str) -> Expr {
     Expr::new(
         ExprKind::ConstRef(Name::unqualified(name)),
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -481,7 +443,7 @@ pub fn e_class_const(class_name: &str, name: &str) -> Expr {
             receiver: StaticReceiver::Named(class_name_spelled(class_name)),
             name: name.to_string(),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -492,7 +454,7 @@ pub fn e_self_const(name: &str) -> Expr {
             receiver: StaticReceiver::Self_,
             name: name.to_string(),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -503,26 +465,7 @@ pub fn e_instance_of(value: Expr, class_name: &str) -> Expr {
 
 /// `!value`.
 pub fn e_not(value: Expr) -> Expr {
-    Expr::new(ExprKind::Not(Box::new(value)), node_span())
-}
-
-/// `@value` — evaluates `value` while suppressing PHP diagnostics.
-pub fn e_error_suppress(value: Expr) -> Expr {
-    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
-}
-
-/// `clone value`.
-pub fn e_clone(value: Expr) -> Expr {
-    Expr::new(ExprKind::Clone(Box::new(value)), Span::dummy())
-}
-
-/// `@value`, PHP's error-suppression operator.
-///
-/// The prelude uses it where php's own engine performs an operation that must never surface a
-/// diagnostic — the session module's cookie and cache-header emission, which php silently skips
-/// once the response has started instead of warning like a user `header()` call would.
-pub fn e_suppress(value: Expr) -> Expr {
-    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
+    Expr::new(ExprKind::Not(Box::new(value)), Span::dummy())
 }
 
 /// `-value`, the unary minus.
@@ -543,7 +486,7 @@ pub fn e_ternary(condition: Expr, then_value: Expr, else_value: Expr) -> Expr {
             then_expr: Box::new(then_value),
             else_expr: Box::new(else_value),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -555,7 +498,7 @@ pub fn e_match(subject: Expr, arms: Vec<(Vec<Expr>, Expr)>, default: Option<Expr
             arms,
             default: default.map(Box::new),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -566,7 +509,7 @@ pub fn e_cast(target: CastType, value: Expr) -> Expr {
             target,
             expr: Box::new(value),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -577,38 +520,23 @@ pub fn e_index(array: Expr, index: Expr) -> Expr {
             array: Box::new(array),
             index: Box::new(index),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
 /// `$name++` in expression position.
 pub fn e_post_inc(name: &str) -> Expr {
-    Expr::new(ExprKind::PostIncrement(name.to_string()), node_span())
-}
-
-/// `++$name` in expression position; the expression evaluates to the incremented value.
-pub fn e_pre_inc(name: &str) -> Expr {
-    Expr::new(ExprKind::PreIncrement(name.to_string()), Span::dummy())
-}
-
-/// `$name--` in expression position.
-pub fn e_post_dec(name: &str) -> Expr {
-    Expr::new(ExprKind::PostDecrement(name.to_string()), Span::dummy())
-}
-
-/// `--$name` in expression position; the expression evaluates to the decremented value.
-pub fn e_pre_dec(name: &str) -> Expr {
-    Expr::new(ExprKind::PreDecrement(name.to_string()), Span::dummy())
+    Expr::new(ExprKind::PostIncrement(name.to_string()), Span::dummy())
 }
 
 /// A list array literal `[a, b, c]`.
 pub fn e_array(items: Vec<Expr>) -> Expr {
-    Expr::new(ExprKind::ArrayLiteral(items), node_span())
+    Expr::new(ExprKind::ArrayLiteral(items), Span::dummy())
 }
 
 /// A keyed array literal `['k' => v, …]`.
 pub fn e_array_assoc(entries: Vec<(Expr, Expr)>) -> Expr {
-    Expr::new(ExprKind::ArrayLiteralAssoc(entries), node_span())
+    Expr::new(ExprKind::ArrayLiteralAssoc(entries), Span::dummy())
 }
 
 // ---------------------------------------------------------------------------
@@ -630,18 +558,18 @@ pub fn s_namespace(name: &str, body: Vec<Stmt>) -> Stmt {
             name: Some(class_name(name)),
             body,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
 /// `return <value>;`
 pub fn s_return(value: Expr) -> Stmt {
-    Stmt::new(StmtKind::Return(Some(value)), node_span())
+    Stmt::new(StmtKind::Return(Some(value)), Span::dummy())
 }
 
 /// A bare `return;`.
 pub fn s_return_void() -> Stmt {
-    Stmt::new(StmtKind::Return(None), node_span())
+    Stmt::new(StmtKind::Return(None), Span::dummy())
 }
 
 /// `$name = <value>;` in statement position.
@@ -654,7 +582,7 @@ pub fn s_assign(name: &str, value: Expr) -> Stmt {
             name: name.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -670,7 +598,7 @@ pub fn s_typed_assign(ty: TypeExpr, name: &str, value: Expr) -> Stmt {
             name: name.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -682,7 +610,7 @@ pub fn s_prop_array_push(object: Expr, property: &str, value: Expr) -> Stmt {
             property: property.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -695,7 +623,7 @@ pub fn s_prop_array_assign(object: Expr, property: &str, index: Expr, value: Exp
             index,
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -706,7 +634,7 @@ pub fn e_static_prop(class_name: &str, property: &str) -> Expr {
             receiver: StaticReceiver::Named(class_name_spelled(class_name)),
             property: property.to_string(),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -722,7 +650,7 @@ pub fn e_self_static_prop(property: &str) -> Expr {
             receiver: StaticReceiver::Self_,
             property: property.to_string(),
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -734,7 +662,7 @@ pub fn s_self_static_prop_assign(property: &str, value: Expr) -> Stmt {
             property: property.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -743,7 +671,7 @@ pub fn s_self_static_prop_assign(property: &str, value: Expr) -> Stmt {
 /// An argument-position node, not an operator on the value: it says how the callee receives
 /// the array, which is why it wraps the expression rather than transforming it.
 pub fn e_spread(value: Expr) -> Expr {
-    Expr::new(ExprKind::Spread(Box::new(value)), node_span())
+    Expr::new(ExprKind::Spread(Box::new(value)), Span::dummy())
 }
 
 /// `$closure(<args>)` — calling a closure held in a variable.
@@ -754,22 +682,6 @@ pub fn e_closure_call(var: &str, args: Vec<Expr>) -> Expr {
     Expr::new(
         ExprKind::ClosureCall {
             var: var.to_string(),
-            args,
-        },
-        node_span(),
-    )
-}
-
-/// `(callee)(<args>)` — calling an arbitrary callable expression.
-///
-/// A distinct node from `e_call` (a named function) and `e_closure_call` (a variable): the
-/// callee is an expression, so no function name resolves statically. The DOM prelude uses the
-/// form to reach the optional SimpleXML loader without making the SimpleXML prelude a
-/// compile-time dependency of every `DOMDocument` program.
-pub fn e_expr_call(callee: Expr, args: Vec<Expr>) -> Expr {
-    Expr::new(
-        ExprKind::ExprCall {
-            callee: Box::new(callee),
             args,
         },
         Span::dummy(),
@@ -856,7 +768,6 @@ impl ClosureBuilder {
         Expr::new(
             ExprKind::Closure {
                 params: self.params,
-                param_attributes: Vec::new(),
                 variadic: None,
                 variadic_by_ref: false,
                 variadic_type: None,
@@ -868,7 +779,7 @@ impl ClosureBuilder {
                 captures: self.captures,
                 capture_refs: self.capture_refs,
             },
-            node_span(),
+            Span::dummy(),
         )
     }
 }
@@ -881,7 +792,7 @@ impl ClosureBuilder {
 /// lines of each other to build its "called class" diagnostics, so the receiver is a parameter
 /// rather than three helpers.
 pub fn e_class_name_of(receiver: StaticReceiver) -> Expr {
-    Expr::new(ExprKind::ClassConstant { receiver }, node_span())
+    Expr::new(ExprKind::ClassConstant { receiver }, Span::dummy())
 }
 
 /// `self::class`.
@@ -911,7 +822,7 @@ pub fn e_parent_call(method_name: &str, args: Vec<Expr>) -> Expr {
             method: method_name.to_string(),
             args,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -923,7 +834,7 @@ pub fn s_static_prop_assign(class_name: &str, property: &str, value: Expr) -> St
             property: property.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -941,41 +852,6 @@ pub fn s_static_prop_array_assign(
             index,
             value,
         },
-        node_span(),
-    )
-}
-
-/// `<array-access chain> = <value>;` in statement position, for a write through more than
-/// one index (`Class::$prop[$a][$b] = <value>`, `$x[$a][$b] = <value>`): the parser's
-/// `NestedArrayAssign`, whose target is the full `ArrayAccess` chain.
-pub fn s_nested_array_assign(target: Expr, value: Expr) -> Stmt {
-    Stmt::new(StmtKind::NestedArrayAssign { target, value }, Span::dummy())
-}
-
-/// `self::$prop[<index>] = <value>;` in statement position.
-///
-/// The `self::` receiver is what keeps the assignment inside the declaring class instead of
-/// binding a same-named subclass property; `s_static_prop_array_assign` names a concrete class.
-pub fn s_self_static_prop_array_assign(property: &str, index: Expr, value: Expr) -> Stmt {
-    Stmt::new(
-        StmtKind::StaticPropertyArrayAssign {
-            receiver: StaticReceiver::Self_,
-            property: property.to_string(),
-            index,
-            value,
-        },
-        Span::dummy(),
-    )
-}
-
-/// `self::$prop[] = <value>;` in statement position.
-pub fn s_self_static_prop_array_push(property: &str, value: Expr) -> Stmt {
-    Stmt::new(
-        StmtKind::StaticPropertyArrayPush {
-            receiver: StaticReceiver::Self_,
-            property: property.to_string(),
-            value,
-        },
         Span::dummy(),
     )
 }
@@ -988,7 +864,7 @@ pub fn s_static_prop_array_push(class_name: &str, property: &str, value: Expr) -
             property: property.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1000,7 +876,7 @@ pub fn s_prop_assign(object: Expr, property: &str, value: Expr) -> Stmt {
             property: property.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1014,7 +890,7 @@ pub fn s_static(name: &str, init: Expr) -> Stmt {
             name: name.to_string(),
             init,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1025,39 +901,23 @@ pub fn s_const(name: &str, value: Expr) -> Stmt {
             name: name.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
 /// `throw <value>;`
 pub fn s_throw(value: Expr) -> Stmt {
-    Stmt::new(StmtKind::Throw(value), node_span())
-}
-
-/// `if (strpos($var, "\0") !== false) { throw new \<exception>("<message>"); }`.
-///
-/// php refuses an embedded NUL byte in a path-like argument before it can truncate the name
-/// (null-byte injection). Preludes that hand such a parameter to an extern (a C string) or to an
-/// inner builtin call this first, so the exception names the PUBLIC function and parameter php
-/// names instead of an inner one. `exception` and `message` are php's own for that function:
-/// most throw `ValueError` ("... must not contain any null bytes"), a few `TypeError`.
-pub fn s_reject_nul_byte(var: &str, exception: &str, message: &str) -> Stmt {
-    s_if(
-        e_binop(e_call("strpos", vec![e_var(var), e_str("\0")]), BinOp::StrictNotEq, e_bool(false)),
-        vec![s_throw(e_new_fq(exception, vec![e_str(message)]))],
-        vec![],
-        None,
-    )
+    Stmt::new(StmtKind::Throw(value), Span::dummy())
 }
 
 /// An expression evaluated for its effect.
 pub fn s_expr(value: Expr) -> Stmt {
-    Stmt::new(StmtKind::ExprStmt(value), node_span())
+    Stmt::new(StmtKind::ExprStmt(value), Span::dummy())
 }
 
 /// `echo <value>;`
 pub fn s_echo(value: Expr) -> Stmt {
-    Stmt::new(StmtKind::Echo(value), node_span())
+    Stmt::new(StmtKind::Echo(value), Span::dummy())
 }
 
 /// `$array[] = <value>;` where `array` is a plain variable name.
@@ -1067,7 +927,7 @@ pub fn s_array_push(array: &str, value: Expr) -> Stmt {
             array: array.to_string(),
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1079,18 +939,8 @@ pub fn s_array_assign(array: &str, index: Expr, value: Expr) -> Stmt {
             index,
             value,
         },
-        node_span(),
+        Span::dummy(),
     )
-}
-
-/// Builds a parser-generated synthetic statement group (nested append lowering).
-pub fn s_synthetic(body: Vec<Stmt>) -> Stmt {
-    Stmt::new(StmtKind::Synthetic(body), Span::dummy())
-}
-
-/// `global $name;` — imports a global variable into the current function scope.
-pub fn s_global(name: &str) -> Stmt {
-    Stmt::new(StmtKind::Global { vars: vec![name.to_string()] }, node_span())
 }
 
 /// `if (…) { … } elseif (…) { … } else { … }`.
@@ -1112,7 +962,7 @@ pub fn s_if(
             elseif_clauses,
             else_body,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1175,8 +1025,6 @@ pub fn s_try(
     let catches = catches
         .into_iter()
         .map(|(types, variable, body)| CatchClause {
-            // A synthesised catch names ordinary classes; nothing generic reaches here.
-            exception_type_args: Vec::new(),
             exception_types: types.into_iter().map(class_name).collect(),
             variable: variable.map(str::to_string),
             body,
@@ -1188,7 +1036,7 @@ pub fn s_try(
             catches,
             finally_body,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1207,7 +1055,7 @@ pub fn s_switch(
             cases,
             default,
         },
-        node_span(),
+        Span::dummy(),
     )
 }
 
@@ -1217,19 +1065,18 @@ pub fn s_do_while(body: Vec<Stmt>, condition: Expr) -> Stmt {
     Stmt::new(StmtKind::DoWhile { body, condition }, Span::synthetic())
 }
 
-/// Builds a synthetic while statement with its condition and body.
 pub fn s_while(condition: Expr, body: Vec<Stmt>) -> Stmt {
     Stmt::new(StmtKind::While { condition, body }, Span::synthetic())
 }
 
 /// `break;` (one level) or `break N;`.
 pub fn s_break(levels: usize) -> Stmt {
-    Stmt::new(StmtKind::Break(levels), node_span())
+    Stmt::new(StmtKind::Break(levels), Span::dummy())
 }
 
 /// `continue;` (one level) or `continue N;`.
 pub fn s_continue(levels: usize) -> Stmt {
-    Stmt::new(StmtKind::Continue(levels), node_span())
+    Stmt::new(StmtKind::Continue(levels), Span::dummy())
 }
 
 // ---------------------------------------------------------------------------
@@ -1256,11 +1103,7 @@ fn walk_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         | StmtKind::ExprStmt(expr)
         | StmtKind::Throw(expr)
         | StmtKind::Echo(expr) => walk_expr(expr, out),
-        StmtKind::Return(None)
-        | StmtKind::Break(_)
-        | StmtKind::Continue(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_) => {}
+        StmtKind::Return(None) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
         // The declared name is a fresh local, not a use of an enclosing one, so only the
         // initializer contributes reads.
         StmtKind::StaticVar { init, .. } => walk_expr(init, out),
@@ -1269,10 +1112,6 @@ fn walk_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         StmtKind::Assign { name, value } => {
             out.push(name.clone());
             walk_expr(value, out);
-        }
-        StmtKind::RefAssign { target, source } => {
-            out.push(target.clone());
-            walk_expr(source, out);
         }
         StmtKind::StaticPropertyAssign { value, .. }
         | StmtKind::StaticPropertyArrayPush { value, .. } => walk_expr(value, out),
@@ -1441,12 +1280,6 @@ fn walk_expr(expr: &Expr, out: &mut Vec<String>) {
                 walk_expr(arg, out);
             }
         }
-        ExprKind::ExprCall { callee, args } => {
-            walk_expr(callee, out);
-            for arg in args {
-                walk_expr(arg, out);
-            }
-        }
         ExprKind::NewDynamic { name_expr, args } => {
             walk_expr(name_expr, out);
             for arg in args {
@@ -1472,8 +1305,7 @@ fn walk_expr(expr: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Cast { expr: inner, .. }
         | ExprKind::Not(inner)
-        | ExprKind::Negate(inner)
-        | ExprKind::ErrorSuppress(inner) => walk_expr(inner, out),
+        | ExprKind::Negate(inner) => walk_expr(inner, out),
         ExprKind::Match { subject, arms, default } => {
             walk_expr(subject, out);
             for (labels, value) in arms {
@@ -1634,9 +1466,9 @@ impl MethodBuilder {
             attributes: vec![Attribute {
                 name: class_name(name),
                 args: Vec::new(),
-                span: node_span(),
+                span: Span::dummy(),
             }],
-            span: node_span(),
+            span: Span::dummy(),
         });
         self
     }
@@ -1791,7 +1623,6 @@ impl MethodBuilder {
         // of a method that has no body.
         let param_attributes = vec![Vec::new(); self.signature.params.len()];
         ClassMethod {
-            type_params: Vec::new(),
             name: self.name,
             visibility: self.visibility,
             is_static: self.is_static,
@@ -1806,7 +1637,7 @@ impl MethodBuilder {
             return_type: self.signature.return_type,
             by_ref_return: false,
             body: Vec::new(),
-            span: node_span(),
+            span: Span::dummy(),
             attributes: Vec::new(),
         }
     }
@@ -1831,7 +1662,6 @@ impl MethodBuilder {
         param_attributes
             .resize_with(params.len() + usize::from(variadic_name.is_some()), Vec::new);
         ClassMethod {
-            type_params: Vec::new(),
             name: self.name,
             visibility: self.visibility,
             is_static: self.is_static,
@@ -1846,7 +1676,7 @@ impl MethodBuilder {
             return_type,
             by_ref_return: false,
             body,
-            span: node_span(),
+            span: Span::dummy(),
             attributes: Vec::new(),
         }
     }
@@ -1978,9 +1808,6 @@ impl FunctionBuilder {
         Stmt::new(
             StmtKind::FunctionDecl {
                 name: self.name,
-                // Synthetic declarations are already monomorphic: a builder emits one concrete
-                // function, never a template to instantiate.
-                type_params: Vec::new(),
                 params,
                 param_attributes,
                 variadic: variadic_name,
@@ -1990,7 +1817,7 @@ impl FunctionBuilder {
                 by_ref_return: false,
                 body,
             },
-            node_span(),
+            Span::dummy(),
         )
     }
 }
@@ -2027,16 +1854,11 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         | StmtKind::ExprStmt(expr)
         | StmtKind::Throw(expr)
         | StmtKind::Echo(expr) => audit_expr(expr, out),
-        StmtKind::Return(None)
-        | StmtKind::Break(_)
-        | StmtKind::Continue(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_) => {}
+        StmtKind::Return(None) | StmtKind::Break(_) | StmtKind::Continue(_) => {}
         StmtKind::StaticVar { init, .. } => audit_expr(init, out),
         StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. } => {
             audit_expr(value, out)
         }
-        StmtKind::RefAssign { source, .. } => audit_expr(source, out),
         StmtKind::StaticPropertyAssign { value, .. }
         | StmtKind::StaticPropertyArrayPush { value, .. } => audit_expr(value, out),
         StmtKind::StaticPropertyArrayAssign { index, value, .. } => {
@@ -2051,15 +1873,7 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(index, out);
             audit_expr(value, out);
         }
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::ArrayPush { value, .. } => audit_expr(value, out),
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             audit_expr(object, out);
             audit_expr(value, out);
@@ -2185,16 +1999,6 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
                 }
             }
         }
-        StmtKind::EnumDecl { cases, methods, constants, .. } => {
-            for case in cases {
-                if let Some(value) = &case.value { audit_expr(value, out); }
-            }
-            for constant in constants { audit_expr(&constant.value, out); }
-            for method in methods {
-                audit_params(&method.params, out);
-                for inner in &method.body { audit_stmt(inner, out); }
-            }
-        }
         // An interface declares SIGNATURES, which carry no call sites; only a constant's
         // initializer can hold one.
         StmtKind::InterfaceDecl {
@@ -2210,15 +2014,13 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
         StmtKind::ConstDecl { value, .. } => audit_expr(value, out),
         // A namespace body is just declarations, and the audit has to reach them: the PDO
         // driver subclasses all live inside one, and stopping here would exempt them.
-        StmtKind::NamespaceBlock { body, .. } | StmtKind::Synthetic(body) => {
+        StmtKind::NamespaceBlock { body, .. } => {
             for inner in body {
                 audit_stmt(inner, out);
             }
         }
-        // Extern declarations carry types and no expressions; `global` has no calls.
-        StmtKind::ExternFunctionDecl { .. }
-        | StmtKind::ExternGlobalDecl { .. }
-        | StmtKind::Global { .. } => {}
+        // Extern declarations carry types and no expressions.
+        StmtKind::ExternFunctionDecl { .. } => {}
         other => panic!(
             "synthetic_class::called_function_names met an unmodelled statement: {}",
             format!("{:?}", other).chars().take(120).collect::<String>()
@@ -2309,8 +2111,7 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
         }
         ExprKind::Cast { expr: inner, .. }
         | ExprKind::Not(inner)
-        | ExprKind::Negate(inner)
-        | ExprKind::ErrorSuppress(inner) => audit_expr(inner, out),
+        | ExprKind::Negate(inner) => audit_expr(inner, out),
         ExprKind::Match { subject, arms, default } => {
             audit_expr(subject, out);
             for (labels, value) in arms {
@@ -2338,13 +2139,6 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
         }
         // The callee is a variable, so nothing is NAMED here — but the arguments are code.
         ExprKind::ClosureCall { args, .. } => {
-            for arg in args {
-                audit_expr(arg, out);
-            }
-        }
-        // An expression callee names no function statically, but both sides are still code.
-        ExprKind::ExprCall { callee, args } => {
-            audit_expr(callee, out);
             for arg in args {
                 audit_expr(arg, out);
             }
@@ -2382,7 +2176,7 @@ fn audit_expr(expr: &Expr, out: &mut Vec<String>) {
 /// here as several `extern_fn` calls sharing a library.
 pub struct ExternFnBuilder {
     name: String,
-    library: Option<String>,
+    library: String,
     params: Vec<ExternParam>,
     return_type: CType,
 }
@@ -2391,19 +2185,7 @@ pub struct ExternFnBuilder {
 pub fn extern_fn(name: &str, library: &str) -> ExternFnBuilder {
     ExternFnBuilder {
         name: name.to_string(),
-        library: Some(library.to_string()),
-        params: Vec::new(),
-        return_type: CType::Void,
-    }
-}
-
-/// Starts an extern function bound to no library: its symbol comes from an
-/// archive the link plan already carries (a hosted PHP extension's, for one),
-/// so naming a library would add a spurious `-l` flag.
-pub fn extern_fn_unbound(name: &str) -> ExternFnBuilder {
-    ExternFnBuilder {
-        name: name.to_string(),
-        library: None,
+        library: library.to_string(),
         params: Vec::new(),
         return_type: CType::Void,
     }
@@ -2432,9 +2214,9 @@ impl ExternFnBuilder {
                 name: self.name,
                 params: self.params,
                 return_type: self.return_type,
-                library: self.library,
+                library: Some(self.library),
             },
-            node_span(),
+            Span::dummy(),
         )
     }
 }
@@ -2447,14 +2229,11 @@ impl ExternFnBuilder {
 pub struct ClassBuilder {
     name: String,
     is_final: bool,
-    is_abstract: bool,
     extends: Option<Name>,
     implements: Vec<Name>,
     constants: Vec<ClassConst>,
     properties: Vec<ClassProperty>,
     methods: Vec<ClassMethod>,
-    /// Span stamped on the declaration; `Span::dummy()` marks it compiler-internal.
-    span: Span,
 }
 
 /// Starts a concrete (non-abstract, non-final) class named `name`.
@@ -2462,32 +2241,15 @@ pub fn class(name: &str) -> ClassBuilder {
     ClassBuilder {
         name: name.to_string(),
         is_final: false,
-        is_abstract: false,
         extends: None,
         implements: Vec::new(),
         constants: Vec::new(),
         properties: Vec::new(),
         methods: Vec::new(),
-        span: Span::dummy(),
     }
 }
 
 impl ClassBuilder {
-    /// Sets the span stamped on the class declaration.
-    ///
-    /// A non-dummy source span marks the class as user-declared for `__debugInfo()` and the
-    /// other behaviors compiler-internal classes deliberately skip.
-    pub fn span(mut self, span: Span) -> Self {
-        self.span = span;
-        self
-    }
-
-    /// Makes the class `abstract`.
-    pub fn abstract_(mut self) -> Self {
-        self.is_abstract = true;
-        self
-    }
-
     /// Makes the class `final`.
     pub fn final_(mut self) -> Self {
         self.is_final = true;
@@ -2536,7 +2298,7 @@ impl ClassBuilder {
             is_final: false,
             type_expr: None,
             value,
-            span: node_span(),
+            span: Span::dummy(),
             attributes,
         });
         self
@@ -2550,28 +2312,9 @@ impl ClassBuilder {
             is_final: false,
             type_expr: None,
             value,
-            span: node_span(),
+            span: Span::dummy(),
             attributes: Vec::new(),
         });
-        self
-    }
-
-    /// Marks the most recently added property as PHP 8.4 hooked: `get` / `set` say
-    /// which hooks exist and `uses_backing_slot` whether a hook body touches the
-    /// property's own storage (a virtual property when it does not). The hook
-    /// bodies themselves are the class's `__propget_*` / `__propset_*` methods, as
-    /// the parser produces them. Panics when no property was added yet.
-    pub fn hooked(mut self, get: bool, set: bool, uses_backing_slot: bool) -> Self {
-        let property = self
-            .properties
-            .last_mut()
-            .expect("hooked() needs a property to mark");
-        property.hooks = PropertyHooks {
-            get,
-            set,
-            get_by_ref: false,
-            uses_backing_slot,
-        };
         self
     }
 
@@ -2688,7 +2431,7 @@ impl ClassBuilder {
             by_ref: false,
             is_promoted: false,
             default,
-            span: node_span(),
+            span: Span::dummy(),
             attributes: Vec::new(),
         });
         self
@@ -2700,21 +2443,14 @@ impl ClassBuilder {
         self
     }
 
-    /// Adds several methods, in order.
-    pub fn methods(mut self, builders: impl IntoIterator<Item = MethodBuilder>) -> Self {
-        self.methods.extend(builders.into_iter().map(MethodBuilder::build));
-        self
-    }
-
     /// Emits the class declaration statement.
     pub fn build(self) -> Stmt {
         Stmt::new(
             StmtKind::ClassDecl {
-                generics: None,
-            name: self.name,
+                name: self.name,
                 extends: self.extends,
                 implements: self.implements,
-                is_abstract: self.is_abstract,
+                is_abstract: false,
                 is_final: self.is_final,
                 is_readonly_class: false,
                 trait_uses: Vec::new(),
@@ -2722,7 +2458,7 @@ impl ClassBuilder {
                 methods: self.methods,
                 constants: self.constants,
             },
-            self.span,
+            Span::dummy(),
         )
     }
 }
@@ -2765,7 +2501,7 @@ impl InterfaceBuilder {
             visibility: Visibility::Public,
             is_final: false,
             type_expr: None,
-            span: node_span(),
+            span: Span::dummy(),
             attributes: Vec::new(),
         });
         self
@@ -2781,14 +2517,13 @@ impl InterfaceBuilder {
     pub fn build(self) -> Stmt {
         Stmt::new(
             StmtKind::InterfaceDecl {
-                generics: None,
-            name: self.name,
+                name: self.name,
                 extends: self.extends,
                 properties: Vec::new(),
                 methods: self.methods,
                 constants: self.constants,
             },
-            node_span(),
+            Span::dummy(),
         )
     }
 }
@@ -2801,20 +2536,6 @@ mod tests {
     fn parse_php(source: &str) -> Program {
         let tokens = crate::lexer::tokenize(source).expect("fixture must tokenize");
         crate::parser::parse_internal(&tokens).expect("fixture must parse")
-    }
-
-    /// An expression-call callee and its arguments are both uses of the enclosed variables.
-    #[test]
-    fn expression_calls_count_callee_and_arguments_as_reads() {
-        let body = vec![s_return(e_expr_call(
-            e_var("callable"),
-            vec![e_var("value")],
-        ))];
-        let params = vec![
-            ("callable".to_string(), None, None, false),
-            ("value".to_string(), Some(TypeExpr::Int), None, false),
-        ];
-        assert!(unread_params(&params, &body).is_empty());
     }
 
     /// The builders must emit the SAME nodes the parser emits for the equivalent PHP.
@@ -3401,7 +3122,7 @@ function ignore_mode(int $mode = 0): bool {
         ));
     }
 
-    /// Renders a statement without its spans so a synthetic node (`node_span()`) and a parsed
+    /// Renders a statement without its spans so a synthetic node (`Span::dummy()`) and a parsed
     /// node (real line/column) compare on structure alone.
     ///
     /// `PartialEq` on `Stmt` already ignores spans, but it also ignores method PARAMS, RETURN

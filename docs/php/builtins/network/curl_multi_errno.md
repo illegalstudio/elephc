@@ -1,6 +1,8 @@
 ---
 title: "curl_multi_errno()"
 description: "Returns the last multi curl error number."
+sidebar:
+  order: 705
 ---
 
 ## curl_multi_errno()
@@ -18,9 +20,8 @@ Returns the last multi curl error number.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the compiler-injected curl prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/curl/curl_multi_errno.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/curl/curl_multi_errno.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

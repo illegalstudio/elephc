@@ -46,27 +46,6 @@ Supported forms: `use Foo\Bar;`, `use Foo\Bar as Baz;`, `use function`, `use con
 - A predefined constant can be written fully qualified too, as namespaced code often does to skip
   the namespace lookup: `\PHP_EOL`, `\PHP_INT_MAX`, `\M_PI`, `\STDERR`, `\true`, `\null`. Each
   names the same global constant as its bare spelling
-- A reserved word is an ordinary segment inside a qualified name, as in PHP 8:
-  `namespace Vendor\Default\Theme;`, `use Demo\Namespace\Subject;`, `new \Vendor\List\Item()`.
-  It can be the first segment too, in any position a name can stand, including right after a
-  `switch` case label, as a `match` arm pattern, after `else`/`endif`, and in a string's
-  `{$...}`: `Default\Palette::accent()`, `function f(Default\Palette $p)`,
-  `catch (Self\Failure $e)`, `public Static\Factory $f` (a typed property, not a static one),
-  `#[Default\Attr]`, `use Function\Registry;` (a class import). `eval()` code follows the same
-  rule. As in PHP, the word must touch the `\` (`new \Foo()` is still `new`). A reserved word
-  other than `namespace` can also be a whole namespace name (`namespace Default;`). Standing
-  alone elsewhere it is still the keyword, `namespace Namespace;` is refused, and a leading
-  `namespace\` is the relative-name prefix, never a segment spelled `namespace`
-- A relative name `namespace\helper()` names `helper` in the current namespace: inside
-  `namespace Demo;` it is exactly `\Demo\helper()`, and in the global namespace it is `\helper()`.
-  It works wherever a name does (calls, constants, `new`, static calls, `::class`, `instanceof`,
-  `extends`, `implements`, trait `use` and `insteadof`, type declarations, `catch`, attributes,
-  `instanceof namespace\Cfg::$class`) and in `eval()` code. Inside braced `namespace X { ... }`
-  blocks each block's own name applies. It is fully resolved, so it never falls back to a global
-  function or constant: `namespace\NAN` inside `Demo` is `Demo\NAN`, while in the global
-  namespace `namespace\PHP_EOL` is `\PHP_EOL`. As in PHP, a `use` import cannot name it
-  (`use namespace\Foo;` is a syntax error), and a namespace declaration is only accepted at the
-  top level of a file, never inside a function, a block or another namespace
 - Qualified names retain predefined-constant spellings as name segments: `\Demo\Math\NAN`
   and `Math\PHP_EOL` read namespaced constants, not global predefined values. Class contexts
   such as `new \INF`, `\INF::class`, and `\INF::method()` likewise treat the spelling as a name.
@@ -288,7 +267,7 @@ If `$autoload` is `false`, no compile-time load is forced; the call returns whet
 | `get_declared_interfaces()` | Same as above for interfaces |
 | `get_declared_traits()` | Returns user-declared trait names in source order |
 | `spl_classes()` | Returns the indexed array of SPL/core class and interface names shipped by the compiler today (currently 61 entries: SPL/core interfaces, throwable types, SPL exception classes, runtime-backed containers, and storage/decorator/filesystem iterators). The list grows as later phases ship more SPL types |
-| `spl_object_id($obj)` | PHP's object handle: a small dense integer starting at 1, reused LIFO once an object is destroyed. Same value `var_dump()` prints as `object(C)#N`. Accepts an object, a `Closure` (its own handle; an invokable object converted to a callable keeps the object's handle), or a boxed `mixed` value checked at run time: any other value throws PHP's `TypeError` (`... must be of type object, int given`). `spl_object_hash()` accepts the same values |
+| `spl_object_id($obj)` | PHP's object handle: a small dense integer starting at 1, reused LIFO once an object is destroyed. Same value `var_dump()` prints as `object(C)#N` |
 | `spl_object_hash($obj)` | PHP's 32-character rendering of that same handle — 16 zero-padded hex digits followed by 16 zeros, so handle `1` is `"00000000000000010000000000000000"` |
 | `get_class($obj)` | Resolves to the argument's static type name. Inside a method called with no argument, returns the current class context |
 | `get_parent_class($obj)` | Returns the parent class name from `ctx.classes[name].parent`, or empty string when the class has no parent |
@@ -299,8 +278,8 @@ If `$autoload` is `false`, no compile-time load is forced; the call returns whet
 | `class_implements($object_or_class, bool $autoload = true)` | Returns an associative `interface => interface` array for a class/object, including inherited parent interfaces. When the argument names an interface, returns that interface's parent interfaces. Exception: an enum declared in the compiled program lists only the interfaces of its own `implements` clause, without their parents or the implicit `UnitEnum`/`BackedEnum`; an enum declared inside `eval()` lists them all, like PHP |
 | `class_parents($object_or_class, bool $autoload = true)` | Returns an associative `parent => parent` array, starting with the immediate parent and then ancestors |
 | `class_uses($object_or_class, bool $autoload = true)` | Returns an associative `trait => trait` array for traits used directly by the class or trait declaration. Parent class traits and traits imported by those traits are not included, matching PHP |
-| `is_a($obj, "Foo")` | Compile-time fold when the second argument is a string literal: returns `true` when the object's static type equals `Foo`, descends from it, or implements it as an interface. A target name known only at runtime (`is_a($obj, $name)`, `is_a($name, $name, true)`) is compared at runtime with the ancestors of the object's runtime class, or of the class or interface the subject names |
-| `is_subclass_of($obj, "Foo")` | Same as `is_a` but excludes the case where the class *is* `Foo` |
+| `is_a($obj, "Foo")` | Compile-time fold when the second argument is a string literal: returns `true` when the object's static type equals `Foo`, descends from it, or implements it as an interface |
+| `is_subclass_of($obj, "Foo")` | Same as `is_a` but excludes the case where the static type *is* `Foo` |
 | `method_exists($object_or_class, $method): bool` | Compile-time fold from class metadata. Returns `true` when the class declares or inherits the named instance or static method (matched case-insensitively, like PHP). With an object target, inherited private methods are also found through the parent chain; with a class-name string target, inherited private methods are hidden, matching PHP. The method name must be a literal string and the target a statically-typed object or literal class-name string; an unknown class name returns `false` |
 | `property_exists($object_or_class, $property): bool` | Compile-time fold from class metadata. Returns `true` when the class declares or inherits the named instance or static property (matched case-sensitively, like PHP). Inherited private properties are visible only on the class that declares them. Same literal-argument requirements as `method_exists()`; an unknown class name returns `false` |
 | `class_alias($original, $alias)` | At compile time, top-level calls whose class names are compile-time constants synthesize `class $alias extends $original {}`. Each name may be a string literal, a `Name::class` constant (resolved against the current namespace and `use` imports, like PHP), or a `.` concatenation of those such as `__NAMESPACE__ . '\Alias'`; a string always names a fully qualified class. The alias is realised as a *subclass* rather than a true name alias: `new $alias()`, `$obj instanceof $alias`, and `$alias::CONST` work; `(new $original()) instanceof $alias` returns `false` and `(new $alias())::class` reports the alias name (PHP gives `true` and the original name). Runtime-dynamic call shapes (a variable, `$object::class`, a call inside a function) are rejected because elephc cannot mutate the class table after compilation |
@@ -545,7 +524,7 @@ A namespaced constant may reuse the name of a predefined one: `namespace Math; c
 | `$_POST` | `array(string => mixed)` | Form/body parameters (`--web`); empty array in CLI builds |
 | `$_COOKIE` | `array(string => mixed)` | Request cookies (`--web`); empty array in CLI builds |
 | `$_FILES` | `array(string => mixed)` | Uploaded files (`--web`); empty array in CLI builds |
-| `$_ENV` | `array(string => mixed)` | The process environment, equal to `getenv()` entry for entry, when `variables_order` contains `E` (the CLI default `EGPCS` does, so `$_ENV` is populated; an override without `E` leaves it empty). A later `putenv()` does **not** reach it — it is a snapshot taken before the program ran, as it is in PHP |
+| `$_ENV` | `array(string => mixed)` | The process environment, equal to `getenv()` entry for entry. A later `putenv()` does **not** reach it — it is a snapshot taken before the program ran, as it is in PHP |
 | `$_REQUEST` | `array(string => mixed)` | Empty array in CLI builds |
 | `$_SESSION` | `array(string => mixed)` | Exists only after `session_start()` — `isset($_SESSION)` is `false` before it, exactly as in PHP |
 

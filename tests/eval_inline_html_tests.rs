@@ -3,7 +3,7 @@
 //! measured on reference PHP 8.5.10.
 //!
 //! Called from:
-//! - `cargo test --test integration eval_inline_html_tests::` through Rust's test harness.
+//! - `cargo test --test eval_inline_html_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - The eval lexer lexed `?>` as `?` then `>`, and `parse_fragment` refused any fragment
@@ -15,16 +15,14 @@
 //!   case goes through the eval interpreter.
 
 use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-#[path = "support/bounded_output.rs"]
-mod bounded_output;
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -34,7 +32,7 @@ fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
         id
     ));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -106,18 +104,14 @@ fn a_close_tag_in_eval_switches_to_inline_html_as_php_does() {
     let dir = make_test_dir("eval_inline_html");
     fs::write(dir.join("main.php"), HARNESS).unwrap();
     fs::write(dir.join("cases.txt"), CASES.join("\n") + "\n").unwrap();
-    eprintln!("inline HTML fixture: compiling");
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .output()
         .expect("failed to spawn elephc");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    eprintln!("inline HTML fixture: executing");
-    let run = bounded_output::output(&mut Command::new(dir.join("main")));
-    eprintln!("inline HTML fixture: completed");
+    let run = Command::new(dir.join("main")).output().expect("failed to run binary");
     assert_eq!(
         String::from_utf8_lossy(&run.stdout),
         concat!(

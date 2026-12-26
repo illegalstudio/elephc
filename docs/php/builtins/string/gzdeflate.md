@@ -1,6 +1,8 @@
 ---
 title: "gzdeflate()"
 description: "Deflate a string using the DEFLATE data format."
+sidebar:
+  order: 796
 ---
 
 ## gzdeflate()
@@ -19,9 +21,8 @@ Deflate a string using the DEFLATE data format.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/gzdeflate.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/gzdeflate.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

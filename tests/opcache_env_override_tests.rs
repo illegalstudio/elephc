@@ -8,7 +8,7 @@
 //! property — that an EXCLUDED directive's environment variable is ignored on both surfaces.
 //!
 //! Called from:
-//! - `cargo test --test integration opcache_env_override_tests::` through Rust's test harness.
+//! - `cargo test --test opcache_env_override_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - THIS IS AN ELEPHC EXTENSION, NOT PHP PARITY. Reference PHP has no per-directive environment
@@ -95,11 +95,13 @@ if (is_array($details)) {
 "#;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -119,9 +121,7 @@ fn compile(dir: &Path, source: &str, stem: &str, args: &[&str]) -> PathBuf {
     let php = dir.join(format!("{}.php", stem));
     fs::write(&php, source).unwrap();
     let mut cmd = Command::new(elephc_bin());
-    cmd.arg("build");
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
-    cmd.env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir());
     cmd.current_dir(dir);
     cmd.arg(&php);
     cmd.args(args);
@@ -155,7 +155,7 @@ fn run_with_env(binary: &Path, env: &[(&str, &str)]) -> String {
 }
 
 /// Compiles `PROBE` once in a fresh dir and returns the executable path.
-fn probe_binary(prefix: &str, args: &[&str]) -> (crate::test_dir::TestDir, PathBuf) {
+fn probe_binary(prefix: &str, args: &[&str]) -> (PathBuf, PathBuf) {
     let dir = make_test_dir(prefix);
     let binary = compile(&dir, PROBE, "app", args);
     (dir, binary)

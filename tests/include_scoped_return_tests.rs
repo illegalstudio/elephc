@@ -3,7 +3,7 @@
 //! control flow — and never the caller, with the include's value and `finally` blocks intact.
 //!
 //! Called from:
-//! - `cargo test --test integration include_scoped_return_tests::` through Rust's test harness.
+//! - `cargo test --test include_scoped_return_tests` through Rust's test harness.
 //!
 //! Key details:
 //! - elephc inlines an include's body into the caller, so a `return` in it would return from the
@@ -12,14 +12,14 @@
 //! - Every expected output here was MEASURED on reference PHP 8.5 with the same files.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!(
         "{}_{}_{:?}_{}",
@@ -29,7 +29,7 @@ fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
         id
     ));
     fs::create_dir_all(&dir).unwrap();
-    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
+    dir.canonicalize().unwrap()
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -50,9 +50,8 @@ fn run_program(prefix: &str, files: &[(&str, &str)]) -> String {
     for (name, source) in files {
         fs::write(dir.join(name), source).unwrap();
     }
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .arg(dir.join("main.php"))
         .output()
@@ -228,14 +227,13 @@ fn compile_with(
     prefix: &str,
     files: &[(&str, &str)],
     args: &[&str],
-) -> (crate::test_dir::TestDir, std::process::Output) {
+) -> (PathBuf, std::process::Output) {
     let dir = make_test_dir(prefix);
     for (name, source) in files {
         fs::write(dir.join(name), source).unwrap();
     }
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(&dir)
         .args(args)
         .arg(dir.join("main.php"))

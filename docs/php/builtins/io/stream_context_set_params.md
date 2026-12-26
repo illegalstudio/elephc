@@ -1,6 +1,8 @@
 ---
 title: "stream_context_set_params()"
 description: "Sets parameters on the specified context."
+sidebar:
+  order: 366
 ---
 
 ## stream_context_set_params()
@@ -19,9 +21,8 @@ Sets parameters on the specified context.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_context_set_params.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_context_set_params.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

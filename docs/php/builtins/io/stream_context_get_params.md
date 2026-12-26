@@ -1,6 +1,8 @@
 ---
 title: "stream_context_get_params()"
 description: "Retrieves parameters from the specified stream context."
+sidebar:
+  order: 363
 ---
 
 ## stream_context_get_params()
@@ -18,9 +20,8 @@ Retrieves parameters from the specified stream context.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/filesystem/stream_context_get_params.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/filesystem/stream_context_get_params.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

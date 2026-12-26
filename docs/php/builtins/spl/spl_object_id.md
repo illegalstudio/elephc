@@ -1,6 +1,8 @@
 ---
 title: "spl_object_id()"
 description: "Return the integer object handle for given object."
+sidebar:
+  order: 777
 ---
 
 ## spl_object_id()
@@ -18,9 +20,8 @@ Return the integer object handle for given object.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/symbols/spl_object_id.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/symbols/spl_object_id.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

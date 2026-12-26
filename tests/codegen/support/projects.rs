@@ -37,7 +37,6 @@ fn generate_project_asm(
         .map(|path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
         .map(|path| path.display().to_string())
         .collect();
-    seed_fixture_stream_readers(&check_result.required_libraries, ir_module.required_runtime_features);
     let exported_functions = HashMap::new();
     let regalloc_linear = !matches!(std::env::var("ELEPHC_REGALLOC").as_deref(), Ok("stack"));
     let generated_user_asm = elephc::codegen::generate_user_asm_from_ir_with_options_and_features(
@@ -68,11 +67,13 @@ fn generate_project_asm(
 // process ID, thread ID, and auto-incrementing counter. Used to avoid file collisions
 // when tests run in parallel.
 /// Creates cli test dir for the surrounding test or metadata fixture.
-pub(crate) fn make_cli_test_dir(prefix: &str) -> TestDir {
+pub(crate) fn make_cli_test_dir(prefix: &str) -> std::path::PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 // Returns the path to the `elephc` CLI binary built by cargo.
@@ -90,19 +91,14 @@ pub(crate) fn elephc_cli_bin() -> String {
     })
 }
 
-/// Provides an `elephc` command for top-level dispatch tests, with an isolated
-/// `XDG_CACHE_HOME` and `dir` as working directory; callers pass the command word.
-pub(crate) fn elephc_root_command(dir: &Path) -> Command {
+// Constructs a `Command` preconfigured to run the `elephc` CLI in a given directory.
+// Sets `XDG_CACHE_HOME` to an isolated cache subdirectory and sets the working directory.
+// Used by CLI tests that invoke `elephc` as a subprocess.
+/// Provides the Elephc cli command helper used by the projects module.
+pub(crate) fn elephc_cli_command(dir: &Path) -> Command {
     let mut cmd = Command::new(elephc_cli_bin());
     cmd.env("XDG_CACHE_HOME", dir.join("cache-root"));
     cmd.current_dir(dir);
-    cmd
-}
-
-/// Provides a command for compiling a source with the explicit `build` selector.
-pub(crate) fn elephc_cli_command(dir: &Path) -> Command {
-    let mut cmd = elephc_root_command(dir);
-    cmd.arg("build");
     cmd
 }
 
@@ -122,7 +118,8 @@ pub(crate) fn compile_and_run_with_defines(source: &str, defines: &[&str]) -> St
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     let define_set: HashSet<String> = defines.iter().map(|define| (*define).to_string()).collect();
     let (user_asm, runtime_asm, required_libraries) =
@@ -137,6 +134,7 @@ pub(crate) fn compile_and_run_with_defines(source: &str, defines: &[&str]) -> St
         &[],
     );
 
+    let _ = fs::remove_dir_all(&dir);
     elephc_out
 }
 
@@ -174,46 +172,6 @@ pub(crate) fn compile_cli_file_and_run_with_flags_per_argv(
     compile_cli_file_and_run_with_native_and_flags_per_argv(source, &[], false, flags, argvs)
 }
 
-/// Writes a multi-file fixture, compiles `main_file` with the `elephc` CLI (the real
-/// prelude-injection pipeline, which the library-level multi-file helpers only partly mirror)
-/// and runs the binary from the fixture root, returning its stdout.
-///
-/// The binary lands beside `main_file`, so a main file in a subdirectory runs with a working
-/// directory that differs from the executing file's directory.
-pub(crate) fn compile_cli_files_and_run(files: &[(&str, &str)], main_file: &str) -> String {
-    let dir = make_cli_test_dir("elephc_cli_files_test");
-    for (path, content) in files {
-        let full_path = dir.join(path);
-        if let Some(parent) = full_path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&full_path, content).unwrap();
-    }
-
-    let php_path = dir.join(main_file);
-    let compile_out = elephc_cli_command(&dir)
-        .arg(&php_path)
-        .output()
-        .expect("failed to run elephc CLI");
-    assert!(
-        compile_out.status.success(),
-        "elephc CLI failed: {}",
-        String::from_utf8_lossy(&compile_out.stderr)
-    );
-
-    let output = run_binary(&php_path.with_extension(""), &dir);
-    assert!(
-        output.status.success(),
-        "CLI-compiled binary exited with error: {}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-    split_display_diagnostics(
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-    )
-    .0
-}
-
 /// Compiles a CLI fixture with arbitrary compiler FLAGS and asserts compilation FAILS.
 ///
 /// The real-CLI counterpart to `compile_cli_file_and_run_with_flags`: exercises the same
@@ -236,64 +194,11 @@ pub(crate) fn compile_cli_file_with_flags_expect_failure(source: &str, flags: &[
         "elephc CLI unexpectedly succeeded"
     );
 
+    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(compile_out.stderr).unwrap()
 }
 
-/// Compiles a CLI fixture, asserts the program fails at runtime, and returns both output streams.
-///
-/// Unlike the library-level failure helpers, this runs the real `elephc` binary through the
-/// prelude-injection pipeline, so a fixture may depend on Core INI or another prelude function.
-pub(crate) fn compile_cli_file_expect_runtime_failure(source: &str) -> String {
-    let dir = make_cli_test_dir("elephc_cli_test_runtime_fail");
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, source).unwrap();
-
-    let compile_out = elephc_cli_command(&dir)
-        .arg(&php_path)
-        .output()
-        .expect("failed to run elephc CLI");
-    assert!(
-        compile_out.status.success(),
-        "elephc CLI failed: {}",
-        String::from_utf8_lossy(&compile_out.stderr)
-    );
-
-    let output = run_binary(&dir.join("main"), &dir);
-    assert!(!output.status.success(), "CLI-compiled binary unexpectedly succeeded");
-    let (mut combined, diagnostics) = split_display_diagnostics(
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-    );
-    combined.push_str(&diagnostics);
-    combined
-}
-
-/// Compiles a CLI fixture with flags, asserts it SUCCEEDS, and returns the compiler's stderr.
-///
-/// `--report-generics` and `--timings` write to stderr on a successful compile, which
-/// `compile_cli_file_and_run_with_flags` discards while returning only the binary's stdout.
-/// This keeps the compiler's own stream for assertion without running the produced binary.
-pub(crate) fn compile_cli_file_with_flags_capturing_stderr(source: &str, flags: &[&str]) -> String {
-    let dir = make_cli_test_dir("elephc_cli_test_stderr");
-
-    let php_path = dir.join("main.php");
-    fs::write(&php_path, source).unwrap();
-
-    let mut compile_cmd = elephc_cli_command(&dir);
-    for flag in flags {
-        compile_cmd.arg(flag);
-    }
-    compile_cmd.arg(&php_path);
-    let compile_out = compile_cmd.output().expect("failed to run elephc CLI");
-    assert!(
-        compile_out.status.success(),
-        "elephc CLI failed: {}",
-        String::from_utf8_lossy(&compile_out.stderr)
-    );
-
-    String::from_utf8(compile_out.stderr).unwrap()
-}
-/// Compiles and executes a CLI fixture with definitions and optional managed PCRE2.
+/// Compiles and runs one CLI fixture with optional managed-PCRE2 project setup.
 fn compile_cli_file_and_run_with_native(
     source: &str,
     defines: &[&str],
@@ -355,13 +260,10 @@ fn compile_cli_file_and_run_with_native_and_flags_per_argv(
             "CLI-compiled binary exited with error for {args:?}: {}",
             String::from_utf8_lossy(&output.stderr),
         );
-        split_display_diagnostics(
-            String::from_utf8(output.stdout).unwrap(),
-            String::from_utf8(output.stderr).unwrap(),
-        )
-        .0
+        String::from_utf8(output.stdout).unwrap()
     }).collect();
 
+    let _ = fs::remove_dir_all(&dir);
     outputs
 }
 
@@ -373,7 +275,8 @@ pub(crate) fn compile_and_run_expect_failure(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
@@ -387,6 +290,7 @@ pub(crate) fn compile_and_run_expect_failure(source: &str) -> String {
         &[],
     );
 
+    let _ = fs::remove_dir_all(&dir);
     output
 }
 
@@ -395,17 +299,15 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_type_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_type_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
-    let synthetic_main = dir.join("test.php");
-    elephc::span::Span::register_source_path(0, synthetic_main.display().to_string());
     let tokens = elephc::lexer::tokenize(source).expect("tokenize failed");
     let ast = elephc::parser::parse(&tokens).expect("parse failed");
+    let synthetic_main = dir.join("test.php");
     let ast = elephc::magic_constants::substitute_file_and_scope_constants(ast, &synthetic_main);
     let define_set = HashSet::new();
     let ast = elephc::conditional::apply(ast, &define_set);
-    let ast = elephc::goto_lowering::lower_program(ast, &synthetic_main.display().to_string())
-        .expect("goto lowering failed");
     let (autoload_registry, ast) = elephc::autoload::Registry::build(&dir, ast);
     elephc::codegen::set_autoload_rule_count(autoload_registry.rule_count());
     let resolved = elephc::resolver::resolve(ast, &dir).expect("resolve failed");
@@ -422,59 +324,23 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
         &mut prelude_inventory,
     );
     let resolved = elephc::xml_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::uri_prelude::inject_if_used_for_version(
-        resolved,
-        false,
-        elephc::php_version::PhpVersion::default(),
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::core_prelude::inject_if_used(
-        resolved,
-        false,
-        false,
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
-    let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
-    let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
-    let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
-    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
-    let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, 8_388_608, false, &mut prelude_inventory);
-    let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::tidy_prelude::inject_if_used(
-        resolved,
-        false,
-        "",
-        "",
-        false,
-        &mut prelude_inventory,
-    );
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
         elephc::autoload::run(resolved, &dir, &autoload_registry).expect("autoload failed");
-    let resolved = elephc::dom_html_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
-        .expect("autoload DOM prelude injection failed");
     // Mirrors `pipeline::compile`: the object-cast prelude is injected AFTER autoloading, so a
     // `(object)` cast that only appears in an autoloaded class file is still detected.
-    let resolved = elephc::testing_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
-        .expect("testing prelude post-autoload injection failed");
     let resolved = elephc::object_cast_prelude::inject_if_used(resolved, &mut prelude_inventory)
         .expect("object-cast prelude injection failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let error = match elephc::types::check_with_target(&resolved, target()) {
         Ok(_) => panic!("source unexpectedly passed type checking"),
         Err(error) => error.to_string(),
     };
 
+    let _ = fs::remove_dir_all(&dir);
     error
 }
 
@@ -509,7 +375,8 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -522,40 +389,36 @@ pub(crate) fn compile_and_run_files_expect_failure(
     let php_path = dir.join(main_file);
     let source = fs::read_to_string(&php_path).unwrap();
     let base_dir = php_path.parent().unwrap();
-    elephc::span::Span::register_source_path(0, php_path.display().to_string());
 
     let tokens = elephc::lexer::tokenize(&source).expect("tokenize failed");
     let ast = elephc::parser::parse(&tokens).expect("parse failed");
     let ast = elephc::magic_constants::substitute_file_and_scope_constants(ast, &php_path);
     let define_set = HashSet::new();
     let ast = elephc::conditional::apply(ast, &define_set);
-    let ast = elephc::goto_lowering::lower_program(ast, &php_path.display().to_string())
-        .expect("goto lowering failed");
     let (resolved, included_files) =
         elephc::resolver::resolve_collecting_includes(ast, base_dir).expect("resolve failed");
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
-    // Mirrors `pipeline::compile`: declaration preludes are injected after include
-    // resolution and before name resolution, so a multi-file fixture can construct
-    // `Random\Engine\*` exactly like a normally compiled program.
-    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
-    let resolved = elephc::filter_prelude::inject_if_used_with_ini_for_sapi(
-        resolved,
-        &[],
-        false,
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized =
+        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
+    let optimized = elephc::optimize::prune_constant_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::normalize_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::eliminate_dead_code(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -581,6 +444,7 @@ pub(crate) fn compile_and_run_files_expect_failure(
         &default_link_paths(),
         &[],
     );
+    let _ = fs::remove_dir_all(&dir);
     elephc_err
 }
 
@@ -606,7 +470,8 @@ fn compile_and_run_files_with_defines_per_argv(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -619,15 +484,12 @@ fn compile_and_run_files_with_defines_per_argv(
     let php_path = dir.join(main_file);
     let source = fs::read_to_string(&php_path).unwrap();
     let base_dir = php_path.parent().unwrap();
-    elephc::span::Span::register_source_path(0, php_path.display().to_string());
 
     let tokens = elephc::lexer::tokenize(&source).expect("tokenize failed");
     let ast = elephc::parser::parse(&tokens).expect("parse failed");
     let ast = elephc::magic_constants::substitute_file_and_scope_constants(ast, &php_path);
     let define_set: HashSet<String> = defines.iter().map(|define| (*define).to_string()).collect();
     let ast = elephc::conditional::apply(ast, &define_set);
-    let ast = elephc::goto_lowering::lower_program(ast, &php_path.display().to_string())
-        .expect("goto lowering failed");
     let (autoload_registry, ast) = elephc::autoload::Registry::build(base_dir, ast);
     elephc::codegen::set_autoload_rule_count(autoload_registry.rule_count());
     let (resolved, included_files) = elephc::resolver::resolve_collecting_includes_with_defines(
@@ -637,38 +499,34 @@ fn compile_and_run_files_with_defines_per_argv(
     )
     .expect("resolve failed");
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
-    // Mirrors `pipeline::compile`: declaration preludes are injected after include
-    // resolution and before name resolution, so a multi-file fixture can construct
-    // `Random\Engine\*` exactly like a normally compiled program.
-    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
-    let resolved = elephc::filter_prelude::inject_if_used_with_ini_for_sapi(
-        resolved,
-        &[],
-        false,
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
         elephc::autoload::run(resolved, base_dir, &autoload_registry).expect("autoload failed");
     // Mirrors `pipeline::compile`: the object-cast prelude is injected AFTER autoloading, so a
     // `(object)` cast that only appears in an autoloaded class file is still detected.
-    let resolved = elephc::dom_html_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
-        .expect("autoload DOM prelude injection failed");
-    let resolved = elephc::testing_prelude::inject_after_autoload(resolved, &mut prelude_inventory)
-        .expect("testing prelude post-autoload injection failed");
+    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::new();
     let resolved = elephc::object_cast_prelude::inject_if_used(resolved, &mut prelude_inventory)
         .expect("object-cast prelude injection failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized =
+        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
+    let optimized = elephc::optimize::prune_constant_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::normalize_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::eliminate_dead_code(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -696,35 +554,11 @@ fn compile_and_run_files_with_defines_per_argv(
         &[],
         argvs,
     );
+    let _ = fs::remove_dir_all(&dir);
     outputs.into_iter().zip(argvs).map(|(output, args)| {
-        assert!(
-            output.success,
-            "project binary failed for {args:?}\nstatus: {}\nstdout: {}\nstderr: {}",
-            output.status, output.stdout, output.stderr,
-        );
+        assert!(output.success, "project binary failed for {args:?}: {}", output.stderr);
         output.stdout
     }).collect()
-}
-
-/// Multi-file failures preserve the arguments, exit status and both output streams.
-#[test]
-fn test_multifile_failure_reports_status_stdout_stderr_and_argv() {
-    let failure = std::panic::catch_unwind(|| {
-        compile_and_run_files_per_argv(
-            &[("main.php", "<?php echo 'before failure'; fwrite(STDERR, 'failure detail'); exit(7);")],
-            "main.php",
-            &[&["diagnostic-argument"]],
-        );
-    }).expect_err("the fixture must fail with exit status 7");
-    let message = failure.downcast_ref::<String>().expect("expected an assertion message");
-    for detail in [
-        "[\"diagnostic-argument\"]",
-        "status: exit status: 7",
-        "stdout: before failure",
-        "stderr: failure detail",
-    ] {
-        assert!(message.contains(detail), "missing {detail:?} in {message}");
-    }
 }
 
 // Returns true if compilation of a multi-file PHP project fails (type-check or earlier).
@@ -746,7 +580,8 @@ pub(crate) fn compile_files_error_message(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -759,7 +594,6 @@ pub(crate) fn compile_files_error_message(
     let php_path = dir.join(main_file);
     let source = fs::read_to_string(&php_path).unwrap();
     let base_dir = php_path.parent().unwrap();
-    elephc::span::Span::register_source_path(0, php_path.display().to_string());
 
     let result = (|| -> Result<(), String> {
         let tokens = elephc::lexer::tokenize(&source).map_err(|e| e.message.clone())?;
@@ -770,13 +604,12 @@ pub(crate) fn compile_files_error_message(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
-        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target()).map_err(|e| e.message.clone())?;
         Ok(())
     })();
 
+    let _ = fs::remove_dir_all(&dir);
     result.err()
 }
 
@@ -793,7 +626,8 @@ pub(crate) fn check_files_diagnostics(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -806,7 +640,6 @@ pub(crate) fn check_files_diagnostics(
     let php_path = dir.join(main_file);
     let source = fs::read_to_string(&php_path).unwrap();
     let base_dir = php_path.parent().unwrap();
-    elephc::span::Span::register_source_path(0, php_path.display().to_string());
 
     let result = (|| -> Result<Vec<String>, String> {
         let tokens = elephc::lexer::tokenize(&source).map_err(|e| e.message.clone())?;
@@ -816,16 +649,11 @@ pub(crate) fn check_files_diagnostics(
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved).map_err(|e| e.message.clone())?;
         let resolved = elephc::func_args::desugar(resolved).map_err(|e| e.message.clone())?;
-        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
-        // No generic instantiation runs on this path, so the checker has nothing to answer and
-        // no templates to infer from: the fixture compiles the program as written.
         let check_result = elephc::types::check_with_target_and_options(
             &resolved,
             target(),
             elephc::types::CheckOptions { strict_locals },
-            &elephc::generics::GenericContext::default(),
         )
         .map_err(|e| e.message.clone())?;
         Ok(check_result
@@ -835,6 +663,7 @@ pub(crate) fn check_files_diagnostics(
             .collect())
     })();
 
+    let _ = fs::remove_dir_all(&dir);
     result
 }
 
@@ -850,7 +679,8 @@ pub(crate) fn compile_files_fails_with_defines(
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     for (path, content) in files {
         let full_path = dir.join(path);
@@ -863,7 +693,6 @@ pub(crate) fn compile_files_fails_with_defines(
     let php_path = dir.join(main_file);
     let source = fs::read_to_string(&php_path).unwrap();
     let base_dir = php_path.parent().unwrap();
-    elephc::span::Span::register_source_path(0, php_path.display().to_string());
 
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let tokens = elephc::lexer::tokenize(&source)?;
@@ -872,19 +701,16 @@ pub(crate) fn compile_files_fails_with_defines(
         let define_set: HashSet<String> =
             defines.iter().map(|define| (*define).to_string()).collect();
         let ast = elephc::conditional::apply(ast, &define_set);
-        let ast =
-            elephc::goto_lowering::lower_program(ast, &php_path.display().to_string())?;
         let resolved = elephc::resolver::resolve(ast, base_dir)?;
         let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
         let resolved = elephc::name_resolver::resolve(resolved)?;
         let resolved = elephc::func_args::desugar(resolved)?;
-        // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-        let resolved = elephc::assertions::apply(resolved);
         let resolved = elephc::optimize::fold_constants(resolved);
         elephc::types::check_with_target(&resolved, target())?;
         Ok(())
     })();
 
+    let _ = fs::remove_dir_all(&dir);
     result.is_err()
 }
 
@@ -896,48 +722,37 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
-    let synthetic_main = dir.join("test.php");
-    elephc::span::Span::register_source_path(0, synthetic_main.display().to_string());
     let tokens = elephc::lexer::tokenize(source).expect("tokenize failed");
     let ast = elephc::parser::parse(&tokens).expect("parse failed");
+    let synthetic_main = dir.join("test.php");
     let ast = elephc::magic_constants::substitute_file_and_scope_constants(ast, &synthetic_main);
     let (resolved, included_files) =
         elephc::resolver::resolve_collecting_includes(ast, &dir).expect("resolve failed");
-    let mut prelude_inventory = elephc::optimize::reachability::PreludeInventory::default();
-    let resolved = elephc::uri_prelude::inject_if_used_for_version(
-        resolved,
-        false,
-        elephc::php_version::PhpVersion::default(),
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::core_prelude::inject_if_used(
-        resolved,
-        false,
-        false,
-        &mut prelude_inventory,
-    );
-    let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
-    let resolved = elephc::fileinfo_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::ftp_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let resolved = elephc::readline_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
-    let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
-    let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
-    let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
-    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
     let resolved = elephc::autoload::collect_aliases(resolved).expect("alias collection failed");
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     // Mirrors `pipeline::compile`: desugar `func_num_args`/`func_get_args`/`func_get_arg`
     // into a hidden variadic parameter plus plain PHP before the optimizer and the checker.
     let resolved = elephc::func_args::desugar(resolved).expect("func_args desugar failed");
-    // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
-    let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
     let check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
-    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized =
+        elephc::optimize::propagate_constants(resolved, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
+    let optimized = elephc::optimize::prune_constant_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::normalize_control_flow(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
+    let optimized = elephc::optimize::eliminate_dead_code(
+        optimized,
+        check_result.local_binding_decision_spans(),
+    );
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -962,7 +777,13 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
 
     fs::write(&asm_path, &user_asm).unwrap();
 
-    assemble_from_stdin(&user_asm, &obj_path);
+    let mut as_cmd = Command::new(assembler_cmd());
+    if target().platform == Platform::MacOS {
+        as_cmd.args(["-arch", target().darwin_arch_name()]);
+    }
+    as_cmd.arg("-o").arg(&obj_path).arg(&asm_path);
+    let as_status = as_cmd.status().expect("failed to run assembler");
+    assert!(as_status.success(), "assembler failed");
 
     link_binary(
         &obj_path,
@@ -1007,6 +828,7 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     let output = child.wait_with_output().expect("failed to wait for binary");
     assert!(output.status.success(), "binary exited with error");
 
+    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -1017,11 +839,12 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
 // Routes through `compile_source_to_asm_with_options` so it shares the production
 // EIR backend (and the full frontend, including the preludes) with `compile_and_run`.
 /// Provides the Compile and run in dir helper used by the projects module.
-pub(crate) fn compile_and_run_in_dir(source: &str) -> (String, TestDir) {
+pub(crate) fn compile_and_run_in_dir(source: &str) -> (String, std::path::PathBuf) {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id)));
+    let dir = std::env::temp_dir().join(format!("elephc_test_{}_{:?}_{}", pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
 
     let (user_asm, runtime_asm, required_libraries) =
         compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);

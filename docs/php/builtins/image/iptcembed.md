@@ -1,6 +1,8 @@
 ---
 title: "iptcembed()"
 description: "Embeds an IPTC block into a JPEG file."
+sidebar:
+  order: 538
 ---
 
 ## iptcembed()
@@ -20,9 +22,8 @@ Embeds an IPTC block into a JPEG file.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

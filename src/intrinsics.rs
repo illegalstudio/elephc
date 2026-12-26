@@ -279,7 +279,7 @@ const INTRINSICS: &[IntrinsicSpec] = &[
     spl_instance_spec("splstack", "SplStack", "bottom", IntrinsicCallKind::SplDllBottom, "__rt_spl_dll_bottom"),
     spl_instance_spec("splstack", "SplStack", "count", IntrinsicCallKind::SplDllCount, "__rt_spl_dll_count"),
     spl_instance_spec("splstack", "SplStack", "isempty", IntrinsicCallKind::SplDllIsEmpty, "__rt_spl_dll_is_empty"),
-    spl_instance_spec("splstack", "SplStack", "setiteratormode", IntrinsicCallKind::SplDllSetIteratorMode, "__rt_spl_dll_set_iterator_mode"),
+    spl_instance_spec("splstack", "SplStack", "setiteratormode", IntrinsicCallKind::SplDllSetIteratorMode, "__rt_spl_stack_set_iterator_mode"),
     spl_instance_spec("splstack", "SplStack", "getiteratormode", IntrinsicCallKind::SplDllGetIteratorMode, "__rt_spl_dll_get_iterator_mode"),
     spl_instance_spec("splstack", "SplStack", "serialize", IntrinsicCallKind::SplDllSerialize, "__rt_spl_dll_serialize"),
     spl_instance_spec("splstack", "SplStack", "unserialize", IntrinsicCallKind::SplDllUnserialize, "__rt_spl_dll_unserialize"),
@@ -303,7 +303,7 @@ const INTRINSICS: &[IntrinsicSpec] = &[
     spl_instance_spec("splqueue", "SplQueue", "bottom", IntrinsicCallKind::SplDllBottom, "__rt_spl_dll_bottom"),
     spl_instance_spec("splqueue", "SplQueue", "count", IntrinsicCallKind::SplDllCount, "__rt_spl_dll_count"),
     spl_instance_spec("splqueue", "SplQueue", "isempty", IntrinsicCallKind::SplDllIsEmpty, "__rt_spl_dll_is_empty"),
-    spl_instance_spec("splqueue", "SplQueue", "setiteratormode", IntrinsicCallKind::SplDllSetIteratorMode, "__rt_spl_dll_set_iterator_mode"),
+    spl_instance_spec("splqueue", "SplQueue", "setiteratormode", IntrinsicCallKind::SplDllSetIteratorMode, "__rt_spl_queue_set_iterator_mode"),
     spl_instance_spec("splqueue", "SplQueue", "getiteratormode", IntrinsicCallKind::SplDllGetIteratorMode, "__rt_spl_dll_get_iterator_mode"),
     spl_instance_spec("splqueue", "SplQueue", "serialize", IntrinsicCallKind::SplDllSerialize, "__rt_spl_dll_serialize"),
     spl_instance_spec("splqueue", "SplQueue", "unserialize", IntrinsicCallKind::SplDllUnserialize, "__rt_spl_dll_unserialize"),
@@ -324,7 +324,7 @@ const INTRINSICS: &[IntrinsicSpec] = &[
     spl_instance_spec("splfixedarray", "SplFixedArray", "count", IntrinsicCallKind::SplFixedCount, "__rt_spl_fixed_count"),
     spl_instance_spec("splfixedarray", "SplFixedArray", "toarray", IntrinsicCallKind::SplFixedToArray, "__rt_spl_fixed_to_array"),
     spl_instance_spec("splfixedarray", "SplFixedArray", "getsize", IntrinsicCallKind::SplFixedGetSize, "__rt_spl_fixed_count"),
-    spl_instance_spec("splfixedarray", "SplFixedArray", "setsize", IntrinsicCallKind::SplFixedSetSize, "__rt_spl_fixed_set_size"),
+    spl_instance_spec("splfixedarray", "SplFixedArray", "__elephcsetsizeraw", IntrinsicCallKind::SplFixedSetSize, "__rt_spl_fixed_set_size"),
     spl_static_spec("splfixedarray", "SplFixedArray", "fromarray", IntrinsicCallKind::SplFixedFromArray, "__rt_spl_fixed_from_array"),
     spl_instance_spec("splfixedarray", "SplFixedArray", "offsetexists", IntrinsicCallKind::SplFixedOffsetExists, "__rt_spl_fixed_offset_exists"),
     spl_instance_spec("splfixedarray", "SplFixedArray", "offsetget", IntrinsicCallKind::SplFixedOffsetGet, "__rt_spl_fixed_offset_get"),
@@ -346,6 +346,14 @@ const INTRINSICS: &[IntrinsicSpec] = &[
         class_key: "recursivecallbackfilteriterator",
         class_name: "RecursiveCallbackFilterIterator",
         method_key: "__elephcacceptcallback",
+        runtime_helper: None,
+    },
+    IntrinsicSpec {
+        kind: IntrinsicCallKind::SplRecursiveAssumeIterator,
+        form: IntrinsicCallForm::Instance,
+        class_key: "iteratoriterator",
+        class_name: "IteratorIterator",
+        method_key: "__elephcassumeiterator",
         runtime_helper: None,
     },
     IntrinsicSpec {
@@ -482,18 +490,12 @@ impl IntrinsicCall {
         INTRINSICS[self.spec_index].runtime_helper
     }
 
-    /// Identifies static runtime helpers whose ABI omits PHP's hidden called-class word.
-    pub fn omits_called_class_id(self) -> bool {
-        matches!(self.kind, IntrinsicCallKind::FiberSuspend | IntrinsicCallKind::FiberGetCurrent)
-    }
-
-    /// Lists visible boxed argument positions whose owners the runtime helper consumes.
+    /// Lists visible boxed argument positions whose owners the SPL helper consumes.
     /// Offset readers release their index cells, while writers also consume stored values.
     pub fn consumed_mixed_parameters(self) -> &'static [usize] {
         use IntrinsicCallKind::*;
         match self.kind {
-            FiberResume | FiberSuspend
-            | SplDllPush | SplDllUnshift | SplQueueEnqueue
+            SplDllPush | SplDllUnshift | SplQueueEnqueue
             | SplDllOffsetExists | SplDllOffsetGet | SplDllOffsetUnset
             | SplFixedOffsetExists | SplFixedOffsetGet | SplFixedOffsetUnset => &[0],
             SplDllAdd => &[1],

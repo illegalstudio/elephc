@@ -32,6 +32,7 @@ pub(super) enum InArrayCase {
     MixedIntLoose,
     MixedStringExact,
     MixedStringLoose,
+    ObjectExact,
 }
 
 /// Verifies that an indexed-array `in_array()` call has a lowered Phase 04 payload shape.
@@ -60,6 +61,11 @@ pub(super) fn supported_in_array_case(
                 InArrayMode::Loose => Ok(InArrayCase::MixedIntLoose),
                 InArrayMode::Strict => Ok(InArrayCase::MixedIntExact),
             },
+            // Object elements compare by identity (the same instance), which is what
+            // strict in_array requires and what loose object membership reduces to here.
+            PhpType::Object(_) if matches!(needle_ty, PhpType::Object(_)) => {
+                Ok(InArrayCase::ObjectExact)
+            }
             elem_ty => Err(CodegenIrError::unsupported(format!(
                 "in_array needle PHP type {:?} for indexed-array element PHP type {:?}",
                 needle_ty, elem_ty
@@ -328,3 +334,73 @@ pub(super) fn lower_in_array_string_needle_int_array_x86_64(
     Ok(())
 }
 
+
+/// Lowers object-needle indexed-array membership by scanning for the same instance.
+pub(super) fn lower_in_array_object(
+    ctx: &mut FunctionContext<'_>,
+    needle: ValueId,
+    array: ValueId,
+) -> Result<()> {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => lower_in_array_object_aarch64(ctx, needle, array),
+        Arch::X86_64 => lower_in_array_object_x86_64(ctx, needle, array),
+    }
+}
+
+/// Emits the AArch64 object-identity membership loop.
+fn lower_in_array_object_aarch64(
+    ctx: &mut FunctionContext<'_>,
+    needle: ValueId,
+    array: ValueId,
+) -> Result<()> {
+    let loop_label = ctx.next_label("in_array_obj_loop");
+    let found_label = ctx.next_label("in_array_obj_found");
+    let done_label = ctx.next_label("in_array_obj_done");
+
+    ctx.load_value_to_reg(needle, "x11")?;                                     // keep the needle object pointer across the scan
+    ctx.load_value_to_reg(array, "x10")?;
+    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed array length before scanning payload slots
+    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed payload slot
+    ctx.emitter.instruction("mov x12, #0");                                     // start the scan at index zero
+    ctx.emitter.label(&loop_label);
+    ctx.emitter.instruction("cmp x12, x9");
+    ctx.emitter.instruction(&format!("b.ge {}", done_label));                   // finish with false after all elements are scanned
+    ctx.emitter.instruction("ldr x13, [x10, x12, lsl #3]");                      // load the current object element pointer
+    ctx.emitter.instruction("cmp x13, x11");                                    // identity: the very same instance
+    ctx.emitter.instruction(&format!("b.eq {}", found_label));
+    ctx.emitter.instruction("add x12, x12, #1");
+    ctx.emitter.instruction(&format!("b {}", loop_label));
+    ctx.emitter.label(&found_label);
+    ctx.emitter.instruction("mov x0, #1");                                      // return true after finding the same instance
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Emits the x86_64 object-identity membership loop.
+fn lower_in_array_object_x86_64(
+    ctx: &mut FunctionContext<'_>,
+    needle: ValueId,
+    array: ValueId,
+) -> Result<()> {
+    let loop_label = ctx.next_label("in_array_obj_loop");
+    let found_label = ctx.next_label("in_array_obj_found");
+    let done_label = ctx.next_label("in_array_obj_done");
+
+    ctx.load_value_to_reg(needle, "r11")?;
+    ctx.load_value_to_reg(array, "r10")?;
+    ctx.emitter.instruction("mov r9, QWORD PTR [r10]");                         // load indexed array length before scanning payload slots
+    ctx.emitter.instruction("lea r10, [r10 + 24]");                             // point at the first indexed payload slot
+    ctx.emitter.instruction("xor r12, r12");                                    // start the scan at index zero
+    ctx.emitter.label(&loop_label);
+    ctx.emitter.instruction("cmp r12, r9");
+    ctx.emitter.instruction(&format!("jge {}", done_label));
+    ctx.emitter.instruction("mov r13, QWORD PTR [r10 + r12 * 8]");              // load the current object element pointer
+    ctx.emitter.instruction("cmp r13, r11");                                    // identity: the very same instance
+    ctx.emitter.instruction(&format!("je {}", found_label));
+    ctx.emitter.instruction("add r12, 1");
+    ctx.emitter.instruction(&format!("jmp {}", loop_label));
+    ctx.emitter.label(&found_label);
+    ctx.emitter.instruction("mov rax, 1");                                      // return true after finding the same instance
+    ctx.emitter.label(&done_label);
+    Ok(())
+}

@@ -30,9 +30,6 @@ const BUILTIN_INTERFACE_NAMES: &[&str] = &[
     "SplObserver",
     "SplSubject",
     "Stringable",
-    "UnitEnum",
-    "BackedEnum",
-    "Serializable",
 ];
 
 /// Injects PHP SPL builtin interfaces into the type environment.
@@ -72,33 +69,6 @@ pub(crate) fn inject_builtin_interfaces(
         "Traversable".to_string(),
         marker_interface("Traversable"),
     );
-
-    let mut cases = builtin_interface_method("cases", TypeExpr::Named(Name::unqualified("array")));
-    cases.is_static = true;
-    let mut unit = marker_interface("UnitEnum");
-    unit.methods.push(cases);
-    interface_map.insert(unit.name.clone(), unit);
-
-    let mut backed = marker_interface("BackedEnum");
-    backed.extends.push("UnitEnum".to_string());
-    for (name, nullable) in [("from", false), ("tryFrom", true)] {
-        let result = TypeExpr::Named(Name::unqualified("static"));
-        let mut method = builtin_interface_method_with_params(
-            name,
-            vec![("value", TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::Str]))],
-            if nullable { TypeExpr::Nullable(Box::new(result)) } else { result },
-        );
-        method.is_static = true;
-        backed.methods.push(method);
-    }
-    interface_map.insert(backed.name.clone(), backed);
-
-    let mut serializable = marker_interface("Serializable");
-    serializable.methods = vec![
-        builtin_interface_method("serialize", TypeExpr::Nullable(Box::new(TypeExpr::Str))),
-        builtin_interface_method_with_params("unserialize", vec![("data", TypeExpr::Str)], TypeExpr::Void),
-    ];
-    interface_map.insert(serializable.name.clone(), serializable);
 
     interface_map.insert(
         "Iterator".to_string(),
@@ -295,12 +265,9 @@ pub(crate) fn inject_builtin_interfaces(
 
 /// Applies implicit `Stringable` interface to classes that implement `__toString`.
 ///
-/// Once every user class declaration is resolved, this scans every class and adds
-/// `Stringable` to its interface list if the class has a public `__toString()` declared
-/// `string` or with no declared return type, which PHP makes `string` implicitly (the magic
-/// method contract check rejects one whose body returns anything else). This mirrors PHP's
-/// implicit interface behavior. The driver runs it before any body is checked, so a call or
-/// return that passes such an object as `Stringable` type-checks on the first pass.
+/// After all user class declarations are resolved, this scans every class and adds
+/// `Stringable` to its interface list if the class has a `public __toString(): string`
+/// method. This mirrors PHP's implicit interface behavior.
 ///
 /// ## Inputs
 /// - `classes`: mutable map of `ClassInfo` entries; `Stringable` is pushed into each
@@ -313,7 +280,7 @@ pub(crate) fn apply_implicit_stringable_interfaces(
         let has_compatible_tostring = class_info
             .methods
             .get(&tostring_key)
-            .is_some_and(|sig| !sig.declared_return || sig.return_type == PhpType::Str)
+            .is_some_and(|sig| sig.return_type == PhpType::Str)
             && class_info
                 .method_visibilities
                 .get(&tostring_key)
@@ -356,7 +323,6 @@ fn mixed_type() -> TypeExpr {
 /// Used for simple methods like `current()`, `key()`, `valid()`, `rewind()`, `next()`.
 fn builtin_interface_method(name: &str, return_type: TypeExpr) -> ClassMethod {
     ClassMethod {
-        type_params: Vec::new(),
         name: name.to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -390,7 +356,6 @@ fn builtin_interface_method_with_params(
         .map(|(param_name, ty)| (param_name.to_string(), Some(ty), None, false))
         .collect();
     ClassMethod {
-        type_params: Vec::new(),
         name: name.to_string(),
         visibility: Visibility::Public,
         is_static: false,

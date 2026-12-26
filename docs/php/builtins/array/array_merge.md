@@ -1,6 +1,8 @@
 ---
 title: "array_merge()"
 description: "Merges the elements of two arrays."
+sidebar:
+  order: 24
 ---
 
 ## array_merge()
@@ -18,9 +20,8 @@ Merges the elements of two arrays.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_merge.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_merge.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

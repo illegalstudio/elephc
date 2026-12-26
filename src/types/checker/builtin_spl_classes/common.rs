@@ -11,9 +11,28 @@
 
 use crate::names::Name;
 use crate::parser::ast::{
-    BinOp, CastType, ClassConst, ClassMethod, ClassProperty, Expr, ExprKind,
-    InstanceOfTarget, PropertyHooks, StaticReceiver, Stmt, StmtKind, TypeExpr, Visibility,
+    Attribute, AttributeGroup, BinOp, CastType, ClassConst, ClassMethod, ClassProperty, Expr,
+    ExprKind, InstanceOfTarget, PropertyHooks, StaticReceiver, Stmt, StmtKind, TypeExpr,
+    Visibility,
 };
+use crate::span::Span;
+
+/// Builds elephc's internal `#[\ElephcDeprecatedDynamicProperties]` attribute group.
+///
+/// Builtin SPL containers grant the dynamic-property storage the attribute-driven path needs
+/// while still reporting php 8.5's `Creation of dynamic property C::$n is deprecated`, which is
+/// what php does for every class without `#[\AllowDynamicProperties]`. The marker is internal:
+/// user code never writes it.
+pub(super) fn deprecated_dynamic_properties_attribute() -> AttributeGroup {
+    AttributeGroup {
+        attributes: vec![Attribute {
+            name: Name::unqualified("ElephcDeprecatedDynamicProperties"),
+            args: Vec::new(),
+            span: Span::dummy(),
+        }],
+        span: Span::dummy(),
+    }
+}
 
 /// Provides the Method helper used by the common module.
 pub(super) fn method(
@@ -71,7 +90,6 @@ pub(super) fn class_method_with_body(
     body: Vec<Stmt>,
 ) -> ClassMethod {
     ClassMethod {
-        type_params: Vec::new(),
         name: name.to_string(),
         visibility: Visibility::Public,
         is_static,
@@ -180,6 +198,35 @@ pub(super) fn return_stmt(value: Expr) -> Stmt {
     Stmt::new(StmtKind::Return(Some(value)), crate::span::Span::dummy())
 }
 
+/// Builds the synthetic body of an `__elephcAssumeRecursiveIterator` guard.
+///
+/// php enforces the `RecursiveIterator` contract inside the caching wrapper constructor, so the
+/// TypeError names `ctor_label` (php reports `RecursiveCachingIterator::__construct` when a
+/// `RecursiveTreeIterator` wraps a non-recursive source).
+pub(super) fn assume_recursive_iterator_body(ctor_label: &str) -> Vec<Stmt> {
+    vec![
+        if_stmt(
+            not_expr(instanceof_expr(var_expr("iterator"), "RecursiveIterator")),
+            vec![throw_stmt(new_object_expr(
+                "TypeError",
+                vec![binary_expr(
+                    binary_expr(
+                        string_expr(&format!(
+                            "{ctor_label}: Argument #1 ($iterator) must be of type RecursiveIterator, "
+                        )),
+                        BinOp::Concat,
+                        function_call("get_class", vec![var_expr("iterator")]),
+                    ),
+                    BinOp::Concat,
+                    string_expr(" given"),
+                )],
+            ))],
+            None,
+        ),
+        return_stmt(var_expr("iterator")),
+    ]
+}
+
 /// Builds the AST statement for return void.
 pub(super) fn return_void_stmt() -> Stmt {
     Stmt::new(StmtKind::Return(None), crate::span::Span::dummy())
@@ -188,35 +235,6 @@ pub(super) fn return_void_stmt() -> Stmt {
 /// Builds the AST statement for throw.
 pub(super) fn throw_stmt(value: Expr) -> Stmt {
     Stmt::new(StmtKind::Throw(value), crate::span::Span::dummy())
-}
-
-/// Builds php's null-byte refusal for a path-like string parameter of a synthetic constructor.
-///
-/// php rejects an embedded NUL byte before touching the file system and names the class method
-/// and the parameter: `<context>(): Argument #<position> ($<param>) must not contain any null
-/// bytes`. One helper serves every SPL file/directory class so the wording is built once; the
-/// statement itself comes from the builder every prelude shares.
-pub(super) fn reject_nul_byte_stmt(context: &str, position: usize, param_name: &str) -> Stmt {
-    crate::synthetic_class::s_reject_nul_byte(
-        param_name,
-        "ValueError",
-        &format!("{context}(): Argument #{position} (${param_name}) must not contain any null bytes"),
-    )
-}
-
-/// Prepends php's null-byte refusal for a path parameter to a synthetic constructor body.
-///
-/// php validates the path before it builds any state, so the guard runs first and the
-/// constructor never reaches the inner `fopen()`/`scandir()`/`glob()` calls with a NUL byte.
-pub(super) fn with_nul_refusal(
-    context: &str,
-    position: usize,
-    param_name: &str,
-    body: Vec<Stmt>,
-) -> Vec<Stmt> {
-    let mut guarded = vec![reject_nul_byte_stmt(context, position, param_name)];
-    guarded.extend(body);
-    guarded
 }
 
 /// Provides the Param helper used by the common module.
@@ -274,11 +292,6 @@ pub(super) fn mixed_type() -> TypeExpr {
 /// Pins synthetic SPL arrays to their internal Mixed-element container ABI in every lowering phase.
 pub(super) fn array_type() -> TypeExpr {
     TypeExpr::Array(Box::new(mixed_type()))
-}
-
-/// Computes the type metadata for array<string>.
-pub(super) fn string_array_type() -> TypeExpr {
-    TypeExpr::Array(Box::new(TypeExpr::Str))
 }
 
 /// Computes the type metadata for named.

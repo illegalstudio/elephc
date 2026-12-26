@@ -4,7 +4,7 @@
 //! runtime view, plus a per-function cause table on stdout.
 //!
 //! Called from:
-//! - `crate::entry::run()` when the first argument is exactly `monitor`.
+//! - `crate::main()` when the first argument is exactly `monitor`.
 //!
 //! Key details:
 //! - A launched program defaults to exact capture on macOS and Linux. A running
@@ -63,15 +63,11 @@ pub(crate) use sampled::*;
 mod exact;
 pub(crate) use exact::*;
 mod render;
-mod decl_ranges;
-pub(crate) use decl_ranges::php_decl_ranges;
 pub(crate) use render::*;
 mod exports;
-mod timeline;
 pub(crate) use exports::*;
 mod stitch;
 pub(crate) use stitch::*;
-pub(crate) mod apm;
 
 #[cfg(test)]
 mod tests;
@@ -116,8 +112,6 @@ pub(crate) fn unhonoured_service_flags(cmd: &MonitorCommand) -> Option<String> {
         // endpoint. Accepting them ran a one-shot read and called it success.
         ("--live", cmd.live),
         ("--serve", cmd.serve.is_some()),
-        // A running service was started by someone else, with its own arguments.
-        ("-- <program arguments>", !cmd.target_args.is_empty()),
     ]
     .iter()
     .filter(|(_, given)| *given)
@@ -131,55 +125,6 @@ pub(crate) fn unhonoured_service_flags(cmd: &MonitorCommand) -> Option<String> {
 
 /// Runs the full capture-and-render pipeline; returns the process exit code.
 pub(crate) fn run(cmd: MonitorCommand) -> i32 {
-    if cmd.apm {
-        // Two kinds of transaction, one flag: a running service's requests,
-        // read from its counters, or a launched script's run, recorded by the
-        // exact path once it ends.
-        let service = cmd.target.is_empty()
-            || remote_target(&cmd.target).is_some()
-            || is_socket_path(&cmd.target);
-        let refused = apm::conflicts(&cmd, service);
-        if !refused.is_empty() {
-            eprintln!(
-                "elephc monitor: --apm against {} cannot be combined with {}",
-                if service {
-                    "a running service (it answers with transaction counters, not a profile)"
-                } else {
-                    "a script (it runs once to completion; the live views follow a running service)"
-                },
-                refused.join(", ")
-            );
-            return 2;
-        }
-        let ignored = apm::need_a_collector(&cmd);
-        if service && !ignored.is_empty() {
-            eprintln!(
-                "elephc monitor: {} act{} in the collector, which runs with --live, --store or \
-                 --serve; a one-shot read prints the service's counters and exits",
-                ignored.join(", "),
-                if ignored.len() == 1 { "s" } else { "" }
-            );
-            return 2;
-        }
-        // Under --apm, --duration paces the --live view and sizes a stored
-        // history's span; on a one-shot read or a script it would be ignored,
-        // and someone would believe the read was time-bounded.
-        if cmd.duration_explicit && !cmd.live && !cmd.target.is_empty() {
-            eprintln!(
-                "elephc monitor: --duration paces the --apm --live view only; a one-shot read \
-                 covers everything since the service started, and a script's run is its whole run."
-            );
-        }
-        if service {
-            return apm::run(&cmd);
-        }
-        return run_instrument(&cmd);
-    }
-    // Program arguments reach only a program `monitor` launches itself.
-    if !cmd.target_args.is_empty() && (cmd.attach_pid.is_some() || !cmd.stitch.is_empty()) {
-        eprintln!("elephc monitor: arguments after `--` go to a program monitor launches; --attach and --stitch launch none");
-        return 2;
-    }
     if !cmd.stitch.is_empty() {
         // Offline: read service logs and correlate their slices. Captures
         // nothing itself, so it runs before every capture path.
@@ -305,7 +250,6 @@ pub(crate) fn run(cmd: MonitorCommand) -> i32 {
     // the whole reason `--live` needed an external sampler — for a program this
     // process had started itself.
     let mut command = process::Command::new(&binary);
-    command.args(&cmd.target_args);
     let channel = if cmd.live { open_polled_control_channel() } else { None };
     if let Some(channel) = &channel {
         attach_control_channel(&mut command, channel);
@@ -485,26 +429,10 @@ pub(crate) fn load_assert_file(
 ) -> Result<Option<(Vec<(String, Option<String>)>, String)>, String> {
     let path = match explicit {
         Some(path) => PathBuf::from(path),
-        None => {
-            // The project's `elephc.toml` `[budgets]` first: one manifest for the whole
-            // project. The `.elephc` file it replaces is still read, with a note.
-            if let Some(found) = crate::project_monitoring::discover(Path::new(target))? {
-                if let Some(budgets) = found.settings.budgets {
-                    return Ok(Some((budgets, found.manifest.display().to_string())));
-                }
-            }
-            match find_project_file(target) {
-                Some(found) => {
-                    eprintln!(
-                        "  note: {}: budgets now belong in elephc.toml, as `[budgets] rules = [...]`; \
-                         this file is still read",
-                        found.display()
-                    );
-                    found
-                }
-                None => return Ok(None),
-            }
-        }
+        None => match find_project_file(target) {
+            Some(found) => found,
+            None => return Ok(None),
+        },
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
@@ -692,7 +620,6 @@ impl ControlChannel {
         self.child = -1;
     }
 
-    /// Closes the owned child control-channel descriptor and marks it unavailable.
     fn release_child(&mut self) {
         if self.child >= 0 {
             unsafe {
@@ -840,7 +767,6 @@ pub(crate) fn is_php_symbol(symbol: &str) -> bool {
 /// prefix; storage adds an owner and member. Escaped method names instead start
 /// with `static___`, as emitted by `names::static_method_symbol`.
 fn is_static_method_symbol(stem: &str) -> bool {
-    let stem = render::strip_generator_suffix(stem);
     let Some(rest) = stem.strip_prefix("static_") else { return false };
     match rest.strip_prefix("prop_").or_else(|| rest.strip_prefix("local_")) {
         Some(method) => !method.is_empty() && !method.contains('_'),
@@ -893,6 +819,49 @@ pub(crate) struct DeclRange {
     name: String,
     start: u32,
     end: u32,
+}
+
+/// Returns the identifier following `keyword` on the line, tolerating leading
+/// modifiers (`public function step`, `final class Engine`). The keyword must
+/// sit at a word boundary; anonymous closures yield no name and are skipped.
+pub(crate) fn declared_name(line: &str, keyword: &str) -> Option<String> {
+    let index = line.find(keyword)?;
+    if index > 0
+        && !line[..index]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let rest = line[index + keyword.len()..].trim_start_matches(['&', ' ']);
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Returns the 1-based line where the brace block opened at/after `start` closes.
+pub(crate) fn brace_span_end(lines: &[&str], start: usize) -> u32 {
+    let mut depth = 0i32;
+    let mut opened = false;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        for byte in line.bytes() {
+            match byte {
+                b'{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth <= 0 {
+            return (index + 1) as u32;
+        }
+    }
+    lines.len() as u32
 }
 
 /// Per-line self cost, recovered from the sampled addresses via the dSYM.

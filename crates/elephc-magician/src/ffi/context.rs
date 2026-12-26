@@ -29,23 +29,11 @@ pub extern "C" fn __elephc_eval_abi_version() -> u32 {
 /// Allocates a process-level eval context handle for generated code.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_context_new() -> *mut ElephcEvalContext {
-    publish_eval_context(allocate_eval_context())
-}
-
-/// Publishes a stable ABI handle in the live request registry after context initialization.
-pub(super) fn publish_eval_context(context: Box<ElephcEvalContext>) -> *mut ElephcEvalContext {
-    let context = Box::into_raw(context);
-    crate::context::register_live_native_context(context);
-    context
-}
-
-/// Allocates an owned context so initialization can finish before publishing its ABI handle.
-pub(super) fn allocate_eval_context() -> Box<ElephcEvalContext> {
     #[cfg(not(test))]
     install_dynamic_object_destructor_hook();
     #[cfg(not(test))]
     install_ob_handler_hook();
-    Box::new(ElephcEvalContext::new())
+    Box::into_raw(Box::new(ElephcEvalContext::new()))
 }
 
 /// Retains one heap eval context for a process-wide callback owner.
@@ -68,7 +56,7 @@ pub unsafe extern "C" fn __elephc_eval_context_retain(ctx: *mut ElephcEvalContex
 /// introspection, matching the PHP interpreter where those names do not exist.
 ///
 /// Generated code emits this call while initializing the eval context, only in
-/// binaries compiled with `elephc build --strict-php`. The flag is thread-local and
+/// binaries compiled with `elephc --strict-php`. The flag is thread-local and
 /// elephc programs run every eval on the initializing thread, so one call
 /// covers the program lifetime.
 #[no_mangle]
@@ -269,13 +257,8 @@ pub extern "C" fn __elephc_eval_opcache_schedule_restart() -> u64 {
 /// A CLI program is a single request and never emits this call, which is also right —
 /// reference PHP would restart at a next request that a CLI process does not have, so the
 /// cache correctly keeps answering for that program's whole life, and its overrides with it.
-///
-/// Being that once-per-request entry, it also clears the eval `preg_last_error()` slot, which
-/// would otherwise carry one request's eval regex error into the next request on the same
-/// worker thread.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_opcache_apply_restart() {
-    crate::interpreter::reset_request_regex_state();
     crate::script_cache::clear_directive_overrides();
     crate::script_cache::apply_pending_restart();
 }
@@ -455,11 +438,7 @@ unsafe fn borrow_path(ptr: *const u8, len: u64) -> std::path::PathBuf {
     }
 }
 
-/// Consumes a context owner and returns any owned persistent-value destructor exception.
-///
-/// Generated code raises the returned Throwable after this Rust call returns. The final ABI
-/// owner drains static locals, static properties and materialized class constants while the
-/// dynamic destructor registry is still live. PCNTL registrations defer final reclamation.
+/// Frees a process-level eval context handle allocated by the eval bridge.
 ///
 /// Releases every retained `CURLOPT_PRIVATE` value in `context.stream_resources` ONE STEP
 /// before the context (and, transitively, its `EvalStreamResources`) actually drops — see
@@ -484,54 +463,15 @@ unsafe fn borrow_path(ptr: *const u8, len: u64) -> std::path::PathBuf {
 /// # Safety
 /// `ctx` must be null or a pointer returned by `__elephc_eval_context_new`
 /// that has not already been freed.
-#[export_name = "__elephc_eval_context_free_v2"]
-pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext) -> *mut crate::value::RuntimeCell {
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext) {
     let Some(context) = (unsafe { ctx.as_mut() }) else {
-        return ptr::null_mut();
+        return;
     };
-    if !context.release_abi_owner() || context.teardown_active()
-        || crate::context::pcntl_runtime::defer_context_free(ctx)
-        || !context.begin_teardown()
-    {
-        return ptr::null_mut();
+    if !context.release_abi_owner() || crate::context::pcntl_runtime::defer_context_free(ctx) {
+        return;
     }
-    // Reclaim the allocation while callback-sensitive releases run. Nested ABI teardown observes
-    // `teardown_active` and returns without taking a second Box, while this owner keeps the context
-    // live across every destructor callback.
-    let mut context = unsafe { Box::from_raw(ctx) };
-    let mut thrown = context.take_pending_throw();
-    loop {
-        let cells = context.take_persistent_cell_owners();
-        if cells.is_empty() {
-            break;
-        }
-        #[cfg(not(test))]
-        {
-            thrown = crate::runtime_hooks::release::release_native_cells(cells, thrown);
-        }
-        #[cfg(test)]
-        {
-            let _ = cells;
-        }
-    }
-    // Teardown callbacks can also schedule a context-local exception.
-    if let Some(pending) = context.take_pending_throw() {
-        #[cfg(not(test))]
-        {
-            thrown = crate::runtime_hooks::release::release_native_cells(thrown, Some(pending));
-        }
-        #[cfg(test)]
-        {
-            thrown = Some(pending);
-        }
-    }
-    if context.has_abi_owners() || crate::context::pcntl_runtime::defer_context_free(ctx) {
-        context.end_teardown();
-        let _ = Box::into_raw(context);
-    } else {
-        drop_eval_context_box(context);
-    }
-    thrown.map_or(ptr::null_mut(), crate::value::RuntimeCellHandle::as_ptr)
+    unsafe { drop_eval_context_now(ctx) };
 }
 
 /// Unregisters every process-global callback into one context, then drops it immediately.
@@ -546,16 +486,9 @@ pub(crate) unsafe fn drop_eval_context_now(ctx: *mut ElephcEvalContext) {
     let Some(context) = (unsafe { ctx.as_mut() }) else {
         return;
     };
-    if context.has_abi_owners() || context.teardown_active() || !context.begin_teardown() {
+    if context.has_abi_owners() {
         return;
     }
-    let context = unsafe { Box::from_raw(ctx) };
-    drop_eval_context_box(context);
-}
-
-/// Finalizes one exclusively owned context while recursive teardown remains blocked.
-fn drop_eval_context_box(mut context: Box<ElephcEvalContext>) {
-    let ctx = context.as_mut() as *mut ElephcEvalContext;
     #[cfg(not(test))]
     {
         let mut values = crate::runtime_hooks::ElephcRuntimeOps::new();
@@ -566,9 +499,8 @@ fn drop_eval_context_box(mut context: Box<ElephcEvalContext>) {
             .release_curl_easy_private_values(&mut values);
     }
     context.unregister_dynamic_object_context();
-    crate::context::untrack_reflection_identities_for_context(ctx);
-    crate::context::unregister_live_native_context(ctx);
     crate::ffi::ob_handlers::unregister_ob_handlers_for_context(ctx);
+    unsafe { drop(Box::from_raw(ctx)) };
 }
 
 /// Records source metadata for the next eval fragment executed in this context.

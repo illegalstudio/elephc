@@ -5,8 +5,7 @@
 //! - DateTime and DateTimeImmutable declaration injection.
 //!
 //! Key details:
-//! - Concrete class names are substituted into self-contained AST-built method bodies; the
-//!   `*_SRC` strings are test-only transcribed oracles.
+//! - Concrete class names are substituted into self-contained parsed PHP bodies.
 
 use super::*;
 
@@ -27,7 +26,6 @@ return ["warning_count" => 0, "warnings" => [], "error_count" => $ec, "errors" =
 pub(super) fn datetime_get_last_errors(class_name: &str) -> ClassMethod {
     let body = super::bodies::get_last_errors(class_name);
     ClassMethod {
-        type_params: Vec::new(),
         name: "getLastErrors".to_string(),
         visibility: Visibility::Public,
         is_static: true,
@@ -61,15 +59,13 @@ return $d;
 
 /// Builds a cross-conversion factory (`createFromInterface` / `createFromImmutable` /
 /// `createFromMutable`) returning a fresh `target_class` that carries the source object's
-/// instant and timezone. Static; the body is built as AST by `bodies::create_from_object()`
-/// (`CREATE_FROM_OBJECT_SRC` is its test-only transcribed oracle). `$object` is typed
-/// `DateTimeInterface` (the common supertype) because the body only needs interface
+/// instant and timezone. Static; the body is the parsed `CREATE_FROM_OBJECT_SRC`. `$object`
+/// is typed `DateTimeInterface` (the common supertype) because the body only needs interface
 /// methods; the return type is declared explicitly as `target_class` since synthetic builtin
 /// methods do not get body-driven return-type inference.
 pub(super) fn datetime_create_from_object(method_name: &str, target_class: &str) -> ClassMethod {
     let body = super::bodies::create_from_object(target_class);
     ClassMethod {
-        type_params: Vec::new(),
         name: method_name.to_string(),
         visibility: Visibility::Public,
         is_static: true,
@@ -108,12 +104,11 @@ return $d;
 /// Builds the static `createFromTimestamp($timestamp): static` factory for `class_name`. `$timestamp`
 /// is typed `mixed` (PHP accepts int or float). The whole-second part uses `floor()` (so negative
 /// fractional timestamps round toward -inf like PHP) and the remaining fraction becomes microseconds
-/// via `setMicrosecond()`. Self-contained AST-built body; the return type is declared as
-/// `class_name` since synthetic builtin methods get no body-driven return inference.
+/// via `setMicrosecond()`. Self-contained parsed source; the return type is declared as `class_name`
+/// since synthetic builtin methods get no body-driven return inference.
 pub(super) fn datetime_create_from_timestamp(class_name: &str) -> ClassMethod {
     let body = super::bodies::create_from_timestamp(class_name);
     ClassMethod {
-        type_params: Vec::new(),
         name: "createFromTimestamp".to_string(),
         visibility: Visibility::Public,
         is_static: true,
@@ -143,10 +138,7 @@ pub(super) fn datetime_create_from_timestamp(class_name: &str) -> ClassMethod {
 /// contains Jan 4, so the Monday of week 1 is `Jan 4 - (weekday(Jan 4) - 1)`; the target day is
 /// that plus `(week - 1) * 7 + (dayOfWeek - 1)`, fed to `mktime()` which normalizes overflow
 /// (e.g. week 53 of a 52-week year rolls into the next year). Delegates to `$this->setTimestamp()`
-/// so the mutable/immutable result and timezone handling are shared with the other setters, then
-/// restores the microseconds that `setTimestamp()` resets (PHP's `setISODate()` keeps them) by
-/// assigning the property directly on the result, so an immutable receiver is cloned only once and
-/// no overridable `setMicrosecond()` runs.
+/// so the mutable/immutable result and timezone handling are shared with the other setters.
 #[cfg(test)]
 pub(super) const SET_ISODATE_SRC: &str = r#"<?php
 $h = (int)date("H", $this->timestamp);
@@ -155,20 +147,15 @@ $se = (int)date("s", $this->timestamp);
 $jan4 = __elephc_mktime_raw($h, $mi, $se, 1, 4, $year);
 $dow = (int)date("N", $jan4);
 $day = 4 - ($dow - 1) + ($week - 1) * 7 + ($dayOfWeek - 1);
-$us = $this->microsecond;
-$r = $this->setTimestamp(__elephc_mktime_raw($h, $mi, $se, 1, $day, $year));
-$r->microsecond = $us;
-return $r;
+return $this->setTimestamp(__elephc_mktime_raw($h, $mi, $se, 1, $day, $year));
 "#;
 
 /// `setISODate(int $year, int $week, int $dayOfWeek = 1): static` — set the date from an ISO 8601
-/// week date, keeping the time-of-day. The body is built as AST by `bodies::set_isodate()`
-/// (`SET_ISODATE_SRC` is its test-only transcribed oracle); it returns what `setTimestamp()`
-/// returns, so the return type is declared late-static `static` like that setter.
-pub(super) fn datetime_set_isodate() -> ClassMethod {
+/// week date, keeping the time-of-day. The body is the parsed `SET_ISODATE_SRC`; the return type
+/// is declared as `class_name` since synthetic methods do not get body-driven return inference.
+pub(super) fn datetime_set_isodate(class_name: &str) -> ClassMethod {
     let body = super::bodies::set_isodate();
     ClassMethod {
-        type_params: Vec::new(),
         name: "setISODate".to_string(),
         visibility: Visibility::Public,
         is_static: false,
@@ -189,7 +176,7 @@ pub(super) fn datetime_set_isodate() -> ClassMethod {
         variadic: None,
         variadic_by_ref: false,
         variadic_type: None,
-        return_type: Some(late_static_return()),
+        return_type: Some(TypeExpr::Named(Name::unqualified(class_name))),
         by_ref_return: false,
         body,
         span: dummy(),

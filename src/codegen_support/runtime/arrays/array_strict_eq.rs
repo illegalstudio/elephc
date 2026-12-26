@@ -64,9 +64,6 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #112");                                   // establish the helper stack frame
     emitter.instruction("stp x19, x20, [sp, #80]");                             // preserve callee-saved registers for the array pointers
     emitter.instruction("stp x21, x22, [sp, #96]");                             // preserve callee-saved registers for the two cursors
-    // -- every nested array re-enters here: below the stack floor, raise PHP's comparison Error --
-    crate::codegen_support::runtime::compare::stack_error::emit_stack_check(emitter, "__rt_array_strict_eq_level_ok", None);
-    emitter.label("__rt_array_strict_eq_level_ok");
 
     emitter.instruction("mov x19, x0");                                         // x19 = left array/hash pointer
     emitter.instruction("mov x20, x1");                                         // x20 = right array/hash pointer
@@ -182,7 +179,6 @@ fn emit_array_iter_next_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_array_iter_next_packed_ret");                   // return the synthesized tagged-scalar entry
 
     emitter.label("__rt_array_iter_next_packed_ret");
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x3", "x4", "x9", "__rt_array_iter_next_packed_tag_ready");
     emitter.instruction("mov x0, x13");                                         // x0 = next cursor
     emitter.instruction("mov x2, #-1");                                         // key high word = -1 marks an integer key
     emitter.instruction("ret");                                                 // x1 already holds the integer key = the index
@@ -203,7 +199,6 @@ fn emit_array_iter_next_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x3, x9");                                          // value tag into the uniform slot
     emitter.instruction("mov x4, x10");                                         // value low word into the uniform slot
     emitter.instruction("mov x5, x11");                                         // value high word into the uniform slot
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x3", "x4", "x9", "__rt_array_iter_next_hash_tag_ready");
     emitter.instruction("ret");                                                 // x0/x1/x2 already carry next cursor and key (lo, hi)
 }
 
@@ -225,9 +220,6 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r14");                                            // preserve callee-saved r14 (left cursor)
     emitter.instruction("push r15");                                            // preserve callee-saved r15 (right cursor)
     emitter.instruction("sub rsp, 96");                                         // reserve the Mixed value cells and key/cursor spill slots
-    // -- every nested array re-enters here: below the stack floor, raise PHP's comparison Error --
-    crate::codegen_support::runtime::compare::stack_error::emit_stack_check(emitter, "__rt_array_strict_eq_level_ok", None);
-    emitter.label("__rt_array_strict_eq_level_ok");
 
     emitter.instruction("mov r12, rdi");                                        // r12 = left array/hash pointer
     emitter.instruction("mov r13, rsi");                                        // r13 = right array/hash pointer
@@ -351,7 +343,6 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_iter_next_packed_ret");                 // return the synthesized tagged-scalar entry
 
     emitter.label("__rt_array_iter_next_packed_ret");
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_packed_tag_ready");
     emitter.instruction("lea rax, [rsi + 1]");                                  // next cursor = index + 1
     emitter.instruction("ret");                                                 // rcx/rdx carry the integer key; r8/r9/r10 the value
 
@@ -367,6 +358,5 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, r9");                                          // value tag from the hash entry
     emitter.instruction("mov r9, rcx");                                         // value low word from the hash entry
     emitter.instruction("mov rcx, rdi");                                        // key low word = the entry key pointer / int value
-    crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "r8", "r9", "r11", "__rt_array_iter_next_hash_tag_ready");
     emitter.instruction("ret");                                                 // rax=next cursor, rdx already holds the key high word
 }

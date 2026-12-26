@@ -1,14 +1,16 @@
 ---
 title: "cairo_line_to() - internals"
 description: "Compiler internals for cairo_line_to(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 412
 ---
 
 ## `cairo_line_to()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_line_to`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13489](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13489) (`cairo_line_to`)
 - **Function symbol**: `cairo_line_to()`
 
 

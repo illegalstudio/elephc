@@ -12,7 +12,6 @@
 //! - `HashGetForWrite` is a lookup that also WRITES: it separates the container the
 //!   matching entry holds and republishes it into that entry's value slot, whose
 //!   address comes from `__rt_hash_get`'s entry-address output (issue #580).
-//! - Value reads dereference boxed invoker markers retained by variadic array promotion.
 //! - `DescriptorArgSet` / `DescriptorArgKeyExists` share every one of those mechanics with
 //!   `HashSet` / `array_key_exists` and differ in exactly one place: the key is materialized
 //!   WITHOUT `__rt_hash_normalize_key`. A descriptor argument container keys parameter NAMES,
@@ -20,10 +19,8 @@
 
 use crate::codegen::{
     abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
-    REFERENCE_CELL_VALUE_TAG,
 };
 use crate::codegen::platform::Arch;
-use crate::codegen::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::ir::{Immediate, Instruction, ValueId};
 use crate::types::PhpType;
 
@@ -94,7 +91,6 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
     let hash = expect_operand(inst, 0)?;
     require_hash(ctx.value_php_type(hash)?.codegen_repr(), inst)?;
     require_hash_to_mixed_result(&inst.result_php_type.codegen_repr(), inst)?;
-    let helper = "__rt_hash_to_mixed";
     let done = ctx.next_label("hash_to_mixed_done");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -103,7 +99,7 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::NULL_SENTINEL);
             ctx.emitter.instruction("cmp x0, x9");                              // does the hash carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("b.eq {}", done));                 // missed-read sentinels pass through unconverted
-            abi::emit_call_label(ctx.emitter, helper);
+            abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(hash, "rdi")?;
@@ -113,7 +109,7 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
             abi::emit_load_int_immediate(ctx.emitter, "r10", crate::codegen::NULL_SENTINEL);
             ctx.emitter.instruction("cmp rdi, r10");                            // does the hash carry the in-band null-container sentinel?
             ctx.emitter.instruction(&format!("je {}", done));                   // missed-read sentinels pass through unconverted
-            abi::emit_call_label(ctx.emitter, helper);
+            abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
         }
     }
     ctx.emitter.label(&done);
@@ -131,12 +127,6 @@ pub(super) fn lower_hash_get(
     let value_ty = assoc_value_type(&ctx.value_php_type(hash)?, inst)?;
     require_hash_get_result(&value_ty, inst)?;
     let result_ty = inst.result_php_type.codegen_repr();
-    if result_ty == PhpType::Mixed && value_ty != PhpType::Mixed {
-        // The shared getter boxes typed hash hits and keeps a missing key as null.
-        return super::arrays::lower_array_get_runtime_mixed(
-            ctx, inst, hash, key, warn_on_missing, false,
-        );
-    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             lower_hash_get_aarch64(
@@ -332,51 +322,21 @@ fn lower_hash_get_for_write_x86_64(
 
 /// Lowers an associative-array insert/update through the shared hash runtime helper.
 pub(super) fn lower_hash_set(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_hash_set_with_replacement(ctx, inst, false)
-}
-
-/// Lowers an associative-array insert that detaches an existing reference binding.
-pub(super) fn lower_hash_set_value(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_hash_set_with_replacement(ctx, inst, true)
-}
-
-/// Shared `HashSet`/`HashSetValue` lowering; `replace_binding` selects the runtime helper.
-fn lower_hash_set_with_replacement(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    replace_binding: bool,
-) -> Result<()> {
     let hash = expect_operand(inst, 0)?;
     let key = expect_operand(inst, 1)?;
     let value = expect_operand(inst, 2)?;
     let hash_ty = ctx.value_php_type(hash)?;
     require_hash(hash_ty.clone(), inst)?;
     let storage_value_ty = assoc_value_type(&hash_ty, inst)?;
-    let value_ty = require_supported_hash_value(
-        hash_payload_value_type(ctx, value, &ctx.value_php_type(value)?, &storage_value_ty)?,
-        &storage_value_ty,
-        inst,
-    )?;
+    let value_ty = require_supported_hash_value(ctx.value_php_type(value)?, &storage_value_ty, inst)?;
+    let receiver = ReceiverPlace::resolve(ctx, hash)?;
+    receiver.prepare_consuming_storeback(ctx, hash)?;
     let normalization = if matches!(inst.immediate, Some(Immediate::Bool(true))) {
         HashKeyNormalization::PhpAlreadyDiagnosed
     } else {
         HashKeyNormalization::Php
     };
-    if let Some(property) = super::objects::in_place_property_container(ctx, hash)? {
-        // The property lent its own separated table: nothing is retained for the helper, and
-        // only a relocated table is published back.
-        let reload = hash_key_materialization_may_run_user_code(ctx, key)?.then_some(&property);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => lower_hash_set_aarch64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding)?,
-            Arch::X86_64 => lower_hash_set_x86_64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding)?,
-        }
-        return property.publish_relocated(ctx, hash);
-    }
-    let receiver = ReceiverPlace::resolve(ctx, hash)?;
-    receiver.prepare_consuming_storeback(ctx, hash)?;
     match ctx.emitter.target.arch {
-        Arch::AArch64 if replace_binding => lower_hash_set_aarch64_replacing(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization)?,
-        Arch::X86_64 if replace_binding => lower_hash_set_x86_64_replacing(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization)?,
         Arch::AArch64 => lower_hash_set_aarch64_with(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization)?,
         Arch::X86_64 => lower_hash_set_x86_64_with(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization)?,
     }
@@ -384,138 +344,6 @@ fn lower_hash_set_with_replacement(
     receiver.store_back_container_writeback(ctx, hash)?;
     ctx.writeback_global_array_source(hash)?;
     Ok(())
-}
-
-/// Lowers `HashEntrySetReference`: binds one hash entry to a live managed reference cell.
-///
-/// The entry may already belong to another reference set, so the write must DETACH it instead
-/// of writing through its cell. `__rt_hash_set_value` is the bucket-replacing sibling that
-/// performs that detachment, keeps an existing key's insertion position, and inserts a missing
-/// key at the end. The caller's cell is retained for the table before the helper stores it.
-pub(super) fn lower_hash_reference_set(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    let hash = expect_operand(inst, 0)?;
-    let key = expect_operand(inst, 1)?;
-    let cell = expect_operand(inst, 2)?;
-    require_hash(ctx.value_php_type(hash)?, inst)?;
-    if let Some(property) = super::objects::in_place_property_container(ctx, hash)? {
-        // The property lent its own separated table, so only a relocated table is published back.
-        let reload = hash_key_materialization_may_run_user_code(ctx, key)?.then_some(&property);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => lower_hash_reference_set_aarch64(ctx, hash, key, cell, reload)?,
-            Arch::X86_64 => lower_hash_reference_set_x86_64(ctx, hash, key, cell, reload)?,
-        }
-        return property.publish_relocated(ctx, hash);
-    }
-    let receiver = ReceiverPlace::resolve(ctx, hash)?;
-    receiver.prepare_consuming_storeback(ctx, hash)?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_hash_reference_set_aarch64(ctx, hash, key, cell, None)?,
-        Arch::X86_64 => lower_hash_reference_set_x86_64(ctx, hash, key, cell, None)?,
-    }
-    // Growth and copy-on-write can relocate the table, so the operand SSA carries the pointer
-    // the helper returned and the receiver republishes it.
-    ctx.store_result_value(hash)?;
-    receiver.store_back_container_writeback(ctx, hash)?;
-    ctx.writeback_global_array_source(hash)?;
-    Ok(())
-}
-
-/// Emits the AArch64 reference-entry write through `__rt_hash_set_value`.
-fn lower_hash_reference_set_aarch64(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    cell: ValueId,
-    reload: Option<&super::objects::InPlacePropertyContainer>,
-) -> Result<()> {
-    // Snapshot the borrowed cell and the table before key materialization can run a warning
-    // handler. Their SSA homes may be caller-saved, and the key helpers and `__rt_incref`
-    // clobber those registers.
-    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
-    ctx.load_value_to_reg(cell, "x0")?;
-    abi::emit_store_to_sp(ctx.emitter, "x0", 0);
-    ctx.load_value_to_reg(hash, "x0")?;
-    abi::emit_store_to_sp(ctx.emitter, "x0", 8);
-    materialize_hash_key_aarch64(ctx, key)?;
-    // The key pair is pushed below the reserved snapshot area, so the saved cell and table
-    // move up by one 16-byte slot until the pair is popped.
-    abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
-    if let Some(property) = reload {
-        property.reload(ctx, hash)?;
-        // The reload replaced the property's table pointer in the hash operand.
-        ctx.load_value_to_reg(hash, "x0")?;
-        abi::emit_store_to_sp(ctx.emitter, "x0", 24);
-    }
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x3", 16);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "x0", 24);
-    abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-    abi::emit_load_int_immediate(ctx.emitter, "x4", 0);
-    abi::emit_load_int_immediate(ctx.emitter, "x5", REFERENCE_CELL_VALUE_TAG as i64);
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
-    abi::emit_call_label(ctx.emitter, "__rt_hash_set_value");
-    Ok(())
-}
-
-/// Emits the x86_64 reference-entry write through `__rt_hash_set_value`.
-fn lower_hash_reference_set_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    cell: ValueId,
-    reload: Option<&super::objects::InPlacePropertyContainer>,
-) -> Result<()> {
-    // Snapshot the borrowed cell and the table before key materialization can run a warning
-    // handler. Their SSA homes may be caller-saved, and the key helpers and `__rt_incref`
-    // clobber those registers.
-    abi::emit_reserve_temporary_stack(ctx.emitter, 32);
-    ctx.load_value_to_reg(cell, "rax")?;
-    abi::emit_store_to_sp(ctx.emitter, "rax", 0);
-    ctx.load_value_to_reg(hash, "rdi")?;
-    abi::emit_store_to_sp(ctx.emitter, "rdi", 8);
-    materialize_hash_key_x86_64(ctx, key)?;
-    // The key pair is pushed below the reserved snapshot area, so the saved cell and table
-    // move up by one 16-byte slot until the pair is popped.
-    abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
-    if let Some(property) = reload {
-        property.reload(ctx, hash)?;
-        // The reload replaced the property's table pointer in the hash operand.
-        ctx.load_value_to_reg(hash, "rdi")?;
-        abi::emit_store_to_sp(ctx.emitter, "rdi", 24);
-    }
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rax", 16);
-    abi::emit_call_label(ctx.emitter, "__rt_incref");
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rcx", 16);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 24);
-    abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-    abi::emit_load_int_immediate(ctx.emitter, "r8", 0);
-    abi::emit_load_int_immediate(ctx.emitter, "r9", REFERENCE_CELL_VALUE_TAG as i64);
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
-    abi::emit_call_label(ctx.emitter, "__rt_hash_set_value");
-    Ok(())
-}
-
-/// Returns whether materializing `key` as a hash key can run user code.
-///
-/// A raw integer and a string normalize silently. A float, a nullable scalar or a boxed value
-/// can report a conversion diagnostic, and a warning handler may then replace the container the
-/// write was about to use.
-fn hash_key_materialization_may_run_user_code(
-    ctx: &FunctionContext<'_>,
-    key: ValueId,
-) -> Result<bool> {
-    let key_ty = ctx.value_php_type(key)?.codegen_repr();
-    if matches!(key_ty, PhpType::Int | PhpType::Bool | PhpType::Str) {
-        return Ok(false);
-    }
-    // Checked integer arithmetic reports a boxed PHP type while carrying a raw integer.
-    let raw_integer = ctx.value_ir_type(key)? == crate::ir::IrType::I64
-        && matches!(key_ty, PhpType::Mixed | PhpType::Union(_));
-    Ok(!raw_integer)
 }
 
 /// Whether a hash key goes through PHP's numeric-string normalization.
@@ -549,13 +377,11 @@ pub(super) fn lower_descriptor_arg_set(
     let hash_ty = ctx.value_php_type(hash)?;
     require_hash(hash_ty.clone(), inst)?;
     let storage_value_ty = assoc_value_type(&hash_ty, inst)?;
-    let value_ty = require_supported_hash_value(
-        hash_payload_value_type(ctx, value, &ctx.value_php_type(value)?, &storage_value_ty)?,
-        &storage_value_ty,
-        inst,
-    )?;
+    let value_ty = require_supported_hash_value(ctx.value_php_type(value)?, &storage_value_ty, inst)?;
     let receiver = ReceiverPlace::resolve(ctx, hash)?;
-    receiver.prepare_consuming_storeback(ctx, hash)?;
+    if let Some(slot) = receiver.slot() {
+        ctx.release_mutated_source_local_owner(slot, hash)?;
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_hash_set_aarch64_with(
             ctx, hash, key, value, &value_ty, &storage_value_ty, HashKeyNormalization::RawString,
@@ -648,17 +474,14 @@ pub(super) fn lower_hash_unset(ctx: &mut FunctionContext<'_>, inst: &Instruction
     let hash_ty = ctx.value_php_type(hash)?;
     require_hash(hash_ty.clone(), inst)?;
     let receiver = ReceiverPlace::resolve(ctx, hash)?;
-    receiver.prepare_consuming_storeback(ctx, hash)?;
+    if let Some(slot) = receiver.slot() {
+        ctx.release_mutated_source_local_owner(slot, hash)?;
+    }
     ctx.load_value_to_reg(hash, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
     abi::emit_call_label(ctx.emitter, "__rt_hash_ensure_unique");
     ctx.store_result_value(hash)?;
     receiver.store_back_container_writeback(ctx, hash)?;
     ctx.writeback_global_array_source(hash)?;
-    if matches!(ctx.value_php_type(key)?.codegen_repr(), PhpType::Float | PhpType::Mixed) {
-        ctx.load_value_to_result(hash)?;
-        super::offset_unset::lower_array_unset_with_key_diagnostics(ctx, key)?;
-        return store_unset_result(ctx, inst);
-    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             materialize_hash_key_aarch64(ctx, key)?;
@@ -675,68 +498,29 @@ pub(super) fn lower_hash_unset(ctx: &mut FunctionContext<'_>, inst: &Instruction
             abi::emit_call_label(ctx.emitter, "__rt_hash_unset");
         }
     }
-    store_unset_result(ctx, inst)
-}
-
-/// Stores the runtime collection flag (a removed value that may own a graph) while leaving the
-/// legacy hash-pointer result unused.
-pub(super) fn store_unset_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.result.is_none() { return Ok(()); }
-    // -- materialize the boolean result returned alongside the retired table pointer --
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, x1");                              // a removed value that may own a graph reports one
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdx");                            // consume the per-call flag before any later helper can clobber it
-        }
-    }
-    super::store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Lowers `$hash[] = $value` runtime fallback appends for associative arrays.
 pub(super) fn lower_hash_append(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let hash = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
-    if let Some(property) = super::objects::in_place_property_container(ctx, hash)? {
-        // Same in-place contract as `lower_hash_set`: no helper owner, publish-only write-back.
-        append_one_value_to_hash(ctx, hash, value, inst, &ReceiverPlace::Opaque, false)?;
-        return property.publish_relocated(ctx, hash);
-    }
+    let hash_ty = ctx.value_php_type(hash)?;
+    require_hash(hash_ty.clone(), inst)?;
+    let storage_value_ty = assoc_value_type(&hash_ty, inst)?;
+    let value_ty = require_supported_hash_value(ctx.value_php_type(value)?, &storage_value_ty, inst)?;
     let receiver = ReceiverPlace::resolve(ctx, hash)?;
-    append_one_value_to_hash(ctx, hash, value, inst, &receiver, false)?;
+    if let Some(slot) = receiver.slot() {
+        ctx.release_mutated_source_local_owner(slot, hash)?;
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => lower_hash_append_aarch64(ctx, hash, value, &value_ty, &storage_value_ty)?,
+        Arch::X86_64 => lower_hash_append_x86_64(ctx, hash, value, &value_ty, &storage_value_ty)?,
+    }
     ctx.store_result_value(hash)?;
     receiver.store_back_container_writeback(ctx, hash)?;
     ctx.writeback_global_array_source(hash)?;
     Ok(())
-}
-
-/// Appends one value at PHP's next automatic integer key: the `$hash[] = $value` primitive,
-/// without the receiver bookkeeping around it.
-///
-/// Shared with `array_push()` so both forms retain PHP append history and target parity.
-/// The receiver owner is prepared only after checking the next key, so an exhausted index
-/// cannot leak a reference. The caller publishes each result before inserting the next value.
-pub(super) fn append_one_value_to_hash(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    value: ValueId,
-    inst: &Instruction,
-    receiver: &ReceiverPlace,
-    repeated: bool,
-) -> Result<()> {
-    let hash_ty = ctx.value_php_type(hash)?;
-    require_hash(hash_ty.clone(), inst)?;
-    let storage_value_ty = assoc_value_type(&hash_ty, inst)?;
-    let value_ty = require_supported_hash_value(
-        hash_payload_value_type(ctx, value, &ctx.value_php_type(value)?, &storage_value_ty)?,
-        &storage_value_ty,
-        inst,
-    )?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_hash_append_aarch64(ctx, hash, value, &value_ty, &storage_value_ty, receiver, repeated),
-        Arch::X86_64 => lower_hash_append_x86_64(ctx, hash, value, &value_ty, &storage_value_ty, receiver, repeated),
-    }
 }
 
 /// Lowers associative+associative array union through the shared hash helper.
@@ -821,7 +605,9 @@ pub(super) fn lower_hash_spread(ctx: &mut FunctionContext<'_>, inst: &Instructio
     require_hash(ctx.value_php_type(dest)?, inst)?;
     require_hash(ctx.value_php_type(source)?, inst)?;
     let receiver = ReceiverPlace::resolve(ctx, dest)?;
-    receiver.prepare_consuming_storeback(ctx, dest)?;
+    if let Some(slot) = receiver.slot() {
+        ctx.release_mutated_source_local_owner(slot, dest)?;
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(dest, "x0")?;
@@ -957,7 +743,7 @@ pub(super) fn lower_hash_set_aarch64(
 }
 
 /// Lowers an associative-array write for AArch64 targets under a chosen key normalization.
-pub(super) fn lower_hash_set_aarch64_with(
+fn lower_hash_set_aarch64_with(
     ctx: &mut FunctionContext<'_>,
     hash: ValueId,
     key: ValueId,
@@ -966,53 +752,13 @@ pub(super) fn lower_hash_set_aarch64_with(
     storage_value_ty: &PhpType,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    lower_hash_set_aarch64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false,
-    )
-}
-
-/// Lowers an AArch64 associative-array write that replaces an existing reference binding.
-pub(super) fn lower_hash_set_aarch64_replacing(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    value: ValueId,
-    value_ty: &PhpType,
-    storage_value_ty: &PhpType,
-    normalization: HashKeyNormalization,
-) -> Result<()> {
-    lower_hash_set_aarch64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true,
-    )
-}
-
-/// Lowers an AArch64 associative-array write, re-reading an in-place property receiver after
-/// the key conversion when `reload` names one.
-fn lower_hash_set_aarch64_reloading(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    value: ValueId,
-    value_ty: &PhpType,
-    storage_value_ty: &PhpType,
-    normalization: HashKeyNormalization,
-    reload: Option<&super::objects::InPlacePropertyContainer>,
-    replace_binding: bool,
-) -> Result<()> {
-    let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     materialize_hash_key_aarch64_with(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
-    if let Some(property) = reload {
-        property.reload(ctx, hash)?;
-    }
     materialize_hash_value_aarch64(ctx, value, value_ty, storage_value_ty)?;
     abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
     ctx.load_value_to_reg(hash, "x0")?;
     abi::emit_load_int_immediate(ctx.emitter, "x5", hash_set_value_tag(value_ty, storage_value_ty));
-    let staged = super::ownership::stage_string_byte_view(ctx, key, "x1", "x2");
-    let helper = if replace_binding { "__rt_hash_set_value" } else { "__rt_hash_set" };
-    abi::emit_call_label(ctx.emitter, helper);
-    super::ownership::release_string_byte_stage(ctx, staged);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     Ok(())
 }
 
@@ -1023,20 +769,12 @@ fn lower_hash_append_aarch64(
     value: ValueId,
     value_ty: &PhpType,
     storage_value_ty: &PhpType,
-    receiver: &ReceiverPlace,
-    repeated: bool,
 ) -> Result<()> {
-    let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     ctx.emitter.instruction("sub sp, sp, #32");                                 // reserve temporary slots for the hash pointer and computed append key
     ctx.load_value_to_reg(hash, "x0")?;
     ctx.emitter.instruction("str x0, [sp, #0]");                                // preserve the hash pointer across value materialization
     abi::emit_call_label(ctx.emitter, "__rt_hash_next_index");
     ctx.emitter.instruction("str x0, [sp, #8]");                                // preserve the checked next index before acquiring a value owner
-    if repeated {
-        receiver.reprepare_consuming_storeback(ctx, hash)?;
-    } else {
-        receiver.prepare_consuming_storeback(ctx, hash)?;
-    }
     materialize_hash_value_aarch64(ctx, value, value_ty, storage_value_ty)?;
     ctx.emitter.instruction("ldr x0, [sp, #0]");                                // pass the hash pointer to hash_set
     ctx.emitter.instruction("ldr x1, [sp, #8]");                                // pass the computed integer append key
@@ -1062,7 +800,7 @@ pub(super) fn lower_hash_set_x86_64(
 }
 
 /// Lowers an associative-array write for x86_64 targets under a chosen key normalization.
-pub(super) fn lower_hash_set_x86_64_with(
+fn lower_hash_set_x86_64_with(
     ctx: &mut FunctionContext<'_>,
     hash: ValueId,
     key: ValueId,
@@ -1071,53 +809,13 @@ pub(super) fn lower_hash_set_x86_64_with(
     storage_value_ty: &PhpType,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    lower_hash_set_x86_64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false,
-    )
-}
-
-/// Lowers an x86_64 associative-array write that replaces an existing reference binding.
-pub(super) fn lower_hash_set_x86_64_replacing(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    value: ValueId,
-    value_ty: &PhpType,
-    storage_value_ty: &PhpType,
-    normalization: HashKeyNormalization,
-) -> Result<()> {
-    lower_hash_set_x86_64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true,
-    )
-}
-
-/// Lowers an x86_64 associative-array write, re-reading an in-place property receiver after
-/// the key conversion when `reload` names one.
-fn lower_hash_set_x86_64_reloading(
-    ctx: &mut FunctionContext<'_>,
-    hash: ValueId,
-    key: ValueId,
-    value: ValueId,
-    value_ty: &PhpType,
-    storage_value_ty: &PhpType,
-    normalization: HashKeyNormalization,
-    reload: Option<&super::objects::InPlacePropertyContainer>,
-    replace_binding: bool,
-) -> Result<()> {
-    let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     materialize_hash_key_x86_64_with(ctx, key, normalization)?;
     abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
-    if let Some(property) = reload {
-        property.reload(ctx, hash)?;
-    }
     materialize_hash_value_x86_64(ctx, value, value_ty, storage_value_ty)?;
     abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
     ctx.load_value_to_reg(hash, "rdi")?;
     abi::emit_load_int_immediate(ctx.emitter, "r9", hash_set_value_tag(value_ty, storage_value_ty));
-    let staged = super::ownership::stage_string_byte_view(ctx, key, "rsi", "rdx");
-    let helper = if replace_binding { "__rt_hash_set_value" } else { "__rt_hash_set" };
-    abi::emit_call_label(ctx.emitter, helper);
-    super::ownership::release_string_byte_stage(ctx, staged);
+    abi::emit_call_label(ctx.emitter, "__rt_hash_set");
     Ok(())
 }
 
@@ -1128,20 +826,12 @@ fn lower_hash_append_x86_64(
     value: ValueId,
     value_ty: &PhpType,
     storage_value_ty: &PhpType,
-    receiver: &ReceiverPlace,
-    repeated: bool,
 ) -> Result<()> {
-    let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     ctx.emitter.instruction("sub rsp, 32");                                     // reserve aligned slots for the hash pointer and computed append key
     ctx.load_value_to_reg(hash, "rdi")?;
     ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                        // preserve the hash pointer across value materialization
     abi::emit_call_label(ctx.emitter, "__rt_hash_next_index");
     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");                    // preserve the checked next index before acquiring a value owner
-    if repeated {
-        receiver.reprepare_consuming_storeback(ctx, hash)?;
-    } else {
-        receiver.prepare_consuming_storeback(ctx, hash)?;
-    }
     materialize_hash_value_x86_64(ctx, value, value_ty, storage_value_ty)?;
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                        // pass the hash pointer to hash_set
     ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");                    // pass the computed integer append key
@@ -1170,16 +860,6 @@ pub(super) fn materialize_hash_key_aarch64_with(
     key: ValueId,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    // Gate on the IR type before the PHP type: `Op::IChecked*` (what `$i++` and `$j + 1`
-    // lower to) reports PHP `Mixed` while its runtime value is a RAW INTEGER, and unboxing that
-    // word as a cell pointer crashed every hash write or read keyed by a loop counter.
-    if ctx.value_ir_type(key)? == crate::ir::IrType::I64
-        && matches!(ctx.value_php_type(key)?, PhpType::Mixed | PhpType::Union(_))
-    {
-        ctx.load_value_to_reg(key, "x1")?;
-        abi::emit_load_int_immediate(ctx.emitter, "x2", -1);
-        return Ok(());
-    }
     match ctx.value_php_type(key)? {
         PhpType::Str => {
             ctx.load_string_value_to_regs(key, "x1", "x2")?;
@@ -1225,6 +905,13 @@ pub(super) fn materialize_hash_key_aarch64_with(
             emit_empty_string_hash_key_aarch64(ctx);
             Ok(())
         }
+        PhpType::Object(_) => {
+            // An object key keeps its pointer in key_lo with the -2 sentinel in key_hi, so
+            // mixed-receiver object dispatch (ArrayAccess) can recover the real object.
+            ctx.load_value_to_reg(key, "x1")?;
+            abi::emit_load_int_immediate(ctx.emitter, "x2", -2);
+            Ok(())
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             materialize_mixed_hash_key_aarch64(ctx, key, normalization)
         }
@@ -1251,16 +938,6 @@ pub(super) fn materialize_hash_key_x86_64_with(
     key: ValueId,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    // Gate on the IR type before the PHP type: `Op::IChecked*` (what `$i++` and `$j + 1`
-    // lower to) reports PHP `Mixed` while its runtime value is a RAW INTEGER, and unboxing that
-    // word as a cell pointer crashed every hash write or read keyed by a loop counter.
-    if ctx.value_ir_type(key)? == crate::ir::IrType::I64
-        && matches!(ctx.value_php_type(key)?, PhpType::Mixed | PhpType::Union(_))
-    {
-        ctx.load_value_to_reg(key, "rsi")?;
-        abi::emit_load_int_immediate(ctx.emitter, "rdx", -1);
-        return Ok(());
-    }
     match ctx.value_php_type(key)? {
         PhpType::Str => {
             ctx.load_string_value_to_regs(key, "rax", "rdx")?;
@@ -1305,6 +982,13 @@ pub(super) fn materialize_hash_key_x86_64_with(
         // emitted as a zero-length string key (rdx = 0 signals a string key).
         PhpType::Void | PhpType::Never => {
             emit_empty_string_hash_key_x86_64(ctx);
+            Ok(())
+        }
+        PhpType::Object(_) => {
+            // An object key keeps its pointer in key_lo with the -2 sentinel in key_hi, so
+            // mixed-receiver object dispatch (ArrayAccess) can recover the real object.
+            ctx.load_value_to_reg(key, "rsi")?;
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", -2);
             Ok(())
         }
         PhpType::Mixed | PhpType::Union(_) => {
@@ -1357,72 +1041,16 @@ pub(super) fn emit_undefined_hash_key_warning_x86_64(
     Ok(())
 }
 
-/// Reads a proven `int|float` cell as a hash key on AArch64 without the generic unbox call.
-///
-/// The numeric frame proof guarantees the cell (a frame cell or a heap box) holds a concrete
-/// int or float tag, never a string, null or nested box, so only the float conversion remains.
-fn materialize_numeric_cell_key_aarch64(
-    ctx: &mut FunctionContext<'_>,
-    key: ValueId,
-    normalization: HashKeyNormalization,
-) -> Result<()> {
-    let integer = ctx.next_label("numeric_key_int");
-    ctx.load_value_to_reg(key, "x0")?;
-    ctx.emitter.instruction("ldr x1, [x0, #8]");                                // load the numeric payload word as the candidate key
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the cell's int-or-float runtime tag
-    ctx.emitter.instruction("cmp x9, #2");                                      // runtime tag 2 = float, which PHP truncates to an int key
-    ctx.emitter.instruction(&format!("b.ne {}", integer));                      // an int payload is already the key
-    ctx.emitter.instruction("fmov d0, x1");                                     // move the raw IEEE-754 payload bits into an FP register
-    if normalization == HashKeyNormalization::PhpAlreadyDiagnosed {
-        abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
-        ctx.emitter.instruction("mov x0, x9");                                  // recover the normalized PHP integer key without another warning
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
-    }
-    ctx.emitter.instruction("mov x1, x0");                                      // use the diagnosed PHP integer key
-    ctx.emitter.label(&integer);
-    ctx.emitter.instruction("mov x2, #-1");                                     // key_hi sentinel marks a numeric key as an integer key
-    Ok(())
-}
-
-/// Reads a proven `int|float` cell as a hash key on x86_64 without the generic unbox call.
-///
-/// See the AArch64 twin: the cell's tag is int or float by proof.
-fn materialize_numeric_cell_key_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    key: ValueId,
-    normalization: HashKeyNormalization,
-) -> Result<()> {
-    let integer = ctx.next_label("numeric_key_int");
-    ctx.load_value_to_reg(key, "rax")?;
-    ctx.emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                    // load the numeric payload word as the candidate key
-    ctx.emitter.instruction("cmp QWORD PTR [rax], 2");                          // runtime tag 2 = float, which PHP truncates to an int key
-    ctx.emitter.instruction(&format!("jne {}", integer));                       // an int payload is already the key
-    ctx.emitter.instruction("movq xmm0, rsi");                                  // move the raw IEEE-754 payload bits into an FP register
-    if normalization == HashKeyNormalization::PhpAlreadyDiagnosed {
-        abi::emit_call_label(ctx.emitter, "__rt_php_float_to_int");
-        ctx.emitter.instruction("mov rax, r11");                                // recover the normalized PHP integer key without another warning
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_float_key_to_int");
-    }
-    ctx.emitter.instruction("mov rsi, rax");                                    // use the diagnosed PHP integer key
-    ctx.emitter.label(&integer);
-    ctx.emitter.instruction("mov rdx, -1");                                     // key_hi sentinel marks a numeric key as an integer key
-    Ok(())
-}
-
 /// Materializes a boxed Mixed key as the AArch64 hash key pair `x1`/`x2`.
 fn materialize_mixed_hash_key_aarch64(
     ctx: &mut FunctionContext<'_>,
     key: ValueId,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    if crate::codegen::stack_numeric::numeric_value(ctx.function, &ctx.numeric_values, key) {
-        return materialize_numeric_cell_key_aarch64(ctx, key, normalization);
-    }
     let string_key = ctx.next_label("mixed_hash_key_string");
     let null_key = ctx.next_label("mixed_hash_key_null");
     let float_key = ctx.next_label("mixed_hash_key_float");
+    let obj_key = ctx.next_label("mixed_hash_key_obj");
     let scalar_key = ctx.next_label("mixed_hash_key_scalar");
     let done = ctx.next_label("mixed_hash_key_done");
     ctx.load_value_to_reg(key, "x0")?;
@@ -1437,8 +1065,13 @@ fn materialize_mixed_hash_key_aarch64(
     ctx.emitter.instruction(&format!("b.eq {}", scalar_key));                   // keep boolean keys as integer hash keys
     ctx.emitter.instruction("cmp x0, #2");                                      // float mixed keys truncate toward zero, exactly like PHP
     ctx.emitter.instruction(&format!("b.eq {}", float_key));                    // route float keys through the truncating conversion
+    ctx.emitter.instruction("cmp x0, #6");                                      // object mixed keys keep their payload pointer with the -2 sentinel
+    ctx.emitter.instruction(&format!("b.eq {}", obj_key));                      // route object keys to the object-key path
     ctx.emitter.instruction("mov x1, #0");                                      // unsupported mixed key tags fall back to integer key zero
     ctx.emitter.instruction(&format!("b {}", scalar_key));                      // the float arm sits between here and the scalar path
+    ctx.emitter.label(&obj_key);
+    ctx.emitter.instruction("mov x2, #-2");                                     // key_hi = -2 marks an object key; key_lo already holds the pointer
+    ctx.emitter.instruction(&format!("b {}", done));
     ctx.emitter.label(&float_key);
     ctx.emitter.instruction("fmov d0, x1");                                     // move the raw IEEE-754 payload bits into an FP register
     if normalization == HashKeyNormalization::PhpAlreadyDiagnosed {
@@ -1468,12 +1101,10 @@ fn materialize_mixed_hash_key_x86_64(
     key: ValueId,
     normalization: HashKeyNormalization,
 ) -> Result<()> {
-    if crate::codegen::stack_numeric::numeric_value(ctx.function, &ctx.numeric_values, key) {
-        return materialize_numeric_cell_key_x86_64(ctx, key, normalization);
-    }
     let string_key = ctx.next_label("mixed_hash_key_string");
     let null_key = ctx.next_label("mixed_hash_key_null");
     let float_key = ctx.next_label("mixed_hash_key_float");
+    let obj_key = ctx.next_label("mixed_hash_key_obj");
     let scalar_key = ctx.next_label("mixed_hash_key_scalar");
     let done = ctx.next_label("mixed_hash_key_done");
     ctx.load_value_to_reg(key, "rax")?;
@@ -1488,9 +1119,15 @@ fn materialize_mixed_hash_key_x86_64(
     ctx.emitter.instruction(&format!("je {}", scalar_key));                     // keep boolean keys as integer hash keys
     ctx.emitter.instruction("cmp rax, 2");                                      // float mixed keys truncate toward zero, exactly like PHP
     ctx.emitter.instruction(&format!("je {}", float_key));                      // route float keys through the truncating conversion
+    ctx.emitter.instruction("cmp rax, 6");                                      // object mixed keys keep their payload pointer with the -2 sentinel
+    ctx.emitter.instruction(&format!("je {}", obj_key));                        // route object keys to the object-key path
     ctx.emitter.instruction("xor esi, esi");                                    // unsupported mixed key tags fall back to integer key zero
     ctx.emitter.instruction("mov rdx, -1");                                     // key_hi sentinel marks fallback mixed keys as integers
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip string-key normalization after fallback selection
+    ctx.emitter.label(&obj_key);
+    ctx.emitter.instruction("mov rsi, rdi");                                    // key_lo = object payload pointer
+    ctx.emitter.instruction("mov rdx, -2");                                     // key_hi = -2 marks an object key
+    ctx.emitter.instruction(&format!("jmp {}", done));                          // skip string-key normalization after the object-key selection
     ctx.emitter.label(&float_key);
     ctx.emitter.instruction("movq xmm0, rdi");                                  // move the raw IEEE-754 payload bits into an FP register
     if normalization == HashKeyNormalization::PhpAlreadyDiagnosed {
@@ -1554,11 +1191,7 @@ fn materialize_hash_value_aarch64(
         return materialize_hash_mixed_value_for_concrete_storage_aarch64(ctx, value, storage_value_ty);
     }
     match value_ty {
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Float
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Float => {
             ctx.load_value_to_reg(value, "x3")?;
             ctx.emitter.instruction("mov x4, xzr");                             // scalar associative-array payloads leave the high value word empty
         }
@@ -1570,7 +1203,7 @@ fn materialize_hash_value_aarch64(
         }
         PhpType::Str => {
             ctx.load_string_value_to_regs(value, "x1", "x2")?;
-            super::ownership::persist_loaded_string(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
             ctx.emitter.instruction("mov x3, x1");                              // pass the owned string pointer as the hash value low word
             ctx.emitter.instruction("mov x4, x2");                              // pass the owned string length as the hash value high word
         }
@@ -1604,11 +1237,7 @@ fn materialize_hash_value_x86_64(
         return materialize_hash_mixed_value_for_concrete_storage_x86_64(ctx, value, storage_value_ty);
     }
     match value_ty {
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Float
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Float => {
             ctx.load_value_to_reg(value, "rcx")?;
             ctx.emitter.instruction("xor r8, r8");                              // scalar associative-array payloads leave the high value word empty
         }
@@ -1620,7 +1249,7 @@ fn materialize_hash_value_x86_64(
         }
         PhpType::Str => {
             ctx.load_string_value_to_regs(value, "rax", "rdx")?;
-            super::ownership::persist_loaded_string(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
             ctx.emitter.instruction("mov rcx, rax");                            // pass the owned string pointer as the hash value low word
             ctx.emitter.instruction("mov r8, rdx");                             // pass the owned string length as the hash value high word
         }
@@ -1769,11 +1398,11 @@ fn materialize_hash_mixed_value_aarch64(
         return Ok(());
     }
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
-        && (value_ty == &PhpType::TaggedScalar || crate::types::is_nullable_pointer_type(value_ty))
+        && value_ty == &PhpType::TaggedScalar
     {
         box_hash_value_for_mixed_storage(ctx, value, value_ty)?;
-        ctx.emitter.instruction("mov x3, x0");                                  // pass the boxed tagged-scalar or ?ptr Mixed cell as the hash value low word
-        ctx.emitter.instruction("mov x4, xzr");                                 // boxed Mixed cells do not use the high payload word
+        ctx.emitter.instruction("mov x3, x0");                                  // pass the boxed tagged-scalar Mixed cell as the hash value low word
+        ctx.emitter.instruction("mov x4, xzr");                                 // boxed tagged-scalar Mixed cells do not use the high payload word
         return Ok(());
     }
     materialize_hash_concrete_value_aarch64(ctx, value, value_ty)
@@ -1800,11 +1429,11 @@ fn materialize_hash_mixed_value_x86_64(
         return Ok(());
     }
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
-        && (value_ty == &PhpType::TaggedScalar || crate::types::is_nullable_pointer_type(value_ty))
+        && value_ty == &PhpType::TaggedScalar
     {
         box_hash_value_for_mixed_storage(ctx, value, value_ty)?;
-        ctx.emitter.instruction("mov rcx, rax");                                // pass the boxed tagged-scalar or ?ptr Mixed cell as the hash value low word
-        ctx.emitter.instruction("xor r8, r8");                                  // boxed Mixed cells do not use the high payload word
+        ctx.emitter.instruction("mov rcx, rax");                                // pass the boxed tagged-scalar Mixed cell as the hash value low word
+        ctx.emitter.instruction("xor r8, r8");                                  // boxed tagged-scalar Mixed cells do not use the high payload word
         return Ok(());
     }
     materialize_hash_concrete_value_x86_64(ctx, value, value_ty)
@@ -1817,57 +1446,23 @@ fn box_hash_value_for_mixed_storage(
     value_ty: &PhpType,
 ) -> Result<()> {
     ctx.load_value_to_result(value)?;
-    // A `?ptr<T>` keeps its declared union, so address 0 boxes as PHP null.
-    let box_ty = if crate::types::is_nullable_pointer_type(value_ty) {
-        value_ty.clone()
-    } else {
-        value_ty.codegen_repr()
-    };
     if ctx.value_can_own_mixed_box_source(value)? {
-        emit_box_current_owned_value_as_mixed(ctx.emitter, &box_ty);
+        emit_box_current_owned_value_as_mixed(ctx.emitter, &value_ty.codegen_repr());
     } else {
-        emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        emit_box_current_value_as_mixed(ctx.emitter, &value_ty.codegen_repr());
     }
     Ok(())
-}
-
-/// Returns the type a hash payload is stored as.
-///
-/// A `?ptr<T>` entering `mixed` storage keeps its declared union, so it is boxed with address 0
-/// as PHP null (and a live address as an integer) instead of being tagged as a raw pointer. A
-/// resource keeps its own type so the entry is tagged as a resource, not as its integer id.
-fn hash_payload_value_type(
-    ctx: &FunctionContext<'_>,
-    value: ValueId,
-    value_ty: &PhpType,
-    storage_value_ty: &PhpType,
-) -> Result<PhpType> {
-    if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable) {
-        let raw_ty = ctx.raw_value_php_type(value)?;
-        if crate::types::is_nullable_pointer_type(&raw_ty)
-            || matches!(raw_ty, PhpType::Resource(_))
-        {
-            return Ok(raw_ty);
-        }
-    }
-    Ok(value_ty.clone())
 }
 
 /// Returns the runtime value tag to store for one hash-set payload.
 fn hash_set_value_tag(value_ty: &PhpType, storage_value_ty: &PhpType) -> i64 {
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable) {
-        if value_ty.codegen_repr() == PhpType::TaggedScalar
-            || crate::types::is_nullable_pointer_type(value_ty)
-        {
+        if value_ty.codegen_repr() == PhpType::TaggedScalar {
             return crate::codegen::runtime_value_tag(&PhpType::Mixed) as i64;
-        }
-        if matches!(value_ty, PhpType::Resource(_)) {
-            return crate::codegen::runtime_value_tag(value_ty) as i64;
         }
         crate::codegen::runtime_value_tag(&value_ty.codegen_repr()) as i64
     } else {
-        // A pointer hash entry is a raw `?ptr<T>` word that dynamic readers show as null for 0.
-        crate::codegen::container_value_tag(storage_value_ty)
+        crate::codegen::runtime_value_tag(storage_value_ty) as i64
     }
 }
 
@@ -1882,24 +1477,13 @@ fn materialize_hash_concrete_value_aarch64(
             ctx.emitter.instruction("mov x3, xzr");                             // null associative-array payloads use a zero low word
             ctx.emitter.instruction("mov x4, xzr");                             // null associative-array payloads use a zero high word
         }
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Float
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_)
-        | PhpType::Resource(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Callable | PhpType::Float => {
             ctx.load_value_to_reg(value, "x3")?;
             ctx.emitter.instruction("mov x4, xzr");                             // scalar associative-array payloads leave the high value word empty
         }
-        PhpType::Callable => {
-            ctx.load_value_to_result(value)?;
-            retain_hash_refcounted_value_if_borrowed(ctx, value, value_ty)?;
-            ctx.emitter.instruction("mov x3, x0");                              // preserve the raw callable descriptor tag with its retained payload
-            ctx.emitter.instruction("mov x4, xzr");                             // callable descriptors leave the high payload word empty
-        }
         PhpType::Str => {
             ctx.load_string_value_to_regs(value, "x1", "x2")?;
-            super::ownership::persist_loaded_string(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
             ctx.emitter.instruction("mov x3, x1");                              // pass the owned string pointer as the hash value low word
             ctx.emitter.instruction("mov x4, x2");                              // pass the owned string length as the hash value high word
         }
@@ -1930,24 +1514,13 @@ fn materialize_hash_concrete_value_x86_64(
             ctx.emitter.instruction("xor rcx, rcx");                            // null associative-array payloads use a zero low word
             ctx.emitter.instruction("xor r8, r8");                              // null associative-array payloads use a zero high word
         }
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Float
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_)
-        | PhpType::Resource(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Callable | PhpType::Float => {
             ctx.load_value_to_reg(value, "rcx")?;
             ctx.emitter.instruction("xor r8, r8");                              // scalar associative-array payloads leave the high value word empty
         }
-        PhpType::Callable => {
-            ctx.load_value_to_result(value)?;
-            retain_hash_refcounted_value_if_borrowed(ctx, value, value_ty)?;
-            ctx.emitter.instruction("mov rcx, rax");                            // preserve the raw callable descriptor tag with its retained payload
-            ctx.emitter.instruction("xor r8, r8");                              // callable descriptors leave the high payload word empty
-        }
         PhpType::Str => {
             ctx.load_string_value_to_regs(value, "rax", "rdx")?;
-            super::ownership::persist_loaded_string(ctx, value)?;
+            abi::emit_call_label(ctx.emitter, "__rt_str_persist");
             ctx.emitter.instruction("mov rcx, rax");                            // pass the owned string pointer as the hash value low word
             ctx.emitter.instruction("mov r8, rdx");                             // pass the owned string length as the hash value high word
         }
@@ -1985,8 +1558,6 @@ pub(super) fn hash_get_supports_value_type(value_ty: &PhpType) -> bool {
             | PhpType::Float
             | PhpType::Str
             | PhpType::Mixed
-            | PhpType::Pointer(_)
-            | PhpType::Buffer(_)
     ) || value_ty.is_refcounted()
 }
 
@@ -1997,40 +1568,11 @@ pub(super) fn emit_hash_get_success_aarch64(
     result_ty: &PhpType,
     for_write: bool,
 ) -> Result<()> {
-    // An integer hash can hold PHP's `null` as a tag-8 entry (a promotable `array<int>` local
-    // stores a null write that way); a nullable read returns it as the tagged null.
-    let null_entry = (matches!(value_ty, PhpType::Int) && matches!(result_ty, PhpType::TaggedScalar))
-        .then(|| (ctx.next_label("hash_get_null_entry"), ctx.next_label("hash_get_entry_done")));
-    if let Some((null_label, _)) = &null_entry {
-        ctx.emitter.instruction("cmp x3, #8");                                  // does the entry carry the runtime null tag?
-        ctx.emitter.instruction(&format!("b.eq {null_label}"));                 // read a null entry as the tagged null
-    }
-    let result = emit_hash_get_success_aarch64_entry(ctx, value_ty, result_ty, for_write);
-    if let Some((null_label, done_label)) = null_entry {
-        ctx.emitter.instruction(&format!("b {done_label}"));                    // skip the null entry result
-        ctx.emitter.label(&null_label);
-        crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
-        ctx.emitter.label(&done_label);
-    }
-    result
-}
-
-/// Moves a found AArch64 hash entry's payload into the canonical result registers.
-fn emit_hash_get_success_aarch64_entry(
-    ctx: &mut FunctionContext<'_>,
-    value_ty: &PhpType,
-    result_ty: &PhpType,
-    for_write: bool,
-) -> Result<()> {
     if !matches!(value_ty, PhpType::Mixed) {
         emit_hash_get_concrete_reference_payload_aarch64(ctx);
     }
     match value_ty {
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Callable
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("mov x0, x1");                              // move the borrowed hash scalar payload into the standard integer result
             if matches!(value_ty, PhpType::Callable) {
                 abi::emit_incref_if_refcounted(ctx.emitter, value_ty);
@@ -2067,40 +1609,11 @@ pub(super) fn emit_hash_get_success_x86_64(
     result_ty: &PhpType,
     for_write: bool,
 ) -> Result<()> {
-    // An integer hash can hold PHP's `null` as a tag-8 entry (a promotable `array<int>` local
-    // stores a null write that way); a nullable read returns it as the tagged null.
-    let null_entry = (matches!(value_ty, PhpType::Int) && matches!(result_ty, PhpType::TaggedScalar))
-        .then(|| (ctx.next_label("hash_get_null_entry"), ctx.next_label("hash_get_entry_done")));
-    if let Some((null_label, _)) = &null_entry {
-        ctx.emitter.instruction("cmp rcx, 8");                                  // does the entry carry the runtime null tag?
-        ctx.emitter.instruction(&format!("je {null_label}"));                   // read a null entry as the tagged null
-    }
-    let result = emit_hash_get_success_x86_64_entry(ctx, value_ty, result_ty, for_write);
-    if let Some((null_label, done_label)) = null_entry {
-        ctx.emitter.instruction(&format!("jmp {done_label}"));                  // skip the null entry result
-        ctx.emitter.label(&null_label);
-        crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
-        ctx.emitter.label(&done_label);
-    }
-    result
-}
-
-/// Moves a found x86_64 hash entry's payload into the canonical result registers.
-fn emit_hash_get_success_x86_64_entry(
-    ctx: &mut FunctionContext<'_>,
-    value_ty: &PhpType,
-    result_ty: &PhpType,
-    for_write: bool,
-) -> Result<()> {
     if !matches!(value_ty, PhpType::Mixed) {
         emit_hash_get_concrete_reference_payload_x86_64(ctx);
     }
     match value_ty {
-        PhpType::Int
-        | PhpType::Bool
-        | PhpType::Callable
-        | PhpType::Pointer(_)
-        | PhpType::Buffer(_) => {
+        PhpType::Int | PhpType::Bool | PhpType::Callable => {
             ctx.emitter.instruction("mov rax, rdi");                            // move the borrowed hash scalar payload into the standard integer result
             if matches!(value_ty, PhpType::Callable) {
                 abi::emit_incref_if_refcounted(ctx.emitter, value_ty);
@@ -2168,7 +1681,7 @@ fn emit_hash_get_mixed_success_aarch64(ctx: &mut FunctionContext<'_>, for_write:
     if for_write {
         abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     } else {
-        emit_hash_mixed_value_read(ctx);
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");                  // detach values while preserving shared PHP resource identity
     }
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip on-demand boxing for already boxed entries
     ctx.emitter.label(&box_label);
@@ -2187,41 +1700,13 @@ fn emit_hash_get_mixed_success_x86_64(ctx: &mut FunctionContext<'_>, for_write: 
     if for_write {
         abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     } else {
-        emit_hash_mixed_value_read(ctx);
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");                  // detach values while preserving shared PHP resource identity
     }
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip on-demand boxing for already boxed entries
     ctx.emitter.label(&box_label);
     ctx.emitter.instruction("mov rax, rcx");                                    // pass the concrete entry tag to the Mixed boxing helper
     abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
     ctx.emitter.label(&done_label);
-}
-
-/// Dereferences an invoker marker, or clones an ordinary boxed hash value for a value read.
-fn emit_hash_mixed_value_read(ctx: &mut FunctionContext<'_>) {
-    let ordinary = ctx.next_label("hash_get_mixed_ordinary");
-    let done = ctx.next_label("hash_get_mixed_value_done");
-    let result = abi::int_result_reg(ctx.emitter);
-    // -- distinguish a boxed invoker reference from an ordinary value --
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &ordinary);
-    let tag = abi::secondary_scratch_reg(ctx.emitter);
-    abi::emit_load_from_address(ctx.emitter, tag, result, 0);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, #{INVOKER_ARG_REF_CELL_TAG}")); // boxed invoker markers hold referenced caller storage rather than a scalar payload
-            ctx.emitter.instruction(&format!("b.ne {ordinary}"));               // ordinary cells keep their existing detached read behavior
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {tag}, {INVOKER_ARG_REF_CELL_TAG}")); // boxed invoker markers hold referenced caller storage rather than a scalar payload
-            ctx.emitter.instruction(&format!("jne {ordinary}"));                // ordinary cells keep their existing detached read behavior
-        }
-    }
-    // -- read caller storage through the invoker reference marker --
-    super::arrays::emit_box_loaded_invoker_ref_cell_value_as_mixed(ctx, result);
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&ordinary);
-    // -- detach an ordinary boxed hash value for PHP value-read semantics --
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_clone");
-    ctx.emitter.label(&done);
 }
 
 /// Returns an owned boxed hash entry for a nested write, promoting a typed entry in place first.
@@ -2336,11 +1821,6 @@ fn emit_hash_get_miss(ctx: &mut FunctionContext<'_>, value_ty: &PhpType, miss_re
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
             }
         },
-        // A missing pointer value reads as the null pointer word, which is PHP null there; a
-        // missing buffer value reads as handle 0, which every buffer operation rejects.
-        PhpType::Pointer(_) | PhpType::Buffer(_) => {
-            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        }
         _ => {
             abi::emit_load_int_immediate(
                 ctx.emitter,
@@ -2400,17 +1880,7 @@ fn require_hash_get_result(value_ty: &PhpType, inst: &Instruction) -> Result<()>
     if matches!(
         value_ty,
             PhpType::Int | PhpType::Bool | PhpType::Callable | PhpType::Float | PhpType::Str | PhpType::Mixed
-    ) && (result_ty == *value_ty || result_ty == PhpType::Mixed)
-    {
-        return Ok(());
-    }
-    // A pointer value is one raw word whatever its target tag.
-    if matches!((value_ty, &result_ty), (PhpType::Pointer(_), PhpType::Pointer(_))) {
-        return Ok(());
-    }
-    // A buffer handle is one raw word too, boxed like an integer for a `mixed` result.
-    if matches!(value_ty, PhpType::Buffer(_))
-        && (result_ty == *value_ty || result_ty == PhpType::Mixed)
+    ) && result_ty == *value_ty
     {
         return Ok(());
     }
@@ -2484,12 +1954,6 @@ fn require_supported_hash_value(
     storage_value_ty: &PhpType,
     inst: &Instruction,
 ) -> Result<PhpType> {
-    // A `?ptr<T>` reaches `mixed` storage as its declared union and is boxed there.
-    if crate::types::is_nullable_pointer_type(&value_ty)
-        && matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
-    {
-        return Ok(value_ty);
-    }
     let value_ty = value_ty.codegen_repr();
     if matches!(storage_value_ty, PhpType::Mixed | PhpType::Iterable)
         && (matches!(
@@ -2506,21 +1970,13 @@ fn require_supported_hash_value(
                 | PhpType::AssocArray { .. }
                 | PhpType::Iterable
                 | PhpType::Object(_)
-                | PhpType::Pointer(_)
-                | PhpType::Buffer(_)
         ))
     {
         return Ok(value_ty);
     }
     if matches!(
         value_ty,
-        PhpType::Int
-            | PhpType::Bool
-            | PhpType::Callable
-            | PhpType::Float
-            | PhpType::Str
-            | PhpType::Pointer(_)
-            | PhpType::Buffer(_)
+        PhpType::Int | PhpType::Bool | PhpType::Callable | PhpType::Float | PhpType::Str
     ) {
         return Ok(value_ty);
     }

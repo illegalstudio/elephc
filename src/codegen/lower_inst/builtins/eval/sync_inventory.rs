@@ -158,7 +158,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             // Only real global storage instructions make a name a program
             // global; eval scope ops reference names through the same data
             // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
+            if !matches!(inst.op, Op::LoadGlobal | Op::StoreGlobal) {
                 continue;
             }
             if !is_typed_superglobal {
@@ -201,7 +201,6 @@ pub(super) fn global_instruction_name<'a>(
 /// Returns the value type carried by a global load or store instruction.
 pub(super) fn global_instruction_value_type(function: &Function, inst: &Instruction) -> Option<PhpType> {
     match inst.op {
-        Op::LoadGlobalRefCell => Some(PhpType::Mixed),
         Op::LoadGlobal => {
             let result = inst.result?;
             function.value(result).map(|value| value.php_type.clone())
@@ -234,7 +233,6 @@ pub(super) fn eval_sync_type_supported(ty: &PhpType) -> bool {
     matches!(
         ty.codegen_repr(),
         PhpType::Int
-            | PhpType::TaggedScalar
             | PhpType::Bool
             | PhpType::Float
             | PhpType::Str
@@ -248,143 +246,54 @@ pub(super) fn eval_sync_type_supported(ty: &PhpType) -> bool {
 
 /// Flushes visible native locals into the materialized eval scope before executing eval.
 pub(super) fn flush_eval_scope_locals(ctx: &mut FunctionContext<'_>, locals: &[EvalSyncLocal]) -> Result<()> {
-    flush_eval_scope_locals_with_mask(ctx, locals, None)
-}
-
-/// Flushes only dynamic-eval locals selected by the parsed fragment's access mask.
-pub(super) fn flush_dynamic_eval_scope_locals(
-    ctx: &mut FunctionContext<'_>,
-    locals: &[EvalSyncLocal],
-) -> Result<()> {
-    flush_eval_scope_locals_with_mask(ctx, locals, Some(EVAL_SCOPE_ACCESS_MASK_OFFSET))
-}
-
-/// Flushes visible native locals, optionally guarding each name through a runtime mask.
-fn flush_eval_scope_locals_with_mask(
-    ctx: &mut FunctionContext<'_>,
-    locals: &[EvalSyncLocal],
-    access_mask_offset: Option<usize>,
-) -> Result<()> {
     for local in locals {
-        let skip = access_mask_offset.map(|offset| {
-            let skip = ctx.next_label("eval_scope_flush_unaccessed");
-            (offset, skip)
-        });
-        if let Some((offset, skip)) = &skip {
-            emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, *offset, skip);
+        let ty = ctx.load_local_to_result(local.slot)?.codegen_repr();
+        if !matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
+            emit_box_current_value_as_mixed(ctx.emitter, &ty);
+        } else {
+            // Keep an independent snapshot while eval or another alias replaces the native slot.
+            abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
         }
-        ctx.load_eval_local_snapshot_to_mixed(local.slot)?;
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_scope_set(ctx, local, EVAL_SCOPE_FLAG_OWNED | EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT);
-        emit_eval_native_local_type(ctx, local);
-        if let Some((_, skip)) = skip {
-            ctx.emitter.label(&skip);
-        }
+        emit_eval_scope_set(ctx, local, EVAL_SCOPE_FLAG_OWNED);
     }
     Ok(())
 }
 
-/// Rejects invalid object-reference assignments inside eval, before a surrounding catch executes.
-fn emit_eval_native_local_type(ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal) {
-    let expected = match &local.ty {
-        PhpType::Object(class) if !class.is_empty() => class.as_str(),
-        PhpType::Object(_) => "object",
-        _ => "",
-    };
-    let (name, name_len) = ctx.data.add_string(local.name.as_bytes());
-    let (ty, ty_len) = ctx.data.add_string(expected.as_bytes());
-    load_eval_scope_to_arg(ctx, 0);
-    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &name);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), name_len as i64);
-    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), &ty);
-    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), ty_len as i64);
-    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_type_v1");
-    abi::emit_call_label(ctx.emitter, &symbol);
-    emit_eval_status_check(ctx);
-}
-
-/// Flushes only dynamic-eval globals selected by the parsed fragment's access mask.
-pub(super) fn flush_dynamic_eval_global_scope(
+/// Flushes supported program globals into the eval global scope before eval.
+pub(super) fn flush_eval_global_scope(
     ctx: &mut FunctionContext<'_>,
     globals: &[EvalSyncGlobal],
-) -> Result<()> {
-    flush_eval_global_scope_with_mask(ctx, globals, Some(EVAL_SCOPE_ACCESS_MASK_OFFSET))
-}
-
-/// Flushes independently owned program-global cells, optionally guarded by a runtime mask.
-fn flush_eval_global_scope_with_mask(
-    ctx: &mut FunctionContext<'_>,
-    globals: &[EvalSyncGlobal],
-    access_mask_offset: Option<usize>,
 ) -> Result<()> {
     for global in globals {
         if main_eval_local_supplies_global(ctx, &global.name) {
             continue;
         }
-        let skip = access_mask_offset.map(|offset| {
-            let skip = ctx.next_label("eval_global_flush_unaccessed");
-            emit_branch_if_eval_name_unaccessed(ctx.emitter, &global.name, offset, &skip);
-            skip
-        });
         load_global_to_result(ctx, global);
-        emit_owned_eval_scope_value(ctx.emitter, &global.ty);
+        if !matches!(global.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            emit_box_current_value_as_mixed(ctx.emitter, &global.ty);
+        }
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED);
-        if let Some(skip) = skip {
-            ctx.emitter.label(&skip);
-        }
+        emit_eval_global_scope_set(ctx, global, scope_set_flags_for_type(&global.ty));
     }
     Ok(())
 }
 
-/// Branches when the saved conservative access mask does not select one PHP variable name.
-pub(super) fn emit_branch_if_eval_name_unaccessed(
-    emitter: &mut crate::codegen_support::emit::Emitter,
-    name: &str,
-    access_mask_offset: usize,
-    label: &str,
-) {
-    let bit = eval_scope_name_mask(name).trailing_zeros();
-    let scratch = abi::symbol_scratch_reg(emitter);
-    // -- guard eval scope synchronization by the parsed name mask --
-    emitter.comment("-- guard eval scope synchronization by the parsed name mask --");
-    abi::emit_load_temporary_stack_slot(emitter, scratch, access_mask_offset);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            // -- skip an unaccessed AArch64 scope name --
-            emitter.instruction(&format!("tbz {scratch}, #{bit}, {label}"));    // skip a native scope name the parsed dynamic fragment cannot access
-        }
-        Arch::X86_64 => {
-            // -- skip an unaccessed x86_64 scope name --
-            emitter.instruction(&format!("bt {scratch}, {bit}"));               // test the parsed dynamic fragment's conservative name bit
-            emitter.instruction(&format!("jnc {label}"));                       // skip a native scope name the parsed dynamic fragment cannot access
-        }
-    }
-}
-
-/// Maps one case-sensitive PHP variable name onto the bridge's conservative mask bit.
-fn eval_scope_name_mask(name: &str) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for byte in name.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    1_u64 << (hash & 63)
-}
-
-/// Gives scope-read EIR AOT an independent owner for every synchronized global cell.
+/// Flushes global-backed variables into the local eval scope for scope-read EIR AOT.
 pub(super) fn flush_eval_globals_to_local_scope(ctx: &mut FunctionContext<'_>, globals: &[EvalSyncGlobal]) {
     for global in globals {
         if main_eval_local_supplies_global(ctx, &global.name) {
             continue;
         }
         load_global_to_result(ctx, global);
-        emit_owned_eval_scope_value(ctx.emitter, &global.ty);
+        if !matches!(global.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            emit_box_current_value_as_mixed(ctx.emitter, &global.ty);
+        }
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_scope_set_name(ctx, &global.name, EVAL_SCOPE_FLAG_OWNED);
+        emit_eval_scope_set_name(ctx, &global.name, scope_set_flags_for_type(&global.ty));
     }
 }
 
@@ -407,22 +316,18 @@ pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &Eval
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
 }
 
-/// Retains existing Mixed cells or boxes raw values before transferring ownership to eval.
-/// Native reentry can replace the source slot while eval still reads its original cell.
-pub(super) fn emit_owned_eval_scope_value(
-    emitter: &mut crate::codegen_support::emit::Emitter, ty: &PhpType,
-) {
+/// Returns ABI flags for a scope value produced from the given native type.
+pub(super) fn scope_set_flags_for_type(ty: &PhpType) -> i64 {
     if matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
-        abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+        0
     } else {
-        emit_box_current_value_as_mixed(emitter, ty);
+        EVAL_SCOPE_FLAG_OWNED
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{emit_branch_if_eval_name_unaccessed, eval_sync_function_locals};
-    use crate::codegen_support::{emit::Emitter, platform::Target};
+    use super::eval_sync_function_locals;
     use crate::ir::{Function, IrType, LocalKind};
     use crate::types::PhpType;
 
@@ -474,34 +379,5 @@ mod tests {
         let actual = eval_sync_function_locals(&function).into_iter()
             .map(|local| (local.name, local.slot)).collect::<Vec<_>>();
         assert_eq!(actual, vec![("__elephc_func_arg_value".to_string(), visible)]);
-    }
-
-    /// Every supported target emits the same conservative stack-mask guard before scope I/O.
-    #[test]
-    fn eval_scope_access_guard_covers_all_supported_targets() {
-        for target in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let mut emitter = Emitter::new(Target::parse(target).unwrap());
-            emit_branch_if_eval_name_unaccessed(
-                &mut emitter,
-                "sum",
-                super::EVAL_SCOPE_ACCESS_MASK_OFFSET,
-                "skip_sum",
-            );
-            let asm = emitter.output();
-            if target == "linux-x86_64" {
-                assert!(asm.contains("mov r11, QWORD PTR [rsp + 192]"), "{target}: {asm}");
-                assert!(asm.contains("bt r11, 40"), "{target}: {asm}");
-                assert!(asm.contains("jnc skip_sum"), "{target}: {asm}");
-            } else {
-                assert!(asm.contains("ldr x9, [sp, #192]"), "{target}: {asm}");
-                assert!(asm.contains("tbz x9, #40, skip_sum"), "{target}: {asm}");
-            }
-        }
     }
 }

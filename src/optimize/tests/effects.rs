@@ -14,4 +14,3 @@ mod basic_calls;
 mod methods;
 mod callable_aliases;
 mod globals;
-mod nul_byte_paths;

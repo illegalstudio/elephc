@@ -1,14 +1,16 @@
 ---
 title: "imagecrop() - internals"
 description: "Compiler internals for imagecrop(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 495
 ---
 
 ## `imagecrop()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/gd.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/gd.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`imagecrop`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:3124](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L3124) (`imagecrop`)
 - **Function symbol**: `imagecrop()`
 
 

@@ -9,17 +9,6 @@
 
 use super::*;
 
-/// Inferred nullable scalar properties cannot keep a scalar type after an array append.
-#[test]
-fn test_error_untyped_nullable_scalar_property_append_keeps_refusal() {
-    for value in ["$argc", "$argc > 5 ? 1 : null"] {
-        expect_error(
-            &format!("<?php class InferredScalarAppend {{ public $n; }} $c = new InferredScalarAppend(); $c->n = {value}; $c->n[] = 7;"),
-            "Array push requires an array property",
-        );
-    }
-}
-
 /// A mixed literal spread unwraps its source once, preserving nested container element types.
 #[test]
 fn test_mixed_literal_spread_preserves_nested_element_type() {
@@ -41,41 +30,15 @@ fn test_mixed_literal_spread_preserves_nested_element_type() {
     }
 }
 
-/// The checker types each spread source of an indexed literal once. `[...E, null]` typed `E` in
-/// its hash-spread scan and again in the element merge that followed, so nesting the literal
-/// under a lazy merge (`$maybe ?? [...E, null]`, `$flag ? [...E, null] : []`) doubled the work at
-/// every level. Indexed sources reach the list merge; hash sources (`["k" => ...]`) reach the
-/// associative one, which the codegen timing tests do not cover. Checking alone, each 24-deep
-/// nesting must finish well inside the bound with the type a single level already settles on.
+/// Direct scalar property references need writeback support distinct from nested array origins.
 #[test]
-fn test_nested_spread_literal_merges_type_in_linear_time() {
-    let mut indexed_coalesce = String::from("[$argc]");
-    let mut indexed_ternary = String::from("[$argc]");
-    let mut hash_coalesce = String::from("[\"k\" => $argc]");
-    let mut hash_ternary = String::from("[\"k\" => $argc]");
-    for _ in 0..24 {
-        indexed_coalesce = format!("($maybe ?? [...{indexed_coalesce}, null])");
-        indexed_ternary = format!("($flag ? [...{indexed_ternary}, null] : [])");
-        hash_coalesce = format!("($maybe ?? [...{hash_coalesce}, null])");
-        hash_ternary = format!("($flag ? [...{hash_ternary}, null] : [])");
+fn test_error_by_ref_argument_rejects_direct_property_storage() {
+    for source in [
+        "<?php function setv(mixed &$value): void {} class Box { public mixed $value = 1; } $box = new Box(); setv($box->value);",
+        "<?php function setv(mixed &$value): void {} class Box { public static mixed $value = 1; } setv(Box::$value);",
+    ] {
+        expect_error(source, "must be passed a variable");
     }
-    let source = format!(
-        "<?php\n$maybe = $argc > 100 ? null : [];\n$flag = $argc > 0;\n$a = {indexed_coalesce};\n$b = {indexed_ternary};\n$c = {hash_coalesce};\n$d = {hash_ternary};\n"
-    );
-    let started = std::time::Instant::now();
-    let checked = check_source_full(&source).expect("nested spread literals type-check");
-    let elapsed = started.elapsed();
-    let mixed_list = PhpType::Array(Box::new(PhpType::Mixed));
-    assert_eq!(checked.global_env.get("a"), Some(&mixed_list));
-    assert_eq!(checked.global_env.get("b"), Some(&mixed_list));
-    // A hash spread makes each level a hash, and joining a hash with the `[]` arm (or with the
-    // `array<never>` left of `??`) widens to `mixed`; spreading `mixed` keeps it a hash.
-    assert_eq!(checked.global_env.get("c"), Some(&PhpType::Mixed));
-    assert_eq!(checked.global_env.get("d"), Some(&PhpType::Mixed));
-    assert!(
-        elapsed < std::time::Duration::from_secs(30),
-        "nested spread literal typing took {elapsed:?}"
-    );
 }
 
 /// Mixed property storage cannot provide the declared array slot needed by nested ref writeback.
@@ -91,19 +54,6 @@ fn test_error_by_ref_argument_rejects_nested_mixed_property_storage() {
     }
 }
 
-/// A static `iterable` property passed directly to a by-reference parameter keeps the
-/// "must be passed a variable" refusal. Instance properties take the copy-in/copy-out path
-/// covered by `codegen::references::test_by_reference_untyped_property_widens_storage`.
-#[test]
-fn test_error_by_ref_argument_rejects_static_iterable_property_storage() {
-    // Instance properties use the boxed-temporary write-back; a static `iterable` slot
-    // cannot provide the declared array storage that write-back needs.
-    expect_error(
-        "<?php function setv(mixed &$value): void {} class Box { public static iterable $value = []; } setv(Box::$value);",
-        "must be passed a variable",
-    );
-}
-
 /// Builds the non-null PHP array contract without assuming indexed or associative storage.
 fn declared_array_contract() -> PhpType {
     PhpType::Union(vec![
@@ -112,7 +62,8 @@ fn declared_array_contract() -> PhpType {
     ])
 }
 
-/// Verifies `??=` without a right-hand expression reports the parser's unexpected-token error.
+/// Verifies that `??=` with no right-hand side expression produces an "Unexpected token" error.
+/// Input: `$x ??=;` — the semicolon terminates the expression with no RHS.
 #[test]
 fn test_error_null_coalesce_assignment_missing_rhs() {
     expect_error("<?php $x ??=;", "Unexpected token");
@@ -138,105 +89,24 @@ fn test_error_string_index_requires_integer() {
     );
 }
 
-/// Verifies a string offset write keeps the string read's offset rule: a non-numeric string
-/// literal or an array offset is refused.
+/// Verifies that assigning to a string offset (character replacement) is rejected.
+/// Input: `$s = "hello"; $s[0] = "H";` — offset assignment on a string is unsupported.
 #[test]
-fn test_error_string_offset_write_requires_integer_offset() {
+fn test_error_string_offset_assignment_is_not_supported() {
     expect_error(
-        "<?php $s = \"hello\"; $s[\"x\"] = \"H\";",
-        "String index must be integer",
-    );
-    expect_error(
-        "<?php $s = \"hello\"; $s[[1]] = \"H\";",
-        "String index must be integer",
+        "<?php $s = \"hello\"; $s[0] = \"H\";",
+        "String offset assignment is not supported",
     );
 }
 
-/// Verifies compound operators on a string offset are refused with PHP's `Error` text, in the
-/// statement and the expression form; `$s[0] = $s[0] . "x"` written out stays valid.
-#[test]
-fn test_error_string_offset_compound_assignment() {
-    expect_error(
-        "<?php $s = \"hello\"; $s[0] .= \"H\";",
-        "Cannot use assign-op operators with string offsets",
-    );
-    expect_error(
-        "<?php $s = \"hello\"; $s[0] += 1;",
-        "Cannot use assign-op operators with string offsets",
-    );
-    expect_error(
-        "<?php $s = \"hello\"; $r = ($s[0] .= \"H\");",
-        "Cannot use assign-op operators with string offsets",
-    );
-}
-
-/// Verifies `++`/`--` on a string offset are refused with PHP's `Error` text.
-#[test]
-fn test_error_string_offset_increment_decrement() {
-    expect_error(
-        "<?php $s = \"hello\"; $s[0]++;",
-        "Cannot increment/decrement string offsets",
-    );
-    expect_error(
-        "<?php $s = \"hello\"; --$s[1];",
-        "Cannot increment/decrement string offsets",
-    );
-    expect_error(
-        "<?php $s = \"hello\"; $r = $s[0]++;",
-        "Cannot increment/decrement string offsets",
-    );
-}
-
-/// Verifies `$s[] = $v` on a string is refused with PHP's `Error` text.
-#[test]
-fn test_error_string_push_is_not_supported() {
-    expect_error(
-        "<?php $s = \"hello\"; $s[] = \"H\";",
-        "[] operator not supported for strings",
-    );
-}
-
-/// Verifies string offset writes into a property are refused with a
-/// diagnostic that names the workaround (they are valid PHP, not lowered yet).
-#[test]
-fn test_error_string_offset_write_on_property() {
-    expect_error(
-        "<?php class B { public string $s = \"abc\"; } $o = new B(); $o->s[0] = \"X\";",
-        "String offset assignment on a property is not supported",
-    );
-    expect_error(
-        "<?php class B { public static string $s = \"abc\"; } B::$s[0] = \"X\";",
-        "Array index assignment requires an array static property",
-    );
-}
-
-/// A key that is not provably an integer on a declared packed `array<T>` property, instance or
-/// static, is refused: the slot keeps packed storage, so the write used to coerce the key into
-/// an index and a string key overwrote element 0 in silence (`$o->xs["s"] = 2` printed `[2]`).
-#[test]
-fn test_error_non_int_key_on_declared_packed_array_property() {
-    let expected = "is a packed array<int>; cast the key with (int) or declare it array<K, V>";
-    for source in [
-        "<?php class O { public array<int> $xs = []; } $o = new O; $o->xs[\"s\"] = 2;",
-        "<?php class O { public array<int> $xs = []; } function f(O $o, mixed $k): void { $o->xs[$k] = 1; } f(new O, 0);",
-        "<?php class O { public array<int> $xs = []; } function f(O $o, string $k): void { $o->xs[$k] = 1; } f(new O, \"a\");",
-        "<?php class C { public static array<int> $xs = []; } function f(mixed $k): void { C::$xs[$k] = 1; } f(0);",
-        "<?php class C { public static array<int> $xs = []; } function f(?int $k): void { C::$xs[$k] = 1; } f(null);",
-        "<?php class C { public static array<int> $xs = []; } C::$xs[\"s\"] = 1;",
-    ] {
-        expect_error(source, expected);
-    }
-}
-
-/// Verifies that by-reference foreach over a parameter typed `iterable` is rejected.
-/// Input: `function f(iterable $items) { foreach ($items as &$value) {} }`
-#[test]
-fn test_error_by_reference_foreach_rejects_iterable_type() {
-    expect_error(
-        "<?php function f(iterable $items) { foreach ($items as &$value) {} }",
-        "by-reference foreach over Iterator/IteratorAggregate objects",
-    );
-}
+/// Verifies that by-reference foreach over a parameter typed `iterable` is accepted at compile
+/// time and raised at RUN time.
+///
+/// php raises `Error: An iterator cannot be used with foreach by reference` when the loop runs,
+/// not a compile error, so the compile-time rejection these tests used to assert was not php's
+/// behavior. The runtime behavior is covered by the codegen tests
+/// `test_by_reference_foreach_over_iterator_throws` and
+/// `test_by_reference_foreach_over_iterator_uncaught_reports_location_and_trace`.
 
 /// Builtin iterator-interface parameters are valid foreach sources in every canonical spelling.
 #[test]
@@ -270,58 +140,11 @@ fn test_foreach_rejects_non_iterable_objects_and_namespaced_traversable_lookalik
     }
 }
 
-/// Verifies that by-reference foreach over a parameter typed `Iterator` is rejected.
-/// Input: `function f(Iterator $items) { foreach ($items as &$value) {} }`
-#[test]
-fn test_error_by_reference_foreach_rejects_iterator_object_type() {
-    expect_error(
-        "<?php function f(Iterator $items) { foreach ($items as &$value) {} }",
-        "by-reference foreach over Iterator/IteratorAggregate objects",
-    );
-}
+/// Verifies that by-reference foreach over a parameter typed `Iterator` is accepted at compile
+/// time and raised at RUN time (see the note on the iterable case above).
 
-/// Verifies that by-reference foreach over a concrete class implementing `Iterator` is rejected.
-/// Uses a `Counter` class that implements Iterator with an int counter field.
-#[test]
-fn test_error_by_reference_foreach_rejects_concrete_iterator_object() {
-    expect_error(
-        r#"<?php
-class Counter implements Iterator {
-    private int $i = 0;
-    public function rewind(): void { $this->i = 0; }
-    public function valid(): bool { return $this->i < 3; }
-    public function current(): mixed { return $this->i; }
-    public function key(): mixed { return $this->i; }
-    public function next(): void { $this->i = $this->i + 1; }
-}
-foreach (new Counter() as &$value) {}
-"#,
-        "by-reference foreach over Iterator/IteratorAggregate objects",
-    );
-}
-
-/// Verifies that by-reference foreach over a concrete class implementing `IteratorAggregate` is rejected.
-/// Uses a `Counters` class that returns a `Counter` iterator via `getIterator()`.
-#[test]
-fn test_error_by_reference_foreach_rejects_iterator_aggregate_object() {
-    expect_error(
-        r#"<?php
-class Counter implements Iterator {
-    private int $i = 0;
-    public function rewind(): void { $this->i = 0; }
-    public function valid(): bool { return $this->i < 3; }
-    public function current(): mixed { return $this->i; }
-    public function key(): mixed { return $this->i; }
-    public function next(): void { $this->i = $this->i + 1; }
-}
-class Counters implements IteratorAggregate {
-    public function getIterator(): Traversable { return new Counter(); }
-}
-foreach (new Counters() as &$value) {}
-"#,
-        "by-reference foreach over Iterator/IteratorAggregate objects",
-    );
-}
+/// Verifies that by-reference foreach over a concrete class implementing `Iterator` is accepted
+/// at compile time and raised at RUN time (see the note on the iterable case above).
 
 /// Verifies that a union-typed local variable rejects an initializer of an incompatible type.
 /// Input: `int|string $value = 1.5;` — float is not int or string.
@@ -330,56 +153,12 @@ fn test_error_union_typed_local_rejects_invalid_initializer() {
     expect_error("<?php int|string $value = 1.5;", "cannot initialize $value");
 }
 
-/// A declared scalar local binds its initializer like a parameter: a fractional float literal
-/// is refused for `int`, as PHP deprecates the lossy conversion.
+/// Verifies a boxed `mixed` value cannot enter an object parameter without a runtime tag check.
 #[test]
-fn test_error_typed_int_local_refuses_a_fractional_float_literal() {
+fn test_error_mixed_rejected_at_object_parameter_boundary() {
     expect_error(
-        "<?php int $t = 1.5;",
-        "cannot initialize $t as int with float; a typed local binds like a parameter: PHP emits `Deprecated:",
-    );
-}
-
-/// A reassignment binds like the declaration: a non-numeric string is refused for `int`
-/// instead of turning the local into a string.
-#[test]
-fn test_error_typed_int_local_refuses_a_non_numeric_string_reassignment() {
-    expect_error(
-        "<?php int $t = 1; $t = \"abc\"; echo $t;",
-        "cannot reassign $t from int to string; a typed local binds like a parameter",
-    );
-}
-
-/// A string variable may not be numeric, so an `int` local needs the cast a parameter needs.
-#[test]
-fn test_error_typed_int_local_asks_for_a_cast_of_a_string_value() {
-    expect_error(
-        "<?php function f(string $s): int { int $t = $s; return $t; }",
-        "add an explicit `(int)` cast",
-    );
-}
-
-/// `null` is refused by a non-nullable scalar local, as by a non-nullable parameter.
-#[test]
-fn test_error_typed_float_local_refuses_null() {
-    expect_error("<?php float $f = null;", "cannot initialize $f as float with null");
-}
-
-/// Under `declare(strict_types=1)` a declared `int` takes no numeric string.
-#[test]
-fn test_error_typed_int_local_refuses_a_numeric_string_under_strict_types() {
-    expect_error(
-        "<?php declare(strict_types=1); int $t = \"42\";",
-        "`declare(strict_types=1)` is active in this file",
-    );
-}
-
-/// The total conversions and decidable literals a parameter takes compile for a local too.
-#[test]
-fn test_typed_scalar_locals_accept_parameter_conversions() {
-    expect_no_error(
-        "<?php float $f = 7; string $s = 5; bool $b = 1; int $n = \"42\"; int $k = 2.0; \
-         int $t = true; $f = $n; $s = 1.5; $b = \"0\"; echo $f, $s, $b, $n, $k, $t;",
+        "<?php final class Box {} function take(Box $box): void {} function relay(mixed $value): void { take($value); }",
+        "Function 'take' parameter $box expects Object(\"Box\"), got Mixed",
     );
 }
 
@@ -388,65 +167,20 @@ fn test_typed_scalar_locals_accept_parameter_conversions() {
 fn test_error_mixed_rejected_at_array_return_boundary() {
     expect_error(
         "<?php function relay(mixed $value): array { return $value; }",
-        "Function 'relay' return type expects array, got mixed",
+        "Function 'relay' return type expects Union([Array(Mixed), AssocArray { key: Mixed, value: Mixed }]), got Mixed",
     );
 }
 
-/// Verifies a `mixed` argument is still refused at the `array` parameter of a method PHP
-/// selects at run time when a subclass overrides it: the caller-side check would read the
-/// static signature, while the override may accept the value.
+/// Verifies that referencing an undefined variable produces an "Undefined variable" error.
 #[test]
-fn test_error_mixed_rejected_at_array_param_of_overridden_method() {
-    expect_error(
-        "<?php class A { public function f(array $a): void {} } \
-         class B extends A { public function f(mixed $a): void {} } \
-         function run(A $a, mixed $v): void { $a->f($v); }",
-        "Method A::f parameter $a expects array, got mixed",
-    );
-    expect_error(
-        "<?php class A { public static function f(array $a): void {} \
-         public static function go(mixed $v): void { static::f($v); } } \
-         class B extends A { public static function f(mixed $a): void {} }",
-        "Static method A::f parameter $a expects array, got mixed",
-    );
+fn test_error_undefined_variable() {
+    expect_error("<?php echo $x;", "Undefined variable: $x");
 }
 
-/// Verifies a `mixed` argument is refused at the parameters of an interface method, whose
-/// call names no single implementation the caller could check the value against.
+/// Verifies that a plain self-referential assignment is not mistaken for `+=`.
 #[test]
-fn test_error_mixed_rejected_at_interface_method_params() {
-    expect_error(
-        "<?php interface I { public function f(array $a): void; } \
-         function run(I $i, mixed $v): void { $i->f($v); }",
-        "Method I::f parameter $a expects array, got mixed",
-    );
-    expect_error(
-        "<?php class X {} interface I { public function f(?X $a): void; } \
-         function run(I $i, mixed $v): void { $i->f($v); }",
-        "Method I::f parameter $a expects X|null, got mixed",
-    );
-}
-
-/// Verifies that referencing an undefined variable type-checks and warns at run time.
-#[test]
-fn test_undefined_variable_read_warns_at_runtime() {
-    expect_no_error("<?php echo $x;");
-}
-
-/// Verifies a nullable object union is accepted at an `object` parameter: PHP only throws
-/// when the value is actually null at run time, while a nullable return stays a compile error.
-#[test]
-fn test_nullable_object_union_is_accepted_at_an_object_parameter() {
-    expect_no_error(
-        "<?php function take_object(object $value): void {} function maybe(): ?stdClass { return null; } take_object(maybe());",
-    );
-}
-
-/// Verifies that a plain self-referential assignment is not mistaken for `+=`; the self-read
-/// is PHP 8's null-plus-warning read, not a compile error.
-#[test]
-fn test_plain_self_read_assignment_warns_at_runtime() {
-    expect_no_error("<?php $x = $x + 1;");
+fn test_error_plain_self_read_assignment_remains_undefined() {
+    expect_error("<?php $x = $x + 1;", "Undefined variable: $x");
 }
 
 /// Verifies that reassigning an inferred local to an incompatible type is diagnosed.
@@ -488,10 +222,11 @@ fn test_warning_leading_numeric_string_arithmetic() {
     );
 }
 
-/// Verifies a name beginning with `with` does not imply a late-static fluent return.
+/// Verifies a name beginning with `with` does not imply a late-static fluent return; the
+/// interface-typed receiver still accepts the undeclared method (php dispatches at run time).
 #[test]
 fn test_error_with_prefix_does_not_refine_declared_ancestor_return() {
-    expect_error(
+    expect_error_accepts(
         r#"<?php
 interface Account {
     public function withdraw(int $amount): Account;
@@ -508,7 +243,6 @@ function rate(Savings $account): int {
 }
 echo rate(new SavingsAccount());
 "#,
-        "Undefined method: Account::interestRate",
     );
 }
 
@@ -594,17 +328,13 @@ fn test_error_negate_string() {
     );
 }
 
-/// Verifies that a relational comparison MIXING a string and a number is still rejected.
-///
-/// Two strings order fine since issue #507 — PHP's own rule, through the runtime ordering
-/// helper. A string against a number is a different conversion (PHP casts the number to a
-/// string when the string is non-numeric) and stays unsupported, so the diagnostic now names
-/// both accepted shapes.
+/// Verifies that comparison operators on strings produce an error.
+/// Input: `$x = "a"; echo $x < 1;` — string vs int comparison is invalid.
 #[test]
-fn test_error_comparison_mixing_string_and_number() {
+fn test_error_comparison_on_string() {
     expect_error(
         "<?php $x = \"a\"; echo $x < 1;",
-        "Comparison operators require numeric or string operands",
+        "Comparison operators require numeric operands",
     );
 }
 
@@ -623,11 +353,13 @@ fn test_error_assignment_expression_rejects_non_lvalue() {
 
 /// Verifies that a variable assigned inside a short-circuit `&&` is flagged as possibly undefined
 /// when referenced after the `&&` expression that did not execute.
-/// Input: `echo false && ($x = 1); echo $x;` — `$x` is not definitely assigned, so the read
-/// warns at run time instead of being a compile error.
+/// Input: `echo false && ($x = 1); echo $x;` — `$x` may not be defined.
 #[test]
-fn test_short_circuit_assignment_effect_is_not_definite() {
-    expect_no_error("<?php echo false && ($x = 1); echo $x;");
+fn test_error_short_circuit_assignment_effect_is_not_definite() {
+    expect_error(
+        "<?php echo false && ($x = 1); echo $x;",
+        "Undefined variable: $x",
+    );
 }
 
 /// Verifies that the short ternary (`?:`) with no default expression produces an error.
@@ -920,7 +652,7 @@ class Box {
 }
 $box = new Box("bad");
 "#,
-        "Constructor 'Box::__construct' parameter $value expects int, got string",
+        "Constructor 'Box::__construct' parameter $value expects Int, got Str",
     );
 }
 
@@ -935,21 +667,7 @@ class Box {
     public function __construct(public Expected $value = new Unrelated()) {}
 }
 "#,
-        "Method parameter $value expects Expected, got Unrelated",
-    );
-}
-
-/// Verifies an object default is still refused by a nullable or union parameter naming a class it
-/// does not satisfy, now that the check waits for complete class schemas.
-#[test]
-fn test_error_unrelated_object_default_in_a_union_parameter() {
-    expect_error(
-        "<?php class Plain {} class C { public function f(?Stringable $s = new Plain()): void {} }",
-        "Method parameter $s expects Stringable|null, got Plain",
-    );
-    expect_error(
-        "<?php class Plain {} interface I {} class C { public function f(string|I $s = new Plain()): void {} }",
-        "Method parameter $s expects string|I, got Plain",
+        "Method parameter $value expects Object(\"Expected\"), got Object(\"Unrelated\")",
     );
 }
 
@@ -977,7 +695,7 @@ class Foo {
 }
 function unused_class_constant_default(Foo $value = Foo::BAR): void {}
 "#,
-        "Function 'unused_class_constant_default' parameter $value expects Foo, got int",
+        "Function 'unused_class_constant_default' parameter $value expects Object(\"Foo\"), got Int",
     );
 }
 
@@ -1040,195 +758,7 @@ class Config {
     public Level $level = Holder::NAME;
 }
 "#,
-        "Property Config::$level default expects Level, got string",
-    );
-}
-
-/// The declared-ancestry fallback that lets a covariant return name a class built later does
-/// not relate unrelated classes: the override is still rejected.
-#[test]
-fn test_error_override_return_to_unrelated_later_class() {
-    expect_error(
-        r#"<?php
-class Scalar {}
-class ADef { protected function make(): Scalar { return new Scalar(); } }
-class BDef extends ADef { protected function make(): ZUnrelated { return new ZUnrelated(); } }
-class ZUnrelated {}
-"#,
-        "Cannot override method BDef::make with incompatible return type ZUnrelated (parent returns Scalar)",
-    );
-}
-
-/// A pure enum implements `UnitEnum` but not `BackedEnum`: its declared ancestry must not
-/// relate it to `BackedEnum` while class schemas are built.
-#[test]
-fn test_error_override_return_pure_enum_for_backed_enum() {
-    expect_error(
-        r#"<?php
-enum Kind { case A; }
-abstract class Base { abstract public function make(): BackedEnum; }
-class Child extends Base { public function make(): Kind { return Kind::A; } }
-"#,
-        "Cannot override method Child::make with incompatible return type Kind (parent returns BackedEnum)",
-    );
-}
-
-/// The declared-ancestry fallback for `iterable` returns does not accept a later class that
-/// implements neither `Iterator` nor `IteratorAggregate`.
-#[test]
-fn test_error_override_iterable_return_to_unrelated_later_class() {
-    expect_error(
-        r#"<?php
-class ZPlain {}
-class AFactory { public function make(): iterable { return []; } }
-class BFactory extends AFactory { public function make(): ZPlain { return new ZPlain(); } }
-"#,
-        "Cannot override method BFactory::make with incompatible return type ZPlain (parent returns iterable)",
-    );
-}
-
-/// A deferred `->value` default is still checked once enum cases exist: a string-backed case's
-/// value is a string, so an `int` property rejects it.
-#[test]
-fn test_error_enum_case_value_default_type_mismatch() {
-    expect_error(
-        r#"<?php
-enum Keymap: string {
-    case Linux = 'linux';
-}
-class Settings {
-    public int $keymap = Keymap::Linux->value;
-}
-"#,
-        "Property Settings::$keymap default expects int, got string",
-    );
-}
-
-/// A pure enum case has no `->value`: the deferred default reports the missing property rather
-/// than the syntactic guess's misleading `got int`.
-#[test]
-fn test_error_pure_enum_case_value_default() {
-    expect_error(
-        r#"<?php
-enum Mode {
-    case Fast;
-}
-class Settings {
-    public function __construct(public string $mode = Mode::Fast->value) {}
-}
-"#,
-        "Undefined property: Mode::value",
-    );
-}
-
-/// A deferred enum-case read whose object holds a lazy branch keeps the syntactic fallback: PHP
-/// never evaluates the untaken `W::Missing`, so the property and method defaults type-check.
-#[test]
-fn test_enum_case_value_default_with_untaken_missing_case() {
-    expect_no_error(
-        r#"<?php
-enum W: int { case A = 7; }
-class C {
-    public int $p = (W::A ? W::A : W::Missing)->value;
-    public function m(int $x = (W::A ? W::A : W::Missing)->value): int { return $x; }
-}
-"#,
-    );
-}
-
-/// A backed-case value must still be a constant expression of the backing type: a string
-/// constant cannot back an int enum, and a function call is rejected as PHP does.
-#[test]
-fn test_error_enum_case_value_must_fold_to_the_backing_type() {
-    expect_error(
-        r#"<?php
-final class Codes { public const NAME = 'n'; }
-enum Level: int { case Low = Codes::NAME; }
-"#,
-        "Enum case type string does not match enum backing type int",
-    );
-    expect_error(
-        r#"<?php
-enum Level: string { case Low = PHP_EOL . strtoupper('x'); }
-"#,
-        "Constant expression contains invalid operations",
-    );
-}
-
-/// A literal array decides a condition only when building it is clean: an array key is PHP's
-/// fatal "Illegal offset type", a fractional float or `null` key raises a deprecation and a float
-/// outside the `i64` range a warning, so such an array is not dropped as a known-true condition
-/// and the case value does not fold.
-#[test]
-fn test_error_enum_case_value_keeps_arrays_with_invalid_keys_undecided() {
-    for key in [
-        "[]", "[1]", "1.5", "null", "9223372036854775808.0", "-9223372036854777856.0", "1e300",
-        "INF",
-    ] {
-        expect_error(
-            &format!("<?php\nenum E: int {{ case A = [{key} => 1] ? 7 : 8; }}\n"),
-            "Enum case value E::A cannot be evaluated at compile time",
-        );
-    }
-    expect_error(
-        "<?php\nenum E: int { case A = ['k' => [[] => 1]] ? 7 : 8; }\n",
-        "Enum case value E::A cannot be evaluated at compile time",
-    );
-    expect_error(
-        "<?php\nenum E: int { case A = [1, 'a' => 2, 1.5 => 3] ? 7 : 8; }\n",
-        "Enum case value E::A cannot be evaluated at compile time",
-    );
-}
-
-/// After an int key of `PHP_INT_MAX` PHP has no next key, so an append throws "Cannot add
-/// element to the array as the next element is already occupied": such an array is not a
-/// known-true condition and the case value does not fold.
-#[test]
-fn test_error_enum_case_value_keeps_arrays_overflowing_the_next_key_undecided() {
-    for array in [
-        "[PHP_INT_MAX => 1, 2]",
-        "[9223372036854775807 => 1, 2]",
-        "['9223372036854775807' => 1, 2]",
-        "[9223372036854775806 => 1, 2, 3]",
-        "[9223372036854775807 => 1, 1 => 'k', 2]",
-    ] {
-        expect_error(
-            &format!("<?php\nenum E: int {{ case A = {array} ? 7 : 8; }}\n"),
-            "Enum case value E::A cannot be evaluated at compile time",
-        );
-    }
-}
-
-/// A backed-case value is checked for PHP's forbidden constant-expression forms before folding
-/// prunes a branch: a class or user constant does not decide a branch at compile time, so a
-/// variable or call in the branch it skips is still rejected, with PHP's messages.
-#[test]
-fn test_error_enum_case_value_rejects_forbidden_constant_expression_forms() {
-    let invalid = "Constant expression contains invalid operations";
-    for source in [
-        "<?php\nclass C { const YES = true; }\nenum E: int { case A = C::YES ? 1 : $x; }\n",
-        "<?php\nconst Z = true;\nenum E: int { case A = Z ? 1 : strlen('a'); }\n",
-        "<?php\nenum E: string { case A = 'a' . $x; }\n",
-        "<?php\nenum E: int { case A = [1, 2][$i]; }\n",
-        "<?php\nenum E: int { case A = (1 ? 1 : 2) + $x; }\n",
-    ] {
-        expect_error(source, invalid);
-    }
-    expect_error(
-        "<?php\nenum E: int { case A = PHP_INT_SIZE ? new stdClass : 1; }\n",
-        "New expressions are not supported in this context",
-    );
-    expect_error(
-        "<?php\nenum E: int { case A = static::X; }\n",
-        "\"static::\" is not allowed in compile-time constants",
-    );
-    expect_error(
-        "<?php\nenum E: int { case A = (object) []; }\n",
-        "Object casts are not supported in this context",
-    );
-    expect_error(
-        "<?php\nenum E: int { case A = function () { return 1; }; }\n",
-        "Closures in constant expressions must be static",
+        "Property Config::$level default expects Object(\"Level\"), got Str",
     );
 }
 
@@ -1677,45 +1207,6 @@ fn test_null_coalesce_this_keeps_the_receiver_type() {
         PhpType::Object("SelfRepo".to_string()));
 }
 
-/// An uninitialized non-null property can still select the fallback through `??`.
-#[test]
-fn test_null_coalesce_uninitialized_property_keeps_the_fallback_type() {
-    let result = check_source_full(&format!(
-        "<?php {NULL_COALESCE_CLASSES} class PropertyRepo {{ \
-         public Implementation $value; \
-         public function pick() {{ return $this->value ?? new Other(); }} }}"
-    )).expect("uninitialized property coalesce must type-check");
-    assert_eq!(
-        result.classes["PropertyRepo"].methods["pick"].return_type,
-        PhpType::Union(vec![
-            PhpType::Object("Implementation".to_string()),
-            PhpType::Object("Other".to_string()),
-        ]),
-    );
-}
-
-/// Calls on `$this` discard a fallback only when the declared return excludes null.
-#[test]
-fn test_null_coalesce_this_method_uses_the_declared_return_nullability() {
-    let result = check_source_full(&format!(
-        "<?php {NULL_COALESCE_CLASSES} class ThisRepo extends Repo {{ \
-         public function maybeFind(): ?Implementation {{ return null; }} \
-         public function pick() {{ return $this->find() ?? new Other(); }} \
-         public function pickMaybe() {{ return $this->maybeFind() ?? new Other(); }} }}"
-    )).expect("this method coalesces must type-check");
-    assert_eq!(
-        result.classes["ThisRepo"].methods["pick"].return_type,
-        PhpType::Union(vec![PhpType::Object("Implementation".to_string()), PhpType::False]),
-    );
-    assert_eq!(
-        result.classes["ThisRepo"].methods["pickmaybe"].return_type,
-        PhpType::Union(vec![
-            PhpType::Object("Implementation".to_string()),
-            PhpType::Object("Other".to_string()),
-        ]),
-    );
-}
-
 /// All lexical static-call spellings trust the same declared non-null return contract.
 #[test]
 fn test_null_coalesce_lexical_static_calls_drop_the_default() {
@@ -1794,19 +1285,18 @@ fn test_scalar_match_merge_stays_mixed_with_checked_array_use() {
     assert_eq!(result.global_env.get("r"), Some(&PhpType::Mixed));
 }
 
-/// Verifies an ordinary undefined read type-checks and is emitted as PHP 8's runtime warning,
-/// while the null-probe constructs stay silent.
+/// Verifies the `Undefined variable` diagnostic still fires for an ordinary read, so the null-probe
+/// tolerance is scoped to `isset`/`empty`/`unset`/`??` and nothing else.
 #[test]
-fn test_undefined_variable_read_is_a_runtime_warning() {
-    expect_no_error("<?php echo $neverDefined;");
+fn test_undefined_variable_read_is_still_rejected() {
+    expect_error("<?php echo $neverDefined;", "Undefined variable: $neverDefined");
 }
 
-/// Verifies only the probe's chain SPINE is silent: `isset($a[$b])` warns about `$b` at run
-/// time while `$a` is the tolerated null-probe root.
+/// Verifies only the probe's chain SPINE is tolerated: PHP warns about `$b` in `isset($a[$b])`
+/// but not about `$a`, so the index subexpression keeps the diagnostic.
 #[test]
-fn test_null_probe_index_subexpression_warns_at_runtime() {
-    // `$a` is the silent probe spine; `$b` is an index expression and warns at run time.
-    expect_no_error("<?php var_dump(isset($a[$b]));");
+fn test_null_probe_index_subexpression_still_requires_a_defined_variable() {
+    expect_error("<?php var_dump(isset($a[$b]));", "Undefined variable: $b");
 }
 
 /// Verifies `isset()`, `empty()`, `unset()` and `??` accept a never-declared variable, which is
@@ -1903,7 +1393,7 @@ fn test_error_int_parameter_rejects_out_of_range_float_constant() {
 fn test_error_by_ref_parameter_is_not_coerced() {
     expect_error(
         "<?php function f(string &$s) { $s = $s . \"!\"; } $n = 42; f($n);",
-        "Function 'f' parameter $s expects string, got int",
+        "Function 'f' parameter $s expects Str, got Int",
     );
 }
 
@@ -2017,7 +1507,7 @@ fn test_error_strict_types_rejects_numeric_string_into_float_parameter() {
 fn test_error_strict_types_rejects_method_argument() {
     expect_error(
         "<?php declare(strict_types=1); class C { public function m(int $i) { return $i; } } $c = new C(); echo $c->m(true);",
-        "Method C::m parameter $i expects int, got bool",
+        "Method C::m parameter $i expects Int, got Bool",
     );
 }
 
@@ -2037,7 +1527,7 @@ fn test_error_strict_types_rejects_closure_argument() {
 fn test_error_strict_types_rejects_variadic_element() {
     expect_error(
         "<?php declare(strict_types=1); function f(int ...$xs) { return count($xs); } echo f(true);",
-        "variadic parameter $xs expects int, got bool",
+        "variadic parameter $xs expects Int, got Bool",
     );
 }
 
@@ -2052,7 +1542,7 @@ fn test_error_strict_types_rejects_variadic_element() {
 fn test_error_strict_types_rejects_variadic_element_after_callable_promotion() {
     expect_error(
         "<?php declare(strict_types=1); function f(int ...$xs) { return count($xs); } $g = f(...); echo f(true);",
-        "variadic parameter $xs expects int, got bool",
+        "variadic parameter $xs expects Int, got Bool",
     );
 }
 
@@ -2062,7 +1552,7 @@ fn test_error_strict_types_rejects_method_variadic_element_after_callable_promot
     expect_error(
         "<?php declare(strict_types=1); class Adder { public function add(int ...$xs): int { return array_sum($xs); } } \
          $adder = new Adder(); $call = $adder->add(...); echo $adder->add(true);",
-        "variadic parameter $xs expects int, got bool",
+        "variadic parameter $xs expects Int, got Bool",
     );
 }
 
@@ -2072,7 +1562,7 @@ fn test_error_strict_types_rejects_static_variadic_element_after_callable_array_
     expect_error(
         "<?php declare(strict_types=1); class Joiner { public static function join(int ...$xs): int { return array_sum($xs); } } \
          $call = [Joiner::class, 'join']; echo Joiner::join(true);",
-        "variadic parameter $xs expects int, got bool",
+        "variadic parameter $xs expects Int, got Bool",
     );
 }
 
@@ -2086,7 +1576,7 @@ fn test_error_strict_types_rejects_static_variadic_element_after_callable_array_
 fn test_error_strict_types_rejects_closure_variadic_element() {
     expect_error(
         "<?php declare(strict_types=1); $f = function (int ...$xs) { return count($xs); }; echo $f(true);",
-        "variadic parameter $xs expects int, got bool",
+        "variadic parameter $xs expects Int, got Bool",
     );
 }
 
@@ -2114,12 +1604,10 @@ fn test_unset_then_retype_is_accepted() {
     expect_no_error("<?php $a = 1; unset($a); $a = \"ciao\"; echo $a;");
 }
 
-/// `unset` at top level kills the binding: a later read is PHP 8's null-plus-warning read.
+/// `unset` at top level kills the binding: a later read is an undefined variable.
 #[test]
-fn test_read_after_unset_warns_at_runtime() {
-    // PHP 8 reads the variable as null and raises E_WARNING at run time; EIR lowering
-    // emits that warning at the read site, so this is no longer a compile error.
-    expect_no_error("<?php $a = 1; unset($a); echo $a;");
+fn test_read_after_unset_is_undefined() {
+    expect_error("<?php $a = 1; unset($a); echo $a;", "Undefined variable");
 }
 
 /// Multi-arg unset kills every plain-variable binding.
@@ -2533,7 +2021,7 @@ fn test_typed_by_ref_param_can_detach_and_rebind() {
 fn test_typed_property_stays_strict() {
     expect_error(
         "<?php class C { public string $s = \"a\"; } $c = new C(); $c->s = 5;",
-        "Property C::$s expects string, got int",
+        "Property C::$s expects Str, got Int",
     );
 }
 
@@ -3653,7 +3141,7 @@ fn test_concatenation_evidence_does_not_survive_a_disqualifying_write() {
 /// that the checker really marked each one.
 #[test]
 fn test_every_lowering_fixture_takes_the_mixed_storage_path() {
-    for source in super::locals_retype_fixtures::MIXED_STORAGE_FIXTURES.iter().copied() {
+    for source in crate::locals_retype_fixtures::MIXED_STORAGE_FIXTURES.iter().copied() {
         let result = check_source_full(source)
             .unwrap_or_else(|error| panic!("fixture must type-check: {}\n{}", error.message, source));
         assert!(
@@ -3705,7 +3193,7 @@ fn test_every_lowering_fixture_takes_the_mixed_storage_path() {
 ///   entry here.
 #[test]
 fn test_every_lowering_fixture_takes_the_retype_path() {
-    for &source in super::locals_retype_fixtures::RETYPE_FIXTURES {
+    for &source in crate::locals_retype_fixtures::RETYPE_FIXTURES {
         let result = check_source_full(source)
             .unwrap_or_else(|error| panic!("fixture must type-check: {}\n{}", error.message, source));
         assert!(
@@ -3740,7 +3228,7 @@ fn test_every_lowering_fixture_takes_the_retype_path() {
 /// honest about still taking the boxed path.
 #[test]
 fn test_the_capture_only_lowering_fixture_is_marked_silently() {
-    let source = super::locals_retype_fixtures::SILENT_MIXED_CAPTURE;
+    let source = crate::locals_retype_fixtures::SILENT_MIXED_CAPTURE;
     let result = check_source_full(source).expect("fixture must type-check");
     assert!(
         result.mixed_storage_local_names().contains("m"),
@@ -3812,7 +3300,7 @@ fn test_unset_in_a_ternary_arm_records_no_kill() {
 fn test_unset_in_a_ternary_arm_keeps_the_callable_signature() {
     expect_error(
         "<?php $f = function (int $x) { return $x + 1; }; $c = $argc > 0 ? 1 : unset($f); echo $f(\"s\"), $c;",
-        "callable $f parameter $x expects int, got string",
+        "callable $f parameter $x expects Int, got Str",
     );
 }
 
@@ -3909,214 +3397,5 @@ fn test_branch_divergent_marking_survives_an_eval_body() {
         2,
         "both branch assignments must still be recorded in an eval body: {:?}",
         result.mixed_storage_store_sites
-    );
-}
-
-/// A DECLARED local's contract is its declaration, not whatever a guard narrowed it to.
-///
-/// `while ($c !== null)` inserts the narrowed `Node` into the environment for the loop body, so
-/// the reassignment inside was judged against `Node` and rejected the `?Node` the declaration
-/// always allowed. That rejected the cursor idiom every linked structure is written with.
-#[test]
-fn test_declared_nullable_local_accepts_the_cursor_idiom() {
-    expect_no_error(
-        "<?php \
-         class Node { public ?Node $next = null; public int $v = 1; } \
-         $head = new Node(); \
-         ?Node $c = $head; \
-         while ($c !== null) { $c = $c->next; } \
-         echo \"ok\";",
-    );
-}
-
-/// The declaration is still a contract in the other direction: a value it does NOT allow is
-/// rejected exactly as before, because the declared type is only consulted once the ordinary
-/// merge has already failed.
-#[test]
-fn test_error_declared_local_still_rejects_an_incompatible_value() {
-    expect_error(
-        "<?php int $x = 1; $x = \"s\"; echo $x;",
-        "cannot reassign $x from int to string",
-    );
-}
-
-/// The same, one narrowing deeper: an `instanceof` guard narrows a declared union, and the
-/// declaration still permits assigning the other member back.
-#[test]
-fn test_declared_union_local_accepts_the_other_member_after_a_guard() {
-    expect_no_error(
-        "<?php \
-         class A {} \
-         class B {} \
-         $a = new A(); \
-         A|B $x = $a; \
-         if ($x instanceof A) { $x = new B(); } \
-         echo \"ok\";",
-    );
-}
-
-
-/// Accepted placement still activates strict parameter checking, including an earlier body.
-#[test]
-fn test_error_strict_types_after_bare_declare_is_effective() {
-    for source in [
-        "<?php declare(ticks=1) echo 0; declare(strict_types=1); function number(int $v): int { return $v; } echo number(true);",
-        "<?php declare(ticks=1) echo number(true); declare(strict_types=1); function number(int $v): int { return $v; }",
-        "<?php declare(ticks=1) if (true) { echo number(true); } declare(strict_types=1); function number(int $v): int { return $v; }",
-        "<?php declare(ticks=1) { $a = [0]; echo ($a[number(true)] += 1); } declare(strict_types=1); function number(int $v): int { return $v; }",
-    ] { expect_error(source, "`declare(strict_types=1)` is active in this file"); }
-}
-
-/// Once a script declares strict typing, a later zero does not clear its op-array flag.
-#[test]
-fn test_error_strict_types_later_zero_does_not_disable_one() {
-    expect_error("<?php declare(strict_types=1); declare(strict_types=0); function number(int $v): int { return $v; } echo number(true);",
-        "`declare(strict_types=1)` is active in this file");
-}
-
-/// Null-only returns require an explicit null value; genuine void still rejects every value.
-#[test]
-fn test_standalone_null_return_requirements() {
-    for source in [
-        "<?php function invalid(): null { return; }",
-        "<?php function invalid(): null { return 1; }",
-        "<?php function invalid(): void { return null; }",
-        "<?php function invalid(void $value): void {}",
-    ] {
-        assert!(check_source_full(source).is_err(), "unexpectedly accepted: {source}");
-    }
-}
-
-/// The tentative Countable return attribute cannot weaken an ordinary interface contract.
-#[test]
-fn test_simplexml_followup_count_attribute_keeps_user_interface_returns_strict() {
-    expect_error(r#"<?php
-interface FollowupCounter { public function count(): int; }
-class FollowupBadCounter implements FollowupCounter {
-    #[\ReturnTypeWillChange] public function count(): string { return "5"; }
-}
-"#, "incompatible return type string (interface returns int)");
-}
-
-/// Redeclaring count in a user interface makes its return a strict source contract.
-#[test]
-fn test_simplexml_followup_count_attribute_keeps_redeclared_returns_strict() {
-    expect_error(r#"<?php
-interface FollowupStrictCounter extends Countable { public function count(): int; }
-class FollowupBadStrictCounter implements FollowupStrictCounter {
-    #[\ReturnTypeWillChange] public function count(): string { return "5"; }
-}
-"#, "incompatible return type string (interface returns int)");
-}
-
-/// A backed case whose value folds to a literal of another type reports php 8.5's type mismatch
-/// message, naming the value's type and the backing type (#2525).
-#[test]
-fn test_error_enum_case_type_mismatch_uses_php_message() {
-    for (backing, value, actual) in [
-        ("int", "'x'", "string"),
-        ("int", "'1'", "string"),
-        ("int", "1.5", "float"),
-        ("int", "true", "bool"),
-        ("int", "null", "null"),
-        ("int", "[1]", "array"),
-        ("int", "[]", "array"),
-        ("int", "['a' => 1]", "array"),
-        ("int", "[[1]]", "array"),
-        ("int", "[1 => 2, 3]", "array"),
-        ("int", "[1 => 2, 3 + 4]", "array"),
-        ("int", "[1 + 1 => 2, 3]", "array"),
-        ("string", "1", "int"),
-        ("string", "1.5", "float"),
-    ] {
-        expect_error(
-            &format!("<?php\nenum E: {backing} {{ case A = {value}; }}\n"),
-            &format!("Enum case type {actual} does not match enum backing type {backing}"),
-        );
-    }
-}
-
-/// Two cases with one backing value report php 8.5's message naming the first case that holds
-/// it and the repeating case, for int and string enums and for folded values (#2525).
-#[test]
-fn test_error_enum_duplicate_value_names_both_cases() {
-    expect_error(
-        "<?php\nenum F: string { case A = 'a'; case B = 'a'; }\n",
-        "Duplicate value in enum F for cases A and B",
-    );
-    expect_error(
-        "<?php\nenum F: int { case A = 1; case B = 2; case C = 1; }\n",
-        "Duplicate value in enum F for cases A and C",
-    );
-    expect_error(
-        "<?php\nenum F: int { case A = 1; case B = 0 + 1; }\n",
-        "Duplicate value in enum F for cases A and B",
-    );
-}
-
-/// A source interface redeclaration keeps a strict return contract despite ReturnTypeWillChange.
-#[test]
-fn test_iterator_return_type_will_change_keeps_source_contract_strict() {
-    expect_error(r#"<?php
-interface StrictLegacyIterator extends Iterator { public function current(): string; }
-class InvalidLegacyIterator implements StrictLegacyIterator {
-    #[\ReturnTypeWillChange] public function current(): int { return 1; }
-    public function next(): void {}
-    public function key(): mixed { return 0; }
-    public function valid(): bool { return false; }
-    public function rewind(): void {}
-}
-"#, "incompatible return type int (interface returns string)");
-}
-
-/// Strict files compare a definite scalar against union members by identity, without the
-/// weak-mode coercion that would turn `true` into `1` or `"1"`.
-#[test]
-fn test_error_strict_types_rejects_union_scalar_binding() {
-    expect_error(
-        "<?php declare(strict_types=1); function want(int|string $value): void {} want(true);",
-        "`declare(strict_types=1)` is active in this file",
-    );
-}
-
-/// A local initialized to `null` that a branch may assign keeps the fall-through in the join:
-/// `if ($flag) { $c = new Conn(); }` leaves `$c` `Conn|null`, so returning an int from `$c->n`
-/// is refused instead of reaching the EIR backend with a `Void` receiver (#2696). The same
-/// holds when the branch guard is a boolean chain.
-#[test]
-fn test_error_null_local_assigned_in_branch_joins_fall_through() {
-    for condition in ["$flag", "$c === null && $flag"] {
-        expect_error(
-            &format!(
-                "<?php
-class Conn {{ public int $n = 0; }}
-function f(bool $flag): int {{
-    $c = null;
-    if ({condition}) {{ $c = new Conn(); }}
-    return $c->n;
-}}
-echo f(false);
-"
-            ),
-            "Function 'f' return type expects int, got int|null",
-        );
-    }
-}
-
-/// A branch that returns leaves no fall-through to join: the other path still sees `$c` null,
-/// so the property read stays refused (#2696).
-#[test]
-fn test_error_null_local_assigned_in_returning_branch_keeps_refusal() {
-    expect_error(
-        "<?php
-class Conn { public int $n = 0; }
-function f(bool $flag): int {
-    $c = null;
-    if ($flag) { $c = new Conn(); return 1; }
-    return $c->n;
-}
-echo f(false);
-",
-        "Property access requires an object or typed pointer",
     );
 }

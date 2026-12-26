@@ -28,8 +28,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
-  actions: read
 
 concurrency:
   group: ios-curl-live
@@ -41,60 +39,37 @@ env:
   RUST_TOOLCHAIN: "1.98"
 
 jobs:
-  build-host:
-    uses: ./.github/workflows/ci-build-host.yml
-    with:
-      target: macos-aarch64
-      scope: compiler
-
-  build-ios:
-    uses: ./.github/workflows/ci-build-ios.yml
-    with:
-      targets: '["ios-sim-arm64"]'
-
   curl-ios-live-transfer:
     name: Curl iOS Live HTTPS (ios-sim-arm64)
-    needs: [build-host, build-ios]
-    env:
-      ELEPHC_CI_PREBUILT_COMPILER: '1'
-      ELEPHC_CI_PREBUILT_IOS_BRIDGES: '1'
     runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
 
-      - name: Restore shared compiler
-        uses: ./.github/actions/restore-build-artifact
+      - name: Install Rust with the iOS Simulator standard library
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:
-          target: macos-aarch64
-          kind: compiler
-          attempt: ${{ needs.build-host.outputs.artifact-attempt }}
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: aarch64-apple-ios-sim
 
-      - name: Restore shared iOS bridges
-        uses: ./.github/actions/restore-build-artifact
+      - name: Cache Rust build state
+        uses: actions/cache@v6
         with:
-          target: ios-sim-arm64
-          kind: ios
-          attempt: ${{ fromJSON(needs.build-ios.outputs.artifact-attempts)['ios-sim-arm64'] }}
-
-      # Compiler, archiver, ranlib, and Apple SDK. Not PATH or TMPDIR.
-      - name: Stamp the native C toolchain
-        id: native-toolchain
-        shell: bash
-        run: python3 -B scripts/ci/native_toolchain_stamp.py --target ios-sim-arm64 --github-output >> "$GITHUB_OUTPUT"
+          path: |
+            ~/.cargo/git
+            ~/.cargo/registry
+            target
+          key: rust-curl-ios-sim-arm64-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            rust-curl-ios-sim-arm64-
 
       - name: Cache managed native curl for iOS
         uses: actions/cache@v6
         with:
-          path: ${{ runner.temp }}/elephc-native/artifacts
-          key: curl-native-ios-sim-arm64-fp2-${{ steps.native-toolchain.outputs.stamp }}-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
+          path: ${{ runner.temp }}/elephc-native
+          key: curl-native-ios-sim-arm64-${{ hashFiles('examples/curl-get/elephc.lock', 'src/native_deps/catalog.rs', 'src/native_deps/recipes/curl.rs', 'src/native_deps/recipes/libssh2.rs', 'src/native_deps/recipes/nghttp2.rs', 'src/native_deps/recipes/openssl.rs', 'src/native_deps/recipes/zlib.rs', 'src/native_deps/recipes/util.rs') }}
           restore-keys: |
-            curl-native-ios-sim-arm64-fp2-${{ steps.native-toolchain.outputs.stamp }}-
-
-      - name: Cache native source archives
-        uses: ./.github/actions/cache-native-sources
-        with:
-          path: ${{ runner.temp }}/elephc-native/sources
+            curl-native-ios-sim-arm64-
 
       - name: Build, link, and perform one HTTPS GET in the Simulator
         env:
@@ -106,7 +81,3 @@ jobs:
             iphonesimulator \
             arm64-apple-ios13.0-simulator \
             --run
-
-      - name: Audit consumer compilation
-        if: always()
-        uses: ./.github/actions/assert-consumer-builds

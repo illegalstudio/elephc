@@ -1,14 +1,16 @@
 ---
 title: "mysqli_field_seek() - internals"
 description: "Compiler internals for mysqli_field_seek(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 126
 ---
 
 ## `mysqli_field_seek()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_field_seek`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:1621](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L1621) (`mysqli_field_seek`)
 - **Function symbol**: `mysqli_field_seek()`
 
 

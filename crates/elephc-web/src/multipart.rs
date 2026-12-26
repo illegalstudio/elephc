@@ -4,26 +4,17 @@
 //! and `$_FILES` under `--web`.
 //!
 //! Called from:
-//! - `crate::uploads` (lazily, on the first `elephc_web_multipart_*` getter
+//! - `crate::request_state` (lazily, on the first `elephc_web_multipart_*` getter
 //!   call for the current request).
 //!
 //! Key details:
 //! - The body is treated as raw bytes (file uploads are binary); only the part
-//!   headers are interpreted as ASCII. Part contents are borrowed from the body,
-//!   never copied.
+//!   headers are interpreted as ASCII.
 //! - The boundary comes from the `Content-Type: multipart/form-data; boundary=…`
 //!   header. A part with a `filename` is a file upload; otherwise it is a field.
-//! - The scan is bounded: it stops after `max_parts` parts (php's
-//!   `max_multipart_body_parts`), and a part whose header block exceeds
-//!   [`MAX_PART_HEADER_BYTES`] is skipped without being interpreted, so a hostile
-//!   body costs time proportional to the bound, not to its size.
 
-/// Largest part header block, in bytes, that is interpreted. A part with a longer
-/// block is counted but skipped: real clients send a few hundred bytes.
-pub(crate) const MAX_PART_HEADER_BYTES: usize = 16 * 1024;
-
-/// One parsed multipart part, borrowing its content from the request body.
-pub(crate) struct Part<'a> {
+/// One parsed multipart part.
+pub(crate) struct Part {
     /// The `name="…"` from Content-Disposition.
     pub name: String,
     /// The `filename="…"` from Content-Disposition, if present (file upload).
@@ -31,51 +22,29 @@ pub(crate) struct Part<'a> {
     /// The part's `Content-Type`, or empty.
     pub content_type: String,
     /// The raw part body (binary-safe).
-    pub content: &'a [u8],
+    pub content: Vec<u8>,
 }
 
-/// The result of a bounded multipart scan.
-pub(crate) struct Scan<'a> {
-    /// The interpretable parts, in body order.
-    pub parts: Vec<Part<'a>>,
-    /// True when the scan stopped because more than `max_parts` parts followed.
-    pub truncated: bool,
-}
-
-/// Scans `body` as `multipart/form-data` using the boundary in `content_type`,
-/// looking at no more than `max_parts` parts (malformed ones included). Returns
-/// an empty scan if the content type is not multipart or has no boundary.
-pub(crate) fn parse<'a>(body: &'a [u8], content_type: &str, max_parts: usize) -> Scan<'a> {
-    let mut scan = Scan {
-        parts: Vec::new(),
-        truncated: false,
-    };
+/// Parses `body` as `multipart/form-data` using the boundary in `content_type`.
+/// Returns an empty vec if the content type is not multipart or has no boundary.
+pub(crate) fn parse(body: &[u8], content_type: &str) -> Vec<Part> {
     let Some(boundary) = extract_boundary(content_type) else {
-        return scan;
+        return Vec::new();
     };
     let delim = format!("--{}", boundary).into_bytes();
-    let mut positions = memchr::memmem::find_iter(body, &delim);
-    let Some(mut previous) = positions.next() else {
-        return scan;
-    };
-    let mut seen = 0usize;
-    for next in positions {
-        seen += 1;
-        if seen > max_parts {
-            scan.truncated = true;
-            break;
-        }
-        let seg = &body[previous + delim.len()..next];
-        previous = next;
+    let positions = find_all(body, &delim);
+    let mut parts = Vec::new();
+    for pair in positions.windows(2) {
+        let seg = &body[pair[0] + delim.len()..pair[1]];
         // Each segment starts with CRLF (after the delimiter) and ends with CRLF
         // (before the next delimiter); strip both before parsing the part.
         let seg = strip_prefix(seg, b"\r\n");
         let seg = strip_suffix(seg, b"\r\n");
         if let Some(part) = parse_part(seg) {
-            scan.parts.push(part);
+            parts.push(part);
         }
     }
-    scan
+    parts
 }
 
 /// Extracts the `boundary=…` value from a multipart Content-Type, unquoting it.
@@ -96,13 +65,10 @@ fn extract_boundary(content_type: &str) -> Option<String> {
 }
 
 /// Parses one part (its header block + body) into a `Part`.
-fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
+fn parse_part(seg: &[u8]) -> Option<Part> {
     let split = find(seg, b"\r\n\r\n")?;
-    if split > MAX_PART_HEADER_BYTES {
-        return None;
-    }
     let header_bytes = &seg[..split];
-    let content = &seg[split + 4..];
+    let content = seg[split + 4..].to_vec();
     let headers = String::from_utf8_lossy(header_bytes);
     let mut name: Option<String> = None;
     let mut filename: Option<String> = None;
@@ -110,8 +76,8 @@ fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
     for line in headers.split("\r\n") {
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("content-disposition:") {
-            name = extract_quoted(line, "name");
-            filename = extract_quoted(line, "filename");
+            name = extract_quoted(line, "name=");
+            filename = extract_quoted(line, "filename=");
         } else if lower.starts_with("content-type:") {
             content_type = line[line.find(':').map(|i| i + 1).unwrap_or(0)..].trim().to_string();
         }
@@ -124,91 +90,21 @@ fn parse_part(seg: &[u8]) -> Option<Part<'_>> {
     })
 }
 
-/// Extracts a `key=value` attribute from a `Content-Disposition` line using
-/// php-src's `php_ap_getword_conf` rules: parameters are separated by `;`
-/// outside quoted values, a value may be double-quoted, single-quoted, or
-/// unquoted, and `\\` / `\<quote>` are unescaped inside quotes.
-///
-/// This is shared by the request parser and the upload-progress tracker so a
-/// filename cannot mean different things to `$_FILES` and to the progress
-/// snapshot written into the session file.
-pub(crate) fn extract_quoted(line: &str, key: &str) -> Option<String> {
-    let body = line.split_once(':').map(|(_, rest)| rest).unwrap_or(line);
-    for segment in split_quoted(body, ';') {
-        let Some((name, value)) = segment.split_once('=') else {
-            continue;
-        };
-        if name.trim().eq_ignore_ascii_case(key) {
-            return parse_attribute_value(value);
-        }
-    }
-    None
+/// Extracts a quoted attribute value (`key="value"`) from a header line.
+fn extract_quoted(line: &str, key: &str) -> Option<String> {
+    let start = line.find(key)? + key.len();
+    let rest = &line[start..];
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
 }
 
-/// Splits `data` on `delimiter` only outside single- or double-quoted runs, so
-/// a `;` or `filename=` inside a quoted parameter value stays part of it.
-fn split_quoted(data: &str, delimiter: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut quote: Option<char> = None;
-    let mut chars = data.char_indices();
-    while let Some((index, ch)) = chars.next() {
-        match quote {
-            Some(active) => {
-                if ch == '\\' {
-                    let _ = chars.next();
-                } else if ch == active {
-                    quote = None;
-                }
-            }
-            None => {
-                if ch == '"' || ch == '\'' {
-                    quote = Some(ch);
-                } else if ch == delimiter {
-                    parts.push(&data[start..index]);
-                    start = index + ch.len_utf8();
-                }
-            }
-        }
+/// Returns the byte offsets of every occurrence of `needle` in `haystack`.
+fn find_all(haystack: &[u8], needle: &[u8]) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
     }
-    parts.push(&data[start..]);
-    parts
-}
-
-/// Decodes one attribute value: trims leading spaces, unquotes it with PHP's
-/// `\\` / `\<quote>` rules, or takes the first whitespace-delimited token when
-/// it is not quoted.
-fn parse_attribute_value(raw: &str) -> Option<String> {
-    let value = raw.trim_start_matches(|c| c == ' ' || c == '\t');
-    let first = value.chars().next()?;
-    if first != '"' && first != '\'' {
-        return Some(
-            value
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .to_string(),
-        );
-    }
-    let mut out = String::new();
-    let mut chars = value[first.len_utf8()..].chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == first {
-            return Some(out);
-        }
-        if ch == '\\' {
-            if let Some(&next) = chars.peek() {
-                if next == '\\' || next == first {
-                    out.push(next);
-                    chars.next();
-                    continue;
-                }
-            }
-        }
-        out.push(ch);
-    }
-    // A quoted value without a closing quote is malformed.
-    None
+    memchr::memmem::find_iter(haystack, needle).collect()
 }
 
 /// Returns the byte offset of the first occurrence of `needle` in `haystack`.
@@ -238,7 +134,7 @@ mod tests {
     fn parses_field_and_file() {
         let ct = "multipart/form-data; boundary=X";
         let body = b"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\nhello\r\n--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nFILEDATA\r\n--X--\r\n";
-        let parts = parse(body, ct, usize::MAX).parts;
+        let parts = parse(body, ct);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].name, "a");
         assert!(parts[0].filename.is_none());
@@ -252,69 +148,7 @@ mod tests {
     /// Verifies a non-multipart content type yields no parts.
     #[test]
     fn non_multipart_is_empty() {
-        assert!(parse(b"x=1", "application/x-www-form-urlencoded", usize::MAX)
-            .parts
-            .is_empty());
-    }
-
-    /// The scan stops after `max_parts` parts and reports the cut; an exact fit is not a cut.
-    #[test]
-    fn part_count_is_bounded() {
-        let ct = "multipart/form-data; boundary=X";
-        let mut body = String::new();
-        for i in 0..100_000 {
-            body.push_str(&format!("--X\r\nContent-Disposition: form-data; name=\"e{i}\"; filename=\"\"\r\n\r\n\r\n"));
-        }
-        body.push_str("--X--\r\n");
-        let scan = parse(body.as_bytes(), ct, 1020);
-        assert_eq!(scan.parts.len(), 1020);
-        assert!(scan.truncated);
-        let exact = parse(body.as_bytes(), ct, 100_000);
-        assert_eq!(exact.parts.len(), 100_000);
-        assert!(!exact.truncated);
-    }
-
-    /// A part whose header block is over the cap is skipped, not interpreted.
-    #[test]
-    fn oversized_part_header_is_skipped() {
-        let ct = "multipart/form-data; boundary=X";
-        let long = "a".repeat(MAX_PART_HEADER_BYTES + 1);
-        let body = format!(
-            "--X\r\nContent-Disposition: form-data; name=\"a\"\r\nX-Pad: {long}\r\n\r\nv\r\n--X\r\nContent-Disposition: form-data; name=\"b\"\r\n\r\nw\r\n--X--\r\n"
-        );
-        let parts = parse(body.as_bytes(), ct, usize::MAX).parts;
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].name, "b");
-    }
-
-    /// Matches php-src's `php_ap_getword_conf`: quoted values unescape `\\` and
-    /// `\<quote>`, unquoted values run to the next `;`, parameters are split
-    /// only outside quotes, and `filename=` inside a quoted name is not an
-    /// attribute.
-    #[test]
-    fn parses_escaped_and_unquoted_attribute_values() {
-        let ct = "multipart/form-data; boundary=X";
-        let body = b"--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a\\\"b\\\\c.txt\"\r\n\r\nDATA\r\n--X\r\nContent-Disposition: form-data; filename=x.txt; name=f2\r\n\r\nDATA2\r\n--X\r\nContent-Disposition: form-data; name=\"description filename=notes\"\r\n\r\nTEXT\r\n--X\r\nContent-Disposition: form-data; name=\"a; filename=b\"\r\n\r\nTEXT2\r\n--X--\r\n";
-        let parts = parse(body, ct, usize::MAX).parts;
-        assert_eq!(parts.len(), 4);
-        assert_eq!(parts[0].name, "f");
-        assert_eq!(
-            parts[0].filename.as_deref(),
-            Some("a\"b\\c.txt"),
-            "escaped quote and backslash must be unescaped"
-        );
-        assert_eq!(parts[1].name, "f2", "name= must not match inside filename=");
-        assert_eq!(parts[1].filename.as_deref(), Some("x.txt"));
-        assert_eq!(parts[2].name, "description filename=notes");
-        assert_eq!(
-            parts[2].filename, None,
-            "filename= inside a quoted name is not an attribute"
-        );
-        assert_eq!(parts[3].name, "a; filename=b");
-        assert_eq!(
-            parts[3].filename, None,
-            "a semicolon inside a quoted name is not a separator"
-        );
+        assert!(parse(b"x=1", "application/x-www-form-urlencoded").is_empty());
     }
 
     /// Guards against reintroducing the adversarial `O(body × boundary)` scan

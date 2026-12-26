@@ -232,16 +232,29 @@ pub(in crate::types::checker) fn record_scope_dynamic_mixed_receiver_mutation(
     checker: &mut Checker,
     property: &str,
 ) {
-    // A boxed Mixed receiver names no class, and a STATIC name can be undeclared on ANY
-    // runtime class; PHP creates a dynamic property there unless the class's `__set` handles
-    // it. Reserving only classes whose layout shadows an ancestor private slot left every
-    // ordinary class without a hash, so the mixed write ladder addressed storage the class
-    // never owned. Record the runtime-name site on each class: it expands over subclasses and
-    // reserves the same per-class hash the mixed write ladder dispatches to.
-    let _ = property;
-    let targets = checker.classes.keys().cloned().collect::<Vec<_>>();
+    let scope = checker.current_class.clone();
+    let targets = checker
+        .classes
+        .iter()
+        .filter(|(class_name, class_info)| {
+            !class_info.methods.contains_key("__set")
+                && crate::types::property_name_shadows_ancestor_private_slot(
+                    &checker.classes,
+                    class_name,
+                    property,
+                    scope.as_deref(),
+                )
+        })
+        .map(|(class_name, _)| class_name.clone())
+        .collect::<Vec<_>>();
     for class_name in targets {
-        record_scope_dynamic_runtime_name_mutation(checker, &class_name);
+        record_site(
+            checker,
+            &class_name,
+            Some(property.to_string()),
+            "__set",
+            false,
+        );
     }
 }
 
@@ -311,61 +324,32 @@ pub(in crate::types::checker) fn magic_set_reentry_property_is_readable(
     })
 }
 
-/// Records the exact name an ordinary PHP 8.5 property write creates on a class without
-/// `#[\AllowDynamicProperties]`.
+/// Records every class whose layout carries `property` as an instance slot for SLOT WIDENING.
 ///
-/// The write itself still needs the per-instance hash, which
-/// [`record_scope_dynamic_runtime_name_mutation`] reserves. This set answers the OTHER half of
-/// the same feature: a later read of that name has no declared slot, so the checker would
-/// otherwise reject the program even though the runtime hash holds the value.
-pub(in crate::types::checker) fn record_dynamic_property_creation(
+/// A mixed-receiver write (`$o->name = v` with `$o` only known at run time) can store any value
+/// into any untyped slot any class declares under that name, and php accepts every value. The
+/// runtime ladder enumerates those classes on its own; this record only tells the reservation to
+/// widen their refined slots to boxed `Mixed`, so it deliberately covers PUBLIC and PROTECTED
+/// slots the hash-reservation record (which answers the strict-ancestor private-shadow case)
+/// leaves out.
+pub(in crate::types::checker) fn record_mixed_receiver_widen_targets(
     checker: &mut Checker,
-    class_name: &str,
     property: &str,
 ) {
-    checker.dynamic_property_creations.insert((
-        class_name.trim_start_matches('\\').to_string(),
-        property.to_string(),
-    ));
-}
-
-/// Returns whether a reachable write created `property` dynamically on `class_name`.
-///
-/// A receiver typed `Parent` can hold a `Child` instance whose hash was populated through a
-/// `Child`-typed write, and a `Child`-typed read can observe a hash entry created through its
-/// parent, so both directions of the hierarchy answer together.
-pub(in crate::types::checker) fn dynamic_property_creation_is_readable(
-    checker: &Checker,
-    class_name: &str,
-    property: &str,
-) -> bool {
-    let class_name = class_name.trim_start_matches('\\');
-    checker
-        .dynamic_property_creations
+    let targets = checker
+        .classes
         .iter()
-        .any(|(owner, name)| {
-            name == property
-                && (owner == class_name
-                    || checker.is_subclass_of(class_name, owner)
-                    || checker.is_subclass_of(owner, class_name))
+        .filter(|(_, class_info)| {
+            class_info
+                .properties
+                .iter()
+                .any(|(name, _)| name == property)
         })
-}
-
-/// Returns whether PHP's engine forbids creating a dynamic property on this class.
-///
-/// A user `readonly` class carries the no-dynamic-properties flag directly; the URI prelude
-/// classes are php-src `internal readonly` classes that elephc declares from PHP source, so
-/// their engine flag comes from the reviewed catalog list instead of `ClassInfo`.
-pub(in crate::types::checker) fn class_forbids_dynamic_properties(
-    checker: &Checker,
-    class_name: &str,
-) -> bool {
-    let class_name = class_name.trim_start_matches('\\');
-    elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name)
-        || checker
-            .classes
-            .get(class_name)
-            .is_some_and(|class_info| class_info.is_readonly_class)
+        .map(|(class_name, _)| class_name.clone())
+        .collect::<Vec<_>>();
+    for class_name in targets {
+        checker.scope_dynamic_widen_targets.insert(class_name);
+    }
 }
 
 /// Reserves the per-instance property hash on every class a recorded mutation can reach.
@@ -373,25 +357,9 @@ pub(in crate::types::checker) fn class_forbids_dynamic_properties(
 /// Runs after every body has been checked, so the recorded set is complete and the class map has
 /// its final parent links for the subclass expansion.
 pub(in crate::types::checker) fn reserve_scope_dynamic_property_storage(checker: &mut Checker) {
-    // An injected pg_fetch_object can initialize empty user classes by attaching the row
-    // directly before calling their constructor, including otherwise readonly classes.
-    if checker.fn_decls.contains_key("pg_fetch_object")
-        && checker.extern_functions.contains_key("elephc_pg_value")
-    {
-        for (name, info) in &mut checker.classes {
-            if checker.declared_classes.contains(name)
-                && info.properties.is_empty()
-                && !info.methods.contains_key("__set")
-                && elephc_builtin_contract::lookup_class(name).is_none()
-                && !checker.enums.contains_key(name)
-                && !checker.packed_classes.contains_key(name)
-            {
-                info.scope_dynamic_property_storage = true;
-            }
-        }
-    }
     let targets = std::mem::take(&mut checker.scope_dynamic_mutation_targets);
-    if targets.is_empty() && !checker.program_contains_eval {
+    let widen_targets = std::mem::take(&mut checker.scope_dynamic_widen_targets);
+    if targets.is_empty() && widen_targets.is_empty() && !checker.program_contains_eval {
         return;
     }
     let mut classes = target_classes(checker, &targets)
@@ -400,8 +368,53 @@ pub(in crate::types::checker) fn reserve_scope_dynamic_property_storage(checker:
     if checker.program_contains_eval {
         classes.extend(checker.classes.keys().cloned());
     }
+    classes.extend(widen_targets);
     for class_name in classes {
         reserve_property_hash_storage(checker, &class_name);
+        widen_refined_untyped_property_slots(checker, &class_name);
+    }
+}
+
+/// Widens every refined UNTYPED property slot of a recorded runtime-mutation class to boxed
+/// `Mixed`.
+///
+/// A recorded mutation site — a runtime-name write (`$o->{$k} = v`) or a static-name write whose
+/// receiver is only known at run time — can store ANY value into ANY untyped property the class
+/// declares, and php's untyped properties accept every value. A slot whose storage was refined
+/// from its default (say a raw string or integer) cannot hold a boxed cell, so the backend's
+/// ladder used to refuse the whole write once the class arm matched. Widening the slot's storage
+/// to `Mixed` is php's answer: every existing load and store of that property reads and writes
+/// the boxed form instead, and the mutation stores whatever the runtime value carries.
+///
+/// Slots with a DECLARED type keep their concrete storage: php coerces or rejects by the declared
+/// type, which the ladder's typed-slot guard already models.
+fn widen_refined_untyped_property_slots(checker: &mut Checker, class_name: &str) {
+    let Some(class_info) = checker.classes.get_mut(class_name) else {
+        return;
+    };
+    let slots: Vec<(usize, String)> = class_info
+        .properties
+        .iter()
+        .enumerate()
+        .map(|(index, (name, _))| (index, name.clone()))
+        .collect();
+    for (index, name) in slots {
+        if class_info.property_slot_is_declared(index, &name) {
+            continue;
+        }
+        let refined = matches!(
+            class_info.properties[index].1.codegen_repr(),
+            PhpType::Int
+                | PhpType::Float
+                | PhpType::Str
+                | PhpType::Bool
+                | PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+                | PhpType::Object(_)
+        );
+        if refined {
+            class_info.properties[index].1 = PhpType::Mixed;
+        }
     }
 }
 
@@ -473,17 +486,17 @@ fn site_needs_storage_on_class(
 /// builtin, a packed class and an enum all own their slot representation together with the code
 /// that reads it, and stdClass already stores every property in a hash.
 ///
-/// The catalog route, not `declared_classes`, is the authority for the first of those. The driver
-/// repopulates `declared_classes` from the class map after injection, so that set contains both
-/// compiler-owned classes and ordinary prelude classes. Prelude classes keep PHP-owned layouts
-/// and remain eligible, while a user subclass is absent from the catalog and stays eligible too.
+/// The builtin catalog, NOT `declared_classes`, is the authority for the first of those. The
+/// driver repopulates `declared_classes` from the class map AFTER builtin injection, so that set
+/// contains the injected SPL, Reflection, DateTime and throwable classes too and would exclude
+/// nothing here. A user subclass of a builtin is absent from the catalog and stays eligible.
 ///
 /// A `readonly` class is excluded for a different reason, php's own: it carries the engine's
 /// no-dynamic-properties flag, so no write may ever create an entry there and the write checks
 /// refuse the creation outright. Reserving a hash it can never legally fill would charge every
 /// instance a trailing pointer plus clone and GC traversal for nothing.
 fn reserve_property_hash_storage(checker: &mut Checker, class_name: &str) {
-    if catalog_class_owns_physical_layout(class_name)
+    if elephc_builtin_contract::lookup_class(class_name).is_some()
         || !checker.declared_classes.contains(class_name)
         || checker.packed_classes.contains_key(class_name)
         || checker.enums.contains_key(class_name)
@@ -494,32 +507,11 @@ fn reserve_property_hash_storage(checker: &mut Checker, class_name: &str) {
     let Some(info) = checker.classes.get_mut(class_name) else {
         return;
     };
-    if info.is_readonly_class || elephc_builtin_contract::internal_class_forbids_dynamic_properties(class_name) {
+    if info.is_readonly_class {
         return;
     }
     if info.has_property_hash_storage() {
         return;
     }
     info.scope_dynamic_property_storage = true;
-}
-
-/// Returns whether a catalog class uses compiler-owned storage instead of an injected PHP body.
-pub(super) fn catalog_class_owns_physical_layout(class_name: &str) -> bool {
-    elephc_builtin_contract::lookup_class(class_name).is_some_and(|contract| {
-        !matches!(contract.aot, elephc_builtin_contract::ClassRoute::Prelude)
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::catalog_class_owns_physical_layout;
-
-    /// Prelude classes retain ordinary PHP layouts while checker and language classes do not.
-    #[test]
-    fn catalog_layout_ownership_distinguishes_prelude_classes() {
-        assert!(!catalog_class_owns_physical_layout("DOMNode"));
-        assert!(catalog_class_owns_physical_layout("ArrayObject"));
-        assert!(catalog_class_owns_physical_layout("Closure"));
-        assert!(!catalog_class_owns_physical_layout("UserClass"));
-    }
 }

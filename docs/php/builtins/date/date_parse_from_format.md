@@ -1,6 +1,8 @@
 ---
 title: "date_parse_from_format()"
 description: "Parses a date/time string against a format into components, warnings, and errors."
+sidebar:
+  order: 207
 ---
 
 ## date_parse_from_format()
@@ -19,9 +21,8 @@ Parses a date/time string against a format into components, warnings, and errors
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

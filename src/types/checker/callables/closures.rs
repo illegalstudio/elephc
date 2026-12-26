@@ -67,47 +67,32 @@ impl Checker {
         let mut declared_params = Vec::new();
 
         for (idx, (name, type_ann, default, is_ref)) in params.iter().enumerate() {
-            let source_default = default;
-            let owner = self.current_class.as_deref();
-            let parent = owner.and_then(|owner| self.classes.get(owner))
-                .and_then(|class| class.parent.as_deref());
-            let default = super::super::schema::normalize_lexical_callable_default(default, owner, parent)?;
             let (env_ty, sig_ty) = match type_ann {
                 Some(type_ann) => {
-                    let declared_ty = self.resolve_declared_param_storage_hint(
+                    let declared_ty = self.resolve_declared_param_type_hint(
                         type_ann,
                         span,
                         &format!("Closure parameter ${}", name),
-                        *is_ref,
                     )?;
-                    // A synthesized lexical-scope Error has no value to compare with
-                    // the declared type. Actual value defaults keep normal validation.
-                    let deferred_scope_error = default.as_ref().is_some_and(|value| matches!(value.kind, ExprKind::Throw(_)))
-                        && !source_default.as_ref().is_some_and(|value| matches!(value.kind, ExprKind::Throw(_)));
-                    if !deferred_scope_error {
-                        self.validate_resolved_declared_default_type(
-                            &declared_ty,
-                            default.as_ref(),
-                            span,
-                            &format!("Closure parameter ${}", name),
-                        )?;
-                    }
+                    self.validate_resolved_declared_default_type(
+                        &declared_ty,
+                        default.as_ref(),
+                        span,
+                        &format!("Closure parameter ${}", name),
+                    )?;
                     (declared_ty.clone(), declared_ty)
                 }
                 None if *is_ref => (PhpType::Mixed, PhpType::Mixed),
                 None => match contextual_param_types.get(idx) {
                     Some(hint) => (hint.clone(), hint.clone()),
-                    // No context types it: PHP semantics are `mixed`. The body must be
-                    // checked against the same Mixed the signature publishes, never an
-                    // `int` placeholder that makes valid string uses fail.
-                    None => (PhpType::Mixed, PhpType::Mixed),
+                    None => (PhpType::Int, PhpType::Mixed),
                 },
             };
 
             closure_env.insert(name.clone(), env_ty);
             param_types.push((name.clone(), sig_ty));
             param_type_exprs.push(type_ann.clone());
-            defaults.push(default);
+            defaults.push(default.clone());
             ref_params.push(*is_ref);
             declared_params.push(type_ann.is_some());
         }
@@ -133,11 +118,7 @@ impl Checker {
                     &format!("Closure variadic parameter ${}", name),
                 )?;
             }
-            // A call may still hand that storage a hash. The body of a closure that can be called
-            // with string keys reads it as PHP's exact `array`; see `keyed_closure_tail`.
-            let body_type =
-                self.closure_collector_body_type(name, variadic_by_ref, span, &storage);
-            closure_env.insert(name.clone(), body_type);
+            closure_env.insert(name.clone(), storage.clone());
             param_types.push((name.clone(), storage));
             param_type_exprs.push(variadic_type.clone());
             defaults.push(None);
@@ -197,6 +178,9 @@ impl Checker {
             declared_params: closure_sig.declared_params,
             variadic: variadic.clone(),
             deprecation: None,
+            // The checker classifies this source body for callable typing. Unlike named
+            // functions, EIR closures rebuild their signature from the optimized body, so
+            // optimizer passes must retain a yield token to preserve that classification.
             is_generator: super::super::yield_validation::body_contains_yield(body),
         })
     }
@@ -214,13 +198,11 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<(PhpType, bool), CompileError> {
         if super::super::yield_validation::body_contains_yield(body) {
-            self.closure_generator_spans.insert(span);
             let generator_ty = PhpType::Object("Generator".to_string());
             if let Some(type_ann) = return_type {
                 let declared_ret =
                     self.resolve_declared_return_type_hint(type_ann, span, "Closure")?;
-                self.require_compatible_return_hint(
-                    type_ann,
+                self.require_compatible_return_type(
                     &declared_ret,
                     &generator_ty,
                     true,
@@ -246,14 +228,13 @@ impl Checker {
                     "Closure declared never must not return",
                 ));
             }
-            self.require_return_hint_coverage(type_ann, &declared_ret, body, span, "Closure")?;
+            self.require_declared_return_coverage(&declared_ret, body, span, "Closure")?;
             if all_return_infos.is_empty() {
                 return Ok((declared_ret, true));
             }
 
             for return_info in &all_return_infos {
-                self.require_compatible_return_hint(
-                    type_ann,
+                self.require_compatible_return_type(
                     &declared_ret,
                     &return_info.ty,
                     return_info.has_value,
@@ -285,7 +266,7 @@ impl Checker {
     /// Applies the caller-visible container rule to a closure whose body is `return <user call>;`.
     ///
     /// EIR lowering stamps exactly that body shape with the callee's
-    /// `crate::types::dynamic_params::caller_visible_checker_return_type` (see
+    /// `crate::types::dynamic_params::caller_visible_return_type` (see
     /// `crate::ir_lower::function::direct_closure_return_expr_type`), built from the two
     /// predicates applied here: a callee with an untyped by-value parameter receives it as a
     /// boxed Mixed cell, so an array it builds from it holds Mixed elements. The checker
@@ -619,19 +600,9 @@ impl Checker {
         &self,
         receiver: &StaticReceiver,
     ) -> Result<Option<String>, CompileError> {
-        // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-        // it, and this pass can run on a generic function's template body — which is
-        // walked and then stripped, never instantiated.
-        let receiver = &receiver.written_class_receiver();
         match receiver {
-            // A generic receiver is instantiated into an ordinary named one before type checking;
-            // a template has no class to reach through.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
             StaticReceiver::Named(name) => Ok(self.resolve_class_name_for_metadata(name.as_str())),
             StaticReceiver::Self_ | StaticReceiver::Static => Ok(self.current_class.clone()),
-            StaticReceiver::Dynamic(_) => Ok(None),
             StaticReceiver::Parent => {
                 let Some(current_class) = self.current_class.as_ref() else {
                     return Ok(None);

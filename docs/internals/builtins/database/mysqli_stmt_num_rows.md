@@ -1,14 +1,16 @@
 ---
 title: "mysqli_stmt_num_rows() - internals"
 description: "Compiler internals for mysqli_stmt_num_rows(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 172
 ---
 
 ## `mysqli_stmt_num_rows()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/mysqli.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/mysqli.rs)
-- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs) (`mysqli_stmt_num_rows`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/mysqli_prelude/build/procedural.rs`:1410](https://github.com/illegalstudio/elephc/blob/main/src/mysqli_prelude/build/procedural.rs#L1410) (`mysqli_stmt_num_rows`)
 - **Function symbol**: `mysqli_stmt_num_rows()`
 
 
@@ -27,7 +29,7 @@ _Implemented by an injected elephc-PHP prelude._
 ## Signature summary
 
 ```php
-function mysqli_stmt_num_rows(mixed $statement): mixed
+function mysqli_stmt_num_rows(mixed $statement): int
 ```
 
 ## What the type checker enforces

@@ -96,9 +96,7 @@ fn dummy_check_result() -> CheckResult {
         ExternFunctionSig {
             name: "ef".to_string(),
             params: vec![("x".to_string(), PhpType::Int)],
-            abi_params: vec![crate::types::ExternAbiType::INT64],
             return_type: PhpType::Int,
-            abi_return: crate::types::ExternAbiType::INT64,
             library: Some("c".to_string()),
         },
     );
@@ -119,34 +117,18 @@ fn dummy_check_result() -> CheckResult {
     let mut packed_classes = HashMap::new();
     packed_classes.insert(
         "P".to_string(),
-        PackedClassInfo { fields: Vec::new(), total_size: 0, align: 1 },
+        PackedClassInfo { fields: Vec::new(), total_size: 0 },
     );
 
     CheckResult {
-        trait_collision_defaults: HashMap::new(),
-        class_binding: Default::default(),
-        requested_instantiations: Vec::new(),
-        requested_promotable_clones: Vec::new(),
-        requested_class_instantiations: Vec::new(),
-        requested_method_instantiations: Vec::new(),
-        generic_method_sites: std::collections::HashMap::new(),
-        generic_new_sites: Default::default(),
-        program_contains_eval: false,
-        program_can_hydrate_objects: false,
-        program_names_unserialize: false,
-        native_defined_constants: Default::default(),
-        generic_call_sites: HashMap::new(),
         global_env: HashMap::new(),
         functions,
         function_attribute_names: HashMap::new(),
         function_attribute_args: HashMap::new(),
         callable_param_sigs: HashMap::new(),
-        declared_callable_names: Default::default(),
         return_alias_summaries: Default::default(),
         callable_return_sigs: HashMap::new(),
         callable_array_return_sigs: HashMap::new(),
-        closure_param_hints: HashMap::new(),
-        keyed_variadic_closures: Default::default(),
         interfaces: HashMap::new(),
         classes,
         enums,
@@ -155,33 +137,18 @@ fn dummy_check_result() -> CheckResult {
         extern_classes,
         extern_globals: HashMap::new(),
         required_libraries: Vec::new(),
-        runtime_bridge_libraries: Vec::new(),
-        callable_builtin_libraries: Vec::new(),
         warnings: Vec::new(),
         throw_access_sites: HashMap::new(),
         builtin_call_types: HashMap::new(),
-        closure_generator_spans: Default::default(),
-        array_push_property_plans: HashMap::new(),
-        member_receiver_types: HashMap::new(),
-        array_append_element_types: HashMap::new(),
-        element_value_views: HashMap::new(),
-        local_value_read_types: HashMap::new(),
         boxed_reference_promotion_sites: HashMap::new(),
         buffer_read_sites: Default::default(),
-        scalar_guard_arg_sites: Default::default(),
-        branch_boxed_store_sites: Default::default(),
-        nullable_property_read_sites: Default::default(),
         first_class_builtin_call_types: HashMap::new(),
         loop_storage_types: HashMap::new(),
         string_incdec_locals: Default::default(),
-        typed_scalar_store_sites: Default::default(),
         local_bind_kill_sites: Default::default(),
         local_ref_detach_sites: Default::default(),
         local_retype_sites: Default::default(),
         mixed_storage_store_sites: Default::default(),
-        sparse_key_write_sites: Default::default(),
-        array_layout_change_sites: Default::default(),
-        promotable_arrays: Default::default(),
     }
 }
 
@@ -209,8 +176,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         class_id: 1,
         declaration_span: crate::span::Span::dummy(),
         is_internal: false,
-        php_name: None,
-        owns_php_name: false,
         parent: None,
         is_abstract: false,
         is_final: false,
@@ -222,8 +187,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         constants: HashMap::new(),
         constant_order: Vec::new(),
         constant_deprecations: HashMap::new(),
-        property_initialization_order: Vec::new(),
-        trait_collision_defaults: Vec::new(),
         constant_types: HashMap::new(),
         constant_visibilities: Default::default(),
         final_constants: Default::default(),
@@ -241,7 +204,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         property_offsets: HashMap::new(),
         property_declaring_classes: HashMap::new(),
         defaults: Vec::new(),
-        deferred_property_default_error: None,
         property_visibilities: HashMap::new(),
         property_set_visibilities: HashMap::new(),
         declared_properties: Default::default(),
@@ -250,7 +212,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         readonly_properties: Default::default(),
         reference_properties: Default::default(),
         owned_reference_properties: Default::default(),
-        owned_reference_property_slots: Default::default(),
         promoted_properties: Default::default(),
         property_reference_slots: Vec::new(),
         abstract_properties: Default::default(),
@@ -276,7 +237,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         abstract_methods: Default::default(),
         vtable_methods: Vec::new(),
         vtable_slots: HashMap::new(),
-        narrowed_vtable_slots: HashMap::new(),
         static_method_visibilities: HashMap::new(),
         final_static_methods: Default::default(),
         static_method_declaring_classes: HashMap::new(),
@@ -284,7 +244,6 @@ fn class_info(_class_name: &str) -> ClassInfo {
         abstract_static_methods: Default::default(),
         static_vtable_methods: Vec::new(),
         static_vtable_slots: HashMap::new(),
-        declared_interfaces: Vec::new(),
         interfaces: Vec::new(),
         constructor_param_to_prop: Vec::new(),
     }
@@ -297,7 +256,7 @@ fn lower_program(program: Program) -> String {
     let module = crate::ir_lower::lower_program(&program, &check_result, target, false)
         .expect("synthetic AST should lower to valid EIR");
     let text = print_module(&module);
-    assert!(text.contains("function {main}"), "expected main function in {text}");
+    assert!(text.contains("function main"), "expected main function in {text}");
     text
 }
 
@@ -365,7 +324,6 @@ fn lowers_every_expr_variant_smoke() {
         expr(ExprKind::Cast { target: CastType::String, expr: Box::new(int(1)) }),
         expr(ExprKind::Closure {
             params: Vec::new(),
-            param_attributes: Vec::new(),
             variadic: None,
             variadic_by_ref: false,
             variadic_type: None,
@@ -426,7 +384,7 @@ fn lowers_every_expr_variant_smoke() {
         .map(|expr| stmt(StmtKind::ExprStmt(expr)))
         .collect();
     let text = lower_program(program);
-    assert!(text.contains("function {main}"), "unexpected empty EIR: {text}");
+    assert!(text.contains("function main"), "unexpected empty EIR: {text}");
 }
 
 /// Verifies statement variants lower without panicking and produce valid EIR.
@@ -459,12 +417,7 @@ fn lowers_every_stmt_variant_smoke() {
         span: sp(),
         attributes: Vec::new(),
     };
-    let trait_use = TraitUse {
-        trait_names: vec![name("T")],
-        type_args: vec![Vec::new()],
-        adaptations: Vec::new(),
-        span: sp(),
-    };
+    let trait_use = TraitUse { trait_names: vec![name("T")], adaptations: Vec::new(), span: sp() };
     let object = expr(ExprKind::NewObject { class_name: name("C"), args: Vec::new() });
 
     let program = vec![
@@ -480,9 +433,6 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::IfDef { symbol: "FEATURE".to_string(), then_body: vec![stmt(StmtKind::Echo(str_lit("ifdef")))], else_body: None }),
         stmt(StmtKind::While { condition: bool_lit(false), body: vec![stmt(StmtKind::Continue(1))] }),
         stmt(StmtKind::DoWhile { body: vec![stmt(StmtKind::Break(1))], condition: bool_lit(false) }),
-        // A label that survives `goto` lowering (its file has no `goto`) lowers to nothing.
-        // `StmtKind::Goto` has no lowering by design: it is refused, see `lower_stmt`.
-        stmt(StmtKind::GotoLabel("unused".to_string())),
         stmt(StmtKind::For {
             init: Some(Box::new(stmt(StmtKind::Assign { name: "i".to_string(), value: int(0) }))),
             condition: Some(bool_lit(false)),
@@ -513,7 +463,7 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::Synthetic(vec![stmt(StmtKind::Echo(str_lit("synthetic")))])),
         stmt(StmtKind::Try {
             try_body: vec![stmt(StmtKind::Echo(str_lit("try")))],
-            catches: vec![CatchClause { exception_type_args: Vec::new(), exception_types: vec![name("Exception")], variable: Some("e".to_string()), body: vec![stmt(StmtKind::Echo(str_lit("catch")))] }],
+            catches: vec![CatchClause { exception_types: vec![name("Exception")], variable: Some("e".to_string()), body: vec![stmt(StmtKind::Echo(str_lit("catch")))] }],
             finally_body: Some(vec![stmt(StmtKind::Echo(str_lit("finally")))]),
         }),
         stmt(StmtKind::ExprStmt(int(0))),
@@ -524,7 +474,6 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::UseDecl { imports: vec![UseItem { kind: UseKind::Const, name: name("CONST_NAME"), alias: "CONST_NAME".to_string() }] }),
         stmt(StmtKind::FunctionDecl {
             name: "f".to_string(),
-            type_params: Vec::new(),
             params: vec![("x".to_string(), Some(TypeExpr::Int), None, false)],
             param_attributes: Vec::new(),
             variadic: None,
@@ -542,7 +491,6 @@ fn lowers_every_stmt_variant_smoke() {
         stmt(StmtKind::Global { vars: vec!["g".to_string()] }),
         stmt(StmtKind::StaticVar { name: "sv".to_string(), init: int(1) }),
         stmt(StmtKind::ClassDecl {
-            generics: None,
             name: "C".to_string(),
             extends: None,
             implements: Vec::new(),
@@ -554,10 +502,10 @@ fn lowers_every_stmt_variant_smoke() {
             methods: vec![method.clone(), static_method.clone()],
             constants: vec![class_const.clone()],
         }),
-        stmt(StmtKind::EnumDecl { name: "E".to_string(), generics: None, backing_type: Some(TypeExpr::Int), cases: vec![EnumCaseDecl { name: "A".to_string(), value: Some(int(1)), span: sp(), attributes: Vec::new() }], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }),
+        stmt(StmtKind::EnumDecl { name: "E".to_string(), backing_type: Some(TypeExpr::Int), cases: vec![EnumCaseDecl { name: "A".to_string(), value: Some(int(1)), span: sp(), attributes: Vec::new() }], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }),
         stmt(StmtKind::PackedClassDecl { name: "P".to_string(), fields: vec![PackedField { name: "x".to_string(), type_expr: TypeExpr::Int, span: sp() }] }),
-        stmt(StmtKind::InterfaceDecl { generics: None, name: "I".to_string(), extends: Vec::new(), properties: Vec::new(), methods: Vec::new(), constants: Vec::new() }),
-        stmt(StmtKind::TraitDecl { name: "T".to_string(), generics: None, trait_uses: Vec::new(), properties: Vec::new(), methods: vec![method], constants: vec![class_const] }),
+        stmt(StmtKind::InterfaceDecl { name: "I".to_string(), extends: Vec::new(), properties: Vec::new(), methods: Vec::new(), constants: Vec::new() }),
+        stmt(StmtKind::TraitDecl { name: "T".to_string(), trait_uses: Vec::new(), properties: Vec::new(), methods: vec![method], constants: vec![class_const] }),
         stmt(StmtKind::PropertyAssign { object: Box::new(object.clone()), property: "p".to_string(), value: int(1) }),
         stmt(StmtKind::StaticPropertyAssign { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), value: int(1) }),
         stmt(StmtKind::StaticPropertyArrayPush { receiver: StaticReceiver::Named(name("C")), property: "sp".to_string(), value: int(1) }),
@@ -571,14 +519,13 @@ fn lowers_every_stmt_variant_smoke() {
 
     for statement in program {
         let text = lower_program(vec![statement]);
-        assert!(text.contains("function {main}"), "unexpected empty EIR: {text}");
+        assert!(text.contains("function main"), "unexpected empty EIR: {text}");
     }
 }
 
 /// Constructs a concrete class method declaration for synthetic class-like AST nodes.
 fn class_method(name: &str, is_static: bool) -> ClassMethod {
     ClassMethod {
-        type_params: Vec::new(),
         name: name.to_string(),
         visibility: Visibility::Public,
         is_static,
@@ -640,13 +587,8 @@ fn lowers_a_mixed_array_literal_through_set_spread_and_append() {
         .unwrap_or_else(|| panic!("no hash in mixed-literal EIR: {text}"));
     for op in ["hash_set", "hash_spread", "runtime_call"] {
         assert!(
-            text.lines().any(|line| {
-                let line = line.trim();
-                line.starts_with(&format!("{op} {hash} "))
-                    // Associative literals use the reference-detaching value writer.
-                    || (op == "hash_set"
-                        && line.starts_with(&format!("hash_set_value {hash} ")))
-            }),
+            text.lines()
+                .any(|line| line.trim().starts_with(&format!("{op} {hash} "))),
             "{op} does not write into the literal's own hash {hash}: {text}"
         );
     }

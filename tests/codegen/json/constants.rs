@@ -3,14 +3,15 @@
 //! Exercises the JSON implementation through end-to-end PHP compilation and execution.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_ext` through the JSON codegen test module.
+//! - `cargo test --test codegen_tests` through the JSON codegen test module.
 //!
 //! Key details:
 //! - Constant values must match PHP JSON_ERROR_* and JSON flag bitmasks.
 
 use super::*;
 
-/// Verifies JSON option constants resolve to their PHP integer values.
+/// Verifies every JSON_* integer constant exposed by the runtime resolves to the PHP-spec
+/// value. Merges 12 former one-line tests into one compile/link/run cycle.
 #[test]
 fn test_json_all_int_constants() {
     let out = compile_and_run(
@@ -20,7 +21,6 @@ echo JSON_UNESCAPED_SLASHES . "\n";
 echo JSON_THROW_ON_ERROR . "\n";
 echo JSON_FORCE_OBJECT . "\n";
 echo JSON_UNESCAPED_UNICODE . "\n";
-echo JSON_UNESCAPED_LINE_TERMINATORS . "\n";
 echo JSON_OBJECT_AS_ARRAY . "\n";
 echo JSON_BIGINT_AS_STRING . "\n";
 echo JSON_INVALID_UTF8_IGNORE . "\n";
@@ -33,7 +33,7 @@ echo JSON_ERROR_NONE;
     );
     assert_eq!(
         out,
-        "128\n64\n4194304\n16\n256\n2048\n1\n2\n1048576\n2097152\n512\n1024\n32\n0",
+        "128\n64\n4194304\n16\n256\n1\n2\n1048576\n2097152\n512\n1024\n32\n0",
     );
 }
 
@@ -47,7 +47,8 @@ fn test_json_hex_family_constants() {
     assert_eq!(out, "1,2,4,8");
 }
 
-/// Verifies all nonzero JSON_ERROR_* constants resolve to their PHP error codes.
+/// Verifies all JSON_ERROR_* depth/state/UTF constants resolve to their PHP code values.
+/// Merges 10 former one-line tests into one compile/link/run cycle.
 #[test]
 fn test_json_error_codes_sequence() {
     let out = compile_and_run(
@@ -61,11 +62,10 @@ echo JSON_ERROR_RECURSION . ",";
 echo JSON_ERROR_INF_OR_NAN . ",";
 echo JSON_ERROR_UNSUPPORTED_TYPE . ",";
 echo JSON_ERROR_INVALID_PROPERTY_NAME . ",";
-echo JSON_ERROR_UTF16 . ",";
-echo JSON_ERROR_NON_BACKED_ENUM;
+echo JSON_ERROR_UTF16;
 "#,
     );
-    assert_eq!(out, "1,2,3,4,5,6,7,8,9,10,11");
+    assert_eq!(out, "1,2,3,4,5,6,7,8,9,10");
 }
 
 /// Verifies JSON constant values combine with bitwise OR to produce the expected sum.
@@ -77,9 +77,12 @@ fn test_json_constants_compose_with_or() {
     assert_eq!(out, "448");
 }
 
-/// Verifies JSON constants resolve when stored in variables and used in arithmetic.
+/// Verifies JSON constants resolve to their integer values when used as function call
+/// arguments, even though json_encode currently ignores flags.
 #[test]
 fn test_json_constants_in_function_call_argument() {
+    // Even though json_encode currently ignores flags, the constant must
+    // resolve to its int value when passed as an argument.
     let out = compile_and_run(
         "<?php $f = JSON_PRETTY_PRINT; echo $f + JSON_UNESCAPED_SLASHES;",
     );

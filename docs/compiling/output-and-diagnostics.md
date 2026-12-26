@@ -1,6 +1,6 @@
 ---
 title: "Output formats and diagnostics"
-description: "Choosing what the compiler produces (executable, PHP module, C library, assembly, IR) and the flags that inspect or instrument a compile."
+description: "Choosing what the compiler produces (executable, cdylib, assembly, IR) and the flags that inspect or instrument a compile."
 sidebar:
   order: 6
 ---
@@ -16,10 +16,9 @@ diagnostics that instrument a compile or the resulting program.
 Selects the kind of artifact to produce.
 
 ```bash
-elephc build --emit executable app.php   # default: a native binary
-elephc build --emit phpext module.php    # a module loaded by real PHP 8.5
-elephc build --emit cdylib lib.php       # a C-ABI shared library
-elephc build --emit staticlib lib.php    # a C-ABI static archive
+elephc --emit executable app.php   # default: a native binary
+elephc --emit cdylib lib.php       # a C-ABI shared library
+elephc --emit staticlib lib.php    # a C-ABI static archive
 ```
 
 Accepted values and aliases:
@@ -27,17 +26,13 @@ Accepted values and aliases:
 | Value | Aliases | Produces |
 |---|---|---|
 | `executable` | `exe`, `bin` | A standalone native binary. |
-| `phpext` | - | A PHP 8.5 module (`.so`) loaded with `extension=...`. |
 | `cdylib` | `dylib`, `shared` | A C-ABI shared library (`.dylib`/`.so`). |
 | `staticlib` | `static`, `lib` | A C-ABI static archive (`.a`). |
 
 The inline forms such as `--emit=cdylib` also work. `--emit lib` is an alias of
-`staticlib`, not `cdylib`. The `cdylib` and `staticlib` forms emit the same
-C-ABI exports and generated header; see
-[Shared Libraries (cdylib)](../beyond-php/cdylib.md) for the boundary contract
-and the static-linking distinction. `phpext` instead emits Zend handlers and no
-header; see [PHP extensions](../beyond-php/phpext.md) for its host SDK and type
-contract.
+`staticlib`, not `cdylib`. Both library kinds emit the same C-ABI exports and
+generated header; see [Shared Libraries (cdylib)](../beyond-php/cdylib.md) for
+the boundary contract and the static-linking distinction.
 
 ### `--emit-asm`
 
@@ -46,7 +41,7 @@ preparation, native assembly, or linking. No assembler for the selected target
 is required. Useful for inspecting exactly what the backend produced.
 
 ```bash
-elephc build --emit-asm hello.php
+elephc --emit-asm hello.php
 ```
 
 ### `--emit-ir`
@@ -58,13 +53,13 @@ the optimized IR; combine with [`--no-ir-opt`](optimization.md#eir-optimization-
 to see the unoptimized form.
 
 ```bash
-elephc build --emit-ir hello.php
-elephc build --emit-ir --no-ir-opt hello.php
+elephc --emit-ir hello.php
+elephc --emit-ir --no-ir-opt hello.php
 ```
 
 See [The EIR Design](../internals/the-ir.md) for how to read the output.
 
-### `elephc check` and `--check`
+### `--check`
 
 Runs lexing, parsing, name resolution, and type checking, then reports errors
 and warnings without writing assembly or a binary. When the source contains
@@ -73,12 +68,8 @@ validator, so `--check` cannot report a false success for a library whose
 export reaches a fatal or opaque path.
 
 ```bash
-elephc check hello.php
-elephc build --check hello.php   # same analysis
+elephc --check hello.php
 ```
-
-`elephc check` is `build` in analysis-only mode: it accepts the same options, and the
-same combinations are refused.
 
 `--emit-ir`, `--emit-asm`, and `--check` are mutually exclusive.
 
@@ -90,7 +81,7 @@ ranges, assembly labels, opcode-tagged line mappings, and a PHP-line inverse
 index — see [Source maps](source-maps.md) for the schema contract.
 
 ```bash
-elephc build --emit-asm --source-map hello.php
+elephc --emit-asm --source-map hello.php
 ```
 
 ### `--debug-info`
@@ -102,7 +93,7 @@ compiled code back to PHP lines without any custom tooling. On macOS a `.dSYM`
 bundle is produced next to the binary:
 
 ```bash
-elephc build --debug-info hello.php
+elephc --debug-info hello.php
 lldb ./hello   # breakpoints and backtraces resolve to hello.php lines
 ```
 
@@ -121,25 +112,6 @@ the phase finishes, elephc keeps its action-oriented label with a checkmark and
 elapsed time, then starts the next phase on a new line. Non-interactive output
 and `--quiet` keep the compact plain output without progress lines.
 
-### Diagnostic locations
-
-Errors and warnings name the physical file, line and column they come from:
-
-```text
-error[main.php:3:1]: Undefined variable: $x
-error[main.php:2:1]: Required file not found: 'missing.php'
-warning[src/Helpers.php:14:9]: Unreachable code
-```
-
-The file is the entry file as given on the command line, or the included or
-autoloaded file that holds the statement, so a diagnostic in a large autoloaded
-tree points at the right file. The entry path is registered before frontend and
-autoload processing, so early autoload warnings name it too. A position whose
-source file is not known (a compiler-synthesized node) prints `kind[line:col]`,
-and a diagnostic with no source position at all (some whole-program checks)
-prints `kind: message`.
-Profile `note[…]` lines keep their `note[line:col]` form.
-
 ### `--quiet` / `-q`
 
 Disables live and completed progress lines and forces unstyled plain output. It
@@ -147,7 +119,7 @@ does not suppress compiler errors, warnings, or the final success line. Timing
 tables requested with `--timings` still print, using ASCII borders.
 
 ```bash
-elephc build --quiet hello.php
+elephc --quiet hello.php
 ```
 
 ### `--timings`
@@ -159,7 +131,7 @@ use Unicode box drawing; non-interactive output and `--quiet` use ASCII borders
 without styling.
 
 ```bash
-elephc build --timings hello.php
+elephc --timings hello.php
 ```
 
 ```text
@@ -183,36 +155,23 @@ Prints elephc's built-in ASCII mascot and one randomly selected quote before
 normal help, diagnostic, or compilation output.
 
 ```bash
-elephc build --mascotte hello.php
+elephc --mascotte hello.php
 ```
 
 ## Runtime diagnostics
 
 These flags instrument the **compiled program**, not the compiler.
 
-### Diagnostic stream and `display_errors`
+### Runtime warnings and notices
 
-Compiled programs follow PHP's CLI default: `display_errors=1` writes the display
-copy of warnings, notices, deprecations, and uncaught reports to **stdout**, while
-fatal termination still exits non-zero. Compile-time `--ini display_errors=stderr`
-or a runtime `ini_set('display_errors', 'stderr')` routes the display copy to
-stderr, without the blank line that precedes each diagnostic on stdout (php's
-stderr form is `Warning: message in file on line N`); `display_errors=0`
-suppresses it. Under `--web`, the display copy is
-written through the response output layer, just as PHP's web SAPI does, so set
-`display_errors=0` for production responses. The `--gc-stats` and `--heap-debug`
-reports below always use stderr.
-
-The runtime fatals that reproduce a php message follow the same decision: the
-uncaught-exception report and the `Allowed memory size ... exhausted` report go to
-stdout (or the `--web` response body) for `display_errors=1`, to stderr for
-`display_errors=stderr`, and are not printed for `display_errors=0`; the exit status
-is 255 in every case, and a runtime `ini_set('display_errors', ...)` made before the
-fatal is honoured. `log_errors` and `error_log` are not implemented (for warnings
-either), so with `display_errors=0` php would still log the fatal to stderr with a
-`PHP ` prefix when `log_errors=1`, while elephc stays silent. elephc-specific
-internal fatals (heap debug, buffer bounds, null pointer, unhandled `match`, ...) are
-not php messages and always write to stderr.
+A compiled program mirrors PHP's `display_errors` behavior for its own runtime
+diagnostics (undefined array keys, deprecations, failed stream opens, …). Each
+`Warning:`, `Notice:`, or `Deprecated:` message is also written to **stdout** as
+`<level>: <message> in <file> on line <line>` — the exact text `php` prints — so
+a program's output matches a reference `php` run byte for byte. An `@`-suppressed
+expression hides the display line, and a startup diagnostic with no source file
+keeps its legacy stderr-only form. The legacy message is still written to
+**stderr** as well.
 
 ### `--gc-stats`
 
@@ -220,7 +179,7 @@ Compiles the program so it prints allocation and free counters to stderr when it
 exits — useful when debugging reference-counting and ownership behavior.
 
 ```bash
-elephc build --gc-stats heavy.php
+elephc --gc-stats heavy.php
 ./heavy
 ```
 
@@ -239,7 +198,7 @@ detection, bad-refcount checks, and free-list corruption checks. Slower, but
 invaluable when chasing memory bugs.
 
 ```bash
-elephc build --heap-debug heavy.php
+elephc --heap-debug heavy.php
 ./heavy
 ```
 

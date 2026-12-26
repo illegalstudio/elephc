@@ -7,8 +7,7 @@
 //!
 //! Key details:
 //! - The invoker accepts a descriptor, a normalized boxed Mixed argument container and the
-//!   invocation-site profile. Weak scope ids retain their legacy values; strict scope is -id-3.
-//!   It forwards that frame-owned word as a trailing hidden ABI argument.
+//!   invocation-site lexical class id. It forwards the scope as a trailing hidden ABI argument.
 //! - Capture values are loaded from the callable descriptor, not caller frame state.
 //! - Argument materialization supports indexed arrays, associative arrays, defaults, variadics,
 //!   by-reference marker cells, and target-aware ABI calls without depending on `Context`.
@@ -32,21 +31,16 @@
 //!   remembering positions in a bitset, so no signature length silently escapes the check.
 
 mod argument_owners;
-mod by_reference;
 mod defaults;
 mod mbstring;
 mod owned_value_args;
 mod public_args;
 mod reference_args;
-pub(super) mod reference_return;
+mod reference_return;
 mod string_return;
-mod scalar_param_args;
-mod tagged_args;
-
-pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 
 pub(crate) use string_return::function_returns_owned_string;
-pub(super) use string_return::{compiled_class_method, method_returns_owned_string};
+pub(super) use string_return::method_returns_owned_string;
 
 use public_args::InvokerParamShape;
 
@@ -71,21 +65,11 @@ use crate::codegen_support::try_handlers::{
 };
 use crate::types::{FunctionSig, PhpType};
 
-/// Marks a call_user_func-family invocation whose by-reference parameters receive temporaries.
-///
-/// PHP's `call_user_func*` helpers pass their arguments by value. When the resolved callable
-/// declares a by-reference parameter, the engine emits
-/// `Argument #N ($name) must be passed by reference, value given` for each one. The private
-/// marker occupies bit 1 of the invocation-profile word; the weak/strict scope is shifted above
-/// the low two bits so a cached invoker shared with ordinary dynamic calls can decide at runtime
-/// without colliding with the negative scope ids.
-pub(super) const CALLABLE_PROFILE_WARN_BY_REF: i64 = 2;
-
 const INVOKER_DESCRIPTOR_OFFSET: usize = 8;
 const INVOKER_CONCAT_OFFSET: usize = 16;
 /// Spill slot for the boxed argument container across the eval exception-boundary `setjmp`.
 const INVOKER_ARG_ARRAY_OFFSET: usize = 24;
-/// Invocation profile: weak class id/global -1, or strict -class_id-3/global -2.
+/// Invocation-site lexical class id, with `-1` representing global scope.
 const INVOKER_SCOPE_OFFSET: usize = 32;
 /// First frame slot of the callee-saved register save area (issue #487).
 /// Placed after descriptor/concat/arg-array so the eval boundary path can reuse those slots.
@@ -143,9 +127,6 @@ pub(super) struct RuntimeCallableInvoker<'a> {
     /// A declared default that could not be folded into a materializable value stays `None`, and
     /// the invoker keeps its fatal diagnostic for that slot rather than inventing a value.
     pub(super) defaults: &'a [Option<InvokerDefaultValue>],
-    /// Set for a user callable: boxed arguments bound to its declared non-nullable scalar
-    /// parameters are checked like a direct call's (`scalar_param_args`).
-    pub(super) scalar_guards: Option<InvokerScalarGuards>,
 }
 
 /// Reports whether regular or variadic callable parameters can require runtime normalization.
@@ -167,12 +148,6 @@ struct InvokerEmitContext {
     php_return_status: bool,
     /// Resolved parameter defaults for this body, indexed like `FunctionSig::params`.
     defaults: InvokerDefaults,
-    /// The declared literal parameter currently being decoded, before ABI coercion.
-    literal_parameter: Option<(usize, String)>,
-    /// Module facts for the scalar-parameter checks, when this invoker performs them.
-    scalar_guards: Option<InvokerScalarGuards>,
-    /// The declared scalar parameter currently being decoded, when it is checked.
-    scalar_parameter: Option<scalar_param_args::ScalarParameter>,
 }
 
 impl InvokerEmitContext {
@@ -194,29 +169,12 @@ impl InvokerEmitContext {
             defaults,
             mbstring_operation: None,
             mbstring_variable_ref_warnings: false,
-            literal_parameter: None,
-            scalar_guards: None,
-            scalar_parameter: None,
         }
     }
 
     /// Returns the resolved default for one parameter index, if it was materializable.
     fn resolved_default(&self, index: usize) -> Option<InvokerDefaultValue> {
         self.defaults.get(index).cloned().flatten()
-    }
-
-    /// Selects a declared false/null contract without narrowing inferred parameter defaults,
-    /// and the declared scalar parameter a guarded invoker checks.
-    fn select_literal_parameter(&mut self, sig: &FunctionSig, index: usize) {
-        self.literal_parameter = sig.params.get(index)
-            .filter(|(_, ty)| sig.declared_params.get(index).copied().unwrap_or(false)
-                && matches!(ty, PhpType::False | PhpType::Void))
-            .map(|(name, _)| (index, name.clone()));
-        self.scalar_parameter = self
-            .scalar_guards
-            .is_some()
-            .then(|| scalar_param_args::select(sig, index))
-            .flatten();
     }
 
     /// Allocates a deterministic local label for generated branches.
@@ -260,23 +218,6 @@ pub(crate) fn emit_runtime_callable_invoker_with_exception_boundary(
     emit_runtime_callable_invoker_impl(emitter, data, invoker, true);
 }
 
-/// Files shared owner callbacks outside invoker bodies that may be renamed or deduplicated.
-pub(super) fn prepare_invoker_owner_visitor(
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    count: usize,
-    label: &str,
-) -> String {
-    let (visitor, fresh) = data.invoker_owner_visitor(count, format!("{label}__gc_argument_owners"));
-    if fresh {
-        let scope = emitter.begin_out_of_line();
-        InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, count)
-            .emit_frame_visitor(emitter, &visitor);
-        emitter.end_out_of_line(scope);
-    }
-    visitor
-}
-
 /// Bounds every invoker's owners; eval receives a pending throw while native callers rethrow it.
 fn emit_runtime_callable_invoker_impl(
     emitter: &mut Emitter,
@@ -284,13 +225,10 @@ fn emit_runtime_callable_invoker_impl(
     invoker: &RuntimeCallableInvoker<'_>,
     catch_native_throws: bool,
 ) {
-    ensure_invoker_ref_cell_value_helper(emitter, data);
     let call_reg = abi::nested_call_reg(emitter);
-    let escape_label = format!("{}_eval_escape",local_label_prefix(invoker.label, emitter.target));
+    let escape_label = format!("{}_eval_escape", invoker.label);
     let argument_owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, invoker.sig.params.len());
     let frame_size = argument_owners.frame_size();
-    let owner_visitor = prepare_invoker_owner_visitor(
-        emitter, data, invoker.sig.params.len(), invoker.label);
     let mut ctx = InvokerEmitContext::new(
         invoker.label,
         argument_owners,
@@ -300,7 +238,6 @@ fn emit_runtime_callable_invoker_impl(
         emitter.target,
     );
     ctx.mbstring_operation = invoker.mbstring_operation;
-    ctx.scalar_guards = invoker.scalar_guards.clone();
     ctx.mbstring_variable_ref_warnings = invoker.mbstring_variable_ref_warnings;
 
     emitter.blank();
@@ -328,7 +265,6 @@ fn emit_runtime_callable_invoker_impl(
         abi::int_arg_reg_name(emitter.target, 2),
         INVOKER_SCOPE_OFFSET,
     );
-    ctx.argument_owners.link_frame(emitter, &owner_visitor);
     emit_invoker_exception_boundary_push(
         emitter,
         INVOKER_BOUNDARY_BASE_OFFSET,
@@ -355,26 +291,16 @@ fn emit_runtime_callable_invoker_impl(
     } else {
         emit_boxed_invoker_return(emitter, &ret_ty);
     }
-    if ctx.argument_owners.shares_exit_routines() {
-        ctx.argument_owners.emit_shared_exit_normal(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-    } else {
-        ctx.argument_owners.finish_return(emitter);
-        emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-        ctx.argument_owners.unlink_frame(emitter);
-    }
+    ctx.argument_owners.finish_return(emitter);
+    emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
     // Restore before tearing down the frame (and on the escape path below): the boxed
     // Mixed result travels in return registers, which these loads never touch.
     emit_invoker_callee_saved_restores(emitter);
     abi::emit_frame_restore(emitter, frame_size);
     abi::emit_return(emitter);
     emitter.label(&escape_label);
-    if ctx.argument_owners.shares_exit_routines() {
-        ctx.argument_owners.emit_shared_exit_escape(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-    } else {
-        emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
-        ctx.argument_owners.release_all(emitter);
-        ctx.argument_owners.unlink_frame(emitter);
-    }
+    emit_invoker_exception_boundary_pop(emitter, INVOKER_BOUNDARY_BASE_OFFSET);
+    ctx.argument_owners.release_all(emitter);
     if catch_native_throws {
         emit_null_invoker_result(emitter);
     }
@@ -406,8 +332,7 @@ fn emit_boxed_invoker_return(emitter: &mut Emitter, ret_ty: &PhpType) {
         | PhpType::Iterable
         | PhpType::Object(_)
         | PhpType::Callable => emit_box_current_owned_value_as_mixed(emitter, &repr),
-        // The declared type, so a `?ptr<T>` result boxes address 0 as PHP null.
-        _ => emit_box_current_value_as_mixed(emitter, ret_ty),
+        _ => emit_box_current_value_as_mixed(emitter, &repr),
     }
 }
 
@@ -442,7 +367,7 @@ fn emit_invoker_exception_boundary_push(
                 "sub x0, x29, #{}",
                 handler_base - TRY_HANDLER_JMP_BUF_OFFSET
             ));
-            emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
+            emitter.bl_c("setjmp"); // snapshot the bridge stack before entering the callable
             emitter.instruction(&format!("cbnz x0, {}", escape_label));         // non-zero setjmp result means a callable Throwable escaped
         }
         Arch::X86_64 => {
@@ -465,7 +390,7 @@ fn emit_invoker_exception_boundary_push(
                 "lea rdi, [rbp - {}]",
                 handler_base - TRY_HANDLER_JMP_BUF_OFFSET
             ));
-            emitter.save_exception_handler();                                   // snapshot the bridge stack before entering the callable
+            emitter.bl_c("setjmp"); // snapshot the bridge stack before entering the callable
             emitter.instruction("test eax, eax");                               // did control arrive through longjmp?
             emitter.instruction(&format!("jne {}", escape_label));              // non-zero setjmp result means a callable Throwable escaped
         }
@@ -712,7 +637,6 @@ fn emit_loaded_indexed_array_callback_call(
     let mut arg_types = Vec::new();
     // -- marshal each visible regular from the indexed container --
     for index in 0..shape.visible_regular {
-        ctx.select_literal_parameter(sig, index);
         let has_default = sig.defaults.get(index).and_then(Option::as_ref).is_some();
         let target_ty = callback_arg_target_ty(sig, index, has_default, &elem_ty);
         let is_ref = sig.ref_params.get(index).copied().unwrap_or(false);
@@ -724,18 +648,10 @@ fn emit_loaded_indexed_array_callback_call(
                 push_default_ref_arg(index, target_ty, index, emitter, ctx, data);
                 abi::emit_jump(emitter, &done_label);
                 emitter.label(&load_label);
-                // `warn_indexed_nonreference_roots` already reported every mbstring variable
-                // root, including this named one; a second generic warning would duplicate it.
-                if !ctx.mbstring_variable_ref_warnings {
-                    by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
-                }
                 load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
                 emitter.label(&done_label);
             } else {
-                if !ctx.mbstring_variable_ref_warnings {
-                    by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
-                }
                 load_array_element_to_result(emitter, &elem_ty, array_reg, 24 + index * elem_size);
                 push_loaded_indexed_array_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
             }
@@ -763,9 +679,6 @@ fn emit_loaded_indexed_array_callback_call(
         ctx.argument_owners.record_pushed(index, &pushed_ty, emitter);
         arg_types.push(pushed_ty);
     }
-
-    ctx.literal_parameter = None;
-    ctx.scalar_parameter = None;
 
     if shape.hidden_argc {
         // The invoker synthesizes argc from the container length; it never consumes a user slot.
@@ -924,7 +837,6 @@ fn emit_loaded_assoc_array_callback_call(
 
     // -- marshal each visible regular via hash lookup --
     for index in 0..shape.visible_regular {
-        ctx.select_literal_parameter(sig, index);
         let has_default = sig.defaults.get(index).and_then(Option::as_ref).is_some();
         let target_ty = callback_arg_target_ty(sig, index, has_default, &elem_ty);
         let param_name = sig.params.get(index).map(|(name, _)| name.as_str());
@@ -936,7 +848,7 @@ fn emit_loaded_assoc_array_callback_call(
                 let use_default = ctx.next_label("invoker_assoc_ref_default");
                 let done = ctx.next_label("invoker_assoc_ref_done");
                 abi::emit_branch_if_int_result_zero(emitter, &use_default);
-                push_loaded_hash_value_ref_arg(&elem_ty, target_ty, index, sig, emitter, ctx, data);
+                push_loaded_hash_value_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
                 abi::emit_jump(emitter, &done);
                 emitter.label(&use_default);
                 push_default_ref_arg(index, target_ty, index, emitter, ctx, data);
@@ -945,7 +857,7 @@ fn emit_loaded_assoc_array_callback_call(
                 let missing = ctx.next_label("invoker_assoc_ref_missing");
                 let done = ctx.next_label("invoker_assoc_ref_done");
                 abi::emit_branch_if_int_result_zero(emitter, &missing);
-                push_loaded_hash_value_ref_arg(&elem_ty, target_ty, index, sig, emitter, ctx, data);
+                push_loaded_hash_value_ref_arg(&elem_ty, target_ty, index, emitter, ctx, data);
                 abi::emit_jump(emitter, &done);
                 emitter.label(&missing);
                 emit_call_user_func_array_missing_arg_error(emitter, data);
@@ -980,8 +892,6 @@ fn emit_loaded_assoc_array_callback_call(
         arg_types.push(pushed_ty);
     }
 
-    ctx.literal_parameter = None;
-    ctx.scalar_parameter = None;
     if shape.hidden_argc {
         public_args::push_arg_count_from_reg(emitter, count_reg);
         arg_types.push(PhpType::Int);
@@ -1336,38 +1246,10 @@ fn push_loaded_indexed_array_ref_arg(
     let php_reference_label = ctx.next_label("invoker_php_reference");
     let temp_label = ctx.next_label("invoker_ref_temp");
     let done_label = ctx.next_label("invoker_ref_done");
-    let reference_path_label = ctx.next_label("invoker_ref_reference_path");
-    let by_value_owned_label = ctx.next_label("invoker_ref_by_value_owned");
-    let by_value_marker_label = ctx.next_label("invoker_ref_by_value_marker");
     let result_reg = abi::int_result_reg(emitter);
     let tag_reg = abi::secondary_scratch_reg(emitter);
 
     abi::emit_load_from_address(emitter, tag_reg, result_reg, 0);
-    // -- call_user_func-family invocations pass every argument by value --
-    let profile = abi::symbol_scratch_reg(emitter);
-    let profile_mask = abi::tertiary_scratch_reg(emitter);
-    abi::load_at_offset(emitter, profile, INVOKER_SCOPE_OFFSET);
-    abi::emit_load_int_immediate(emitter, profile_mask, CALLABLE_PROFILE_WARN_BY_REF);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("tst {profile}, {profile_mask}"));     // is this a call_user_func-family invocation?
-            emitter.instruction(&format!("b.eq {reference_path_label}"));       // ordinary dynamic calls keep writable storage
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("test {profile}, {profile_mask}"));    // is this a call_user_func-family invocation?
-            emitter.instruction(&format!("jz {reference_path_label}"));         // ordinary dynamic calls keep writable storage
-        }
-    }
-    emit_branch_if_invoker_ref_cell_tag(tag_reg, &by_value_marker_label, emitter);
-    abi::emit_call_label(emitter, "__rt_mixed_deref_reference");                // read a PHP reference cell for the by-value copy
-    abi::emit_call_label(emitter, "__rt_mixed_clone");                          // detach the copy from the caller's shared cell
-    abi::emit_jump(emitter, &by_value_owned_label);                             // wrap the independent copy in a temporary cell
-    emitter.label(&by_value_marker_label);
-    emit_box_loaded_invoker_ref_cell_value_as_mixed(emitter, ctx);              // materialize the marker's referenced value
-    emitter.label(&by_value_owned_label);
-    reference_args::push_owned_boxed_value(emitter, ctx, data, owner_index, target_ty);
-    abi::emit_jump(emitter, &done_label);
-    emitter.label(&reference_path_label);
     emit_branch_if_invoker_ref_cell_tag(tag_reg, &special_label, emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -1438,60 +1320,13 @@ fn push_invoker_ref_storage_address(
     ctx: &mut InvokerEmitContext,
 ) {
     let result_reg = abi::int_result_reg(emitter);
-    let matching_layout = ctx.next_label("invoker_ref_tagged_layout_checked");
-    let target_is_tagged = target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::TaggedScalar);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, #12"));         // inline nullable integers need matching two-word reference storage
-            emitter.instruction(&format!("{} {matching_layout}", if target_is_tagged { "b.eq" } else { "b.ne" })); // accept exactly the compatible tagged or ordinary source shape
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, 12"));          // inline nullable integers need matching two-word reference storage
-            emitter.instruction(&format!("{} {matching_layout}", if target_is_tagged { "je" } else { "jne" })); // accept exactly the compatible tagged or ordinary source shape
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-    emitter.label(&matching_layout);
-    if target_is_tagged {
-        abi::emit_reg_move(emitter, result_reg, storage_reg);
-        abi::emit_push_result_value(emitter, &PhpType::Int);
-        return;
-    }
     let target_is_mixed = target_ty.is_none_or(|ty| {
-        matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        matches!(
+            ty.codegen_repr(),
+            PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable
+        )
     });
-    let target_is_iterable = target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::Iterable);
-    if target_is_mixed || target_is_iterable {
-        let classify = ctx.next_label("invoker_ref_storage_classify");
-        let compatible = ctx.next_label("invoker_ref_storage_compatible");
-        let incompatible = ctx.next_label("invoker_ref_storage_incompatible");
-        match emitter.target.arch {
-            Arch::AArch64 => {
-                emitter.instruction(&format!("cmp {source_tag_reg}, #7"));      // boxed and iterable sources share the legacy descriptor tag
-                emitter.instruction(&format!("b.eq {classify}"));               // distinguish their physical storage before exposing a writable address
-                if target_is_iterable {
-                    emitter.instruction(&format!("cmp {source_tag_reg}, #4"));  // raw containers have the same pointer layout as Iterable
-                    emitter.instruction(&format!("b.lo {incompatible}"));       // reject scalar storage before reading a heap pointer
-                    emitter.instruction(&format!("cmp {source_tag_reg}, #6"));  // permit only arrays, hashes and objects
-                    emitter.instruction(&format!("b.ls {compatible}"));         // preserve compatible concrete container references
-                }
-            }
-            Arch::X86_64 => {
-                emitter.instruction(&format!("cmp {source_tag_reg}, 7"));       // boxed and iterable sources share the legacy descriptor tag
-                emitter.instruction(&format!("je {classify}"));                 // distinguish their physical storage before exposing a writable address
-                if target_is_iterable {
-                    emitter.instruction(&format!("cmp {source_tag_reg}, 4"));   // raw containers have the same pointer layout as Iterable
-                    emitter.instruction(&format!("jb {incompatible}"));         // reject scalar storage before reading a heap pointer
-                    emitter.instruction(&format!("cmp {source_tag_reg}, 6"));   // permit only arrays, hashes and objects
-                    emitter.instruction(&format!("jbe {compatible}"));          // preserve compatible concrete container references
-                }
-            }
-        }
-        emitter.label(&incompatible);
-        abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-        emitter.label(&classify);
-        emit_invoker_ref_heap_layout_guard(storage_reg, source_tag_reg, target_is_iterable, emitter, ctx);
-        emitter.label(&compatible);
+    if target_is_mixed {
         abi::emit_reg_move(emitter, result_reg, storage_reg);
         abi::emit_push_result_value(emitter, &PhpType::Int);
         return;
@@ -1509,14 +1344,6 @@ fn push_invoker_ref_storage_address(
             emitter.instruction(&format!("jne {}", direct_label));              // concrete source storage already has the target ABI shape
         }
     }
-    if boxed_mixed_ref_target_has_incompatible_layout(target_ty) {
-        abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-        abi::emit_reg_move(emitter, result_reg, storage_reg);
-        abi::emit_push_result_value(emitter, &PhpType::Int);
-        abi::emit_jump(emitter, &done_label);
-    }
-    emit_invoker_ref_heap_layout_guard(storage_reg, source_tag_reg, false, emitter, ctx);
-    emit_boxed_mixed_object_ref_layout_guard(storage_reg, target_ty, emitter, ctx);
     abi::emit_load_from_address(emitter, result_reg, storage_reg, 0);
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("add {}, {}, #8", result_reg, result_reg)), // address the mutable payload inside the Mixed cell
@@ -1526,124 +1353,9 @@ fn push_invoker_ref_storage_address(
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&direct_label);
-    emit_direct_object_ref_layout_guard(source_tag_reg, target_ty, emitter, ctx);
     abi::emit_reg_move(emitter, result_reg, storage_reg);
     abi::emit_push_result_value(emitter, &PhpType::Int);
     emitter.label(&done_label);
-}
-
-/// Rejects boxed generic storage when a concrete reference expects a narrower heap layout.
-fn boxed_mixed_ref_target_has_incompatible_layout(target_ty: Option<&PhpType>) -> bool {
-    match target_ty.map(PhpType::codegen_repr) {
-        Some(PhpType::Array(element)) => {
-            !matches!(element.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-        }
-        Some(PhpType::AssocArray { key, value }) => {
-            !matches!(key.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-                || !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-        }
-        _ => false,
-    }
-}
-
-/// Validates the boxed payload is physically an object before exposing its mutable slot.
-fn emit_boxed_mixed_object_ref_layout_guard(
-    storage_reg: &str,
-    target_ty: Option<&PhpType>,
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-) {
-    if !target_ty.is_some_and(|ty| matches!(ty.codegen_repr(), PhpType::Object(_))) {
-        return;
-    }
-    let compatible = ctx.next_label("invoker_ref_object_compatible");
-    let incompatible = ctx.next_label("invoker_ref_object_incompatible");
-    let result = abi::int_result_reg(emitter);
-    abi::emit_load_from_address(emitter, result, storage_reg, 0);
-    abi::emit_load_from_address(emitter, result, result, 0);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction("cmp x0, #6");                                  // a boxed object uses Mixed tag six
-            emitter.instruction(&format!("b.ne {incompatible}"));               // reject non-object payloads before publishing their slot
-        }
-        Arch::X86_64 => {
-            emitter.instruction("cmp rax, 6");                                  // a boxed object uses Mixed tag six
-            emitter.instruction(&format!("jne {incompatible}"));                // reject non-object payloads before publishing their slot
-        }
-    }
-    abi::emit_jump(emitter, &compatible);
-    emitter.label(&incompatible);
-    abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-    emitter.label(&compatible);
-}
-
-/// Rejects direct marker storage whose physical word cannot hold an object pointer.
-fn emit_direct_object_ref_layout_guard(
-    source_tag_reg: &str,
-    target_ty: Option<&PhpType>,
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-) {
-    if !target_ty.is_some_and(|ty| matches!(ty.codegen_repr(), PhpType::Object(_))) {
-        return;
-    }
-    let compatible = ctx.next_label("invoker_ref_direct_object_compatible");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, #6"));          // direct object reference storage carries descriptor tag six
-            emitter.instruction(&format!("b.eq {compatible}"));                 // only an object word matches the callee's raw slot ABI
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp {source_tag_reg}, 6"));           // direct object reference storage carries descriptor tag six
-            emitter.instruction(&format!("je {compatible}"));                   // only an object word matches the callee's raw slot ABI
-        }
-    }
-    abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-    emitter.label(&compatible);
-}
-
-/// Distinguishes boxed handles from raw iterable pointers before adapting legacy source tag7.
-fn emit_invoker_ref_heap_layout_guard(
-    storage_reg: &str,
-    source_tag_reg: &str,
-    iterable: bool,
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-) {
-    let compatible = ctx.next_label("invoker_ref_heap_layout_compatible");
-    let incompatible = ctx.next_label("invoker_ref_heap_layout_incompatible");
-    let result = abi::int_result_reg(emitter);
-    abi::emit_push_reg_pair(emitter, storage_reg, source_tag_reg);
-    abi::emit_load_from_address(emitter, result, storage_reg, 0);
-    abi::emit_call_label(emitter, "__rt_heap_kind");
-    abi::emit_pop_reg_pair(emitter, storage_reg, source_tag_reg);
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            if iterable {
-                emitter.instruction("cmp x0, #2");                              // Iterable stores a raw indexed-array, hash or object pointer
-                emitter.instruction(&format!("b.lo {incompatible}"));           // reject boxed handles and non-container storage
-                emitter.instruction("cmp x0, #4");                              // the supported iterable heap kinds occupy the range two through four
-                emitter.instruction(&format!("b.ls {compatible}"));             // preserve the raw pointer slot without boxing or rebinding it
-            } else {
-                emitter.instruction("cmp x0, #5");                              // only boxed Mixed handles expose a writable payload at offset eight
-                emitter.instruction(&format!("b.eq {compatible}"));             // leave raw Iterable storage untouched on an incompatible call
-            }
-        }
-        Arch::X86_64 => {
-            if iterable {
-                emitter.instruction("cmp rax, 2");                              // Iterable stores a raw indexed-array, hash or object pointer
-                emitter.instruction(&format!("jb {incompatible}"));             // reject boxed handles and non-container storage
-                emitter.instruction("cmp rax, 4");                              // the supported iterable heap kinds occupy the range two through four
-                emitter.instruction(&format!("jbe {compatible}"));              // preserve the raw pointer slot without boxing or rebinding it
-            } else {
-                emitter.instruction("cmp rax, 5");                              // only boxed Mixed handles expose a writable payload at offset eight
-                emitter.instruction(&format!("je {compatible}"));               // leave raw Iterable storage untouched on an incompatible call
-            }
-        }
-    }
-    emitter.label(&incompatible);
-    abi::emit_call_label(emitter, "__rt_tagged_reference_argument_error");
-    emitter.label(&compatible);
 }
 
 /// Pushes a loaded indexed-array element as a by-value callback argument.
@@ -1704,68 +1416,8 @@ fn emit_box_loaded_invoker_ref_cell_value_as_mixed(
     emit_materialize_invoker_ref_cell_value_as_mixed(ref_cell_reg, tag_reg, emitter, ctx);
 }
 
-/// Module label of the shared routine that turns a ref-cell payload into an owned Mixed cell.
-///
-/// Every by-value Mixed argument of every descriptor invoker used to inline this decode (about
-/// forty lines per site); the sites now call one global routine instead.
-const INVOKER_REF_CELL_VALUE_HELPER: &str = "__elephc_invoker_ref_cell_value";
-
 /// Retains an already boxed Mixed source or boxes one raw ref-cell payload.
-///
-/// Calls the shared routine: the cell pointer travels in the first raw hash register and the
-/// source tag in the second (`x1`/`x2`, `rdi`/`rsi`), the owned Mixed cell comes back in the
-/// integer result register. Like the inline sequence it replaced, it clobbers every caller-saved
-/// register and preserves the callee-saved scratch registers the invoker body uses.
 fn emit_materialize_invoker_ref_cell_value_as_mixed(
-    ref_cell_reg: &str,
-    source_tag_reg: &str,
-    emitter: &mut Emitter,
-    _ctx: &mut InvokerEmitContext,
-) {
-    let (cell_arg, tag_arg, _) = raw_hash_value_regs(emitter);
-    if ref_cell_reg == cell_arg && source_tag_reg == tag_arg {
-        // already in place
-    } else if ref_cell_reg == tag_arg || source_tag_reg == cell_arg {
-        // the two moves would overwrite each other's source: go through the stack
-        abi::emit_push_reg_pair(emitter, ref_cell_reg, source_tag_reg);
-        abi::emit_pop_reg_pair(emitter, cell_arg, tag_arg);
-    } else {
-        if ref_cell_reg != cell_arg {
-            abi::emit_reg_move(emitter, cell_arg, ref_cell_reg);
-        }
-        if source_tag_reg != tag_arg {
-            abi::emit_reg_move(emitter, tag_arg, source_tag_reg);
-        }
-    }
-    abi::emit_call_label(emitter, INVOKER_REF_CELL_VALUE_HELPER);
-}
-
-/// Emits the shared ref-cell materialization routine once per module.
-///
-/// The body is the former per-site sequence, run in its own frame (the call would otherwise
-/// leave the x86_64 stack misaligned for the boxing calls inside it).
-fn ensure_invoker_ref_cell_value_helper(emitter: &mut Emitter, data: &mut DataSection) {
-    if !data.claim_shared_helper(INVOKER_REF_CELL_VALUE_HELPER) {
-        return;
-    }
-    let (cell_arg, tag_arg, _) = raw_hash_value_regs(emitter);
-    let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 0);
-    let mut ctx = InvokerEmitContext::new(
-        INVOKER_REF_CELL_VALUE_HELPER, owners, false, false, Vec::new(), emitter.target);
-    let scope = emitter.begin_out_of_line();
-    emitter.blank();
-    emitter.comment("shared invoker ref-cell value materialization");
-    emitter.raw(".align 2");
-    emitter.label_global(INVOKER_REF_CELL_VALUE_HELPER);
-    abi::emit_frame_prologue(emitter, 16);
-    emit_materialize_invoker_ref_cell_value_inline(cell_arg, tag_arg, emitter, &mut ctx);
-    abi::emit_frame_restore(emitter, 16);
-    abi::emit_return(emitter);
-    emitter.end_out_of_line(scope);
-}
-
-/// Inline form of the ref-cell materialization: retains a boxed Mixed source or boxes the payload.
-fn emit_materialize_invoker_ref_cell_value_inline(
     ref_cell_reg: &str,
     source_tag_reg: &str,
     emitter: &mut Emitter,
@@ -1781,13 +1433,8 @@ fn emit_materialize_invoker_ref_cell_value_inline(
     let string_hi_label = ctx.next_label("invoker_ref_string_hi");
     let box_label = ctx.next_label("invoker_ref_box");
     let done_label = ctx.next_label("invoker_ref_materialized");
-    let ordinary_label = ctx.next_label("invoker_ref_not_tagged_scalar");
 
     abi::emit_load_from_address(emitter, lo_reg, ref_cell_reg, 0);
-    abi::emit_load_int_immediate(emitter, hi_reg, 0);
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_source(
-        emitter, source_tag_reg, ref_cell_reg, &box_label, &ordinary_label,
-    );
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("cmp {}, #7", source_tag_reg));        // detect an already-boxed Mixed value in the reference cell
@@ -2009,8 +1656,7 @@ fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty:
         | PhpType::Callable
         | PhpType::Pointer(_)
         | PhpType::Buffer(_)
-        | PhpType::Packed(_)
-        | PhpType::Narrow(_) => {
+        | PhpType::Packed(_) => {
             abi::emit_pop_reg(emitter, temp_reg);
             abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
             abi::emit_store_zero_to_address(emitter, cell_reg, 8);
@@ -2030,13 +1676,13 @@ fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty:
             abi::emit_load_int_immediate(emitter, temp_reg, 2);
             abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
         }
-        PhpType::Str | PhpType::TaggedScalar => {
+        PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
             abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
             abi::emit_store_to_address(emitter, ptr_reg, cell_reg, 0);
             abi::emit_store_to_address(emitter, len_reg, cell_reg, 8);
         }
-        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) | PhpType::Iterable => {
+        PhpType::Mixed | PhpType::Union(_) | PhpType::Iterable => {
             abi::emit_pop_reg(emitter, temp_reg);
             abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
             abi::emit_load_int_immediate(emitter, temp_reg, 7);
@@ -2066,7 +1712,7 @@ fn store_pushed_value_to_ref_cell(emitter: &mut Emitter, cell_reg: &str, val_ty:
             abi::emit_load_int_immediate(emitter, temp_reg, 9);
             abi::emit_store_to_address(emitter, temp_reg, cell_reg, 8);
         }
-        PhpType::Void | PhpType::Never => {
+        PhpType::TaggedScalar | PhpType::Void | PhpType::Never => {
             abi::emit_pop_reg(emitter, temp_reg);
             abi::emit_store_to_address(emitter, temp_reg, cell_reg, 0);
             abi::emit_store_zero_to_address(emitter, cell_reg, 8);
@@ -2556,7 +2202,6 @@ fn push_loaded_hash_value_ref_arg(
     source_elem_ty: &PhpType,
     target_ty: Option<&PhpType>,
     owner_index: usize,
-    sig: &FunctionSig,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
@@ -2565,9 +2210,8 @@ fn push_loaded_hash_value_ref_arg(
         source_elem_ty.codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
     ) {
-        return push_loaded_mixed_hash_value_ref_arg(target_ty, owner_index, sig, emitter, ctx, data);
+        return push_loaded_mixed_hash_value_ref_arg(target_ty, owner_index, emitter, ctx, data);
     }
-    warn_hash_ref_temporary_preserving_value(emitter, ctx, data, sig, owner_index);
     materialize_hash_value_to_result(emitter, source_elem_ty);
     push_current_result_ref_arg_address(source_elem_ty, target_ty, owner_index, emitter, ctx, data)
 }
@@ -2632,7 +2276,6 @@ fn push_loaded_mixed_hash_value_arg(
 fn push_loaded_mixed_hash_value_ref_arg(
     target_ty: Option<&PhpType>,
     owner_index: usize,
-    sig: &FunctionSig,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
@@ -2675,15 +2318,15 @@ fn push_loaded_mixed_hash_value_ref_arg(
 
     emitter.label(&entry_reference_label);
     match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction("ldr x1, [x4, #24]"),              // load the managed reference from its hash entry
-        Arch::X86_64 => emitter.instruction("mov rdi, QWORD PTR [r8 + 24]"),    // load the managed reference from its hash entry
+        Arch::AArch64 => emitter.instruction("ldr x0, [x4, #24]"),              // load the managed reference from its hash entry
+        Arch::X86_64 => emitter.instruction("mov rax, QWORD PTR [r8 + 24]"),    // load the managed reference from its hash entry
     }
-    abi::emit_load_int_immediate(emitter, raw_hi_reg, 7);                       // hash reference cells own one boxed Mixed payload
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    abi::emit_push_result_value(emitter, &PhpType::Int);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&direct_marker_label);
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    move_raw_hash_value_lo_to_result(emitter);
+    abi::emit_push_result_value(emitter, &PhpType::Int);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&boxed_marker_label);
@@ -2692,7 +2335,6 @@ fn push_loaded_mixed_hash_value_ref_arg(
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&ordinary_label);
-    warn_hash_ref_temporary_preserving_value(emitter, ctx, data, sig, owner_index);
     emit_branch_if_hash_value_tag(raw_tag_reg, 7, &ordinary_boxed_label, emitter);
     abi::emit_jump(emitter, &ordinary_raw_label);
 
@@ -2772,33 +2414,6 @@ fn emit_box_raw_invoker_ref_cell_value_as_mixed(
     );
 }
 
-/// Warns for a by-value hash entry while preserving the raw `__rt_hash_get` result.
-///
-/// The warning runs a user error handler, so it may clobber every caller-saved register.
-/// `__rt_hash_get` leaves the payload in those registers; save them around the diagnostic or
-/// the following materialization reads the warning's fragment pointers as the argument value.
-fn warn_hash_ref_temporary_preserving_value(
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-    data: &mut DataSection,
-    sig: &FunctionSig,
-    index: usize,
-) {
-    if ctx.mbstring_variable_ref_warnings {
-        return;
-    }
-    let (raw_lo_reg, raw_hi_reg, raw_tag_reg) = raw_hash_value_regs(emitter);
-    abi::emit_reserve_temporary_stack(emitter, 32);
-    abi::emit_store_to_sp(emitter, raw_lo_reg, 0);
-    abi::emit_store_to_sp(emitter, raw_hi_reg, 8);
-    abi::emit_store_to_sp(emitter, raw_tag_reg, 16);
-    by_reference::warn_indexed_ref_temporary(emitter, ctx, data, sig, index);
-    abi::emit_load_temporary_stack_slot(emitter, raw_lo_reg, 0);
-    abi::emit_load_temporary_stack_slot(emitter, raw_hi_reg, 8);
-    abi::emit_load_temporary_stack_slot(emitter, raw_tag_reg, 16);
-    abi::emit_release_temporary_stack(emitter, 32);
-}
-
 /// Returns raw registers produced by `__rt_hash_get`.
 fn raw_hash_value_regs(emitter: &Emitter) -> (&'static str, &'static str, &'static str) {
     match emitter.target.arch {
@@ -2854,22 +2469,13 @@ fn push_default_value_arg(
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
 ) -> PhpType {
-    let owned_runtime_string = matches!(ctx.resolved_default(index),
-        Some(InvokerDefaultValue::Scalar { kind: crate::codegen::const_default_values::CONST_DEFAULT_EXECUTABLE_PATH, .. }));
     let source_ty = emit_default_to_result(index, target_ty, emitter, ctx, data);
-    if source_ty.codegen_repr() == PhpType::Mixed {
-        // Native EIR helpers return one owned box. Reuse the same transfer path
-        // as owned hash cells when a typed slot borrows the unboxed payload.
-        return push_materialized_mixed_hash_value_arg(target_ty, true, emitter, ctx, data);
-    }
-    let pushed_ty = if (source_ty.is_refcounted() || owned_runtime_string)
+    let pushed_ty = if source_ty.is_refcounted()
         && target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
         && source_ty.codegen_repr() != PhpType::Mixed
     {
         emit_box_current_owned_value_as_mixed(emitter, &source_ty);
         PhpType::Mixed
-    } else if owned_runtime_string && target_ty.is_none_or(|ty| ty.codegen_repr() == PhpType::Str) {
-        source_ty
     } else {
         // Heap defaults are newly allocated, not borrowed from the argument container.
         owned_value_args::coerce(emitter, ctx, data, &source_ty, target_ty).0
@@ -3004,24 +2610,11 @@ fn coerce_current_value_to_target(
     target_ty: Option<&PhpType>,
 ) -> (PhpType, bool) {
     let source_repr = source_ty.codegen_repr();
-    if target_ty.is_some_and(|target| target.codegen_repr() == PhpType::TaggedScalar) {
-        tagged_args::coerce(emitter, ctx, source_ty);
-        return (PhpType::TaggedScalar, false);
-    }
     if source_repr != PhpType::Callable
         && target_ty.is_some_and(|target| target.codegen_repr() == PhpType::Callable)
     {
         owned_value_args::normalize_callable(emitter, ctx, source_ty);
         return (PhpType::Callable, true);
-    }
-    if matches!(source_repr, PhpType::Mixed | PhpType::Union(_)) {
-        if let Some(hash_ty) = target_ty
-            .map(PhpType::codegen_repr)
-            .filter(|target| matches!(target, PhpType::AssocArray { .. }))
-        {
-            emit_owned_hash_from_boxed_array(emitter, ctx, &hash_ty);
-            return (hash_ty, true);
-        }
     }
     let pushed_ty = target_ty
         .filter(|target_ty| can_coerce_result_to_type(source_ty, target_ty))
@@ -3043,50 +2636,6 @@ fn coerce_current_value_to_target(
     (pushed_ty, boxed_to_mixed)
 }
 
-/// Unboxes the current Mixed argument into an OWNED hash for a declared `array<K, V>` parameter.
-///
-/// The callee is compiled for hash storage, but the boxed value a descriptor call carries is
-/// whatever the caller passed, and a PHP list is a valid keyed array. A plain unbox handed the
-/// callee a packed vector to read as a hash table. A boxed indexed array is therefore rebuilt
-/// as a hash here; a boxed hash (and anything else, which the callee's own checks answer) is
-/// passed through with a reference of its own, so both arms leave one owner for the invoker's
-/// argument cleanup and the caller reports the conversion as owning.
-fn emit_owned_hash_from_boxed_array(
-    emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
-    hash_ty: &PhpType,
-) {
-    let convert = ctx.next_label("list_arg_to_hash");
-    let done = ctx.next_label("hash_arg_ready");
-    let list_tag =
-        crate::codegen::runtime_value_tag(&PhpType::Array(Box::new(PhpType::Mixed))) as i64;
-    // -- rebuild a boxed list as the hash the parameter is compiled for --
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{list_tag}"));               // is the boxed argument a packed list?
-            emitter.instruction(&format!("b.eq {convert}"));                    // lists are rebuilt as an owned hash
-            emitter.instruction("mov x0, x1");                                  // a hash (or null) passes through as the unboxed payload
-            abi::emit_incref_if_refcounted(emitter, hash_ty);
-            emitter.instruction(&format!("b {done}"));                          // the passed-through payload now carries its own owner
-            emitter.label(&convert);
-            emitter.instruction("mov x0, x1");                                  // pass the packed list to the conversion helper
-            abi::emit_call_label(emitter, "__rt_array_to_hash");
-            emitter.label(&done);
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {list_tag}"));               // is the boxed argument a packed list?
-            emitter.instruction(&format!("je {convert}"));                      // lists are rebuilt as an owned hash
-            emitter.instruction("mov rax, rdi");                                // a hash (or null) passes through as the unboxed payload
-            abi::emit_incref_if_refcounted(emitter, hash_ty);
-            emitter.instruction(&format!("jmp {done}"));                        // the passed-through payload now carries its own owner
-            emitter.label(&convert);
-            abi::emit_call_label(emitter, "__rt_array_to_hash");
-            emitter.label(&done);
-        }
-    }
-}
-
 /// Emits runtime coercion from one result type to another.
 fn coerce_result_to_type(
     emitter: &mut Emitter,
@@ -3100,10 +2649,7 @@ fn coerce_result_to_type(
     }
     if matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) {
         match target_ty.codegen_repr() {
-            // A buffer handle is boxed as an integer like a pointer word, so the integer cast
-            // recovers it for a `buffer<T>` parameter (the `buffer_len(...)` and
-            // `buffer_ptr(...)` wrappers forwarded through a `callable`).
-            PhpType::Int | PhpType::Resource(_) | PhpType::Pointer(_) | PhpType::Buffer(_) => {
+            PhpType::Int | PhpType::Resource(_) | PhpType::Pointer(_) => {
                 abi::emit_call_label(emitter, "__rt_mixed_cast_int");
             }
             PhpType::Bool => {
@@ -3121,9 +2667,6 @@ fn coerce_result_to_type(
                     Arch::AArch64 => emitter.instruction("mov x0, x1"),         // move the unboxed container pointer into the integer result
                     Arch::X86_64 => emitter.instruction("mov rax, rdi"),        // move the unboxed container pointer into the integer result
                 }
-            }
-            PhpType::Void => {
-                abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0);
             }
             PhpType::Mixed | PhpType::Union(_) => {}
             _ => {}
@@ -3146,7 +2689,7 @@ fn coerce_result_to_type(
 
 /// Returns true if the invoker can coerce this source/target pair.
 fn can_coerce_result_to_type(source_ty: &PhpType, target_ty: &PhpType) -> bool {
-    if matches!(target_ty.codegen_repr(), PhpType::Callable | PhpType::TaggedScalar) {
+    if target_ty.codegen_repr() == PhpType::Callable {
         return true;
     }
     if source_ty == target_ty {
@@ -3158,14 +2701,12 @@ fn can_coerce_result_to_type(source_ty: &PhpType, target_ty: &PhpType) -> bool {
             PhpType::Int
                 | PhpType::Resource(_)
                 | PhpType::Pointer(_)
-                | PhpType::Buffer(_)
                 | PhpType::Bool
                 | PhpType::Float
                 | PhpType::Str
                 | PhpType::Array(_)
                 | PhpType::AssocArray { .. }
                 | PhpType::Object(_)
-                | PhpType::Void
                 | PhpType::Mixed
                 | PhpType::Union(_)
         );
@@ -3186,11 +2727,7 @@ fn coerce_to_string(
 ) {
     match ty.codegen_repr() {
         PhpType::Int => abi::emit_call_label(emitter, "__rt_itoa"),
-        PhpType::Float => {
-            let skip = ctx.next_label("nan_string_warn_skip");
-            crate::codegen_support::runtime::emit_nan_string_coercion_probe(emitter, &skip);
-            abi::emit_call_label(emitter, "__rt_ftoa");
-        }
+        PhpType::Float => abi::emit_call_label(emitter, "__rt_ftoa"),
         PhpType::Bool => emit_bool_to_string(emitter, ctx),
         PhpType::Void | PhpType::Never => emit_empty_string_result(emitter),
         PhpType::Mixed | PhpType::Union(_) => {
@@ -3241,13 +2778,6 @@ fn emit_empty_string_result(emitter: &mut Emitter) {
 
 /// Releases a preserved Mixed value after coercion.
 fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: &PhpType) {
-    if matches!(pushed_ty.codegen_repr(), PhpType::Void | PhpType::Never) {
-        // Null has no pushed result slot; the preserved source is already at the stack top.
-        abi::emit_pop_reg(emitter, abi::int_result_reg(emitter));
-        abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
-        abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 0);
-        return;
-    }
     abi::emit_push_result_value(emitter, pushed_ty);
     abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 16);
     abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
@@ -3255,18 +2785,13 @@ fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: 
     abi::emit_release_temporary_stack(emitter, 16);
 }
 
-/// Restores a pushed result using the registers for its own ABI representation.
+/// Restores a pushed result value after releasing another value.
 fn restore_pushed_value_after_release(emitter: &mut Emitter, pushed_ty: &PhpType) {
     match pushed_ty.codegen_repr() {
         PhpType::Float => abi::emit_pop_float_reg(emitter, abi::float_result_reg(emitter)),
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(emitter);
             abi::emit_pop_reg_pair(emitter, ptr_reg, len_reg);
-        }
-        PhpType::TaggedScalar => {
-            let payload = abi::int_result_reg(emitter);
-            let tag = crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter);
-            abi::emit_pop_reg_pair(emitter, payload, tag);
         }
         PhpType::Void | PhpType::Never => {}
         _ => abi::emit_pop_reg(emitter, abi::int_result_reg(emitter)),
@@ -3299,8 +2824,7 @@ fn push_descriptor_captures_as_hidden_args(
                 capture_ty,
             );
             abi::emit_push_result_value(emitter, capture_ty);
-            // Hidden arguments use the same physical shape as the captured result pair.
-            arg_types.push(capture_ty.codegen_repr());
+            arg_types.push(capture_ty.clone());
         }
     }
 }
@@ -3315,25 +2839,12 @@ fn call_target_with_pushed_args(
 ) {
     // Every descriptor entry receives one trailing native argument after its complete PHP ABI
     // shape. Ordinary PHP functions ignore the extra register or stack word. The synthetic
-    // `clone()` decodes the scope; source-sensitive builtin wrappers also read its strictness.
+    // `clone()` wrapper alone declares the hidden parameter and consumes it for hook visibility.
     abi::load_at_offset(
         emitter,
         abi::int_result_reg(emitter),
         INVOKER_SCOPE_OFFSET,
     );
-    // The low two bits are invoker-private (bit 1 is the warning request); a callee must see
-    // the original weak/strict invocation scope only.
-    match emitter.target.arch {
-        Arch::AArch64 => emitter.instruction(&format!(
-            "asr {}, {}, #2",
-            abi::int_result_reg(emitter),
-            abi::int_result_reg(emitter)
-        )),                                                                     // recover the weak/strict scope from its shifted profile word
-        Arch::X86_64 => emitter.instruction(&format!(
-            "sar {}, 2",
-            abi::int_result_reg(emitter)
-        )),                                                                     // recover the weak/strict scope from its shifted profile word
-    }
     abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
     let mut abi_arg_types = arg_types.to_vec();
     abi_arg_types.push(PhpType::Int);
@@ -3413,8 +2924,7 @@ fn restore_concat_offset_after_nested_call(
 /// such a call raises `Unknown named parameter $<name>`, which is a PHP-visible diagnostic the
 /// program can catch, instead of corrupting the collector.
 pub(crate) fn variadic_collector_accepts_named_entries(sig: &FunctionSig) -> bool {
-    !crate::func_args::sig_collects_surplus_args(sig)
-        && crate::types::signatures::variadic_storage_accepts_named_entries(sig)
+    crate::types::signatures::variadic_storage_accepts_named_entries(sig)
 }
 
 /// Returns the element type a variadic collector's storage holds, for BOTH container shapes.
@@ -3865,29 +3375,17 @@ fn widen_callback_arg_type(left: &PhpType, right: &PhpType) -> PhpType {
 
 /// Throws a catchable `ArgumentCountError` for a descriptor missing a required argument.
 fn emit_call_user_func_array_missing_arg_error(emitter: &mut Emitter, data: &mut DataSection) {
-    emit_invoker_throwable(
-        emitter, data, "_spl_argument_count_error_class_id",
-        "call_user_func_array(): missing required argument",
-    );
-}
-
-/// Throws a compact builtin throwable through the invoker's argument-owner escape boundary.
-fn emit_invoker_throwable(
-    emitter: &mut Emitter,
-    data: &mut DataSection,
-    class_id_symbol: &str,
-    message: &str,
-) {
-    let (message_label, message_len) = data.add_string(message.as_bytes());
+    let (message_label, message_len) =
+        data.add_string(b"call_user_func_array(): missing required argument");
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("mov x0, #56");                                 // request the compact Throwable payload
-            emitter.instruction("bl __rt_heap_alloc");                          // allocate the catchable builtin throwable
+            emitter.instruction("bl __rt_heap_alloc");                          // allocate the ArgumentCountError object
             emitter.instruction("mov x9, #6");                                  // heap kind 6 identifies a throwable object
             emitter.instruction("str x9, [x0, #-8]");                           // stamp the allocation before acquiring its PHP handle
             emitter.instruction("bl __rt_object_handle_acquire");               // assign the object its runtime handle
-            abi::emit_load_symbol_to_reg(emitter, "x9", class_id_symbol, 0);
-            emitter.instruction("str x9, [x0]");                                // identify the requested builtin throwable class
+            abi::emit_load_symbol_to_reg(emitter, "x9", "_spl_argument_count_error_class_id", 0);
+            emitter.instruction("str x9, [x0]");                                // identify the catchable ArgumentCountError class
             abi::emit_symbol_address(emitter, "x9", &message_label);
             emitter.instruction("str x9, [x0, #8]");                            // store the immutable diagnostic bytes
             abi::emit_load_int_immediate(emitter, "x9", message_len as i64);
@@ -3902,7 +3400,7 @@ fn emit_invoker_throwable(
         }
         Arch::X86_64 => {
             emitter.instruction("mov eax, 56");                                 // request the compact Throwable payload
-            emitter.instruction("call __rt_heap_alloc");                        // allocate the catchable builtin throwable
+            emitter.instruction("call __rt_heap_alloc");                        // allocate the ArgumentCountError object
             abi::emit_load_int_immediate(
                 emitter,
                 "r10",
@@ -3913,10 +3411,10 @@ fn emit_invoker_throwable(
             abi::emit_load_symbol_to_reg(
                 emitter,
                 "r10",
-                class_id_symbol,
+                "_spl_argument_count_error_class_id",
                 0,
             );
-            emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the requested builtin throwable class
+            emitter.instruction("mov QWORD PTR [rax], r10");                    // identify the catchable ArgumentCountError class
             abi::emit_symbol_address(emitter, "r10", &message_label);
             emitter.instruction("mov QWORD PTR [rax + 8], r10");                // store the immutable diagnostic bytes
             abi::emit_load_int_immediate(emitter, "r10", message_len as i64);
@@ -3937,54 +3435,26 @@ mod tests {
     use super::*;
     use crate::codegen::platform::{Platform, Target};
 
-    /// A full eval catalog must not duplicate identical owner visitors for every signature.
-    #[test]
-    fn invokers_share_owner_visitors_by_layout_on_every_target() {
-        let signature = crate::types::first_class_callable_builtin_sig("strlen").unwrap();
-        let defaults = vec![None; signature.params.len()];
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            let mut data = DataSection::new();
-            for label in ["first_owner_invoker", "second_owner_invoker"] {
-                let invoker = RuntimeCallableInvoker {
-                    label, sig: &signature, captures: &[], mbstring_operation: None,
-                    mbstring_variable_ref_warnings: false, owns_string_return: false,
-                    php_return_status: false, defaults: &defaults,
-                    scalar_guards: None,
-                };
-                emit_runtime_callable_invoker_impl(&mut emitter, &mut data, &invoker, true);
-            }
-            let assembly = emitter.output();
-            assert_eq!(assembly.matches("first_owner_invoker__gc_argument_owners:").count(), 1,
-                "{name}: emit the shared layout once");
-            assert!(!assembly.contains("second_owner_invoker__gc_argument_owners:"),
-                "{name}: equivalent invokers reuse the first visitor");
-            assert_eq!(assembly.matches("__rt_gc_frame_owner_slot").count(), signature.params.len() + 2,
-                "{name}: the shared visitor covers arguments, result and pending exception");
-        }
-    }
-
     /// Identical signatures cannot share an invoker when their string-result owner contracts differ.
     #[test]
     fn invoker_cache_separates_owned_and_borrowed_string_returns() {
         let sig = crate::types::first_class_callable_builtin_sig("trim").unwrap();
         let defaults: InvokerDefaults = vec![None; sig.params.len()];
         let mut state = crate::codegen::shared_state::SharedCodegenState::default();
-        state.cache_runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None, "borrowed_result");
+        state.cache_runtime_callable_invoker(&sig, &[], false, false, &defaults, "borrowed_result");
         assert!(state
-            .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None)
+            .runtime_callable_invoker(&sig, &[], true, false, &defaults)
             .is_none());
-        state.cache_runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None, "owned_result");
+        state.cache_runtime_callable_invoker(&sig, &[], true, false, &defaults, "owned_result");
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], false, false, &defaults, 0, None)
+                .runtime_callable_invoker(&sig, &[], false, false, &defaults)
                 .as_deref(),
             Some("borrowed_result")
         );
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], true, false, &defaults, 0, None)
+                .runtime_callable_invoker(&sig, &[], true, false, &defaults)
                 .as_deref(),
             Some("owned_result")
         );
@@ -4002,13 +3472,13 @@ mod tests {
         left[0] = Some(InvokerDefaultValue::String("left".to_string()));
         right[0] = Some(InvokerDefaultValue::String("right".to_string()));
         let mut state = crate::codegen::shared_state::SharedCodegenState::default();
-        state.cache_runtime_callable_invoker(&sig, &[], false, false, &left, 0, None, "left_body");
+        state.cache_runtime_callable_invoker(&sig, &[], false, false, &left, "left_body");
         assert!(state
-            .runtime_callable_invoker(&sig, &[], false, false, &right, 0, None)
+            .runtime_callable_invoker(&sig, &[], false, false, &right)
             .is_none());
         assert_eq!(
             state
-                .runtime_callable_invoker(&sig, &[], false, false, &left, 0, None)
+                .runtime_callable_invoker(&sig, &[], false, false, &left)
                 .as_deref(),
             Some("left_body")
         );
@@ -4107,7 +3577,6 @@ mod tests {
             owns_string_return: false,
             php_return_status: false,
             defaults: &[None],
-            scalar_guards: None,
         };
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
@@ -4115,17 +3584,9 @@ mod tests {
                 let mut emitter = Emitter::new(target);
                 emit_runtime_callable_invoker_impl(&mut emitter, &mut DataSection::new(), &invoker, eval_boundary);
                 let asm = emitter.output();
-                assert!(asm.contains(&target.extern_symbol("_setjmp")), "{name}: {eval_boundary}");
-                let escape_label = format!("{}_eval_escape", local_label_prefix(invoker.label, target));
-                assert!(escape_label.starts_with(target.platform.local_label_prefix()), "{name}");
-                let escape = asm.split_once(&format!("{escape_label}:")).unwrap().1;
-                // The owner releases (one guarded cleanup per slot) run in the shared escape routine.
-                assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 0, "{name}: {eval_boundary}");
-                assert_eq!(escape.matches(crate::codegen_support::runtime::INVOKER_EXIT_ESCAPE).count(), 1,
-                    "{name}: {eval_boundary}");
-                assert_eq!(asm.matches(crate::codegen_support::runtime::INVOKER_EXIT_NORMAL).count(), 1,
-                    "{name}: {eval_boundary}");
-                assert_eq!(asm.matches("__elephc_invoker_args_abort").count() >= 1, true, "{name}");
+                assert!(asm.contains(&target.extern_symbol("setjmp")), "{name}: {eval_boundary}");
+                let escape = asm.split_once("owned_invoker_eval_escape:").unwrap().1;
+                assert_eq!(escape.matches("__rt_cleanup_invoke").count(), 2, "{name}: {eval_boundary}");
                 assert_eq!(escape.contains("__rt_throw_current"), !eval_boundary, "{name}: {eval_boundary}");
             }
         }
@@ -4158,61 +3619,6 @@ mod tests {
         assert!(!output.contains("ldur x10, [x29, #-3"));
     }
 
-    /// Associative references adapt both managed entries and direct markers for object callees.
-    #[test]
-    fn hash_reference_storage_uses_target_adaptation_on_all_targets() {
-        for name in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-            let mut ctx =
-                InvokerEmitContext::new("hash_ref", owners, false, false, Vec::new(), target);
-            let mut data = DataSection::new();
-            let sig = crate::types::first_class_callable_builtin_sig("trim").unwrap();
-            push_loaded_mixed_hash_value_ref_arg(
-                Some(&PhpType::Object("Payload".to_string())),
-                0,
-                &sig,
-                &mut emitter,
-                &mut ctx,
-                &mut data,
-            );
-
-            let assembly = emitter.output();
-            let entry_label = assembly
-                .lines()
-                .find(|line| line.contains("hash_invoker_entry_reference") && line.ends_with(':'))
-                .unwrap_or_else(|| panic!("{name}: missing managed-entry label: {assembly}"));
-            let direct_label = assembly
-                .lines()
-                .find(|line| line.contains("hash_invoker_ref_direct") && line.ends_with(':'))
-                .unwrap_or_else(|| panic!("{name}: missing direct-marker label: {assembly}"));
-            let boxed_label = assembly
-                .lines()
-                .find(|line| line.contains("hash_invoker_ref_boxed") && line.ends_with(':'))
-                .unwrap_or_else(|| panic!("{name}: missing boxed-marker label: {assembly}"));
-            let entry_start = assembly.find(entry_label).unwrap();
-            let direct_start = assembly.find(direct_label).unwrap();
-            let boxed_start = assembly.find(boxed_label).unwrap();
-            let entry_path = &assembly[entry_start..direct_start];
-            let direct_path = &assembly[direct_start..boxed_start];
-            let payload_address = match target.arch {
-                Arch::AArch64 => "add x0, x0, #8",
-                Arch::X86_64 => "add rax, 8",
-            };
-            for (path_name, path) in [("managed entry", entry_path), ("direct marker", direct_path)] {
-                assert!(path.contains("__rt_heap_kind"), "{name} {path_name}: {path}");
-                assert!(path.contains(payload_address), "{name} {path_name}: {path}");
-            }
-        }
-    }
-
     /// Ref-cell markers retain source tag 7 directly instead of creating nested Mixed boxes.
     #[test]
     fn invoker_mixed_ref_cell_values_bypass_reboxing_on_all_targets() {
@@ -4227,7 +3633,7 @@ mod tests {
                 Arch::X86_64 => ("r12", "r13", format!("je {label}")),
             };
 
-            emit_materialize_invoker_ref_cell_value_inline(
+            emit_materialize_invoker_ref_cell_value_as_mixed(
                 ref_cell_reg,
                 source_tag_reg,
                 &mut emitter,
@@ -4243,120 +3649,6 @@ mod tests {
             assert!(boxed < mixed && mixed < retained && retained < done, "{name}: {asm}");
             assert_eq!(asm.matches("__rt_mixed_from_value").count(), 1, "{name}: {asm}");
             assert_eq!(asm.matches("__rt_incref").count(), 1, "{name}: {asm}");
-        }
-    }
-
-    /// Marker value reads select the nullable-integer slot's runtime tag on every target.
-    #[test]
-    fn invoker_tagged_scalar_reference_values_read_the_dynamic_tag_on_every_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-            let mut ctx = InvokerEmitContext::new("tagged_ref_value", owners, false, false, Vec::new(), target);
-            let (storage, source_tag, load_tag) = match target.arch {
-                Arch::AArch64 => ("x19", "x20", "ldr x20, [x19, #8]"),
-                Arch::X86_64 => ("r12", "r13", "mov r13, QWORD PTR [r12 + 8]"),
-            };
-            emit_materialize_invoker_ref_cell_value_inline(storage, source_tag, &mut emitter, &mut ctx);
-            let assembly = emitter.output();
-            assert!(assembly.contains(load_tag), "{name}: {assembly}");
-            assert!(assembly.find(load_tag).unwrap() < assembly.find("__rt_mixed_from_value").unwrap(), "{name}");
-        }
-    }
-
-    /// Every site calls the one shared ref-cell routine instead of inlining the decode, on every target.
-    #[test]
-    fn invoker_ref_cell_value_sites_call_one_shared_routine_on_every_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-            let mut ctx = InvokerEmitContext::new("shared_ref_cell", owners, false, false, Vec::new(), target);
-            let mut data = DataSection::new();
-            let (source_cell, source_tag, move_cell, move_tag) = match target.arch {
-                Arch::AArch64 => ("x19", "x20", "mov x1, x19", "mov x2, x20"),
-                Arch::X86_64 => ("r12", "r13", "mov rdi, r12", "mov rsi, r13"),
-            };
-            for _ in 0..3 {
-                emit_materialize_invoker_ref_cell_value_as_mixed(source_cell, source_tag, &mut emitter, &mut ctx);
-                ensure_invoker_ref_cell_value_helper(&mut emitter, &mut data);
-            }
-            let asm = emitter.output();
-            let trimmed: Vec<&str> = asm.lines().map(str::trim_start).collect();
-            let count_of = |text: &str| {
-                trimmed.iter().filter(|line| **line == text || line.starts_with(&format!("{text} "))).count()
-            };
-            assert_eq!(count_of(move_cell), 3,
-                "{name}: each site moves the cell register into the first argument register: {asm}");
-            assert_eq!(count_of(move_tag), 3,
-                "{name}: each site moves the tag register into the second argument register: {asm}");
-            assert_no_foreign_arch_registers(name, target.arch, &asm);
-            assert_eq!(asm.matches("__rt_mixed_from_value").count(), 1, "{name}: one boxing sequence in total");
-            let definitions = asm.lines()
-                .filter(|line| !line.starts_with(' ') && line.ends_with(&format!("{INVOKER_REF_CELL_VALUE_HELPER}:")))
-                .count();
-            assert_eq!(definitions, 1, "{name}: the routine is emitted exactly once: {asm}");
-            let calls = asm.lines().filter(|line| {
-                line.trim_start().starts_with("bl ") || line.trim_start().starts_with("call ")
-            }).filter(|line| line.ends_with(INVOKER_REF_CELL_VALUE_HELPER)).count();
-            assert_eq!(calls, 3, "{name}: {asm}");
-        }
-    }
-
-    /// Fails when `asm` names a register of the architecture other than `arch` (token-wise, so
-    /// labels and symbols that merely contain a register-like substring do not count).
-    fn assert_no_foreign_arch_registers(name: &str, arch: Arch, asm: &str) {
-        const X86_REGS: &[&str] = &[
-            "rax", "rbx", "rcx", "rdx", "rsi", "rdi", "rsp", "rbp", "r8", "r9", "r10", "r11", "r12",
-            "r13", "r14", "r15",
-        ];
-        for token in asm.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
-            let aarch64_reg = token.len() > 1
-                && (token.starts_with('x') || token.starts_with('w'))
-                && token[1..].chars().all(|c| c.is_ascii_digit());
-            match arch {
-                Arch::X86_64 => assert!(!aarch64_reg, "{name}: AArch64 register `{token}` in x86_64 output: {asm}"),
-                Arch::AArch64 => assert!(!X86_REGS.contains(&token), "{name}: x86_64 register `{token}` in AArch64 output: {asm}"),
-            }
-        }
-    }
-
-    /// The call-site argument set-up handles sources already in place and sources that swap the
-    /// argument registers, with the target's own register names.
-    #[test]
-    fn invoker_ref_cell_value_site_argument_setup_handles_coinciding_registers() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let (cell_arg, tag_arg) = match target.arch {
-                Arch::AArch64 => ("x1", "x2"),
-                Arch::X86_64 => ("rdi", "rsi"),
-            };
-            let site = |cell: &str, tag: &str| {
-                let mut emitter = Emitter::new(target);
-                let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-                let mut ctx = InvokerEmitContext::new("coinciding_ref_cell", owners, false, false, Vec::new(), target);
-                emit_materialize_invoker_ref_cell_value_as_mixed(cell, tag, &mut emitter, &mut ctx);
-                emitter.output()
-            };
-
-            let in_place = site(cell_arg, tag_arg);
-            assert!(!in_place.contains("mov ") && !in_place.contains("stp ") && !in_place.contains("rsp"),
-                "{name}: sources already in the argument registers need no set-up: {in_place}");
-            assert!(in_place.contains(INVOKER_REF_CELL_VALUE_HELPER), "{name}: {in_place}");
-            assert_no_foreign_arch_registers(name, target.arch, &in_place);
-
-            let swapped = site(tag_arg, cell_arg);
-            let (store, load) = match target.arch {
-                Arch::AArch64 => ("stp x2, x1, [sp, #-16]!", "ldp x1, x2, [sp], #16"),
-                Arch::X86_64 => ("mov QWORD PTR [rsp], rsi", "mov rdi, QWORD PTR [rsp]"),
-            };
-            assert!(swapped.contains(store) && swapped.contains(load),
-                "{name}: swapped sources must go through the stack: {swapped}");
-            assert!(swapped.find(store).unwrap() < swapped.find(load).unwrap()
-                && swapped.find(load).unwrap() < swapped.find(INVOKER_REF_CELL_VALUE_HELPER).unwrap(),
-                "{name}: {swapped}");
-            assert_no_foreign_arch_registers(name, target.arch, &swapped);
         }
     }
 
@@ -4390,9 +3682,7 @@ mod tests {
             let concrete_asm = concrete.output();
             assert!(concrete_asm.contains(mixed_compare), "{name}: {concrete_asm}");
             assert!(concrete_asm.contains(payload_address), "{name}: {concrete_asm}");
-            assert!(concrete_asm.contains("concrete_ref_invoker_ref_storage_direct_"), "{name}: {concrete_asm}");
-            assert!(concrete_asm.find("__rt_heap_kind").unwrap() < concrete_asm.find(payload_address).unwrap(),
-                "{name}: only a real Mixed box can expose an interior payload address");
+            assert!(concrete_asm.contains("concrete_ref_invoker_ref_storage_direct_0"), "{name}: {concrete_asm}");
 
             let mut mixed = Emitter::new(target);
             let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
@@ -4405,90 +3695,8 @@ mod tests {
                 &mut mixed_ctx,
             );
             let mixed_asm = mixed.output();
-            assert!(mixed_asm.contains(mixed_compare), "{name}: {mixed_asm}");
-            assert!(mixed_asm.contains("__rt_heap_kind"), "{name}: raw Iterable pointers are not Mixed boxes");
+            assert!(!mixed_asm.contains(mixed_compare), "{name}: {mixed_asm}");
             assert!(!mixed_asm.contains(payload_address), "{name}: {mixed_asm}");
-        }
-    }
-
-    /// Boxed and direct object references validate their physical slot before publication.
-    #[test]
-    fn invoker_object_ref_markers_guard_boxed_and_direct_layouts_on_all_targets() {
-        for name in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let target = Target::parse(name).unwrap();
-            let (storage_reg, source_tag_reg, object_tag, payload_address) = match target.arch {
-                Arch::AArch64 => ("x19", "x20", "cmp x0, #6", "add x0, x0, #8"),
-                Arch::X86_64 => ("r12", "r13", "cmp rax, 6", "add rax, 8"),
-            };
-            let mut emitter = Emitter::new(target);
-            let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-            let mut ctx =
-                InvokerEmitContext::new("object_ref", owners, false, false, Vec::new(), target);
-            push_invoker_ref_storage_address(
-                storage_reg,
-                source_tag_reg,
-                Some(&PhpType::Object("PAYLOAD".to_string())),
-                &mut emitter,
-                &mut ctx,
-            );
-
-            let assembly = emitter.output();
-            let heap_layout = assembly.find("__rt_heap_kind").unwrap();
-            let tag_guard = assembly.find(object_tag).unwrap();
-            let direct_tag = match target.arch {
-                Arch::AArch64 => assembly.find("cmp x20, #6").unwrap(),
-                Arch::X86_64 => assembly.find("cmp r13, 6").unwrap(),
-            };
-            let refusal = assembly.rfind("__rt_tagged_reference_argument_error").unwrap();
-            let publication = assembly.rfind(payload_address).unwrap();
-            assert!(
-                heap_layout < tag_guard
-                    && tag_guard < publication
-                    && publication < direct_tag
-                    && direct_tag < refusal,
-                "{name}: {assembly}",
-            );
-            assert!(!assembly.contains("__rt_exception_matches"), "{name}: {assembly}");
-        }
-    }
-
-    /// Nullable slots require matching two-word storage, while Iterable keeps a raw container slot.
-    #[test]
-    fn invoker_reference_layout_guards_precede_address_publication_on_every_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let (storage, source_tag, scalar_compare, lower, upper) = match target.arch {
-                Arch::AArch64 => ("x9", "x10", "cmp x10, #12", "cmp x0, #2", "cmp x0, #4"),
-                Arch::X86_64 => ("r11", "r10", "cmp r10, 12", "cmp rax, 2", "cmp rax, 4"),
-            };
-            for ty in [PhpType::TaggedScalar, PhpType::Iterable] {
-                let mut emitter = Emitter::new(target);
-                let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
-                let mut ctx = InvokerEmitContext::new("layout_guard", owners, false, false, Vec::new(), target);
-                push_invoker_ref_storage_address(storage, source_tag, Some(&ty), &mut emitter, &mut ctx);
-                let assembly = emitter.output();
-                assert!(assembly.find(scalar_compare).unwrap()
-                    < assembly.find("__rt_tagged_reference_argument_error").unwrap(), "{name}: {ty:?}");
-                if ty == PhpType::TaggedScalar {
-                    assert!(!assembly.contains("__rt_heap_kind"), "{name}: a tagged source is already inline");
-                } else {
-                    let probe = assembly.find("__rt_heap_kind").unwrap();
-                    assert!(probe < assembly.find(lower).unwrap() && probe < assembly.find(upper).unwrap(),
-                        "{name}: classify the pointed-to allocation before accepting raw Iterable storage");
-                }
-                for line in assembly.lines() {
-                    let words = line.split_whitespace().collect::<Vec<_>>();
-                    if words.len() == 2 && words[1] == "__rt_tagged_reference_argument_error" {
-                        assert!(matches!(words[0], "bl" | "call"), "{name}: global conditional branch {line}");
-                    }
-                }
-            }
         }
     }
 
@@ -4568,38 +3776,9 @@ mod tests {
             owns_string_return: false,
             php_return_status: false,
             defaults: &defaults,
-            scalar_guards: None,
         };
         emit_runtime_callable_invoker_impl(&mut emitter, &mut DataSection::new(), &invoker, false);
         emitter.output()
-    }
-
-    /// A by-reference parameter emits the scope-gated warning on every supported target, and the
-    /// invoker decodes the private profile word before forwarding the original scope.
-    #[test]
-    fn by_reference_temporary_warning_is_emitted_on_all_targets() {
-        let mut sig = crate::types::first_class_callable_builtin_sig("clone").unwrap();
-        sig.ref_params[0] = true;
-        sig.params[0].0 = "value".to_string();
-        for name in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let target = Target::parse(name).unwrap();
-            let asm = emit_invoker_asm(name, &sig, "by_reference_warning_invoker");
-            assert!(
-                asm.contains("by_reference_warning_invoker_invoker_byref_warning"),
-                "{name}: missing by-reference warning: {asm}"
-            );
-            let decode = match target.arch {
-                Arch::AArch64 => "asr x0, x0, #2",
-                Arch::X86_64 => "sar rax, 2",
-            };
-            assert!(asm.contains(decode), "{name}: missing scope decode: {asm}");
-        }
     }
 
     /// Every target forwards the framed invocation scope after the complete PHP ABI shape.

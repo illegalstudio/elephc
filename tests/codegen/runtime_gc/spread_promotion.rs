@@ -41,7 +41,14 @@ echo $total;
 "#;
 
 /// Removes the owned CLI fixture directory even when an IR assertion panics.
-struct PromotionIrDir(crate::support::TestDir);
+struct PromotionIrDir(std::path::PathBuf);
+
+impl Drop for PromotionIrDir {
+    /// Cleans only the isolated directory created for this fixture.
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Pins both spread destinations to consuming indexed-array promotion rather than boxed unpack.
 fn indexed_spread_ir(source: &str) -> String {

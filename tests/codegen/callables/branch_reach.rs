@@ -33,8 +33,8 @@ pcntl_signal(SIGUSR1, $callback);
 const WIDE_EDGE_STEMS: &[&str] = &[
     "array_map_null_callback",
     "array_filter_null_callback",
-    "mixed_callable_value_array",
-    "mixed_callable_value_object",
+    "mixed_callable_array",
+    "mixed_callable_object",
     "pcntl_signal_mixed_scalar",
     "pcntl_signal_mixed_bool_error",
 ];
@@ -48,13 +48,14 @@ fn emit_fixture_assembly(target: &str) -> String {
         .args(["--emit-asm", "--target", target])
         .arg(&php_path)
         .output()
-        .expect("run elephc build --emit-asm");
+        .expect("run elephc --emit-asm");
     assert!(
         output.status.success(),
         "{target}: emitting assembly failed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
     let assembly = fs::read_to_string(php_path.with_extension("s")).expect("read assembly");
+    let _ = fs::remove_dir_all(dir);
     assembly
 }
 

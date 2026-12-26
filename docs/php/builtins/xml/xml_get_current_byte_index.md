@@ -1,6 +1,8 @@
 ---
 title: "xml_get_current_byte_index()"
 description: "Returns the current byte index of the parser."
+sidebar:
+  order: 1006
 ---
 
 ## xml_get_current_byte_index()
@@ -18,9 +20,8 @@ Returns the current byte index of the parser.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/xml/xml_get_current_byte_index.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/xml/xml_get_current_byte_index.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -24,11 +24,11 @@ By default the compiler targets the **host** it runs on, detected automatically.
 ## Selecting a target
 
 ```bash
-elephc build --target linux-aarch64 hello.php
-elephc build --target linux-x86_64 hello.php
-elephc build --target=macos-aarch64 hello.php
-elephc build --target ios-arm64 --emit staticlib module.php
-elephc build --target ios-sim-arm64 --emit staticlib module.php
+elephc --target linux-aarch64 hello.php
+elephc --target linux-x86_64 hello.php
+elephc --target=macos-aarch64 hello.php
+elephc --target ios-arm64 --emit staticlib module.php
+elephc --target ios-sim-arm64 --emit staticlib module.php
 ```
 
 Both the spaced (`--target VALUE`) and inline (`--target=VALUE`) forms work.
@@ -63,13 +63,6 @@ for that target. Producing a final linked binary still depends on having a
 linker and any target libraries available for that platform; the elephc test
 suite uses the Docker scripts under `scripts/` to build and run the Linux
 targets from a macOS host.
-
-Bridge archives (the libraries behind the `--with-<name>` capabilities) are
-built per target, and the ones next to the `elephc` binary are host archives.
-For another target, a released compiler installs that target's bridge bundle
-with `elephc bridges fetch --target TARGET`, and `build --target TARGET` then
-searches it first; see
-[Bridge bundle commands](cli-reference.md#bridge-bundle-commands).
 
 iOS output is a native library consumed by an application host, not a complete
 signed `.app` bundle. Select `--emit staticlib` (the usual Xcode delivery form)

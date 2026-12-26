@@ -44,17 +44,6 @@ function log_message($level, ...$parts) {
 log_message("INFO", "Server", "started", "on", "port", "8080");
 log_message("ERROR", "Connection", "refused");
 
-// Arguments of different types keep their own type in an untyped variadic
-function describe(...$values) {
-    foreach ($values as $i => $value) {
-        echo ($i > 0 ? ", " : "") . gettype($value) . " " . json_encode($value);
-    }
-    echo " (" . count($values) . " values)\n";
-}
-
-describe("two", 1.5, null, true);
-describe(42);
-
 // Spread operator: pass array elements as individual arguments
 $numbers = [5, 10, 15, 20];
 echo "sum(...[5,10,15,20]) = " . sum(...$numbers) . "\n";
@@ -93,8 +82,3 @@ foreach ($merged_config as $key => $value) {
     echo $key . "=" . $value . " ";
 }
 echo "\n";
-
-// Spread into variadic builtins: each element is its own argument
-$row = ["Ada", 36];
-printf("%s is %d\n", ...$row);
-var_dump(...$row);

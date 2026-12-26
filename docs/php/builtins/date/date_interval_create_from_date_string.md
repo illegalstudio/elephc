@@ -1,6 +1,8 @@
 ---
 title: "date_interval_create_from_date_string()"
 description: "Creates a DateInterval from a relative date string such as \"2 days\"."
+sidebar:
+  order: 201
 ---
 
 ## date_interval_create_from_date_string()
@@ -18,9 +20,8 @@ Creates a DateInterval from a relative date string such as "2 days".
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,6 +1,8 @@
 ---
 title: "tempnam() - internals"
 description: "Compiler internals for tempnam(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 304
 ---
 
 ## `tempnam()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for tempnam(): lowering path, type checks, and 
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/tempnam.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/tempnam.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -24,7 +26,7 @@ description: "Compiler internals for tempnam(): lowering path, type checks, and 
 - **Validation**: `signature`
 - **Result type source**: `declared`
 - **Result ownership**: `fresh`
-- **Effects**: `static (17 declared effects)`
+- **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `static_only`
 - **Target support**: `macos-aarch64`, `ios-arm64`, `ios-sim-arm64`, `linux-aarch64`, `linux-x86_64`

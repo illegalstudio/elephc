@@ -92,7 +92,7 @@ fn spl_recursive_filter_iterator_methods() -> Vec<ClassMethod> {
         method_with_body(
             "getChildren",
             Vec::new(),
-            Some(TypeExpr::Nullable(Box::new(named_type("RecursiveIterator")))),
+            Some(TypeExpr::Nullable(Box::new(named_type("RecursiveFilterIterator")))),
             recursive_filter_get_children_body(),
         ),
         method_with_body(
@@ -111,10 +111,7 @@ fn spl_recursive_callback_filter_iterator_methods() -> Vec<ClassMethod> {
             "__construct",
             vec![
                 param("iterator", named_type("RecursiveIterator")),
-                // The callback is stored as a descriptor (`$callback` is patched to
-                // `Callable`), so the constructor binds it through the descriptor-typed
-                // `Closure` slot rather than a value-preserving declared `callable`.
-                param("callback", named_type("Closure")),
+                param("callback", named_type("callable")),
             ],
             Some(TypeExpr::Void),
             callback_filter_construct_body(),
@@ -148,7 +145,7 @@ fn spl_parent_iterator_methods() -> Vec<ClassMethod> {
         method_with_body(
             "getChildren",
             Vec::new(),
-            Some(TypeExpr::Nullable(Box::new(named_type("RecursiveIterator")))),
+            Some(TypeExpr::Nullable(Box::new(named_type("RecursiveFilterIterator")))),
             parent_iterator_get_children_body(),
         ),
         method_with_body(

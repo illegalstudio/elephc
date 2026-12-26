@@ -32,7 +32,6 @@ fn noisy_function(name: &str) -> Stmt {
     Stmt::new(
         StmtKind::FunctionDecl {
             name: name.to_string(),
-            type_params: Vec::new(),
             params: vec![("p".to_string(), None, None, false)],
             param_attributes: Vec::new(),
             variadic: None,
@@ -243,7 +242,6 @@ fn test_closure_by_ref_capture_kills_existing_fact() {
     let closure = Expr::new(
         ExprKind::Closure {
             params: Vec::new(),
-            param_attributes: Vec::new(),
             variadic: None,
             variadic_by_ref: false,
             variadic_type: None,

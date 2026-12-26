@@ -1,6 +1,8 @@
 ---
 title: "mb_str_split()"
 description: "Splits a string into chunks measured in encoded characters."
+sidebar:
+  order: 873
 ---
 
 ## mb_str_split()
@@ -20,9 +22,8 @@ Splits a string into chunks measured in encoded characters.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/mb_str_split.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/mb_str_split.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

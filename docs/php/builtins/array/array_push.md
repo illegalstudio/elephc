@@ -1,12 +1,14 @@
 ---
 title: "array_push()"
 description: "Pushes one or more elements onto the end of array."
+sidebar:
+  order: 30
 ---
 
 ## array_push()
 
 ```php
-function array_push(array &$array, ...$values): int
+function array_push(array $array, ...$values): int
 ```
 
 Pushes one or more elements onto the end of array.
@@ -19,9 +21,8 @@ Pushes one or more elements onto the end of array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/array_push.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/array_push.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

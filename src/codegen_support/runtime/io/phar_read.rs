@@ -1,8 +1,7 @@
 //! Purpose:
 //! Emits the runtime `phar://` read helpers: `__rt_phar_read_entry`, which reads
 //! and parses a PHAR archive at run time and materializes a named entry as a
-//! readable stream, `__rt_phar_url_stat`, php's phar `url_stat` through the
-//! bridge, and `__rt_fopen_maybe_phar`, the `fopen` gate that
+//! readable stream, and `__rt_fopen_maybe_phar`, the `fopen` gate that
 //! routes a non-literal `phar://...` read URL to it, and write-mode URLs to
 //! the PHAR writer's dynamic URL open helper.
 //!
@@ -10,11 +9,7 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` (and the minimal x86
 //!   runtime) via `crate::codegen_support::runtime::io`.
 //! - `__rt_fopen_maybe_phar` is called by the `fopen` lowering's generic
-//!   (non-literal-URL) path instead of `__rt_fopen`. It first routes any
-//!   `php://` URL (scheme matched ASCII case-insensitively) to
-//!   `__rt_fopen_php_url`, then `phar://` URLs to the PHAR helpers.
-//! - `__rt_phar_url_stat` is called by `__rt_stream_include_open` for a `phar://`
-//!   `include_path` candidate whose entry did not read.
+//!   (non-literal-URL) path instead of `__rt_fopen`.
 //!
 //! Key details:
 //! - This is the runtime counterpart to the compile-time `extract_phar_entry`
@@ -29,10 +24,8 @@
 //!   descriptor behaves like any other readable stream.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use super::file_get_contents::FILE_GET_CONTENTS_FAILED_WARNING;
 
-/// Emits `__rt_phar_read_entry`, `__rt_phar_url_stat` and `__rt_fopen_maybe_phar` for the
-/// active target.
+/// Emits `__rt_phar_read_entry` and `__rt_fopen_maybe_phar` for the active target.
 pub fn emit_phar_read(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_phar_read_linux_x86_64(emitter);
@@ -75,41 +68,11 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #64");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the entry stream descriptor
 
-    emit_phar_url_stat_aarch64(emitter);
 
     // ===== __rt_fopen_maybe_phar(x1=fname ptr, x2=fname len, x3=mode ptr, x4=mode len) =====
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
-    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
-    super::stream_url_contents::emit_fopen_url_hook(emitter);
-    // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
-    emitter.instruction("cmp x2, #6");                                          // filename at least "php://" long?
-    emitter.instruction("b.lt __rt_fopen_maybe_phar_scheme");                   // too short for php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #0]");                                   // load scheme byte 0
-    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
-    emitter.instruction("cmp w9, #0x70");                                       // 'p' or 'P'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #1]");                                   // load scheme byte 1
-    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
-    emitter.instruction("cmp w9, #0x68");                                       // 'h' or 'H'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #2]");                                   // load scheme byte 2
-    emitter.instruction("orr w9, w9, #0x20");                                   // fold an ASCII letter to lowercase
-    emitter.instruction("cmp w9, #0x70");                                       // 'p' or 'P'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #3]");                                   // load scheme byte 3
-    emitter.instruction("cmp w9, #0x3a");                                       // ':'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #4]");                                   // load scheme byte 4
-    emitter.instruction("cmp w9, #0x2f");                                       // '/'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emitter.instruction("ldrb w9, [x1, #5]");                                   // load scheme byte 5
-    emitter.instruction("cmp w9, #0x2f");                                       // '/'?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_scheme");                   // not php:// — try phar://
-    emit_registered_php_wrapper_check_aarch64(emitter);
-    emitter.instruction("b __rt_fopen_php_url");                                // tail-call the php:// stream opener (args intact)
-    emitter.label("__rt_fopen_maybe_phar_scheme");
     emitter.instruction("cmp x2, #7");                                          // filename at least "phar://" long?
     emitter.instruction("b.lt __rt_fopen_maybe_phar_plain");                    // branch when comparison is below target
     emitter.instruction("ldrb w9, [x1, #0]");                                   // 'p'
@@ -209,77 +172,7 @@ pub fn emit_phar_read(emitter: &mut Emitter) {
     emitter.instruction("add sp, sp, #48");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return the failure (boxed false)
     emitter.label("__rt_fgc_phar_plain");
-    // -- a registered user wrapper reaches __rt_fopen so PHP's wrapper setup runs; an XML
-    //    class raises the chained context-resource exception there before stream_open.
-    emitter.instruction("sub sp, sp, #48");                                     // frame: [0] result ptr, [8] result len, [16] fd, [32] x29/x30
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish the helper frame pointer
-    emitter.instruction("stp x1, x2, [sp, #0]");                                // save the path across the wrapper probe
-    emitter.instruction("mov x0, x1");                                          // path ptr → __rt_path_is_wrapper arg0
-    emitter.instruction("mov x1, x2");                                          // path len → __rt_path_is_wrapper arg1
-    emitter.instruction("bl __rt_path_is_wrapper");                             // does this path name a registered user wrapper?
-    emitter.instruction("cbz x0, __rt_fgc_plain_regular");                      // no wrapper: use the ordinary file reader
-    emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore the wrapper path
-    abi::emit_symbol_address(emitter, "x3", "_meta_mode_r");                   // mode pointer "r"
-    emitter.instruction("mov x4, #1");                                          // strlen("r")
-    emitter.instruction("bl __rt_fopen");                                       // runs wrapper setup; XML classes throw here
-    emitter.instruction("cmp x0, #0");                                          // did the wrapper open fail?
-    emitter.instruction("b.lt __rt_fgc_plain_wrapper_fail");                    // failure keeps the previous false result
-    emitter.instruction("str x0, [sp, #16]");                                   // save the wrapper fd across the read
-    emitter.instruction("bl __rt_stream_get_contents");                         // drain stream_read into an owned string
-    emitter.instruction("stp x1, x2, [sp, #0]");                                // save the wrapper contents across the close
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the wrapper fd
-    emitter.instruction("bl __rt_user_wrapper_fclose");                         // run stream_close and free the handle slot
-    emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore the wrapper contents as the result
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the wrapper contents
-    emitter.label("__rt_fgc_plain_wrapper_fail");
-    abi::emit_symbol_address(emitter, "x1", "_diag_file_get_contents_failed_msg"); // pass the failed-open warning text
-    emitter.instruction(&format!("mov x2, #{}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length
-    emitter.instruction("bl __rt_diag_warning");                                // emit or suppress the wrapper open failure warning
-    emitter.instruction("mov x1, #0");                                          // null string ptr → file_get_contents boxes false
-    emitter.instruction("mov x2, #0");                                          // null string length
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
-    emitter.instruction("ret");                                                 // return the failure (boxed false)
-
-    emitter.label("__rt_fgc_plain_regular");
-    emitter.instruction("ldp x1, x2, [sp, #0]");                                // restore the ordinary path
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
     emitter.instruction("b __rt_file_get_contents");                            // tail-call the generic reader (args intact)
-}
-
-/// Emits `__rt_phar_url_stat(x0 = url ptr, x1 = url len) -> x0`: what php's phar `url_stat`
-/// finds at the URL (`0` nothing, `1` an entry, `2` a directory), through the bridge entry a
-/// `phar://` read publishes; without it the answer is `0`, as the reader fails closed.
-fn emit_phar_url_stat_aarch64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: phar_url_stat ---");
-    emitter.label_global("__rt_phar_url_stat");
-    abi::emit_symbol_address(emitter, "x9", "_elephc_phar_url_stat_fn");
-    emitter.instruction("ldr x9, [x9]");                                        // load the optional elephc-phar url_stat entry pointer
-    emitter.instruction("cbz x9, __rt_phar_url_stat_none");                     // no bridge: nothing is found, as the reader fails closed
-    emitter.instruction("br x9");                                               // tail-call elephc_phar_url_stat(url_ptr, url_len)
-    emitter.label("__rt_phar_url_stat_none");
-    emitter.instruction("mov x0, #0");                                          // answer that nothing is there
-    emitter.instruction("ret");                                                 // return to the include-style open
-}
-
-/// Emits `__rt_phar_url_stat(rdi = url ptr, rsi = url len) -> rax`, the x86_64 form of
-/// [`emit_phar_url_stat_aarch64`].
-fn emit_phar_url_stat_x86_64(emitter: &mut Emitter) {
-    emitter.blank();
-    emitter.comment("--- runtime: phar_url_stat ---");
-    emitter.label_global("__rt_phar_url_stat");
-    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_phar_url_stat_fn", 0); // load the optional elephc-phar url_stat entry pointer
-    emitter.instruction("test r9, r9");                                         // was the bridge entry published?
-    emitter.instruction("jz __rt_phar_url_stat_none_x86");                      // no bridge: nothing is found, as the reader fails closed
-    emitter.instruction("jmp r9");                                              // tail-call elephc_phar_url_stat(url_ptr, url_len)
-    emitter.label("__rt_phar_url_stat_none_x86");
-    emitter.instruction("xor eax, eax");                                        // answer that nothing is there
-    emitter.instruction("ret");                                                 // return to the include-style open
 }
 
 /// x86_64 Linux variant of the runtime `phar://` read helpers.
@@ -324,38 +217,11 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the entry stream descriptor
 
-    emit_phar_url_stat_x86_64(emitter);
 
     // ===== __rt_fopen_maybe_phar(rax=fname ptr, rdx=fname len, rdi=mode ptr, rsi=mode len) =====
     emitter.blank();
     emitter.comment("--- runtime: fopen_maybe_phar ---");
     emitter.label_global("__rt_fopen_maybe_phar");
-    // -- compress.zlib://, compress.bzip2:// and reading php://filter opens read the wrapper --
-    super::stream_url_contents::emit_fopen_url_hook(emitter);
-    // -- php:// URLs (ASCII case-insensitive scheme) go to the php stream opener --
-    emitter.instruction("cmp rdx, 6");                                          // filename at least "php://" long?
-    emitter.instruction("jl __rt_fopen_maybe_phar_scheme_x86");                 // too short for php:// — try phar://
-    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                      // load scheme byte 0
-    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
-    emitter.instruction("cmp r10d, 0x70");                                      // 'p' or 'P'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                      // load scheme byte 1
-    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
-    emitter.instruction("cmp r10d, 0x68");                                      // 'h' or 'H'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                      // load scheme byte 2
-    emitter.instruction("or r10d, 0x20");                                       // fold an ASCII letter to lowercase
-    emitter.instruction("cmp r10d, 0x70");                                      // 'p' or 'P'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emitter.instruction("cmp BYTE PTR [rax + 3], 0x3a");                        // ':'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emitter.instruction("cmp BYTE PTR [rax + 4], 0x2f");                        // '/'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emitter.instruction("cmp BYTE PTR [rax + 5], 0x2f");                        // '/'?
-    emitter.instruction("jne __rt_fopen_maybe_phar_scheme_x86");                // not php:// — try phar://
-    emit_registered_php_wrapper_check_x86_64(emitter);
-    emitter.instruction("jmp __rt_fopen_php_url");                              // tail-call the php:// stream opener (args intact)
-    emitter.label("__rt_fopen_maybe_phar_scheme_x86");
     emitter.instruction("cmp rdx, 7");                                          // filename at least "phar://" long?
     emitter.instruction("jl __rt_fopen_maybe_phar_plain_x86");                  // branch when comparison is below target
     emitter.instruction("cmp BYTE PTR [rax + 0], 0x70");                        // 'p'
@@ -444,52 +310,6 @@ fn emit_phar_read_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the failure (boxed false)
     emitter.label("__rt_fgc_phar_plain_x86");
-    // -- a registered user wrapper reaches __rt_fopen so PHP's wrapper setup runs; an XML
-    //    class raises the chained context-resource exception there before stream_open.
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
-    emitter.instruction("mov rbp, rsp");                                        // establish the helper frame base
-    emitter.instruction("sub rsp, 32");                                         // frame: [rbp-8] result ptr, [rbp-16] result len, [rbp-24] fd
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the path pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the path length
-    emitter.instruction("mov rdi, rax");                                        // path ptr → __rt_path_is_wrapper arg0
-    emitter.instruction("mov rsi, rdx");                                        // path len → __rt_path_is_wrapper arg1
-    emitter.instruction("call __rt_path_is_wrapper");                           // does this path name a registered user wrapper?
-    emitter.instruction("test rax, rax");                                       // no registered wrapper matched?
-    emitter.instruction("jz __rt_fgc_plain_regular_x86");                       // use the ordinary file reader
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the wrapper path pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the wrapper path length
-    abi::emit_symbol_address(emitter, "rdi", "_meta_mode_r");                   // mode pointer "r"
-    emitter.instruction("mov rsi, 1");                                          // strlen("r")
-    emitter.instruction("call __rt_fopen");                                     // runs wrapper setup; XML classes throw here
-    emitter.instruction("cmp rax, 0");                                          // did the wrapper open fail?
-    emitter.instruction("jl __rt_fgc_plain_wrapper_fail_x86");                  // failure keeps the previous false result
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the wrapper fd across the read
-    emitter.instruction("mov rdi, rax");                                        // fd → __rt_stream_get_contents
-    emitter.instruction("call __rt_stream_get_contents");                       // drain stream_read into an owned string
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the wrapper contents pointer
-    emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the wrapper contents length
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // fd → __rt_user_wrapper_fclose
-    emitter.instruction("call __rt_user_wrapper_fclose");                       // run stream_close and free the handle slot
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the wrapper contents pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the wrapper contents length
-    emitter.instruction("add rsp, 32");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the wrapper contents
-    emitter.label("__rt_fgc_plain_wrapper_fail_x86");
-    abi::emit_symbol_address(emitter, "rdi", "_diag_file_get_contents_failed_msg"); // pass the failed-open warning text
-    emitter.instruction(&format!("mov esi, {}", FILE_GET_CONTENTS_FAILED_WARNING.len())); // pass the warning byte length
-    emitter.instruction("call __rt_diag_warning");                              // emit or suppress the wrapper open failure warning
-    emitter.instruction("xor eax, eax");                                        // null string pointer → file_get_contents boxes false
-    emitter.instruction("xor edx, edx");                                        // null string length
-    emitter.instruction("add rsp, 32");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the failure (boxed false)
-
-    emitter.label("__rt_fgc_plain_regular_x86");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the ordinary path pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // restore the ordinary path length
-    emitter.instruction("add rsp, 32");                                         // release the helper frame
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("jmp __rt_file_get_contents");                          // tail-call the generic reader (args intact)
 }
 
@@ -524,64 +344,4 @@ mod tests {
             assert!(!assembly.contains("__rt_phar_bzip2_decompress:"), "{target:?}");
         }
     }
-}
-
-/// Sends a `php://` URL to `__rt_fopen` when PHP code registered its own `php` wrapper.
-///
-/// `stream_wrapper_register('php', ...)` (after unregistering the built-in one) replaces the
-/// built-in streams in PHP, so the user wrapper's `stream_open()` must see the URL. `__rt_fopen`
-/// already scans `_user_wrappers`; this scan only decides whether to skip the built-in opener.
-/// Uses x9-x15 and keeps the x1-x4 arguments intact.
-fn emit_registered_php_wrapper_check_aarch64(emitter: &mut Emitter) {
-    abi::emit_symbol_address(emitter, "x10", "_user_wrappers");
-    emitter.instruction("mov x11, #0");                                         // wrapper slot index
-    emitter.label("__rt_fopen_maybe_phar_php_uw_slot");
-    emitter.instruction("cmp x11, #64");                                        // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
-    emitter.instruction("b.ge __rt_fopen_maybe_phar_php_builtin");              // no user wrapper for php: use the built-in streams
-    emitter.instruction("add x12, x10, x11, lsl #5");                           // slot base = table + index * 32
-    emitter.instruction("ldr x13, [x12]");                                      // stored protocol pointer
-    emitter.instruction("cbz x13, __rt_fopen_maybe_phar_php_uw_next");          // empty slot: skip it
-    emitter.instruction("ldr x14, [x12, #8]");                                  // stored protocol length
-    emitter.instruction("cmp x14, #3");                                         // is it three bytes long, like "php"?
-    emitter.instruction("b.ne __rt_fopen_maybe_phar_php_uw_next");              // no: another protocol
-    for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
-        emitter.instruction(&format!("ldrb w15, [x13, #{index}]"));             // stored protocol byte
-        emitter.instruction("orr w15, w15, #0x20");                             // fold an ASCII letter to lowercase
-        emitter.instruction(&format!("cmp w15, #{byte}"));                      // does it spell "php"?
-        emitter.instruction("b.ne __rt_fopen_maybe_phar_php_uw_next");          // no: another protocol
-    }
-    emitter.instruction("b __rt_fopen_maybe_phar_plain");                       // a user php wrapper: let __rt_fopen dispatch to it
-    emitter.label("__rt_fopen_maybe_phar_php_uw_next");
-    emitter.instruction("add x11, x11, #1");                                    // next wrapper slot
-    emitter.instruction("b __rt_fopen_maybe_phar_php_uw_slot");                 // keep scanning the registrations
-    emitter.label("__rt_fopen_maybe_phar_php_builtin");
-}
-
-/// x86_64 twin of [`emit_registered_php_wrapper_check_aarch64`]: uses rcx and r8-r11 and keeps
-/// the rax/rdx/rdi/rsi arguments intact.
-fn emit_registered_php_wrapper_check_x86_64(emitter: &mut Emitter) {
-    abi::emit_symbol_address(emitter, "r8", "_user_wrappers");
-    emitter.instruction("xor r9d, r9d");                                        // wrapper slot index
-    emitter.label("__rt_fopen_maybe_phar_php_uw_slot_x86");
-    emitter.instruction("cmp r9, 64");                                          // checked every wrapper slot (USER_WRAPPER_REGISTRATIONS_CAP)?
-    emitter.instruction("jge __rt_fopen_maybe_phar_php_builtin_x86");           // no user wrapper for php: use the built-in streams
-    emitter.instruction("mov r10, r9");                                         // copy the slot index for scaling
-    emitter.instruction("shl r10, 5");                                          // slot offset = index * 32
-    emitter.instruction("add r10, r8");                                         // slot base = table + offset
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // stored protocol pointer
-    emitter.instruction("test r11, r11");                                       // is this slot empty?
-    emitter.instruction("jz __rt_fopen_maybe_phar_php_uw_next_x86");            // empty slot: skip it
-    emitter.instruction("cmp QWORD PTR [r10 + 8], 3");                          // is it three bytes long, like "php"?
-    emitter.instruction("jne __rt_fopen_maybe_phar_php_uw_next_x86");           // no: another protocol
-    for (index, byte) in [(0, "0x70"), (1, "0x68"), (2, "0x70")] {
-        emitter.instruction(&format!("movzx ecx, BYTE PTR [r11 + {index}]"));   // stored protocol byte
-        emitter.instruction("or ecx, 0x20");                                    // fold an ASCII letter to lowercase
-        emitter.instruction(&format!("cmp ecx, {byte}"));                       // does it spell "php"?
-        emitter.instruction("jne __rt_fopen_maybe_phar_php_uw_next_x86");       // no: another protocol
-    }
-    emitter.instruction("jmp __rt_fopen_maybe_phar_plain_x86");                 // a user php wrapper: let __rt_fopen dispatch to it
-    emitter.label("__rt_fopen_maybe_phar_php_uw_next_x86");
-    emitter.instruction("add r9, 1");                                           // next wrapper slot
-    emitter.instruction("jmp __rt_fopen_maybe_phar_php_uw_slot_x86");           // keep scanning the registrations
-    emitter.label("__rt_fopen_maybe_phar_php_builtin_x86");
 }

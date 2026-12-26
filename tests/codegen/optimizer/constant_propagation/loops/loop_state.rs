@@ -49,6 +49,8 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a `try/catch/finally` inside a `for` loop does not kill a scalar (`$base = 2`)
@@ -90,6 +92,8 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that nested `for`/`while` loops do not kill a scalar (`$base = 2`) assigned before
@@ -131,6 +135,8 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "01018");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that array writes inside a `for` loop (`$items[] = $i`, `$items[0] = $i`) do not
@@ -171,6 +177,8 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that object property writes inside a `for` loop (`$box->last`, `$box->items[]`)
@@ -217,6 +225,8 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `unset($tmp)` inside a `for` loop does not kill a scalar (`$base = 2`)
@@ -256,4 +266,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "0128");
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -12,17 +12,10 @@
 //!   `_concat_buf` slices that were passed in by the caller.
 //! - Executable and library PHP frames publish cleanup activations so escaping exceptions
 //!   release owned locals before control reaches the surviving catch or native host.
-//! - Every frame saves the reserved nested-call register (x19/r12) unless it is a scalar leaf
-//!   of register-neutral instructions, so the unwinder, frame cleanup callbacks, generator
-//!   wrappers and native hosts that keep state in it across PHP calls get it back intact.
-//! - Web handlers preserve every host callee-saved register before request reset can run.
-//! - The CLI and `--web` process entries select PHP's startup `LC_CTYPE` (`C.UTF-8`, else
-//!   `C`) before any PHP code runs; library entries leave the host's locale alone.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::abi;
-use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
 use crate::codegen::platform::{Arch, Target};
 use crate::codegen::{
@@ -32,11 +25,11 @@ use crate::codegen::{
 use crate::codegen_support::data_section::DataWord;
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE};
 use crate::ir::{
-    Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op, RuntimeCallTarget,
-    Terminator, ValueDef, ValueId,
+    Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op,
+    RuntimeCallTarget, ValueDef, ValueId,
 };
 use crate::ir_passes::{allocate_registers, Allocation};
-use crate::names::{ir_global_symbol, ir_global_written_symbol};
+use crate::names::ir_global_symbol;
 use crate::types::PhpType;
 
 use super::context::FunctionContext;
@@ -45,16 +38,11 @@ use super::stack_guard;
 use super::value_placement::{self, ValuePlacement};
 
 mod destructor_cleanup;
-mod return_epilogues;
-mod gc_owners;
-pub(super) mod reference_returns;
-mod web_host_abi;
 pub(super) use destructor_cleanup::is_destructor;
-pub(super) use web_host_abi::preserve_host_callee_saved;
 
 const FRAME_FOOTER_BYTES: usize = 16;
 // Every activation has readable reader/line words, including synthetic frames hidden from backtraces.
-const EXCEPTION_ACTIVATION_BYTES: usize = crate::codegen_support::try_handlers::ACTIVATION_OWNER_VISITOR_OFFSET + 8;
+const EXCEPTION_ACTIVATION_BYTES: usize = 40;
 
 /// Bytes reserved for one addressable iterator state record.
 ///
@@ -70,27 +58,14 @@ const ITERATOR_STATE_BYTES: usize = 112;
 /// reference never drift.
 pub(super) const WEB_HANDLER_SYMBOL: &str = "_elephc_web_handler";
 
-pub(crate) use crate::codegen_support::apm_init::APM_COLLECTOR_SYMBOL;
-use crate::codegen_support::apm_init::{emit_apm_init_call, emit_event_active_slot, emit_probe_io_slots};
-
 /// Complete fixed frame layout for spill slots, addressable locals, and the
 /// callee-saved registers the register allocator decided to use.
 pub(super) struct FrameLayout {
     pub(super) value_placement: ValuePlacement,
     pub(super) local_offsets: HashMap<LocalSlotId, usize>,
-    pub(super) numeric_cell_offsets: HashMap<ValueId, usize>,
-    /// Frame cells a runtime-typed `min()`/`max()` selection fills when a number wins.
-    pub(super) guarded_cell_offsets: HashMap<ValueId, usize>,
-    pub(super) numeric_seed_offsets: HashMap<LocalSlotId, usize>,
-    pub(super) numeric_local_slots: HashSet<LocalSlotId>,
-    /// Numeric locals whose every writer uses physically selected frame storage.
-    pub(super) numeric_frame_only_slots: HashSet<LocalSlotId>,
-    pub(super) numeric_values: HashSet<ValueId>,
     pub(super) ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
     pub(super) try_handler_offsets: HashMap<i64, usize>,
     pub(super) exception_guard_offsets: HashMap<ValueId, usize>,
-    pub(super) return_owner_guard_offsets: HashMap<LocalSlotId, usize>,
-    pub(super) return_cleanup_skip_offset: Option<usize>,
     pub(super) concat_base_offset: usize,
     pub(super) exception_activation_offset: Option<usize>,
     pub(super) exception_cleanup_activation: bool,
@@ -103,8 +78,8 @@ pub(super) struct FrameLayout {
 
 /// Computes the register allocation and fixed stack slots for a function.
 ///
-/// Scalar constants use recipes or registers without spill slots. Other SSA
-/// values keep backing slots, and each callee-saved register gets a
+/// Every SSA value keeps a spill slot (register-allocated values simply leave
+/// theirs unused), and each callee-saved register the allocator uses gets a
 /// dedicated save slot so the prologue/epilogue can preserve it. When
 /// `regalloc_linear` is false the allocation is all-spilled, reproducing the
 /// original stack-only behavior.
@@ -121,7 +96,7 @@ pub(super) fn layout_for_function(
         Allocation::all_spilled()
     };
 
-    let value_placement = value_placement::allocate(function, &allocation);
+    let value_placement = value_placement::allocate(function);
     let local_analysis = LocalSlotAnalysis::new(function);
     let mut local_offsets = HashMap::new();
     let mut offset = value_placement.total_slot_bytes;
@@ -149,27 +124,6 @@ pub(super) fn layout_for_function(
         offset += bytes;
         local_offsets.insert(local.id, offset);
     }
-    let mut numeric_cell_offsets = HashMap::new();
-    let numeric = super::stack_numeric::plan(function);
-    for group in numeric.cell_groups {
-        offset += 24;
-        for value in group {
-            numeric_cell_offsets.insert(value, offset);
-        }
-    }
-    let mut numeric_seed_offsets = HashMap::new();
-    for slot in numeric.seed_slots {
-        offset += 24;
-        numeric_seed_offsets.insert(slot, offset);
-    }
-    let mut guarded_cell_offsets = HashMap::new();
-    for value in numeric.guarded {
-        offset += 24;
-        guarded_cell_offsets.insert(value, offset);
-    }
-    let numeric_frame_only_slots = super::stack_numeric::frame_only_locals(
-        function, &numeric.locals, &numeric_cell_offsets, &numeric_seed_offsets,
-    );
     let mut ref_cell_state_offsets = HashMap::new();
     let mut ref_cell_slots = local_analysis.ref_cell_slots().collect::<Vec<_>>();
     ref_cell_slots.sort_by_key(|slot| slot.as_raw());
@@ -190,17 +144,6 @@ pub(super) fn layout_for_function(
             exception_guard_offsets.insert(token, offset);
         }
     }
-    let guarded_slots = function.instructions.iter().filter_map(|inst| {
-        if inst.op != Op::PushCallOperandOwner { return None; }
-        match inst.immediate { Some(Immediate::LocalSlot(slot)) => Some(slot), _ => None }
-    }).collect::<HashSet<_>>();
-    let mut return_owner_guard_offsets = HashMap::new();
-    for local in &function.locals {
-        if local.kind == LocalKind::ReturnRefCell && guarded_slots.contains(&local.id) {
-            offset += abi::CALL_OPERAND_OWNER_RECORD_BYTES;
-            return_owner_guard_offsets.insert(local.id, offset);
-        }
-    }
     let mut callee_saved_offsets = Vec::new();
     for reg in allocation.used_callee_saved() {
         offset += 8;
@@ -209,8 +152,8 @@ pub(super) fn layout_for_function(
     // Method/callable dispatch hand-uses the reserved nested-call register
     // (x19/r12) to hold a receiver across argument-lowering calls; it is
     // callee-saved but outside the allocator's tracking, so reserve a save slot
-    // unless the function provably never touches it (issue #511).
-    if function_may_use_nested_call_reg(function) {
+    // when the function needs it (issue #511).
+    if function_uses_nested_call_reg(function) {
         let reg = nested_call_reg_name(target.arch);
         if !callee_saved_offsets.iter().any(|(saved, _)| *saved == reg) {
             offset += 8;
@@ -219,12 +162,6 @@ pub(super) fn layout_for_function(
     }
     offset += 8;
     let concat_base_offset = offset;
-    let return_cleanup_skip_offset = if function.blocks.iter().filter(|block|
-        matches!(block.terminator, Some(Terminator::Return { .. }))).take(2).count() > 1
-    {
-        offset += 8;
-        Some(offset)
-    } else { None };
     let exception_activation_offset = if exception_activations || backtrace_activations {
         offset += EXCEPTION_ACTIVATION_BYTES;
         Some(offset)
@@ -235,17 +172,9 @@ pub(super) fn layout_for_function(
     FrameLayout {
         value_placement,
         local_offsets,
-        numeric_cell_offsets,
-        guarded_cell_offsets,
-        numeric_seed_offsets,
-        numeric_local_slots: numeric.locals,
-        numeric_frame_only_slots,
-        numeric_values: numeric.proven_values,
         ref_cell_state_offsets,
         try_handler_offsets,
         exception_guard_offsets,
-        return_owner_guard_offsets,
-        return_cleanup_skip_offset,
         concat_base_offset,
         exception_activation_offset,
         exception_cleanup_activation: exception_activations,
@@ -255,69 +184,6 @@ pub(super) fn layout_for_function(
         callee_saved_offsets,
         local_analysis,
     }
-}
-
-/// Returns whether a body is a compiler-owned helper of a builtin class or prelude.
-///
-/// PHP has no such function, so its frame publishes no reader and no trace lists it: a prelude
-/// that builds an exception in a factory still reports the public method that failed. The prefix
-/// alone proves nothing for a method, whose name PHP code may choose freely, so the class must be
-/// one elephc declares; for free functions `__elephc_` is reserved, and an outlined operator
-/// (`__eir_boxed_operator@div`) has a character PHP names cannot contain. Such an operator also
-/// borrows its operands, so a reader could print one its body has already released.
-pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
-    let has_prefix = |name: &str, prefix: &str| crate::names::php_symbol_key(name).starts_with(prefix);
-    match function.name.rsplit_once("::") {
-        Some((class, method)) => {
-            has_prefix(method, "__elephc")
-                && module.class_infos.get(class).is_some_and(|info| info.is_internal)
-        }
-        // A helper that implements a builtin publishes the public name PHP lists in the trace.
-        None => {
-            function.source_name.is_none()
-                && (has_prefix(&function.name, "__elephc_")
-                    || (has_prefix(&function.name, "__eir_") && function.name.contains('@')))
-        }
-    }
-}
-
-/// Returns whether any emitted EIR body can request a PHP Core backtrace.
-///
-/// The predicate lives on `Module` beside `Module::calls_php_backtrace`, the narrower question
-/// the inliner asks before splicing a method frame away. A module that can `throw` also keeps the
-/// frame readers: every Throwable records PHP's stack trace by walking the activation chain with
-/// them. So does a module that can print such a trace without a `throw` of its own (a Throwable it
-/// only creates, or an error the runtime raises and the program catches).
-pub(super) fn module_uses_backtrace(module: &Module) -> bool {
-    module.uses_php_backtrace() || module_throws(module) || module.reads_throwable_traces()
-}
-
-/// Returns whether the module can raise an exception itself through a `throw` statement.
-fn module_throws(module: &Module) -> bool {
-    module
-        .functions
-        .iter()
-        .chain(module.class_methods.iter())
-        .chain(module.closures.iter())
-        .any(|function| {
-            function
-                .blocks
-                .iter()
-                .any(|block| matches!(block.terminator, Some(Terminator::Throw { .. })))
-                || function.instructions.iter().any(|inst| {
-                    matches!(
-                        inst.op,
-                        Op::ThrowException | Op::ThrowError | Op::ThrowErrorValue
-                    )
-                })
-        })
-}
-
-/// Returns whether any emitted EIR body can request a materialized `debug_backtrace()` array.
-///
-/// Only these modules need the heavy frame reader that builds a PHP frame hash.
-pub(super) fn module_materializes_backtrace(module: &Module) -> bool {
-    module.uses_php_backtrace()
 }
 
 /// Returns whether an emitted body can observe per-request GC timing metrics.
@@ -378,18 +244,17 @@ fn module_uses_resource_inventory_cleanup(module: &Module) -> bool {
                 _ => return false,
             };
             id.produces_resource_inventory_entry()
-                || matches!(id, crate::ir::RuntimeFnId::StreamFilterRegister | crate::ir::RuntimeFnId::StreamWrapperRegister)
         })
 }
 
-/// Saves the callee-saved registers required by this frame into their reserved
+/// Saves the callee-saved registers the allocator used into their reserved
 /// frame slots, preserving the caller's values for the function's lifetime.
 fn emit_callee_saved_saves(ctx: &mut FunctionContext<'_>) {
     if ctx.callee_saved_offsets.is_empty() {
         return;
     }
     ctx.emitter
-        .comment("save callee-saved registers required by this frame");
+        .comment("save callee-saved registers used by the register allocator");
     for (reg, offset) in ctx.callee_saved_offsets.clone() {
         abi::store_at_offset(ctx.emitter, reg, offset);
     }
@@ -402,7 +267,7 @@ fn emit_callee_saved_restores(ctx: &mut FunctionContext<'_>) {
         return;
     }
     ctx.emitter
-        .comment("restore callee-saved registers required by this frame");
+        .comment("restore callee-saved registers used by the register allocator");
     for (reg, offset) in ctx.callee_saved_offsets.clone() {
         abi::load_at_offset(ctx.emitter, reg, offset);
     }
@@ -438,56 +303,44 @@ fn nested_call_reg_name(arch: Arch) -> &'static str {
     }
 }
 
-/// Decides whether a frame must save the reserved nested-call register.
-///
-/// The register is callee-saved but hand-used outside the allocator's tracking by many
-/// lowerings: direct, virtual, interface and nullsafe method dispatch, closure and callable
-/// descriptor invocation, dynamic construction, `__set` dispatch, the `__toString` ladder,
-/// builtin callback dispatch, and x86_64 scratch sequences. A predicate that listed those users
-/// missed a concrete-receiver method call, so a destructor calling `$this->close()` overwrote
-/// the register the exception unwinder and its frame cleanup callbacks keep their state in,
-/// and a generator body returned through a wrapper that had lost its Generator pointer.
-///
-/// The rule is therefore inverted: every frame saves the register unless all of its
-/// instructions are register-neutral (see `op_is_nested_call_reg_neutral`) and every local is
-/// a one-word scalar, so neither the body nor the prologue's parameter retains nor the
-/// epilogue's local releases call anything that returns to this frame. Some x86_64 runtime
-/// helpers treat r12 as scratch, so even a frame that only calls runtime code must save it.
-/// Leaving an opcode out of the neutral set costs one store and one load per activation; only
-/// adding one wrongly can lose the caller's register, which is why the set stays small.
-fn function_may_use_nested_call_reg(function: &Function) -> bool {
-    let scalar_locals = function
-        .locals
-        .iter()
-        .all(|local| matches!(local.ir_type, crate::ir::IrType::I64 | crate::ir::IrType::F64));
-    !(scalar_locals
-        && function
-            .instructions
-            .iter()
-            .all(|inst| op_is_nested_call_reg_neutral(inst.op)))
-}
-
-/// Returns true for opcodes whose lowering never writes the reserved nested-call register.
-///
-/// Each member lowers inline to the result and fixed scratch registers and makes no call that
-/// returns to this frame: the only calls are on error paths (a zero divisor, a negative shift
-/// count), which throw through the unwinder. The default is `false`,
-/// so a new opcode saves the register until its lowering is audited.
-fn op_is_nested_call_reg_neutral(op: Op) -> bool {
-    matches!(
-        op,
-        // Scalar constants materialized into the result register.
-        Op::ConstI64 | Op::ConstBool | Op::ConstNull | Op::ConstF64
-        // Integer arithmetic, bitwise and shifts (`lower_inst::arithmetic`).
-        | Op::IAdd | Op::ISub | Op::IMul | Op::INeg | Op::IDiv | Op::ISMod
-        | Op::IBitAnd | Op::IBitOr | Op::IBitXor | Op::IBitNot | Op::IShl | Op::IShrA
-        // Floating-point arithmetic (`lower_inst::floats` and `arithmetic::lower_float_div`).
-        | Op::FAdd | Op::FSub | Op::FMul | Op::FDiv | Op::FNeg
-        // Scalar comparisons and int-to-float promotion.
-        | Op::ICmp | Op::FCmp | Op::IToF
-        // Value forwarding and statement markers.
-        | Op::Move | Op::Borrow | Op::Nop | Op::ConcatReset
-    )
+/// Detects dispatch paths that preserve a receiver in the reserved nested-call register.
+/// Mixed/union method calls, dynamic construction and Mixed string coercion use this
+/// callee-saved register outside the allocator's tracking. Each function must therefore
+/// save and restore it explicitly, including when all SSA values are stack allocated.
+fn function_uses_nested_call_reg(function: &Function) -> bool {
+    function.instructions.iter().any(|inst| {
+        // Dynamic constructors preserve their receiver across managed reference-cell staging.
+        if matches!(inst.op, Op::DynamicObjectNew | Op::DynamicObjectNewMixed) {
+            return true;
+        }
+        // A runtime-name property write can dispatch a missing name to `__set`, preserving the
+        // selected receiver in the same callee-saved register while its arguments are staged.
+        if inst.op == Op::DynamicPropSet {
+            return true;
+        }
+        // A boxed-Mixed STRING context holds its `__toString` receiver in the same register
+        // and is neither of the method-call opcodes below, so it used to slip through: a
+        // function whose only use was `echo $mixed` wrote `mov x19, x1` under a prologue that
+        // saved nothing. No caller shape was found that turns that into a wrong answer — the
+        // receiver is established AFTER argument lowering, which closes the obvious window —
+        // so this restores the callee-saved discipline rather than fixing a reproduced
+        // failure; per the note above, over-detection costs one store and one load.
+        if crate::codegen::shared_mixed_string::instruction_uses_mixed_string_ladder(function, inst)
+        {
+            return true;
+        }
+        if !matches!(inst.op, Op::MethodCall | Op::NullsafeMethodCall) {
+            return false;
+        }
+        let Some(receiver) = inst.operands.first() else {
+            return false;
+        };
+        let Some(value) = function.value(*receiver) else {
+            return false;
+        };
+        matches!(value.php_type, PhpType::Union(_))
+            || matches!(value.php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    })
 }
 
 /// Emits the process-entry prologue for the EIR main function.
@@ -502,41 +355,22 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_callee_saved_saves(ctx);
     ctx.emitter.comment("save argc/argv to globals");
     abi::emit_store_process_args_to_globals(ctx.emitter);
-    if let Some(hook) = ctx.emitter.exit_hook.clone() {
-        ctx.emitter.comment("let the runtime's exit paths shut the hosted PHP extensions down");
-        let scratch = abi::int_result_reg(ctx.emitter);
-        abi::emit_symbol_address(ctx.emitter, scratch, &hook);
-        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_exit_hook", 0);
-    }
     // Measure the stack only after argc/argv are safe in globals: the initializer is an
     // ordinary call and clobbers the C-ABI argument registers they arrive in. `main` itself
     // is never guarded — it is the root of every call chain and runs before the floor exists.
     stack_guard::emit_stack_limit_init_call(ctx.emitter);
-    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
-    // php_module_startup() selects C.UTF-8 for LC_CTYPE before any script runs.
-    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
-    // The PHP CLI ignores SIGPIPE: a write to a closed pipe fails with EPIPE (echo then aborts
-    // with status 255, fwrite() returns false) instead of killing the process. Only the
-    // executable entry does this; library hosts keep their own disposition.
-    ctx.emitter.comment("ignore SIGPIPE like the PHP CLI");
-    abi::emit_call_label(ctx.emitter, "__rt_ignore_sigpipe");
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
     emit_probe_init(ctx);
     register_main_instr(ctx);
     emit_instr_init(ctx);
-    emit_display_errors_configuration(ctx);
-    emit_time_limit_configuration(ctx);
-    // The assertion directives start at the program's startup values (`--ini`, `elephc.toml`).
-    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
     if ctx.heap_debug {
         ctx.emitter.comment("enable heap debug flag");
         abi::emit_enable_heap_debug_flag(ctx.emitter);
     }
     zero_initialize_main_cleanup_locals(ctx);
-    initialize_nullable_scalar_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -546,8 +380,6 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     store_argc_local_if_present(ctx);
     store_argv_local_if_present(ctx);
     emit_registered_instr_enter(ctx);
-    let entry_label = ctx.emitter.entry_symbol();
-    emit_exception_activation_push(ctx, entry_label);
 }
 
 /// Emits a callable function prologue using an already-resolved entry label.
@@ -596,27 +428,9 @@ pub(super) fn emit_function_prologue_with_label(
         let converted_to_owned_mixed = !param.by_ref
             && local_ty.codegen_repr() == PhpType::Mixed
             && param.php_type.codegen_repr() != PhpType::Mixed;
-        // Before any widening box: a `?ptr<T>` slot later widened to `mixed` boxes the
-        // normalized word, so a null bound by the caller becomes a PHP null cell.
-        if !param.by_ref && crate::types::is_nullable_pointer_type(&param.php_type) {
-            normalize_nullable_pointer_param(ctx, offset);
-        }
-        if param.by_ref && crate::types::is_nullable_pointer_type(&param.php_type) {
-            normalize_nullable_pointer_ref_param(ctx, offset);
-        }
-        // A `null` parameter (such as a by-value capture of a `null` local) carries no ABI
-        // value, so nothing above wrote its slot. When the body also stores pointers or packed
-        // record addresses into it, the slot is a pointer word and must start as address 0.
-        if !param.by_ref
-            && matches!(param.php_type.codegen_repr(), PhpType::Void | PhpType::Never)
-            && matches!(local_ty.codegen_repr(), PhpType::Pointer(_))
-        {
-            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-        }
         if converted_to_owned_mixed {
             abi::emit_load(ctx.emitter, &param.php_type.codegen_repr(), offset);
-            // The declared type, so a `?ptr<T>` parameter boxes address 0 as PHP null.
-            emit_box_current_value_as_mixed(ctx.emitter, &param.php_type);
+            emit_box_current_value_as_mixed(ctx.emitter, &param.php_type.codegen_repr());
             abi::emit_store(ctx.emitter, &PhpType::Mixed, offset);
         }
         if !param.by_ref && ctx.owns_parameter_slot(slot) && !converted_to_owned_mixed {
@@ -624,7 +438,6 @@ pub(super) fn emit_function_prologue_with_label(
         }
     }
     zero_initialize_function_cleanup_locals(ctx);
-    initialize_nullable_scalar_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -635,66 +448,6 @@ pub(super) fn emit_function_prologue_with_label(
     // registers is safe. Callee-saved registers are already preserved above.
     emit_instr_enter(ctx);
     Ok(())
-}
-
-/// Rewrites a PHP null bound to a `?ptr<T>` parameter into the null pointer word.
-///
-/// Every call surface (methods, constructors, closures, callables, omitted `= null` defaults)
-/// binds a literal `null` as the shared null sentinel, which would read as a live address. The
-/// callee is the one place they all meet, so the slot is normalized here: the sentinel becomes
-/// address 0, the null of a `?ptr<T>`, and every real address is left alone.
-fn normalize_nullable_pointer_param(ctx: &mut FunctionContext<'_>, offset: usize) {
-    // -- rewrite a null sentinel bound to a ?ptr<T> parameter into the null pointer word --
-    abi::emit_load(ctx.emitter, &PhpType::Int, offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::sentinels::NULL_SENTINEL);
-            ctx.emitter.instruction("cmp x0, x9");                              // did the caller bind PHP null to this pointer parameter?
-            ctx.emitter.instruction("csel x0, xzr, x0, eq");                    // turn the null sentinel into the null pointer word
-        }
-        Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "r11", crate::codegen::sentinels::NULL_SENTINEL);
-            ctx.emitter.instruction("cmp rax, r11");                            // did the caller bind PHP null to this pointer parameter?
-            abi::emit_load_int_immediate(ctx.emitter, "r11", 0);
-            ctx.emitter.instruction("cmove rax, r11");                          // turn the null sentinel into the null pointer word
-        }
-    }
-    abi::emit_store(ctx.emitter, &PhpType::Int, offset);
-}
-
-/// Rewrites a null sentinel in the caller's storage bound to a `?ptr<T>` by-reference parameter.
-///
-/// The slot holds the address of the caller's variable. A caller variable that holds PHP null
-/// (`$x = null`, or a value only known to be null after a guard) carries the shared null
-/// sentinel, which the callee would read as a live address; it becomes address 0 in place, so
-/// both sides agree that the pointer is null. Mixed or hash-backed caller variables never reach
-/// here: the checker refuses them for a typed by-reference parameter.
-fn normalize_nullable_pointer_ref_param(ctx: &mut FunctionContext<'_>, offset: usize) {
-    // -- rewrite a null sentinel in the caller's ?ptr<T> storage into the null pointer word --
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::load_at_offset(ctx.emitter, "x10", offset);
-            abi::emit_load_from_address(ctx.emitter, "x0", "x10", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "x9", crate::codegen::sentinels::NULL_SENTINEL);
-            ctx.emitter.instruction("cmp x0, x9");                              // does the caller's variable hold PHP null?
-            ctx.emitter.instruction("csel x0, xzr, x0, eq");                    // turn the null sentinel into the null pointer word
-            abi::emit_store_to_address(ctx.emitter, "x0", "x10", 0);
-        }
-        Arch::X86_64 => {
-            abi::load_at_offset(ctx.emitter, "r10", offset);
-            abi::emit_load_from_address(ctx.emitter, "rax", "r10", 0);
-            abi::emit_load_int_immediate(ctx.emitter, "r11", crate::codegen::sentinels::NULL_SENTINEL);
-            ctx.emitter.instruction("cmp rax, r11");                            // does the caller's variable hold PHP null?
-            abi::emit_load_int_immediate(ctx.emitter, "r11", 0);
-            ctx.emitter.instruction("cmove rax, r11");                          // turn the null sentinel into the null pointer word
-            abi::emit_store_to_address(ctx.emitter, "rax", "r10", 0);
-        }
-    }
-}
-
-/// Returns the label of the function-level frame reader published in the activation record.
-fn frame_reader_label(entry_label: &str) -> String {
-    format!("{entry_label}__bt_reader")
 }
 
 /// Publishes one cleanup and/or backtrace activation for a PHP frame.
@@ -721,53 +474,22 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
         Arch::X86_64 => "rbp",
     };
     abi::store_at_offset(ctx.emitter, frame_pointer, offset - 16);
-    // Main carries source coordinates for generated diagnostics but is not a PHP-visible
-    // backtrace frame, so its reader stays null.
-    if ctx.backtrace_activation && !ctx.is_main {
-        // The reader is a local label inside the body: a GOT entry would resolve to its section's
-        // start on AArch64, i.e. to the function itself.
-        abi::emit_local_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
+    if ctx.backtrace_activation {
+        // ONE reader per function, published once in the prologue: the reader's body depends
+        // only on this function (its file, name, class, and parameter slots), and the
+        // per-site caller line arrives separately at offset - 32.
+        let reader = crate::codegen::lower_inst::core_builtins::backtrace::backtrace_reader_label(ctx);
+        abi::emit_symbol_address(ctx.emitter, scratch, &reader);
     } else {
         abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
     }
     abi::store_at_offset(ctx.emitter, scratch, offset - 24);
-    // Synthetic cleanup frames still retain their incoming source coordinate. Their
-    // reader stays absent, so PHP backtraces omit them while generated diagnostics can
-    // recover source coordinates through helpers that do not appear in PHP backtraces.
-    if ctx.backtrace_enabled {
+    if ctx.backtrace_activation {
         abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_php_backtrace_next_line", 0);
     }
     abi::store_at_offset(ctx.emitter, scratch, offset - 32);
-    if ctx.exception_cleanup_activation
-        && (ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator)
-    {
-        abi::emit_symbol_address(ctx.emitter, scratch, &format!("{entry_label}__gc_frame_owners"));
-    } else {
-        abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
-    }
-    abi::store_at_offset(ctx.emitter, scratch, offset - crate::codegen_support::try_handlers::ACTIVATION_OWNER_VISITOR_OFFSET);
     abi::emit_frame_slot_address(ctx.emitter, scratch, offset);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_call_frame_top", 0);
-}
-
-/// Withdraws the frame reader before a returning frame releases its locals.
-///
-/// A destructor run by that cleanup can request a backtrace or create an exception. PHP no longer
-/// lists the returning function there, and its parameter slots may already hold released values.
-fn emit_backtrace_reader_retire(ctx: &mut FunctionContext<'_>) {
-    let Some(offset) = ctx.exception_activation_offset else {
-        return;
-    };
-    let runs_destructors = ctx.function.locals.iter().any(|local| {
-        !matches!(
-            local.php_type.codegen_repr(),
-            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Void
-        )
-    });
-    if !ctx.backtrace_activation || ctx.is_main || !runs_destructors {
-        return;
-    }
-    abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 24);
 }
 
 /// Removes the current PHP frame from the cleanup activation chain on return.
@@ -788,20 +510,8 @@ pub(super) fn emit_exception_cleanup_callback(
     ctx: &mut FunctionContext<'_>,
     entry_label: &str,
 ) {
-    if ctx.backtrace_activation && !ctx.is_main && ctx.exception_activation_offset.is_some() {
-        let materialize = module_materializes_backtrace(ctx.module);
-        super::lower_inst::emit_function_frame_reader(
-            ctx,
-            &frame_reader_label(entry_label),
-            materialize,
-        )
-        .expect("frame reader emission");
-    }
     if !ctx.exception_cleanup_activation {
         return;
-    }
-    if ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator {
-        gc_owners::emit(ctx, entry_label);
     }
     let callback = format!("{entry_label}__cdylib_exception_cleanup");
     ctx.emitter.blank();
@@ -819,7 +529,7 @@ pub(super) fn emit_exception_cleanup_callback(
             ctx.emitter.instruction("str x19, [sp, #8]");                       // preserve the scratch stack-base register
             ctx.emitter.instruction("mov x19, sp");                             // remember the callback stack before cleanup switches frames
             ctx.emitter.instruction("mov x29, x0");                             // select the abandoned PHP frame passed by the unwinder
-            emit_function_local_epilogue_cleanup(ctx, None, None);
+            emit_function_local_epilogue_cleanup(ctx, None);
             ctx.emitter.instruction("mov sp, x19");                             // restore the callback stack after frame-relative cleanup
             ctx.emitter.instruction("ldr x19, [sp, #8]");                       // restore the caller's scratch stack-base register
             ctx.emitter.instruction("ldp x29, x30, [sp, #16]");                 // restore the callback frame chain and return address
@@ -833,7 +543,7 @@ pub(super) fn emit_exception_cleanup_callback(
             ctx.emitter.instruction("sub rsp, 8");                              // keep the callback stack aligned for nested cleanup calls
             ctx.emitter.instruction("mov r12, rbp");                            // remember the callback frame before selecting the PHP frame
             ctx.emitter.instruction("mov rbp, rdi");                            // select the abandoned PHP frame passed by the unwinder
-            emit_function_local_epilogue_cleanup(ctx, None, None);
+            emit_function_local_epilogue_cleanup(ctx, None);
             ctx.emitter.instruction("mov rbp, r12");                            // restore the callback frame after PHP-local cleanup
             ctx.emitter.instruction("lea rsp, [rbp - 8]");                      // discard cleanup-call stack temporaries and padding
             ctx.emitter.instruction("pop r12");                                 // restore the caller's preserved stack-base register
@@ -876,9 +586,7 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // Drain still-active output buffers before any teardown so user output
     // handlers (including eval-registered ones) run while locals, statics, and
     // the eval context are still alive. The exit-path flush in abi::emit_exit
-    // stays as the guard for exit()/die() and fatal terminations. php-src calls the functions
-    // register_shutdown_function() queued first, so their output still reaches open buffers.
-    abi::emit_shutdown_functions_call(ctx.emitter, false);
+    // stays as the guard for exit()/die() and fatal terminations.
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
     if ctx.uses_pcntl_signal_handlers() {
         abi::emit_call_label(ctx.emitter, "__rt_pcntl_release_handlers");
@@ -886,57 +594,18 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     emit_main_local_epilogue_cleanup(ctx);
     emit_main_static_local_cleanup(ctx);
     emit_main_global_epilogue_cleanup(ctx);
-    let (static_properties, hosting_tables) =
-        super::runtime_metadata::static_properties_hosting_last(ctx.module);
-    emit_main_static_property_cleanup(ctx, static_properties);
-    // The objects only a tick function's arguments or receiver keep alive are destructed after
-    // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
-    abi::emit_call_label(ctx.emitter, "__rt_tick_release");
-    // Collect PHP cycles while eval declarations and hosted extension state are alive.
-    emit_shutdown_cycle_collection(ctx.emitter);
-    emit_eval_context_epilogue_cleanup(ctx);
-    // Hosted extensions end the request (RSHUTDOWN) after the program's destructors, then their
-    // hosting tables release the engine objects (`free_obj` may still use module state), and the
-    // exit sequence's hook runs MSHUTDOWN last: php-src's `php_request_shutdown` frees the object
-    // store before `php_module_shutdown`. The hook's own RSHUTDOWN then finds no request left.
-    if !hosting_tables.is_empty() && super::block_emit::module_hosts_php_ext(ctx.module) {
-        let symbol = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_SHUTDOWN);
-        abi::emit_call_label(ctx.emitter, &symbol);
-    }
-    emit_main_static_property_cleanup(ctx, hosting_tables);
-    // Last owner teardown: a destructor above, or an engine object a hosting table released, may
-    // still reach C code that calls a callback.
-    if module_binds_extern_callbacks(ctx.module) {
-        abi::emit_call_label(ctx.emitter, EXTERN_CALLBACK_RELEASE_LABEL);
-    }
+    emit_main_static_property_cleanup(ctx);
     if module_uses_resource_inventory_cleanup(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_resource_inventory_reset");
     }
     if ctx.module.required_runtime_features.mbstring || ctx.module.required_runtime_features.eval_bridge {
         abi::emit_call_label(ctx.emitter, "__rt_mbstring_release_catalog");
     }
-    abi::emit_call_label(ctx.emitter, "__rt_stream_registry_cleanup");
-    // php-src frees the string `strtok()` holds at request shutdown.
-    abi::emit_call_label(ctx.emitter, "__rt_strtok_release");
-    // php-src restores the ini directives a script changed at request shutdown, and its
-    // `max_execution_time` handler disarms the timer there, after the shutdown functions.
-    abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
-    abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
-    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
-    abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
-    // The startup `assert.callback` binding `{main}` made lives until the program ends; an
-    // application lifecycle keeps it for its requests.
-    if !ctx.module.web_application {
-        abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
-    }
-    // php-src frees the last error at request shutdown (`php_free_request_globals`).
-    abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:
     // output handlers above and object destructors from the cleanup paths. If
     // it exits earlier, those functions become disconnected graph roots and
     // their work no longer partitions `{main}`.
     emit_instr_exit(ctx);
-    emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);
     abi::emit_frame_restore(ctx.emitter, ctx.frame_size);
     // Everything below is a call on a torn-down frame, and on x86_64 that frame
@@ -961,55 +630,9 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.epilogue_emitted = true;
 }
 
-/// Routine that releases every callable descriptor an extern callback slot retains.
-pub(super) const EXTERN_CALLBACK_RELEASE_LABEL: &str = "__rt_release_extern_callbacks";
-
-/// Returns whether any extern takes a callable, so a callback slot may hold a descriptor.
-pub(super) fn module_binds_extern_callbacks(module: &Module) -> bool {
-    module
-        .extern_decls
-        .iter()
-        .any(|decl| decl.params.iter().any(|param| matches!(param.php_type, PhpType::Callable)))
-}
-
-/// Emits the routine releasing each extern callback slot's descriptor and clearing the slot.
-///
-/// A slot keeps the last callable handed to a C callback alive for the program's life, since C
-/// may call it at any time. Program exit releases them before the heap report, and the `--web`
-/// reset does too: the descriptor lives in the request arena, so a slot surviving the reset
-/// would hand the next binding a retired descriptor to release.
-pub(super) fn emit_extern_callback_release_routine(emitter: &mut Emitter, data: &DataSection) {
-    if emitter.target.arch == Arch::AArch64 {
-        emitter.raw(".align 2");
-    }
-    emitter.blank();
-    emitter.comment("--- extern callback descriptor slots release ---");
-    emitter.label_global(EXTERN_CALLBACK_RELEASE_LABEL);
-    abi::emit_frame_prologue(emitter, 16);
-    for slot in data.extern_callback_slots() {
-        abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), slot, 0);
-        abi::emit_store_zero_to_symbol(emitter, slot, 0);
-        crate::codegen::callable_descriptor::emit_release_current_descriptor(emitter);
-    }
-    abi::emit_frame_restore(emitter, 16);
-    abi::emit_return(emitter);
-}
-
-/// Destroys the objects that only a reference cycle keeps alive once every root is released.
-///
-/// PHP destructs every object still alive at shutdown, cycles included. The epilogue
-/// cleanups release locals, statics, globals and static properties, so an object
-/// reachable only through a cycle is garbage by now; one explicit collection runs its
-/// destructor before teardown, and a destructor throw propagates as from the cleanups.
-fn emit_shutdown_cycle_collection(emitter: &mut Emitter) {
-    emitter.comment("shutdown: collect cycles so their destructors run, as PHP's shutdown does");
-    abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
-    abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), "_exc_value", 0);
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_throw_current");
-}
-
 /// Retires class static owners once, finishing every property before propagating a destructor throw.
-fn emit_main_static_property_cleanup(ctx: &mut FunctionContext<'_>, properties: Vec<(String, PhpType)>) {
+fn emit_main_static_property_cleanup(ctx: &mut FunctionContext<'_>) {
+    let properties = super::runtime_metadata::refcounted_static_properties(ctx.module);
     if properties.is_empty() { return; }
     for (symbol, php_type) in properties {
         let ty = php_type.codegen_repr();
@@ -1017,12 +640,6 @@ fn emit_main_static_property_cleanup(ctx: &mut FunctionContext<'_>, properties: 
         let result = abi::int_result_reg(ctx.emitter);
         let scratch = abi::secondary_scratch_reg(ctx.emitter);
         ctx.emitter.comment(&format!("epilogue cleanup static property {symbol}"));
-        if ctx.module.required_runtime_features.native_reference_validation && ty == PhpType::Mixed {
-            abi::emit_symbol_address(ctx.emitter, result, &symbol);
-            abi::emit_unary_cleanup_preserving_exception(ctx.emitter,
-                "__rt_reference_static_mixed_release", result);
-            continue;
-        }
         abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 8);
         abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
         match ctx.emitter.target.arch {
@@ -1149,9 +766,6 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.label_global(WEB_HANDLER_SYMBOL);
     abi::emit_frame_prologue(ctx.emitter, ctx.frame_size);
-    // The bridge calls this entry with the host C ABI. Reset and runtime helpers can use
-    // registers outside the allocator's pool, so preserve host state before the first call.
-    emit_callee_saved_saves(ctx);
     // Reset all process-persistent state (function static locals, refcounted
     // static property values, and `_concat_off`) BEFORE this frame captures the
     // concat base and BEFORE the body's re-run static/enum initializers, so each
@@ -1159,33 +773,11 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     // every function is emitted; the call here forward-references its label.
     ctx.emitter.comment("reset per-request persistent state");
     abi::emit_call_label(ctx.emitter, "__rt_web_reset");
-    if ctx.module.web_application {
-        let register = abi::int_result_reg(ctx.emitter);
-        abi::emit_symbol_address(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_ENTRY);
-        abi::emit_store_reg_to_symbol(ctx.emitter, register, crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
-    }
-    // A hosted PHP extension lives for the whole worker, but its request does not: the reset
-    // ended the previous request (RSHUTDOWN); start this one (RINIT).
-    if super::block_emit::module_hosts_php_ext(ctx.module) {
-        ctx.emitter.comment("hosted PHP extensions: request startup");
-        let symbol = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_STARTUP);
-        abi::emit_call_label(ctx.emitter, &symbol);
-    }
-    emit_display_errors_configuration(ctx);
-    emit_time_limit_configuration(ctx);
-    abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
-    if ctx.module.required_runtime_features.eval_bridge {
-        // Under `--web` an `exit()` in eval code ends the request: the interpreter returns it
-        // to the status check instead of ending the process.
-        ctx.emitter.comment("eval exit() hands the request-ending unwind back to compiled code");
-        let symbol = ctx.emitter.target.extern_symbol("elephc_eval_exit_unwinds");
-        abi::emit_store_imm_to_symbol(ctx.emitter, &symbol, 0, 1);
-    }
     capture_concat_base(ctx);
+    emit_callee_saved_saves(ctx);
     zero_initialize_main_cleanup_locals(ctx);
-    initialize_nullable_scalar_locals(ctx);
     initialize_ref_cell_state_slots(ctx);
     zero_initialize_ref_cell_owner_locals(ctx);
     zero_initialize_eval_context_locals(ctx);
@@ -1195,234 +787,6 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     // profiler before the bridge invokes this handler.
     register_main_instr(ctx);
     emit_registered_instr_enter(ctx);
-    emit_exception_activation_push(ctx, WEB_HANDLER_SYMBOL);
-    emit_web_exit_handler_push(ctx);
-}
-
-/// Label the request-wide exit handler resumes at, in the `--web` handler's epilogue.
-const WEB_EXIT_LANDING_LABEL: &str = "__web_handler_exit_landing";
-
-/// Label right after the epilogue's shutdown-function call; an `exit()` inside one resumes here.
-const WEB_SHUTDOWN_RESUME_LABEL: &str = "__web_handler_shutdown_resume";
-
-/// Label right after the epilogue's main-local cleanup; an `exit()` raised by a destructor there
-/// resumes here (the destructors still pending are skipped, as in php).
-const WEB_CLEANUP_RESUME_LABEL: &str = "__web_handler_cleanup_resume";
-
-/// Label of the exit landing's branch for an `exit()` raised inside one epilogue phase.
-const WEB_SHUTDOWN_LANDING_LABEL: &str = "__web_handler_shutdown_exit_landing";
-
-/// Landing stub that forgets the pending roots before resuming after the main-local cleanup.
-const WEB_CLEANUP_FORGET_LABEL: &str = "__web_handler_cleanup_forget";
-
-/// `_web_shutdown_phase` value while the registered shutdown functions run.
-const WEB_PHASE_SHUTDOWN: i64 = 1;
-
-/// `_web_shutdown_phase` value while the epilogue releases the main-local variables (destructors).
-const WEB_PHASE_CLEANUP: i64 = 2;
-
-/// Pushes the request-wide exception handler of a `--web` handler onto the handler chain.
-///
-/// The handler record lives in static storage (`_web_exit_handler`) because only its address
-/// matters to the unwinder. It is the OLDEST handler of the request, older than the catch-all
-/// that wraps the body, so an `exit()` raised after the catch-all has ended (a destructor or an
-/// output callback running at request end) still lands somewhere instead of killing the
-/// process. The throw helper's exit targeting stops one record short of it, so an exit inside
-/// the body still lands in the catch-all and runs the session save.
-fn emit_web_exit_handler_push(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.comment("push the request-wide exit handler");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("str x10, [x11]");                          // record.next = the handler chain head (empty at request start)
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_exc_call_frame_top", 0);
-            ctx.emitter.instruction("str x10, [x11, #8]");                      // record.activation = this handler's frame survives a landing
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_rt_diag_suppression", 0);
-            ctx.emitter.instruction("str x10, [x11, #16]");                     // record.diag depth = the depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x11", "_exc_handler_top", 0);
-            ctx.emitter.instruction("add x0, x11, #24");                        // x0 = the jmp_buf inside the record
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("mov QWORD PTR [r11], r10");                // record.next = the handler chain head (empty at request start)
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_call_frame_top", 0);
-            ctx.emitter.instruction("mov QWORD PTR [r11 + 8], r10");            // record.activation = this handler's frame survives a landing
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_rt_diag_suppression", 0);
-            ctx.emitter.instruction("mov QWORD PTR [r11 + 16], r10");           // record.diag depth = the depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r11", "_exc_handler_top", 0);
-            ctx.emitter.instruction("lea rdi, [r11 + 24]");                     // rdi = the jmp_buf inside the record
-        }
-    }
-    ctx.emitter.save_exception_handler();
-    abi::emit_branch_if_int_result_nonzero(ctx.emitter, WEB_EXIT_LANDING_LABEL);
-}
-
-/// Emits the exit landing of a `--web` handler, once, after the body and its epilogues.
-///
-/// The landing is where an `exit()` or an exception that no handler took ends up after the
-/// request's catch-all has ended: it drops the thrown `Error`, lets the bridge tell an exit (the
-/// request ends as it is) from a real failure (a 500), and returns to the bridge the way the
-/// normal epilogue does, minus the local cleanup the abandoned phase may have half done.
-pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.blank();
-    ctx.emitter.comment("web handler exit landing");
-    ctx.emitter.label(WEB_EXIT_LANDING_LABEL);
-    if !ctx.module.web_application {
-        let phase = abi::int_result_reg(ctx.emitter);
-        abi::emit_load_symbol_to_reg(ctx.emitter, phase, "_web_shutdown_phase", 0);
-        abi::emit_branch_if_int_result_nonzero(ctx.emitter, WEB_SHUTDOWN_LANDING_LABEL);
-    }
-    emit_web_exit_drop_error(ctx);
-    ctx.emitter.bl_c("elephc_web_handle_uncaught_exception");
-    emit_web_exit_pop(ctx);
-    emit_exception_activation_pop(ctx);
-    emit_callee_saved_restores(ctx);
-    abi::emit_frame_restore(ctx.emitter, ctx.frame_size);
-    abi::emit_return(ctx.emitter);
-    if !ctx.module.web_application {
-        emit_web_shutdown_exit_landing(ctx);
-    }
-}
-
-/// Emits the landing of an `exit()` raised inside one phase of the epilogue.
-///
-/// The exit ends that phase only: it drops the `Error`, tells the bridge the exit was answered,
-/// re-arms the request-wide handler as the chain's only record (the runner had cleared the chain,
-/// and a destructor's exit left it popped) and resumes the epilogue right after the phase that
-/// was running (`_web_shutdown_phase`): after the shutdown call, after the main-local cleanup (the
-/// destructors not yet run are skipped, as in php). The tail from there
-/// (output flush, pg request end, time-limit release, Intl reset, counters) then runs once.
-fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
-    ctx.emitter.label(WEB_SHUTDOWN_LANDING_LABEL);
-    emit_web_exit_drop_error(ctx);
-    ctx.emitter.bl_c("elephc_web_handle_uncaught_exception");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x11", "_exc_handler_top", 0);
-            ctx.emitter.instruction("ldr x10, [x11, #16]");                     // x10 = the diagnostic-suppression depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_suppression", 0);
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_web_shutdown_phase", 0);
-            abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
-            ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_CLEANUP}")); // was the main-local cleanup running?
-            ctx.emitter.instruction(&format!("b.eq {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r11", "_exc_handler_top", 0);
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11 + 16]");           // r10 = the diagnostic-suppression depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_suppression", 0);
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_web_shutdown_phase", 0);
-            abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
-            ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_CLEANUP}"));  // was the main-local cleanup running?
-            ctx.emitter.instruction(&format!("je {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
-        }
-    }
-    abi::emit_jump(ctx.emitter, WEB_SHUTDOWN_RESUME_LABEL);
-    // A destructor's exit skips the destructors still pending, as in php: zero the static locals,
-    // globals and tick functions without releasing them, or their destructors would run in the
-    // next request.
-    ctx.emitter.label(WEB_CLEANUP_FORGET_LABEL);
-    abi::emit_call_label(ctx.emitter, "__rt_web_forget_roots");
-    for symbol in crate::codegen_support::runtime::TICK_WORDS {
-        abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
-    }
-    abi::emit_jump(ctx.emitter, WEB_CLEANUP_RESUME_LABEL);
-}
-
-/// Releases the `Error` an `exit()` left in `_exc_value` and clears the slot and the ob guard.
-fn emit_web_exit_drop_error(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x0", "_exc_value", 0);
-            ctx.emitter.instruction("cbz x0, 1f");                              // nothing was thrown: nothing to release
-            ctx.emitter.instruction("bl __rt_decref_any");                      // release the Error an exit() raised
-            ctx.emitter.label("1");
-        }
-        Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "rax", "_exc_value", 0);
-            ctx.emitter.instruction("test rax, rax");                           // was an exception value left behind?
-            ctx.emitter.instruction("jz 1f");                                   // nothing was thrown: nothing to release
-            ctx.emitter.instruction("call __rt_decref_any");                    // release the Error an exit() raised
-            ctx.emitter.label("1");
-        }
-    }
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
-}
-
-/// Pops the request-wide exit handler: the chain head and the diagnostic depth go back to what
-/// they were before the handler pushed it.
-fn emit_web_exit_pop(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x11", "_web_exit_handler");
-            ctx.emitter.instruction("ldr x10, [x11]");                          // x10 = the handler that was current before the request
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("ldr x10, [x11, #16]");                     // x10 = the diagnostic-suppression depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "x10", "_rt_diag_suppression", 0);
-            ctx.emitter.instruction("str xzr, [x11, #8]");                      // retire the record: its handler frame is about to return, no exit may land in it
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // r10 = the handler that was current before the request
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("mov r10, QWORD PTR [r11 + 16]");           // r10 = the diagnostic-suppression depth at request start
-            abi::emit_store_reg_to_symbol(ctx.emitter, "r10", "_rt_diag_suppression", 0);
-            ctx.emitter.instruction("mov QWORD PTR [r11 + 8], 0");              // retire the record: its handler frame is about to return, no exit may land in it
-        }
-    }
-}
-
-/// Installs php's compiled `display_errors` mode for the diagnostic writer.
-///
-/// Runs before any startup diagnostic (the mbstring startup call can already warn): the
-/// mode decides whether that display copy renders through the output layer (the CLI
-/// default), goes to stderr, or is suppressed.
-fn emit_display_errors_configuration(ctx: &mut FunctionContext<'_>) {
-    let mode = crate::codegen_support::display_errors_mode();
-    let scratch = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x9",
-        Arch::X86_64 => "r11",
-    };
-    ctx.emitter.comment("install the compiled display_errors mode");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, mode as i64);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_rt_display_errors", 0);
-}
-
-/// Selects the CPU timer behind `max_execution_time` and arms the startup value.
-///
-/// php-src arms `max_execution_time` at request startup with `ITIMER_PROF`. A program arms it
-/// in main's prologue, a `--web` worker in the handler prologue of every request, which the
-/// handler epilogue disarms again. A `--with-monitoring` build's sampler owns `ITIMER_PROF`,
-/// so the limit runs on `ITIMER_VIRTUAL` there, which counts user time only. Libraries and
-/// `--web-lifecycle=application` arm nothing: the timer and its signal belong to the host
-/// process, and an application worker has no per-request PHP prologue to restart it.
-fn emit_time_limit_configuration(ctx: &mut FunctionContext<'_>) {
-    if ctx.emitter.cdylib_boundary || ctx.module.web_application {
-        return;
-    }
-    let mode = if ctx.shared.probe_table.is_some() {
-        crate::codegen_support::runtime::TIME_LIMIT_MODE_VIRTUAL
-    } else {
-        crate::codegen_support::runtime::TIME_LIMIT_MODE_PROF
-    };
-    let scratch = match ctx.emitter.target.arch {
-        Arch::AArch64 => "x9",
-        Arch::X86_64 => "r11",
-    };
-    ctx.emitter.comment("select the max_execution_time CPU timer");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, mode);
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, crate::codegen_support::runtime::TIME_LIMIT_WORDS[3], 0);
-    let seconds = crate::codegen_support::startup_time_limit_seconds();
-    if seconds > 0 {
-        ctx.emitter.comment("arm the startup max_execution_time");
-        let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
-        abi::emit_load_int_immediate(ctx.emitter, argument, seconds);
-        abi::emit_call_label(ctx.emitter, "__rt_time_limit_arm");
-    }
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.
@@ -1517,18 +881,6 @@ fn emit_opcache_restart_boundary(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, &symbol);
 }
 
-/// Returns whether the module declares any extern of the managed Intl bridge (`elephc_intl`).
-///
-/// A `--web` worker links `elephc_intl_request_reset` exactly when this holds: the symbol lives in
-/// the same staticlib as the `elephc_intl_*` externs the Intl prelude declares, so an Intl-free
-/// program never references it.
-pub(super) fn module_links_intl_bridge(module: &Module) -> bool {
-    module
-        .extern_decls
-        .iter()
-        .any(|decl| decl.link_libs.iter().any(|lib| lib == "elephc_intl"))
-}
-
 /// Emits the `--web` top-level handler epilogue and returns to the bridge.
 ///
 /// Like `emit_main_epilogue` it runs the per-request main local cleanup (so
@@ -1538,69 +890,9 @@ pub(super) fn module_links_intl_bridge(module: &Module) -> bool {
 pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("web handler epilogue + ret");
-    // Each request is a PHP request: php-src calls the functions it registered with
-    // register_shutdown_function() before its destructors, and `__rt_web_reset` rearms the queue.
-    // An application lifecycle ends its bootstrap here instead and runs them at worker shutdown.
-    if !ctx.module.web_application {
-        // An exit() inside a shutdown function lands at the exit landing, which sees the phase
-        // word and resumes right after this call: the remaining callbacks are skipped (as in
-        // php) while the destructors, the output flush and the worker's next request go on.
-        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_SHUTDOWN);
-        abi::emit_shutdown_functions_call(ctx.emitter, false);
-        abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
-        // Every return point emits this epilogue and the cleanup below is the same in each
-        // copy, so only the first one defines the label the exit landing resumes at.
-        if !ctx.web_shutdown_resume_defined {
-            ctx.web_shutdown_resume_defined = true;
-            ctx.emitter.label(WEB_SHUTDOWN_RESUME_LABEL);
-        }
-        // A destructor run by the local cleanup can `exit()` too: the landing resumes right after
-        // that cleanup, so the output flush and the request-end steps below still happen.
-        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_CLEANUP);
-    }
     emit_main_local_epilogue_cleanup(ctx);
-    if !ctx.module.web_application {
-        // Function static locals and ordinary globals die with the request, after the locals as
-        // in php: their destructors run here, inside the request, not at the next one's reset.
-        abi::emit_call_label(ctx.emitter, "__rt_web_release_roots");
-        // So do the tick functions, after the globals as in the CLI epilogue: what only their
-        // arguments or receivers keep alive is destructed into this request's response.
-        abi::emit_call_label(ctx.emitter, "__rt_tick_release");
-        if !ctx.web_cleanup_resume_defined {
-            ctx.web_cleanup_resume_defined = true;
-            ctx.emitter.label(WEB_CLEANUP_RESUME_LABEL);
-        }
-        abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
-    }
-    emit_eval_context_epilogue_cleanup(ctx);
-    // php flushes the buffers still open at request shutdown, after the destructors, so
-    // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
-    abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
-    // The drain's re-entry guard stays set after it finishes (a process exit never needs it
-    // back). A handler that returns to a longer-lived loop must clear it, or the application
-    // lifecycle's first request, whose own end-of-request drain follows, would drain nothing.
-    abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
-    if ctx.module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {
-        ctx.emitter.bl_c("elephc_pg_request_end");
-    }
-    // The request's CPU timer stops with the request: the worker's idle time and the server's
-    // own threads must not count against the next request's limit.
-    if !ctx.module.web_application {
-        abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
-        // RSHUTDOWN drops the assertion callback and the request's directive changes. The
-        // startup callback binding this request's `{main}` made goes too: the next request
-        // binds it again in a reset heap arena.
-        abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
-        abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
-        abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
-    }
-    // The Intl bridge keeps a default locale and a last-error text per worker thread; clear
-    // them so `Locale::setDefault()` or an Intl error of this request cannot reach the next.
-    if module_links_intl_bridge(ctx.module) {
-        ctx.emitter.bl_c("elephc_intl_request_reset");
-    }
     emit_instr_exit(ctx);
     // Under `--web` the handler returns to the bridge server loop instead of
     // exiting, so the exit-based main epilogue (where `--gc-stats` normally
@@ -1620,22 +912,12 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     if ctx.shared.counters {
         emit_counters_dump(ctx);
     }
-    // A worker never reaches the exit path that prints the heap-debug report, so it prints here,
-    // once per request, after the request's locals are released: the counters are the worker's
-    // running totals, so a leak shows as live blocks that grow from one request to the next.
-    if ctx.heap_debug {
-        ctx.emitter
-            .comment("heap-debug: print allocator summary and leak report to stderr");
-        abi::emit_call_label(ctx.emitter, "__rt_heap_debug_report");
-    }
     // The EXACT profile is not dumped here either. The bridge brackets every
     // request — `elephc_instr_request(1|2)` before the handler, `(0)` after — and
     // that close is what ends a slice and writes it, once, and only if one was
     // opened. Dumping from the epilogue as well wrote a profile for every request
     // including the ones that never started a slice, which is how an unprofiled
     // service filled its log.
-    emit_web_exit_pop(ctx);
-    emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);
     abi::emit_frame_restore(ctx.emitter, ctx.frame_size);
     abi::emit_return(ctx.emitter);
@@ -1686,16 +968,6 @@ pub(super) fn emit_web_entry_stub(
     // request. (A `--no-web-heap-guard` opt-out for benchmarking is a follow-up.)
     ctx.emitter.comment("enable web heap-guard flag");
     abi::emit_enable_web_heap_guard_flag(ctx.emitter);
-    crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
-    // Once in the master, like php_module_startup(): every forked worker inherits it.
-    crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
-    // `--heap-debug` turns on its validation the same way: once, here in the master, so every
-    // forked worker inherits it. `emit_main_prologue` does this for a CLI program, but a `--web`
-    // build never runs that prologue, so the flag stayed 0 and `--heap-debug` did nothing.
-    if ctx.heap_debug {
-        ctx.emitter.comment("enable heap debug flag");
-        abi::emit_enable_heap_debug_flag(ctx.emitter);
-    }
     // BEFORE the preload, not after. The preload's own code can call `opcache_*`, and every
     // one of those answers comes from the bridge. Running it first left the bridge at its
     // DEFAULT configuration — a disabled cache — so `opcache_compile_file()` in a preload
@@ -1714,62 +986,14 @@ pub(super) fn emit_web_entry_stub(
     let handler_reg = abi::int_arg_reg_name(target, 2);
     abi::emit_load_symbol_to_reg(ctx.emitter, argc_reg, "_global_argc", 0);
     abi::emit_load_symbol_to_reg(ctx.emitter, argv_reg, "_global_argv", 0);
-    // The bridge calls these bodies from Rust. On x86_64 it goes through an entry that keeps
-    // the registers Rust expects preserved (`Emitter::sysv_callee_saved_entry`).
-    let mut rust_entries = Vec::new();
-    let mut rust_called = |symbol: String| {
-        if target.arch != Arch::X86_64 {
-            return symbol;
-        }
-        let entry = format!("{}_rust_entry", symbol);
-        rust_entries.push((entry.clone(), symbol));
-        entry
-    };
-    let bridge_symbol = if ctx.module.web_application {
-        use crate::codegen::data_section::DataWord;
-        let callbacks = ctx.data.add_words(vec![
-            DataWord::Symbol(rust_called(WEB_HANDLER_SYMBOL.to_string())),
-            DataWord::Symbol(rust_called(crate::names::function_symbol(crate::web_prelude::application::READY))),
-            DataWord::Symbol(rust_called(crate::names::function_symbol(crate::web_prelude::application::REQUEST))),
-            DataWord::Symbol(rust_called(crate::names::function_symbol(crate::web_prelude::application::SHUTDOWN))),
-        ]);
-        abi::emit_symbol_address(ctx.emitter, handler_reg, &callbacks);
-        "elephc_web_run_application"
-    } else {
-        abi::emit_symbol_address(ctx.emitter, handler_reg, &rust_called(WEB_HANDLER_SYMBOL.to_string()));
-        isolation.bridge_symbol()
-    };
+    abi::emit_symbol_address(ctx.emitter, handler_reg, WEB_HANDLER_SYMBOL);
     // The selected entry is a `#[no_mangle] extern "C"` Rust symbol in the bridge
     // staticlib, so it carries the platform's C-ABI underscore: resolve it through
     // `extern_symbol` (`_elephc_web_run` on macOS, `elephc_web_run` on Linux).
-    let bridge_entry = target.extern_symbol(bridge_symbol);
+    let bridge_entry = target.extern_symbol(isolation.bridge_symbol());
     abi::emit_call_label(ctx.emitter, &bridge_entry);
     abi::emit_exit_with_result_reg(ctx.emitter);
-    for (entry, body) in rust_entries {
-        ctx.emitter.sysv_callee_saved_entry(&entry, &body);
-    }
-    if ctx.module.web_application {
-        crate::codegen::lower_inst::builtins::io::emit_application_stream_closer(ctx);
-    }
     Ok(())
-}
-
-/// Gives nullable scalar frame locals a null tag before any conditional store can be skipped.
-fn initialize_nullable_scalar_locals(ctx: &mut FunctionContext<'_>) {
-    let slots: Vec<_> = ctx.function.locals.iter().filter(|local|
-        local.kind == crate::ir::LocalKind::PhpLocal && local.ir_type == crate::ir::IrType::TaggedScalar
-            && !local_slot_is_parameter(ctx.function, local.id))
-        .map(|local| local.id).collect();
-    for slot in slots {
-        let offset = ctx.local_offset(slot).expect("declared nullable frame slot");
-        let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::emit_load_int_immediate(ctx.emitter, scratch,
-            crate::codegen_support::sentinels::NULL_SENTINEL);
-        abi::store_at_offset(ctx.emitter, scratch, offset);
-        abi::emit_load_int_immediate(ctx.emitter, scratch,
-            crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL);
-        abi::store_at_offset(ctx.emitter, scratch, offset - 8);
-    }
 }
 
 /// Zero-initializes cleanup-tracked locals so skipped assignments stay safe at epilogue.
@@ -1796,6 +1020,7 @@ fn emit_main_local_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
         emit_owned_local_cleanup(ctx, slot, offset, &ty);
     }
     emit_eval_scope_epilogue_cleanup(ctx);
+    emit_eval_context_epilogue_cleanup(ctx);
 }
 
 /// Returns main local slots that receive owned refcounted values through `StoreLocal`.
@@ -1884,7 +1109,7 @@ fn initialize_ref_cell_state_slots(ctx: &mut FunctionContext<'_>) {
 /// Releases hidden ref-cell owner slots that still hold fallback cells at exit.
 fn emit_ref_cell_owner_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
     let owners = ref_cell_owner_locals(ctx);
-    emit_ref_cell_owner_epilogue_cleanup_for(ctx, owners, None, None);
+    emit_ref_cell_owner_epilogue_cleanup_for(ctx, owners);
 }
 
 /// Releases live foreach-by-reference aliases recorded in local representation words.
@@ -1907,22 +1132,16 @@ fn emit_hash_entry_ref_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
 fn emit_ref_cell_owner_epilogue_cleanup_for(
     ctx: &mut FunctionContext<'_>,
     owners: Vec<(String, LocalSlotId, PhpType, usize)>,
-    transferred_owner: Option<LocalSlotId>,
-    runtime_return_slot: Option<usize>,
 ) {
     for (name, slot, ty, offset) in owners {
-        if !ctx.unwinding_cleanup && Some(slot) == transferred_owner
+        if !ctx.unwinding_cleanup
             && ctx.function.locals[slot.as_raw() as usize].kind == LocalKind::ReturnRefCell
         {
             continue;
         }
-        let done = if ctx.function.locals[slot.as_raw() as usize].kind == LocalKind::ReturnRefCell {
-            return_epilogues::emit_transfer_guard(ctx, slot, runtime_return_slot)
-        } else { None };
         ctx.emitter
             .comment(&format!("epilogue cleanup ref-cell owner ${}", name));
         emit_ref_cell_owner_cleanup(ctx, offset, &ty);
-        if let Some(done) = done { ctx.emitter.label(&done); }
     }
 }
 
@@ -2104,13 +1323,13 @@ pub(super) fn emit_main_string_cleanup(ctx: &mut FunctionContext<'_>, offset: us
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
-                .instruction(&format!("mov {}, {}", result_reg, ptr_reg));      // pass the local string pointer to the validating heap-free helper
+                .instruction(&format!("mov {}, {}", result_reg, ptr_reg)); // pass the local string pointer to the validating heap-free helper
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         }
         Arch::X86_64 => {
             if ptr_reg != result_reg {
                 ctx.emitter
-                    .instruction(&format!("mov {}, {}", result_reg, ptr_reg));  // pass the local string pointer to the validating heap-free helper
+                    .instruction(&format!("mov {}, {}", result_reg, ptr_reg)); // pass the local string pointer to the validating heap-free helper
             }
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         }
@@ -2125,11 +1344,11 @@ pub(super) fn emit_main_refcounted_cleanup(ctx: &mut FunctionContext<'_>, offset
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter
-                .instruction(&format!("cbz {}, {}", result_reg, done));         // skip uninitialized refcounted locals
+                .instruction(&format!("cbz {}, {}", result_reg, done)); // skip uninitialized refcounted locals
         }
         Arch::X86_64 => {
             ctx.emitter
-                .instruction(&format!("test {}, {}", result_reg, result_reg));  // check whether the refcounted local is initialized
+                .instruction(&format!("test {}, {}", result_reg, result_reg)); // check whether the refcounted local is initialized
             ctx.emitter.instruction(&format!("je {}", done));                   // skip uninitialized refcounted locals
         }
     }
@@ -2164,25 +1383,9 @@ fn zero_initialize_function_cleanup_locals(ctx: &mut FunctionContext<'_>) {
 fn emit_function_local_epilogue_cleanup(
     ctx: &mut FunctionContext<'_>,
     skip_return_slot: Option<LocalSlotId>,
-    runtime_return_slot: Option<usize>,
 ) {
     if ctx.exception_activation_offset.is_some() && is_destructor(ctx.function) {
-        // An explicit `$o->__destruct()` call reads this result, so the cleanup walker's
-        // status register must not replace it, nor release the local it was moved out of.
-        let return_ty = if ctx.function.flags.by_ref_return {
-            PhpType::Pointer(None)
-        } else {
-            ctx.function.return_php_type.codegen_repr()
-        };
-        let preserves_return = !matches!(return_ty, PhpType::Void | PhpType::Never);
-        if preserves_return {
-            push_return_value(ctx, &return_ty);
-        }
-        destructor_cleanup::emit_detach_returned_local(ctx, skip_return_slot, runtime_return_slot);
-        destructor_cleanup::emit_call(ctx, preserves_return.then_some(&return_ty));
-        if preserves_return {
-            pop_return_value(ctx, &return_ty);
-        }
+        destructor_cleanup::emit_call(ctx);
         return;
     }
     // Instrument exit runs FIRST — before the early return for cleanup-free
@@ -2216,12 +1419,10 @@ fn emit_function_local_epilogue_cleanup(
         push_return_value(ctx, &return_ty);
     }
     emit_hash_entry_ref_epilogue_cleanup(ctx);
-    emit_ref_cell_owner_epilogue_cleanup_for(ctx, ref_cell_owners, skip_return_slot, runtime_return_slot);
+    emit_ref_cell_owner_epilogue_cleanup_for(ctx, ref_cell_owners);
     for (name, slot, ty, offset) in cleanup_locals {
-        let done = return_epilogues::emit_transfer_guard(ctx, slot, runtime_return_slot);
         ctx.emitter.comment(&format!("epilogue cleanup ${}", name));
         emit_owned_local_cleanup(ctx, slot, offset, &ty);
-        if let Some(done) = done { ctx.emitter.label(&done); }
     }
     for (name, offset) in eval_scopes {
         ctx.emitter.comment(&format!("epilogue cleanup {}", name));
@@ -2241,7 +1442,7 @@ fn emit_function_local_epilogue_cleanup(
 /// `skip_return_slot` excludes the one local whose refcounted owner is transferred by the
 /// current return terminator. It is deliberately path-local: another `return` in the same
 /// function may return a scalar or a different value and must still release this slot.
-pub(super) fn function_cleanup_locals(
+fn function_cleanup_locals(
     ctx: &FunctionContext<'_>,
     skip_return_slot: Option<LocalSlotId>,
 ) -> Vec<(String, LocalSlotId, PhpType, usize)> {
@@ -2313,35 +1514,6 @@ pub(super) fn emit_owned_local_cleanup(
     offset: usize,
     ty: &PhpType,
 ) {
-    if ctx.numeric_local_slots.contains(&slot) {
-        // -- numeric cells have no child that can run a PHP destructor --
-        if ctx.numeric_frame_only_slots.contains(&slot) {
-            // -- every store to this slot publishes storage owned by this frame --
-            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-            return;
-        }
-        let result = abi::int_result_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, result, offset);
-        let done = ctx.next_label("numeric_local_cleanup_done");
-        abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-        abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-        let cells = ctx.numeric_cell_offsets_sorted();
-        if !cells.is_empty() && cells.len() <= 4 {
-            // -- a checked numeric local may hold a transient frame cell instead of a heap box --
-            let scratch = abi::secondary_scratch_reg(ctx.emitter);
-            for cell_offset in cells {
-                abi::emit_frame_slot_address(ctx.emitter, scratch, cell_offset);
-                ctx.emitter.instruction(&format!(                               // compare the retiring pointer with this frame cell
-                    "cmp {}, {}",
-                    result, scratch
-                ));
-                abi::emit_branch_if_equal_wide(ctx.emitter, &done);                // frame cells own no heap payload
-            }
-        }
-        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-        ctx.emitter.label(&done);
-        return;
-    }
     let done = ctx
         .ref_cell_state_offset(slot)
         .map(|_| ctx.next_label("raw_local_cleanup_done"));
@@ -2359,7 +1531,7 @@ pub(super) fn emit_owned_local_cleanup(
                     &format!("test {}, {}", state_reg, state_reg)
                 );
                 ctx.emitter
-                    .instruction(&format!("jne {}", done));                     // skip raw cleanup for the ref-cell representation
+                    .instruction(&format!("jne {}", done));                      // skip raw cleanup for the ref-cell representation
             }
         }
     }
@@ -2594,7 +1766,7 @@ fn push_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 }
 
 /// Restores a typed return value preserved by `push_return_value`.
-pub(super) fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
@@ -2621,65 +1793,22 @@ pub(super) fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 /// which installs the SIGPROF handler and arms the profiling timer. Inert
 /// unless the probe symbol table was built (i.e. `--probe`).
 fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
-    let target = ctx.emitter.target;
-    // The project's include/exclude rules reach the probe before anything can count, and
-    // so does where it reads a request's peak memory (the start-up text is baked whenever
-    // the probe is linked).
-    if ctx.shared.apm_rules {
-        crate::codegen_support::apm_init::emit_apm_rules_slot(ctx.emitter);
-        crate::codegen_support::apm_init::emit_heap_peak_slot(ctx.emitter);
-    }
-    if let Some((table_label, count)) = ctx.shared.probe_table.clone() {
-        ctx.emitter.comment("probe: install SIGPROF sampler (--probe)");
-        // The instrumentation's half of an exact capture, for the endpoint:
-        // slots, because a `--with-apm` build links the probe without it.
-        // Published before `elephc_probe_init` starts the endpoint's thread:
-        // an `--exact` ask answered in between was told the binary carries no
-        // profiler (review).
-        let scratch = abi::int_arg_reg_name(target, 0);
-        for (index, capture) in [
-            "elephc_instr_capture_arm",
-            "elephc_instr_capture_take",
-            "elephc_instr_capture_cancel",
-            "elephc_instr_capture_blocked_by",
-        ]
-        .iter()
-        .enumerate()
-        {
-            abi::emit_symbol_address(ctx.emitter, scratch, &target.extern_symbol(capture));
-            abi::emit_store_reg_to_symbol(
-                ctx.emitter,
-                scratch,
-                &target.extern_symbol("elephc_probe_instr_capture"),
-                index * 8,
-            );
-        }
-        let table_arg = abi::int_arg_reg_name(target, 0);
-        let count_arg = abi::int_arg_reg_name(target, 1);
-        let key_arg = abi::int_arg_reg_name(target, 2);
-        abi::emit_symbol_address(ctx.emitter, table_arg, &table_label);
-        abi::emit_load_int_immediate(ctx.emitter, count_arg, count as i64);
-        let key_symbol = target.extern_symbol("elephc_probe_build_key");
-        abi::emit_symbol_address(ctx.emitter, key_arg, &key_symbol);
-        // `elephc_probe_init` is a `#[no_mangle] extern "C"` Rust symbol in the probe
-        // staticlib; resolve its platform C-ABI mangling like the web bridge entry.
-        let entry = target.extern_symbol("elephc_probe_init");
-        abi::emit_call_label(ctx.emitter, &entry);
-        // `--apm-collector` with the profiler: the counters go out too.
-        if ctx.shared.apm_collector {
-            emit_apm_init_call(ctx.emitter, true, false);
-        }
-    } else if ctx.shared.apm_only {
-        emit_apm_init_call(ctx.emitter, ctx.shared.apm_collector, false);
-    } else {
+    let Some((table_label, count)) = ctx.shared.probe_table.clone() else {
         return;
-    }
-    // A script that sends its counters counts its whole run, as `monitor`
-    // counts a run it launched; the exit hook closes it with the exit status
-    // (review). A `--web` service's run is its lifetime, not a transaction.
-    if ctx.shared.apm_collector && !ctx.web {
-        abi::emit_call_label(ctx.emitter, &target.extern_symbol("elephc_probe_run_begin"));
-    }
+    };
+    ctx.emitter.comment("probe: install SIGPROF sampler (--probe)");
+    let target = ctx.emitter.target;
+    let table_arg = abi::int_arg_reg_name(target, 0);
+    let count_arg = abi::int_arg_reg_name(target, 1);
+    let key_arg = abi::int_arg_reg_name(target, 2);
+    abi::emit_symbol_address(ctx.emitter, table_arg, &table_label);
+    abi::emit_load_int_immediate(ctx.emitter, count_arg, count as i64);
+    let key_symbol = target.extern_symbol("elephc_probe_build_key");
+    abi::emit_symbol_address(ctx.emitter, key_arg, &key_symbol);
+    // `elephc_probe_init` is a `#[no_mangle] extern "C"` Rust symbol in the probe
+    // staticlib; resolve its platform C-ABI mangling like the web bridge entry.
+    let entry = target.extern_symbol("elephc_probe_init");
+    abi::emit_call_label(ctx.emitter, &entry);
     // Publish the route-tagging entry into the core runtime's `_elephc_probe_route_fn`
     // slot so the --web bridge can call it without a dlsym or a compile-time coupling.
     // This reference also keeps `elephc_probe_set_route` from being dead-stripped (it is
@@ -2701,93 +1830,25 @@ fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
         &target.extern_symbol("elephc_probe_verify_fn"),
         0,
     );
-    // Publish the transaction-monitoring entries (`--apm`): the --web master
-    // enables counting through the first, and every request records its status
-    // and wall time through the second.
-    let apm_enable = target.extern_symbol("elephc_probe_apm_enable");
-    abi::emit_symbol_address(ctx.emitter, scratch, &apm_enable);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_apm_fn"),
-        0,
-    );
-    let note_transaction = target.extern_symbol("elephc_probe_note_transaction");
-    abi::emit_symbol_address(ctx.emitter, scratch, &note_transaction);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_txn_fn"),
-        0,
-    );
-    let reap = target.extern_symbol("elephc_probe_reap");
-    abi::emit_symbol_address(ctx.emitter, scratch, &reap);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_reap_fn"),
-        0,
-    );
-    let settle = target.extern_symbol("elephc_probe_settle_request");
-    abi::emit_symbol_address(ctx.emitter, scratch, &settle);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_settle_fn"),
-        0,
-    );
-    let request_begin = target.extern_symbol("elephc_probe_request_begin");
-    abi::emit_symbol_address(ctx.emitter, scratch, &request_begin);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_begin_fn"),
-        0,
-    );
-    let request_end = target.extern_symbol("elephc_probe_request_end");
-    abi::emit_symbol_address(ctx.emitter, scratch, &request_end);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_end_fn"),
-        0,
-    );
-    let apm_event = target.extern_symbol("elephc_probe_apm_event");
-    abi::emit_symbol_address(ctx.emitter, scratch, &apm_event);
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        scratch,
-        &target.extern_symbol("elephc_probe_apm_event_fn"),
-        0,
-    );
-    // And each web request's trace context, which the exact runtime's trace hook hands
-    // on in a combined build, where it owns the bridge's slot (review).
-    abi::emit_symbol_address(ctx.emitter, scratch, &target.extern_symbol("elephc_probe_trace_begin"));
-    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, &target.extern_symbol("elephc_probe_trace_fn"), 0);
-    // Whether the bridges time their database and network calls is asked
-    // through this slot. Installed in every probe build, the combined one
-    // included, because under --apm the answer is yes from boot: a request's
-    // queries are counted per route whether or not a profile is being taken.
-    emit_event_active_slot(ctx.emitter);
+    // Claim the I/O event slots the PDO bridge calls through, so a `--probe`
+    // binary reports exact DB query counts and DB-driver wait per route. Those events are
+    // not sampled — a driver call fires exactly one — and they cost an atomic
+    // increment paid only when a query happens, so unlike per-call
+    // instrumentation this is affordable in production.
+    //
+    // `--instrument` wins when both are linked: it attributes the same events per
+    // FUNCTION through its shadow stack, which strictly refines per-route. Two
+    // writers to one slot would otherwise leave the winner to emission order.
     // A marker `monitor` can find by reading the file, before it runs anything.
     // Detection has to work from OUTSIDE the process — the whole point is to tell
     // a user "this binary cannot be monitored, rebuild it" instead of launching
     // it and reporting an empty profile, which reads as "your program is fast".
     // A named global rather than an anonymous string, so nothing strips it and
     // `strings` shows a human why it is there.
-    // A `--with-apm` build carries no profiler, so it says what it is instead:
-    // `monitor` must not promise a profile it cannot take.
-    if ctx.shared.apm_only {
-        ctx.data.add_named_symbol(
-            target.extern_symbol("elephc_apm_marker"),
-            b"elephc-apm-v1 (built with --with-apm)\0",
-        );
-    } else {
-        ctx.data.add_named_symbol(
-            target.extern_symbol("elephc_monitoring_marker"),
-            b"elephc-monitoring-v1 (built with --with-monitoring)\0",
-        );
-    }
+    ctx.data.add_named_symbol(
+        target.extern_symbol("elephc_monitoring_marker"),
+        b"elephc-monitoring-v1 (built with --with-monitoring)\0",
+    );
     // Hand the sampler the address of the allocation counter, so it can attribute
     // allocation deltas to the stack it samples — the same shape as Go's heap
     // profile. A pointer rather than the symbol, so `_gc_allocs` stays a name only
@@ -2800,10 +1861,50 @@ fn emit_probe_init(ctx: &mut FunctionContext<'_>) {
         0,
     );
     if !ctx.shared.instrument.is_on() {
-        emit_probe_io_slots(ctx.emitter);
+        // Let bridges ask whether the probe's shared event window is active.
+        // Unlike the exact-capture word, this observes remote asks in workers.
+        let event_active = target.extern_symbol("elephc_probe_event_active");
+        abi::emit_symbol_address(ctx.emitter, scratch, &event_active);
+        abi::emit_store_reg_to_symbol(
+            ctx.emitter,
+            scratch,
+            &target.extern_symbol("elephc_monitor_event_active_fn"),
+            0,
+        );
+        let note_io = target.extern_symbol("elephc_probe_note_io");
+        abi::emit_symbol_address(ctx.emitter, scratch, &note_io);
+        abi::emit_store_reg_to_symbol(
+            ctx.emitter,
+            scratch,
+            &target.extern_symbol("elephc_instr_io_fn"),
+            0,
+        );
+        let note_wait = target.extern_symbol("elephc_probe_note_wait");
+        abi::emit_symbol_address(ctx.emitter, scratch, &note_wait);
+        abi::emit_store_reg_to_symbol(
+            ctx.emitter,
+            scratch,
+            &target.extern_symbol("elephc_instr_wait_fn"),
+            0,
+        );
+        let note_network = target.extern_symbol("elephc_probe_note_network");
+        abi::emit_symbol_address(ctx.emitter, scratch, &note_network);
+        abi::emit_store_reg_to_symbol(
+            ctx.emitter,
+            scratch,
+            &target.extern_symbol("elephc_instr_network_fn"),
+            0,
+        );
+        let note_network_wait = target.extern_symbol("elephc_probe_note_network_wait");
+        abi::emit_symbol_address(ctx.emitter, scratch, &note_network_wait);
+        abi::emit_store_reg_to_symbol(
+            ctx.emitter,
+            scratch,
+            &target.extern_symbol("elephc_instr_network_wait_fn"),
+            0,
+        );
     }
 }
-
 
 /// Emits the `--probe` exit dump call at main's epilogue: disarms the timer and
 /// writes the folded profile to stderr. Placed like the gc-stats dump.
@@ -2817,8 +1918,8 @@ fn emit_probe_dump(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Emits the `--instrument` name table and the `elephc_instr_init` call in main's
-/// prologue (and the `--web` entry stub). The table is `(name_ptr, name_len,
-/// location_ptr, location_len)` quads in function-id order — the registry the per-function prologues built as
+/// prologue (and the `--web` entry stub). The table is `(name_ptr, name_len)`
+/// pairs in function-id order — the registry the per-function prologues built as
 /// they were emitted. Main is emitted last, so the registry is complete here.
 /// Inert unless `--instrument`.
 fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
@@ -2829,18 +1930,11 @@ fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
     if names.is_empty() {
         return;
     }
-    let locations = ctx.shared.instr_locations().to_vec();
-    // Four words per function: its name, then where it is declared (`path:line`,
-    // empty when unknown), each as a pointer and a length.
-    let mut words = Vec::with_capacity(names.len() * 4);
-    for (index, name) in names.iter().enumerate() {
+    let mut words = Vec::with_capacity(names.len() * 2);
+    for name in &names {
         let (name_label, name_len) = ctx.data.add_string(name.as_bytes());
         words.push(DataWord::Symbol(name_label));
         words.push(DataWord::U64(name_len as u64));
-        let location = locations.get(index).map(String::as_str).unwrap_or("");
-        let (location_label, location_len) = ctx.data.add_string(location.as_bytes());
-        words.push(DataWord::Symbol(location_label));
-        words.push(DataWord::U64(location_len as u64));
     }
     let table_label = ctx.data.add_words(words);
     ctx.emitter
@@ -2852,18 +1946,6 @@ fn emit_instr_init(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, count_arg, names.len() as i64);
     let entry = target.extern_symbol("elephc_instr_init");
     abi::emit_call_label(ctx.emitter, &entry);
-    // Hand the instrumentation the address of the live-heap byte counter
-    // (`_gc_live`, what memory_get_usage() returns), so each call it records on
-    // the timeline carries the heap's size when it ended. An address rather
-    // than the symbol, the same way the sampler gets `_gc_allocs`.
-    let live_scratch = abi::int_arg_reg_name(target, 0);
-    abi::emit_symbol_address(ctx.emitter, live_scratch, "_gc_live");
-    abi::emit_store_reg_to_symbol(
-        ctx.emitter,
-        live_scratch,
-        &target.extern_symbol("elephc_instr_live_ptr"),
-        0,
-    );
     // Publish elephc_instr_io into the runtime slot so I/O builtins (PDO
     // queries) can count operations per function without a compile-time coupling
     // to the instrument crate. The slot stays zero in non-instrument binaries.
@@ -2972,42 +2054,18 @@ fn emit_registered_instr_enter(ctx: &mut FunctionContext<'_>) {
 
 /// Emits the `--instrument` entry hook at the end of a user function's prologue:
 /// registers the function (assigning its id), records the id on the context for
-/// the epilogue, and calls `elephc_instr_enter(id)`. Private PHP implementation
-/// variants reuse their source identity; synthetic scaffolding stays uninstrumented.
-/// `{main}` is registered by its dedicated
+/// the epilogue, and calls `elephc_instr_enter(id)`. Synthetic bodies are not
+/// user code and stay uninstrumented; `{main}` is registered by its dedicated
 /// process/web prologue before the name table is initialized.
 fn emit_instr_enter(ctx: &mut FunctionContext<'_>) {
-    // Source implementation variants share the PHP identity. A selective set hooks
-    // only the source functions it names — the rest run at full speed.
-    if !ctx.function.has_source_identity() || !ctx.shared.instrument.covers(ctx.function.display_name()) {
+    // Synthetic bodies are not user code. Beyond that, a selective set hooks
+    // only the functions it names — the rest run at full speed.
+    if ctx.function.flags.is_synthetic || !ctx.shared.instrument.covers(&ctx.function.name) {
         return;
     }
-    let id = ctx.shared.register_instr(ctx.function.display_name().to_owned());
-    if let Some(location) = function_declaration_location(ctx) {
-        ctx.shared.note_instr_location(id, location);
-    }
+    let id = ctx.shared.register_instr(ctx.function.name.clone());
     ctx.instr_id = Some(id);
     emit_registered_instr_enter(ctx);
-}
-
-/// Where the function being emitted is declared, as `path:line`: the file and
-/// first line of its own source instructions. The profile uses it to say which
-/// file a query came from. `None` for a body with no source span (synthetic).
-fn function_declaration_location(ctx: &FunctionContext<'_>) -> Option<String> {
-    let span = ctx
-        .function
-        .instructions
-        .iter()
-        .filter_map(|inst| inst.span)
-        .filter(|span| span.is_from_source() && span.line > 0)
-        .min_by_key(|span| span.line)?;
-    let path = ctx
-        .module
-        .source_paths
-        .get(&span.source_id())
-        .cloned()
-        .or_else(|| ctx.module.source_path.clone())?;
-    Some(format!("{path}:{}", span.line))
 }
 
 /// Emits the `--instrument` exit hook for one return path. Preserves the return
@@ -3185,22 +2243,17 @@ fn emit_instr_dump(ctx: &mut FunctionContext<'_>) {
 ///
 /// Placed with the stack guard, before the parameter spill: only scratch
 /// registers are touched (AArch64 x9/x10, x86_64 r10), so the incoming ABI
-/// arguments are undisturbed. The count is a plain load/add/store; a lost
-/// update under threads costs a tick of precision, never correctness. Private
-/// PHP variants share their source counter, while synthetic scaffolding stays
-/// uncounted. Main has its own prologue and does not register an extra entry.
+/// arguments are undisturbed. The count is a plain load/add/store — a lost
+/// update under threads costs a tick of precision, never correctness. Synthetic
+/// bodies are not user code and stay uncounted; `main` never reaches this
+/// prologue (it has its own), which keeps the dump to functions the user wrote.
 fn emit_call_counter_increment(ctx: &mut FunctionContext<'_>, entry_label: &str) {
-    if !ctx.shared.counters || !ctx.function.has_source_identity() {
+    if !ctx.shared.counters || ctx.function.flags.is_synthetic {
         return;
     }
-    let name = ctx.function.display_name().to_owned();
-    let slot = if let Some((_, slot)) = ctx.shared.counter_registry().iter().find(|(registered, _)| *registered == name) {
-        slot.clone()
-    } else {
-        let slot = ctx.data.add_comm(format!("_elephc_cnt{}", entry_label), 8);
-        ctx.shared.register_counter(name, slot.clone());
-        slot
-    };
+    let slot = ctx.data.add_comm(format!("_elephc_cnt{}", entry_label), 8);
+    ctx.shared
+        .register_counter(ctx.function.name.clone(), slot.clone());
     ctx.emitter.comment("call counter (--counters)");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -3266,7 +2319,25 @@ pub(super) fn emit_function_return_epilogue(
     skip_return_slot: Option<LocalSlotId>,
     return_ownership: super::return_ownership::ReturnOwnershipStatus,
 ) {
-    return_epilogues::emit(ctx, skip_return_slot, return_ownership);
+    emit_function_local_epilogue_cleanup(ctx, skip_return_slot);
+    for local in &ctx.function.locals {
+        if local.kind == LocalKind::ReturnRefCell {
+            let offset = ctx.local_offset(local.id).expect("return cell owner has frame storage");
+            abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
+        }
+    }
+    emit_exception_activation_pop(ctx);
+    emit_callee_saved_restores(ctx);
+    match return_ownership {
+        super::return_ownership::ReturnOwnershipStatus::Static(owned) => {
+            super::return_ownership::emit_status(ctx.emitter, owned);
+        }
+        super::return_ownership::ReturnOwnershipStatus::Dynamic(offset) => {
+            super::return_ownership::emit_load_status(ctx.emitter, offset);
+        }
+    }
+    abi::emit_frame_restore(ctx.emitter, ctx.frame_size);
+    abi::emit_return(ctx.emitter);
 }
 
 /// Emits the shared epilogue for a direct-callable user function.
@@ -3279,8 +2350,7 @@ pub(super) fn emit_function_epilogue(ctx: &mut FunctionContext<'_>) {
         .clone()
         .expect("codegen bug: user function has no epilogue label");
     ctx.emitter.label(&label);
-    emit_backtrace_reader_retire(ctx);
-    emit_function_local_epilogue_cleanup(ctx, None, None);
+    emit_function_local_epilogue_cleanup(ctx, None);
     emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);
     super::return_ownership::emit_status(ctx.emitter, true);
@@ -3311,8 +2381,6 @@ fn store_argc_local_if_present(ctx: &mut FunctionContext<'_>) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     if matches!(argc_ty, PhpType::Mixed | PhpType::Union(_)) {
-        // This implicit heap writer is absent from the EIR StoreLocal proof.
-        ctx.numeric_frame_only_slots.remove(&argc_slot);
         emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     }
     abi::store_at_offset(ctx.emitter, result_reg, offset);
@@ -3336,8 +2404,6 @@ fn store_argv_local_if_present(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.comment("build $argv array from OS argv");
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     if matches!(argv_ty, PhpType::Mixed | PhpType::Union(_)) {
-        // Preserve retirement of the process-owned array box before an EIR overwrite.
-        ctx.numeric_frame_only_slots.remove(&argv_slot);
         crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);
     }
     abi::emit_store(ctx.emitter, &argv_ty, offset);
@@ -3354,9 +2420,6 @@ fn store_argc_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, "_global_argc", 0);
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
-    let marker = ir_global_written_symbol("argc");
-    ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Initializes program-global `$argv` storage for eval or static `global $argv`.
@@ -3371,9 +2434,6 @@ fn store_argv_global_if_needed(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_build_argv");
     crate::codegen_support::emit_box_current_owned_value_as_mixed(ctx.emitter, &array_ty);
     abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &PhpType::Mixed, false);
-    let marker = ir_global_written_symbol("argv");
-    ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, 1);
 }
 
 /// Returns true when a process superglobal needs program-global storage.
@@ -3394,6 +2454,3 @@ fn argv_array_type() -> PhpType {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod web_abi_tests;

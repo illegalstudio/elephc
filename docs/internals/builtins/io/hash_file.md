@@ -1,6 +1,8 @@
 ---
 title: "hash_file() - internals"
 description: "Compiler internals for hash_file(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 340
 ---
 
 ## `hash_file()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for hash_file(): lowering path, type checks, an
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/hash_file.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/hash_file.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,7 +25,7 @@ description: "Compiler internals for hash_file(): lowering path, type checks, an
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `fresh`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (1 requirements)`
 - **Callable policy**: `static_only`
@@ -37,12 +39,12 @@ description: "Compiler internals for hash_file(): lowering path, type checks, an
 ## Signature summary
 
 ```php
-function hash_file(string $algo, string $filename, bool $binary = false, array $options = []): mixed
+function hash_file(string $algo, string $filename, bool $binary = false): mixed
 ```
 
 ## What the type checker enforces
 
-- **Arity**: takes 2–4 arguments (2 optional).
+- **Arity**: takes 2–3 arguments (1 optional).
 
 ## Eval interpreter (magician)
 

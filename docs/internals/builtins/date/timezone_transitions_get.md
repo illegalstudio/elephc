@@ -1,14 +1,16 @@
 ---
 title: "timezone_transitions_get() - internals"
 description: "Compiler internals for timezone_transitions_get(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 251
 ---
 
 ## `timezone_transitions_get()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/date.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/date.rs)
-- **Lowering**: [`src/tz_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs) (`timezone_transitions_get`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/tz_prelude.rs`:63](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs#L63) (`timezone_transitions_get`)
 - **Function symbol**: `timezone_transitions_get()`
 
 

@@ -1,6 +1,8 @@
 ---
 title: "mysqli_get_proto_info()"
 description: "Returns the MySQL protocol version in use."
+sidebar:
+  order: 133
 ---
 
 ## mysqli_get_proto_info()
@@ -18,9 +20,8 @@ Returns the MySQL protocol version in use.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

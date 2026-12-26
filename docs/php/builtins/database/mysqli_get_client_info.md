@@ -1,26 +1,27 @@
 ---
 title: "mysqli_get_client_info()"
 description: "Returns the client library version as a string."
+sidebar:
+  order: 130
 ---
 
 ## mysqli_get_client_info()
 
 ```php
-function mysqli_get_client_info(mixed $mysql = null): string
+function mysqli_get_client_info(mixed $mysql): string
 ```
 
 Returns the client library version as a string.
 
 **Parameters**:
-- `$mysql` (`mixed`), default `null`, optional
+- `$mysql` (`mixed`)
 
 **Returns**: `string`
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

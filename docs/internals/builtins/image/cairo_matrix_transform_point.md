@@ -1,14 +1,16 @@
 ---
 title: "cairo_matrix_transform_point() - internals"
 description: "Compiler internals for cairo_matrix_transform_point(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 418
 ---
 
 ## `cairo_matrix_transform_point()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_matrix_transform_point`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13885](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13885) (`cairo_matrix_transform_point`)
 - **Function symbol**: `cairo_matrix_transform_point()`
 
 

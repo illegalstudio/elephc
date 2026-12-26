@@ -99,19 +99,13 @@ pub struct DataSection {
     float_entries: Vec<(String, u64)>,
     word_entries: Vec<(String, Vec<DataWord>)>,
     comm_entries: Vec<(String, usize)>,
-    private_identities: Vec<String>,
     counter: usize,
     dedup: HashMap<Vec<u8>, String>,
     float_dedup: HashMap<u64, String>,
     word_dedup: HashMap<Vec<DataWord>, String>,
-    word_index: HashMap<String, usize>,
     comm_dedup: HashMap<String, String>,
     static_locals: Vec<StaticLocalRecord>,
     static_local_dedup: HashMap<String, usize>,
-    extern_callback_slots: Vec<String>,
-    invoker_owner_visitors: HashMap<usize, String>,
-    shared_helpers: std::collections::HashSet<&'static str>,
-    dense_words: std::collections::HashSet<String>,
 }
 
 impl DataSection {
@@ -122,45 +116,14 @@ impl DataSection {
             float_entries: Vec::new(),
             word_entries: Vec::new(),
             comm_entries: Vec::new(),
-            private_identities: Vec::new(),
             counter: 0,
             dedup: HashMap::new(),
             float_dedup: HashMap::new(),
             word_dedup: HashMap::new(),
-            word_index: HashMap::new(),
             comm_dedup: HashMap::new(),
             static_locals: Vec::new(),
             static_local_dedup: HashMap::new(),
-            extern_callback_slots: Vec::new(),
-            invoker_owner_visitors: HashMap::new(),
-            shared_helpers: std::collections::HashSet::new(),
-            dense_words: std::collections::HashSet::new(),
         }
-    }
-
-    /// Claims the right to emit one module-level helper routine; true only for the first caller.
-    pub(crate) fn claim_shared_helper(&mut self, label: &'static str) -> bool {
-        self.shared_helpers.insert(label)
-    }
-
-    /// Shares one physical-slot visitor among invokers with the same argument count.
-    pub(crate) fn invoker_owner_visitor(&mut self, count: usize, proposed: String) -> (String, bool) {
-        if let Some(label) = self.invoker_owner_visitors.get(&count) {
-            return (label.clone(), false);
-        }
-        self.invoker_owner_visitors.insert(count, proposed.clone());
-        (proposed, true)
-    }
-
-    /// Records one extern callback descriptor slot, so program exit and the `--web` request
-    /// reset can release the descriptor it retains.
-    pub fn record_extern_callback_slot(&mut self, label: String) {
-        self.extern_callback_slots.push(label);
-    }
-
-    /// Returns the recorded extern callback descriptor slots in emission order.
-    pub fn extern_callback_slots(&self) -> &[String] {
-        &self.extern_callback_slots
     }
 
     /// Records one function static local's storage metadata for the `--web`
@@ -221,15 +184,6 @@ impl DataSection {
         self.entries.push((name, bytes.to_vec()));
     }
 
-    /// Reserves aligned, zero-initialized module-private storage for a runtime identity.
-    /// No global symbol is emitted, so separately loaded images cannot share the token.
-    pub fn add_private_identity(&mut self, label: &str) -> String {
-        if !self.private_identities.iter().any(|existing| existing == label) {
-            self.private_identities.push(label.to_owned());
-        }
-        label.to_owned()
-    }
-
     /// Looks up `label` in the common-symbol deduplication map; if found, returns the existing label.
     /// Otherwise inserts `label` into `comm_entries` with the given `size` and returns `label` unchanged.
     pub fn add_comm(&mut self, label: String, size: usize) -> String {
@@ -247,16 +201,6 @@ impl DataSection {
         self.comm_dedup.contains_key(label)
     }
 
-    /// Like [`Self::add_words`], but the record is written six words per `.quad` directive.
-    ///
-    /// Meant for long homogeneous tables whose text size matters; the layout in memory is the
-    /// same as the one-word-per-line form.
-    pub fn add_words_dense(&mut self, words: Vec<DataWord>) -> String {
-        let label = self.add_words(words);
-        self.dense_words.insert(label.clone());
-        label
-    }
-
     /// Adds words to the current runtime or metadata collection.
     pub fn add_words(&mut self, words: Vec<DataWord>) -> String {
         if let Some(label) = self.word_dedup.get(&words) {
@@ -265,21 +209,8 @@ impl DataSection {
         let label = format!("_data_{}", self.counter);
         self.counter += 1;
         self.word_dedup.insert(words.clone(), label.clone());
-        self.word_index.insert(label.clone(), self.word_entries.len());
         self.word_entries.push((label.clone(), words));
         label
-    }
-
-    /// Adds a copy of the word record at `label` whose first word, an integer, has `flags` set,
-    /// and returns the copy's label. `None` when `label` is no word record or its first word is a
-    /// symbol.
-    pub fn add_words_with_first_word_flags(&mut self, label: &str, flags: u64) -> Option<String> {
-        let mut words = self.word_entries.get(*self.word_index.get(label)?)?.1.clone();
-        match words.first_mut()? {
-            DataWord::U64(value) => *value |= flags,
-            DataWord::Symbol(_) => return None,
-        }
-        Some(self.add_words(words))
     }
 
     /// Serializes all entries into a GNU assembly `.data` section string.
@@ -293,15 +224,11 @@ impl DataSection {
             && self.float_entries.is_empty()
             && self.word_entries.is_empty()
             && self.comm_entries.is_empty()
-            && self.private_identities.is_empty()
         {
             return String::new();
         }
 
         let mut out = String::from(".data\n");
-        for label in &self.private_identities {
-            out.push_str(&format!(".p2align 3\n{}:\n    .quad 0\n", label));
-        }
         let comm_align = comm_alignment_operand(target);
         for (label, size) in &self.comm_entries {
             out.push_str(&format!(".comm {}, {}, {}\n", label, size, comm_align));
@@ -326,21 +253,6 @@ impl DataSection {
         }
         for (label, words) in &self.word_entries {
             out.push_str(&format!(".p2align 3\n.globl {}\n{}:\n", label, label));
-            if self.dense_words.contains(label) {
-                // Six words per directive keeps the eval native inventory rows compact.
-                for chunk in words.chunks(6) {
-                    let operands = chunk
-                        .iter()
-                        .map(|word| match word {
-                            DataWord::U64(value) => format!("{}", value),
-                            DataWord::Symbol(symbol) => symbol.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    out.push_str(&format!("    .quad {}\n", operands));
-                }
-                continue;
-            }
             for word in words {
                 match word {
                     DataWord::U64(value) => {

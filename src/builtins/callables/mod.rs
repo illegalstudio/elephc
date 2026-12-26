@@ -16,7 +16,6 @@
 //! - `function_exists`: delegates to `callables::check_function_exists` with `lazy_check: true`.
 
 pub(crate) mod support;
-pub mod __elephc_simplexml_allocate;
 
 // Group A — no check hook
 pub mod get_class;
@@ -43,8 +42,6 @@ pub mod class_uses;
 // Callables batch B — lazy_check, delegates to checker::builtins::callables
 pub mod call_user_func;
 pub mod call_user_func_array;
-pub mod forward_static_call;
-pub mod forward_static_call_array;
 
 // Singletons
 pub mod class_alias;
@@ -76,5 +73,3 @@ pub mod __elephc_object_prop_count;
 pub mod __elephc_object_prop_name;
 #[allow(non_snake_case)]
 pub mod __elephc_object_prop_value;
-#[allow(non_snake_case)]
-pub mod __elephc_unserialize_store_property;

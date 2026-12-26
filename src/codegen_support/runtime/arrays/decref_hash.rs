@@ -65,11 +65,11 @@ pub fn emit_decref_hash(emitter: &mut Emitter) {
     emitter.instruction("str w9, [x0, #-12]");                                  // store decremented refcount
     emitter.instruction("b.eq __rt_decref_hash_free");                          // zero refcount means the hash can be freed immediately
 
-    emitter.instruction("b __rt_gc_note_candidate");                            // non-zero refcount stays alive until an explicit GC safe point
+    emitter.instruction("b __rt_decref_hash_skip");                             // non-zero refcount stays alive until an explicit GC safe point
 
     // -- refcount reached zero: deep free the hash table and its owned entries --
     emitter.label("__rt_decref_hash_free");
-    super::deferred_free::emit_release_or_defer(emitter, "__rt_hash_free_deep");
+    emitter.instruction("b __rt_hash_free_deep");                               // tail-call to deep free hash keys and heap-backed values
 
     emitter.label("__rt_decref_hash_skip");
     emitter.instruction("ret");                                                 // return to caller
@@ -110,10 +110,10 @@ fn emit_decref_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r10d, 1");                                         // decrement the hash refcount for the releasing x86_64 owner
     emitter.instruction("mov DWORD PTR [rax - 12], r10d");                      // store the decremented hash refcount back into the uniform heap header
     emitter.instruction("jz __rt_decref_hash_free");                            // zero refcount means the hash and its owned entries can be released now
-    emitter.instruction("jmp __rt_gc_note_candidate");                          // non-zero refcount stays alive until an explicit GC safe point
+    emitter.instruction("jmp __rt_decref_hash_skip");                           // non-zero refcount stays alive until an explicit GC safe point
     emitter.label("__rt_decref_hash_skip");
     emitter.instruction("ret");                                                 // nothing else needs to happen for non-zero refcounts or foreign pointers
 
     emitter.label("__rt_decref_hash_free");
-    super::deferred_free::emit_release_or_defer(emitter, "__rt_hash_free_deep");
+    emitter.instruction("jmp __rt_hash_free_deep");                             // tail-call to deep free the hash table once the last owner is gone
 }

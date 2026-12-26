@@ -2,13 +2,13 @@
 //! The `--strict-php` AST audit pass: walks a parsed user program and reports a
 //! `CompileError` for every elephc-only construct (`ifdef`, `packed class`,
 //! `extern`, `ptr_cast<T>`, `buffer_new<T>`, typed local declarations,
-//! `ptr`/`buffer<T>` type annotations, native generic declarations, and compiler-reserved
-//! `__elephc_*` names)
+//! `ptr`/`buffer<T>` type annotations, and compiler-reserved `__elephc_*` names)
 //! in every expression position, including PHP attribute arguments.
 //!
 //! Called from:
-//! - `crate::source::finalize_physical_program()` for each physical PHP file before
-//!   PHPDoc annotations and conditional compilation, excluding compiler-generated preludes.
+//! - `crate::pipeline::compile()` — on the main file right after parsing, and on
+//!   the resolved program (which includes `include`/`require`d user files) before
+//!   any compiler prelude is injected, so injected compiler code is never audited.
 //! - Integration tests through `crate::strict_php::check`.
 //!
 //! Key details:
@@ -218,44 +218,24 @@ fn audit_stmt(stmt: &Stmt, errors: &mut Vec<CompileError>) {
         } => {
             audit_stmts(try_body, errors);
             for CatchClause {
-                exception_type_args,
-                exception_types,
+                exception_types: _,
                 variable: _,
                 body,
             } in catches
             {
-                // `catch (Err<int> $e)` is not PHP, and the caught class is the fifth place a
-                // generic type can be written. The MENTION is what is rejected, not its
-                // arguments — `int` is perfectly good PHP on its own — so it is rebuilt the way
-                // the AST walker rebuilds it and audited whole, which also gives it the same
-                // message every other generic mention produces.
-                for (name, args) in exception_types.iter().zip(exception_type_args) {
-                    if args.is_empty() {
-                        continue;
-                    }
-                    audit_type(
-                        &TypeExpr::GenericClass {
-                            name: name.clone(),
-                            args: args.clone(),
-                        },
-                        span,
-                        errors,
-                    );
-                }
                 audit_stmts(body, errors);
             }
             if let Some(body) = finally_body {
                 audit_stmts(body, errors);
             }
         }
-        StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Goto(_) | StmtKind::GotoLabel(_) => {}
+        StmtKind::Break(_) | StmtKind::Continue(_) => {}
         StmtKind::ExprStmt(expr) => audit_expr(expr, errors),
         StmtKind::NamespaceDecl { name: _ } => {}
         StmtKind::NamespaceBlock { name: _, body } => audit_stmts(body, errors),
         StmtKind::UseDecl { imports: _ } => {}
         StmtKind::FunctionDecl {
             name,
-            type_params,
             params,
             param_attributes,
             variadic: _,
@@ -266,13 +246,6 @@ fn audit_stmt(stmt: &Stmt, errors: &mut Vec<CompileError>) {
             body,
         } => {
             reject_reserved_name(errors, span, &Name::unqualified(name));
-            if !type_params.is_empty() {
-                reject(
-                    errors,
-                    span,
-                    "generic functions are an elephc extension and are not valid PHP",
-                );
-            }
             for groups in param_attributes {
                 audit_attribute_groups(groups, errors);
             }
@@ -303,36 +276,28 @@ fn audit_stmt(stmt: &Stmt, errors: &mut Vec<CompileError>) {
         StmtKind::Global { vars: _ } => {}
         StmtKind::StaticVar { name: _, init } => audit_expr(init, errors),
         StmtKind::ClassDecl {
-            generics,
-            name,
+            name: _,
             extends: _,
             implements: _,
             is_abstract: _,
             is_final: _,
             is_readonly_class: _,
-            trait_uses,
+            trait_uses: _,
             properties,
             methods,
             constants,
         } => {
-            audit_generic_decl(generics, name, span, errors);
-            audit_trait_use_arguments(trait_uses, name, span, errors);
             audit_class_members(properties, methods, constants, span, errors);
         }
         StmtKind::EnumDecl {
-            name,
-            generics,
+            name: _,
             backing_type,
             cases,
             implements: _,
-            trait_uses,
+            trait_uses: _,
             methods,
             constants,
         } => {
-            // Type arguments on what an enum implements are an elephc extension, exactly as they
-            // are on a class; `audit_generic_decl` already words that and audits the arguments.
-            audit_generic_decl(generics, name, span, errors);
-            audit_trait_use_arguments(trait_uses, name, span, errors);
             if let Some(backing_type) = backing_type {
                 audit_type(backing_type, span, errors);
             }
@@ -359,26 +324,21 @@ fn audit_stmt(stmt: &Stmt, errors: &mut Vec<CompileError>) {
             );
         }
         StmtKind::InterfaceDecl {
-            generics,
-            name,
+            name: _,
             extends: _,
             properties,
             methods,
             constants,
         } => {
-            audit_generic_decl(generics, name, span, errors);
             audit_class_members(properties, methods, constants, span, errors);
         }
         StmtKind::TraitDecl {
-            name,
-            generics,
-            trait_uses,
+            name: _,
+            trait_uses: _,
             properties,
             methods,
             constants,
         } => {
-            audit_generic_decl(generics, name, span, errors);
-            audit_trait_use_arguments(trait_uses, name, span, errors);
             audit_class_members(properties, methods, constants, span, errors);
         }
         StmtKind::PropertyAssign {
@@ -461,13 +421,6 @@ fn audit_class_members(
         }
     }
     for method in methods {
-        if !method.type_params.is_empty() {
-            reject(
-                errors,
-                method.span,
-                "generic methods are an elephc extension and are not valid PHP",
-            );
-        }
         audit_attribute_groups(&method.attributes, errors);
         for groups in &method.param_attributes {
             audit_attribute_groups(groups, errors);
@@ -519,12 +472,6 @@ fn audit_exprs(exprs: &[Expr], errors: &mut Vec<CompileError>) {
 fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
     let span = expr.span;
     match &expr.kind {
-        ExprKind::Runtime(runtime) => {
-            for value in runtime.exprs() {
-                audit_expr(value, errors);
-            }
-        },
-        ExprKind::Reference(inner) => audit_expr(inner, errors),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -537,14 +484,12 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
         | ExprKind::PostDecrement(_)
         | ExprKind::ConstRef(_)
         | ExprKind::This
-        | ExprKind::MagicConstant(_) => {}
-        // A receiver is a class position, and `Box<int>::L` is not PHP even when the class is
-        // declared in another file. Auditing only the DECLARATION would accept a file php-src
-        // cannot parse, which is the one thing this flag exists to prevent.
-        ExprKind::ClassConstant { receiver }
-        | ExprKind::ScopedConstantAccess { receiver, name: _ } => {
-            audit_static_receiver(receiver, span, errors)
+        | ExprKind::ClassConstant { receiver: _ }
+        | ExprKind::ScopedConstantAccess {
+            receiver: _,
+            name: _,
         }
+        | ExprKind::MagicConstant(_) => {}
         ExprKind::BinaryOp { left, op: _, right } => {
             audit_expr(left, errors);
             audit_expr(right, errors);
@@ -553,8 +498,6 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             audit_expr(value, errors);
             match target {
                 InstanceOfTarget::Name(_) => {}
-                // `$x instanceof Box<int>` is not PHP even when `Box` is declared elsewhere.
-                InstanceOfTarget::Generic(class_type) => audit_type(class_type, span, errors),
                 InstanceOfTarget::Expr(target_expr) => audit_expr(target_expr, errors),
             }
         }
@@ -652,7 +595,6 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             by_ref_return: _,
             captures: _,
             capture_refs: _,
-            ..
         } => {
             audit_params(params, span, errors);
             if let Some(variadic_type) = variadic_type {
@@ -678,12 +620,6 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             class_name: _,
             args,
         } => audit_exprs(args, errors),
-        // `new Box<int>()` is not PHP: php-src reads the `<` as a comparison. The audit rejects
-        // the type itself so the message names the extension rather than the parse.
-        ExprKind::NewGeneric { class_type, args } => {
-            audit_type(class_type, expr.span, errors);
-            audit_exprs(args, errors);
-        }
         ExprKind::NewDynamic { name_expr, args } => {
             audit_expr(name_expr, errors);
             audit_exprs(args, errors);
@@ -711,9 +647,9 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             audit_expr(property, errors);
         }
         ExprKind::StaticPropertyAccess {
-            receiver,
+            receiver: _,
             property: _,
-        } => audit_static_receiver(receiver, span, errors),
+        } => {}
         ExprKind::MethodCall {
             object,
             method: _,
@@ -737,19 +673,16 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             audit_exprs(args, errors);
         }
         ExprKind::StaticMethodCall {
-            receiver,
+            receiver: _,
             method: _,
             args,
-        } => {
-            audit_static_receiver(receiver, span, errors);
-            audit_exprs(args, errors);
-        }
+        } => audit_exprs(args, errors),
         ExprKind::FirstClassCallable(target) => match target {
             CallableTarget::Function(name) => reject_reserved_name(errors, span, name),
             CallableTarget::StaticMethod {
-                receiver,
+                receiver: _,
                 method: _,
-            } => audit_static_receiver(receiver, span, errors),
+            } => {}
             CallableTarget::Method { object, method: _ } => audit_expr(object, errors),
         },
         ExprKind::PtrCast {
@@ -772,10 +705,7 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
             audit_type(element_type, span, errors);
             audit_expr(len, errors);
         }
-        ExprKind::NewScopedObject { receiver, args } => {
-            audit_static_receiver(receiver, span, errors);
-            audit_exprs(args, errors);
-        }
+        ExprKind::NewScopedObject { receiver: _, args } => audit_exprs(args, errors),
         ExprKind::Yield { key, value } => {
             if let Some(key) = key {
                 audit_expr(key, errors);
@@ -787,111 +717,8 @@ fn audit_expr(expr: &Expr, errors: &mut Vec<CompileError>) {
     }
 }
 
-/// Audits a static receiver: only a generic one is an extension.
-///
-/// `self`, `static`, `parent` and a plain class name are all PHP. `Box<int>::` is not, and it
-/// reaches the audit through five different expression forms, so the check lives here rather
-/// than five times over.
-fn audit_static_receiver(
-    receiver: &crate::parser::ast::StaticReceiver,
-    span: Span,
-    errors: &mut Vec<CompileError>,
-) {
-    if let crate::parser::ast::StaticReceiver::Generic(class_type) = receiver {
-        audit_type(class_type, span, errors);
-    }
-}
-
-/// Audits the generic half of a class or interface declaration.
-///
-/// Two separate extensions live here and php-src parses neither: DECLARING type parameters
-/// (`class Box<T>`), and passing type ARGUMENTS to something inherited
-/// (`implements Repository<User>`). They are reported separately because they are separately
-/// removable — a class can stop being generic and still implement a generic interface at a
-/// concrete type, and the file is only valid PHP once both are gone.
-fn audit_generic_decl(
-    generics: &Option<Box<crate::parser::ast::GenericDecl>>,
-    name: &str,
-    span: Span,
-    errors: &mut Vec<CompileError>,
-) {
-    let Some(generics) = generics else { return };
-    if !generics.type_params.is_empty() {
-        reject(
-            errors,
-            span,
-            &format!(
-                "Type parameters on '{}' are an elephc extension and are not valid PHP",
-                name
-            ),
-        );
-        // A bound and a default are types, and a file that removes the `<T>` still has to lose
-        // whatever they named.
-        for param in &generics.type_params {
-            if let Some(bound) = &param.bound {
-                audit_type(bound, span, errors);
-            }
-            if let Some(default) = &param.default {
-                audit_type(default, span, errors);
-            }
-        }
-    }
-    let inherited = generics
-        .extends_args
-        .iter()
-        .chain(generics.interface_args.iter().flatten());
-    let mut reported = false;
-    for argument in inherited {
-        if !reported {
-            reject(
-                errors,
-                span,
-                &format!(
-                    "Type arguments on what '{}' inherits are an elephc extension and are not \
-                     valid PHP",
-                    name
-                ),
-            );
-            reported = true;
-        }
-        audit_type(argument, span, errors);
-    }
-}
-
-/// Rejects type arguments written on a used trait (`use Holder<int>;`), once per declaration,
-/// and audits the arguments themselves as [`audit_generic_decl`] does for inherited ones.
-fn audit_trait_use_arguments(
-    trait_uses: &[crate::parser::ast::TraitUse],
-    name: &str,
-    span: Span,
-    errors: &mut Vec<CompileError>,
-) {
-    let mut reported = false;
-    for argument in trait_uses.iter().flat_map(|trait_use| trait_use.type_args.iter().flatten()) {
-        if !reported {
-            reject(
-                errors,
-                span,
-                &format!(
-                    "Type arguments on the traits '{}' uses are an elephc extension and are not \
-                     valid PHP",
-                    name
-                ),
-            );
-            reported = true;
-        }
-        audit_type(argument, span, errors);
-    }
-}
-
-/// Audits a type annotation: rejects `ptr`, `buffer<T>`, and `array<T>`, and recurses
-/// through nullable, union, intersection, and array element types.
-///
-/// `TypeExpr::Array` reaches this pass only from a user-written `array<T>`: the audit runs
-/// per physical file at load time, before includes are spliced and before any compiler
-/// prelude is injected, so the internally constructed `Array` values (builtin schemas,
-/// reflection literals, the `*_prelude` surfaces) never arrive here. A bare `array` parses
-/// as `TypeExpr::Named("array")` and stays valid PHP.
+/// Audits a type annotation: rejects `ptr`/`buffer<T>` and recurses through
+/// nullable, union, intersection, and array element types.
 fn audit_type(type_expr: &TypeExpr, span: Span, errors: &mut Vec<CompileError>) {
     match type_expr {
         TypeExpr::Int
@@ -903,53 +730,7 @@ fn audit_type(type_expr: &TypeExpr, span: Span, errors: &mut Vec<CompileError>) 
         | TypeExpr::Never
         | TypeExpr::Iterable
         | TypeExpr::Named(_) => {}
-        // `callable(int): string` is not PHP: php-src reads the parentheses after the keyword as
-        // a syntax error. The halves are audited too, so a file that removes the signature still
-        // has to lose whatever it named.
-        TypeExpr::CallableSig { params, ret } => {
-            reject(
-                errors,
-                span,
-                "A declared callable signature is an elephc extension and is not valid PHP",
-            );
-            for param in params {
-                audit_type(param, span, errors);
-            }
-            audit_type(ret, span, errors);
-        }
-        // `Box<int>` is not PHP: php-src reads the `<` as a comparison operator and the
-        // declaration fails to parse. Rejected here so the audit names the extension rather
-        // than leaving the programmer with a parse error from another engine.
-        TypeExpr::GenericClass { name, args } => {
-            reject(
-                errors,
-                span,
-                &format!(
-                    "Generic class type '{}<...>' is an elephc extension, not PHP",
-                    name.as_str()
-                ),
-            );
-            for arg in args {
-                audit_type(arg, span, errors);
-            }
-        }
-        TypeExpr::Array(inner) => {
-            reject(
-                errors,
-                span,
-                "`array<T>` type arguments are an elephc extension and are not valid PHP",
-            );
-            audit_type(inner, span, errors);
-        }
-        TypeExpr::AssocArray { key, value } => {
-            reject(
-                errors,
-                span,
-                "`array<K, V>` type arguments are an elephc extension and are not valid PHP",
-            );
-            audit_type(key, span, errors);
-            audit_type(value, span, errors);
-        }
+        TypeExpr::Array(inner) => audit_type(inner, span, errors),
         TypeExpr::Ptr(_) => {
             reject(
                 errors,

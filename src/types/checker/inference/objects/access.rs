@@ -15,27 +15,6 @@ use crate::types::{PhpType, TypeEnv};
 use super::super::super::Checker;
 
 impl Checker {
-    /// Accepts scalar names and objects with PHP's public string conversion contract.
-    pub(crate) fn valid_dynamic_property_name_type(&self, ty: &PhpType) -> bool {
-        match ty {
-            // PHP coerces every scalar, null, and array to a property-name string at run
-            // time (an array emits its "Array to string conversion" warning); only an
-            // object without __toString is rejected.
-            PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False
-            | PhpType::Void | PhpType::Array(_) | PhpType::AssocArray { .. }
-            | PhpType::Mixed => true,
-            PhpType::Object(class) => self.object_type_implements_interface(class, "Stringable")
-                || self.classes.get(class).is_some_and(|info| {
-                    let key = crate::names::php_symbol_key("__toString");
-                    info.methods.get(&key).is_some_and(|sig| sig.return_type == PhpType::Str)
-                        && info.method_visibilities.get(&key)
-                            == Some(&crate::parser::ast::Visibility::Public)
-                }),
-            PhpType::Union(members) => members.iter().all(|member| self.valid_dynamic_property_name_type(member)),
-            _ => false,
-        }
-    }
-
     /// Infers the type of a property access expression (`$obj->prop`).
     ///
     /// Returns the declared property type on class/object, handles `Mixed`
@@ -53,24 +32,10 @@ impl Checker {
         // `branch_guard_narrowing`). Consult it first so a guarded branch sees the narrowed type.
         if let Some(key) = Self::narrowed_property_env_key(object, property) {
             if let Some(narrowed) = env.get(&key) {
-                if let Ok(obj_ty) = self.infer_type(object, env) {
-                    self.record_member_receiver_type(expr.span, &obj_ty);
-                }
-                if receiver_type_is_nullable(narrowed) {
-                    self.nullable_property_read_sites.insert(expr.span);
-                }
                 return Ok(narrowed.clone());
             }
         }
         let obj_ty = self.infer_type(object, env)?;
-        self.record_member_receiver_type(expr.span, &obj_ty);
-        // A `?ptr<T>` reaches its fields like `ptr<T>`: the value is the bare address, and a
-        // null one faults with the null-pointer dereference fatal a null `ptr<T>` raises.
-        let nullable_pointer = match &obj_ty {
-            PhpType::Union(members) => crate::types::nullable_pointer_union_member(members),
-            _ => None,
-        };
-        let obj_ty = nullable_pointer.unwrap_or(obj_ty);
         if let PhpType::Object(class_name) = &obj_ty {
             let inferred = self.infer_property_on_class_type(class_name, property, expr);
             if inferred.is_err()
@@ -98,7 +63,6 @@ impl Checker {
             {
                 let property_ty = self.infer_property_on_class_type(&class_name, property, expr)?;
                 return if nullable {
-                    self.nullable_property_read_sites.insert(expr.span);
                     Ok(self.normalize_union_type(vec![property_ty, PhpType::Void]))
                 } else {
                     Ok(property_ty)
@@ -112,9 +76,6 @@ impl Checker {
             // class id and the result is the union of each member's property type.
             let object_classes = self.union_object_classes(&obj_ty);
             if object_classes.len() >= 2 {
-                if receiver_type_is_nullable(&obj_ty) {
-                    self.nullable_property_read_sites.insert(expr.span);
-                }
                 let mut property_types = Vec::with_capacity(object_classes.len());
                 for class_name in &object_classes {
                     property_types.push(self.infer_property_on_class_type(class_name, property, expr)?);
@@ -124,22 +85,12 @@ impl Checker {
             // No object class at all: surface the strict diagnostic.
             self.nullsafe_object_receiver(&obj_ty, expr, "property access")?;
         }
-        // A nested packed field is an embedded record: reading it yields the record's ADDRESS,
-        // typed exactly like a packed buffer element, so `$b[0]->pos->x` resolves the inner
-        // field from the outer one's compile-time offset.
-        let obj_ty = match obj_ty {
-            PhpType::Packed(class_name) => PhpType::Pointer(Some(class_name)),
-            other => other,
-        };
         if let PhpType::Pointer(Some(class_name)) = &obj_ty {
             if let Some(field_ty) = self.extern_field_type(class_name, property) {
                 return Ok(field_ty);
             }
             if let Some(field_ty) = self.packed_field_type(class_name, property) {
-                return Ok(match field_ty {
-                    PhpType::Packed(inner) => PhpType::Pointer(Some(inner)),
-                    other => other,
-                });
+                return Ok(field_ty);
             }
             if self.extern_classes.contains_key(class_name) {
                 return Err(CompileError::new(
@@ -168,8 +119,7 @@ impl Checker {
         }
         // `isset($n->p)` / `$n->p ?? $d` reach through a null receiver in PHP and answer
         // `false` / the default; only a probe context may do so.
-        if self.null_probe_depth > 0 && matches!(obj_ty,
-            PhpType::Void | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Resource(_)) {
+        if matches!(obj_ty, PhpType::Void) && self.null_probe_depth > 0 {
             return Ok(PhpType::Void);
         }
         Err(CompileError::new(
@@ -191,16 +141,6 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let obj_ty = self.infer_type(object, env)?;
-        self.record_member_receiver_type(expr.span, &obj_ty);
-        if let PhpType::Object(class_name) = &obj_ty {
-            if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
-                && property == "cdata"
-            {
-                // Scalar CData yields the PHP scalar payload; aggregate/pointer CData yields
-                // a CData view, so the static result is dynamically tagged.
-                return Ok(PhpType::Mixed);
-            }
-        }
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
@@ -232,19 +172,15 @@ impl Checker {
         nullsafe: bool,
     ) -> Result<PhpType, CompileError> {
         let obj_ty = self.infer_type(object, env)?;
-        self.record_member_receiver_type(expr.span, &obj_ty);
         if nullsafe && matches!(obj_ty, PhpType::Void) {
             return Ok(PhpType::Void);
         }
-        if matches!(&obj_ty, PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")) {
-            return Ok(PhpType::Object("FFI\\CData".to_string()));
-        }
 
         let property_ty = self.infer_type(property, env)?;
-        if !self.valid_dynamic_property_name_type(&property_ty) {
+        if !matches!(property_ty, PhpType::Str | PhpType::Int | PhpType::Mixed) {
             return Err(CompileError::new(
                 property.span,
-                "Dynamic property name must be string or integer, or a Stringable object",
+                "Dynamic property name must be string or integer",
             ));
         }
 
@@ -257,14 +193,7 @@ impl Checker {
         }
 
         match obj_ty {
-            PhpType::Object(_) | PhpType::Mixed => Ok(PhpType::Mixed),
-            PhpType::Union(_) => {
-                if receiver_type_is_nullable(&obj_ty) {
-                    self.nullable_property_read_sites.insert(expr.span);
-                }
-                Ok(PhpType::Mixed)
-            }
-            _ if self.null_probe_depth > 0 && !nullsafe => Ok(PhpType::Void),
+            PhpType::Object(_) | PhpType::Union(_) | PhpType::Mixed => Ok(PhpType::Mixed),
             _ if nullsafe => {
                 self.nullsafe_object_receiver(&obj_ty, expr, "property access")?;
                 Ok(PhpType::Mixed)
@@ -288,15 +217,15 @@ impl Checker {
         property: &str,
         expr: &Expr,
     ) -> Result<PhpType, CompileError> {
+        // PHP's bare `object` type: the concrete class is unknown statically, so any
+        // property read dispatches at run time and the value is `Mixed`.
+        if class_name.is_empty() {
+            return Ok(PhpType::Mixed);
+        }
         if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
             return Ok(PhpType::Mixed);
         }
         if let Some(class_info) = self.classes.get(class_name) {
-            if !property.starts_with("__elephc_")
-                && crate::types::builtin_classes::has_native_dimensions(class_name, &self.classes)
-            {
-                return Ok(PhpType::Object(class_name.to_string()));
-            }
             if let Some(visibility) = class_info.property_visibilities.get(property) {
                 // `property_visibilities` answers for the PHYSICAL slot table, which still carries
                 // a strict ancestor's private slot under its plain name. php 7.4 removed shadow
@@ -319,10 +248,6 @@ impl Checker {
                     .map(String::as_str)
                     .unwrap_or(class_name);
                 if !self.can_access_member(declaring_class, visibility) {
-                    if let Some(getter) = class_info.methods.get("__get") {
-                        // Inaccessible declared properties use the same magic read as missing ones.
-                        return Ok(getter.return_type.clone());
-                    }
                     return Err(CompileError::new(
                         expr.span,
                         &format!(
@@ -348,19 +273,6 @@ impl Checker {
                 return Ok(PhpType::Mixed);
             }
             if let Some(sig) = class_info.methods.get("__get") {
-                if crate::types::builtin_classes::has_native_dimensions(class_name, &self.classes) {
-                    return Ok(PhpType::Object(class_name.to_string()));
-                }
-                // A stored dynamic entry wins over `__get()` and keeps the type it was
-                // assigned, so the read is `Mixed` whenever such storage may exist. Only a
-                // miss answers the accessor and its declared return type.
-                if class_info.dynamic_property_hash_is_name_addressable()
-                    || super::super::super::scope_dynamic_storage::dynamic_property_creation_is_readable(
-                        self, class_name, property,
-                    )
-                {
-                    return Ok(PhpType::Mixed);
-                }
                 return Ok(sig.return_type.clone());
             }
             if class_info.allow_dynamic_properties {
@@ -369,33 +281,10 @@ impl Checker {
                 // value is statically `Mixed` because we cannot infer it.
                 return Ok(PhpType::Mixed);
             }
-            // An ordinary PHP 8.5 write can create this exact undeclared name in the
-            // per-instance hash, and a readonly class can never hold one, so the read is a
-            // runtime warning plus null rather than a compile-time refusal in both cases.
-            // Enums never have dynamic storage, so a missing enum member stays PHP's
-            // compile-time Undefined-property error. Ordinary classes (including readonly
-            // ones) answer the read at run time instead.
-            if !self.enums.contains_key(class_name.trim_start_matches('\\'))
-                && (super::super::super::scope_dynamic_storage::dynamic_property_creation_is_readable(
-                    self, class_name, property,
-                ) || super::super::super::scope_dynamic_storage::class_forbids_dynamic_properties(
-                    self, class_name,
-                ))
-            {
-                return Ok(PhpType::Mixed);
-            }
             return Err(CompileError::new(
                 expr.span,
                 &format!("Undefined property: {}::{}", class_name, property),
             ));
-        }
-        if class_name.is_empty() || self.interfaces.contains_key(class_name) {
-            return Ok(PhpType::Mixed);
-        }
-        if self.awaits_generic_instantiation(class_name) {
-            // Resolved by this round, spliced by the next one. `Mixed` keeps the rest of this
-            // round meaningful; the next sees an ordinary class and types the read properly.
-            return Ok(PhpType::Mixed);
         }
         Err(CompileError::new(
             expr.span,
@@ -593,21 +482,8 @@ impl Checker {
         receiver: &StaticReceiver,
         expr: &Expr,
     ) -> Result<String, CompileError> {
-        // A receiver written `Box<int>::of()` names `Box` until instantiation renames
-        // it, and this pass can run on a generic function's template body — which is
-        // walked and then stripped, never instantiated.
-        let receiver = &receiver.written_class_receiver();
         match receiver {
-            // A generic receiver is instantiated into an ordinary named one before type checking;
-            // a template has no class to reach through.
-            StaticReceiver::Generic(_) => unreachable!(
-                "StaticReceiver::Generic must be instantiated by generics::classes"
-            ),
             StaticReceiver::Named(class_name) => Ok(class_name.as_str().to_string()),
-            StaticReceiver::Dynamic(_) => Err(CompileError::new(
-                expr.span,
-                "Dynamic class access is not supported for a static property",
-            )),
             StaticReceiver::Self_ => self.current_class.as_ref().cloned().ok_or_else(|| {
                 CompileError::new(expr.span, "Cannot use self:: outside class method scope")
             }),
@@ -680,16 +556,5 @@ impl Checker {
                 )
             })?;
         Ok(PhpType::Pointer(Some(normalized)))
-    }
-}
-
-
-/// Whether a property receiver includes PHP null: exactly `Void`, or a union with a `Void`
-/// member. Used to record nullable property reads for the post-typecheck tail-sinking veto.
-fn receiver_type_is_nullable(ty: &PhpType) -> bool {
-    match ty {
-        PhpType::Void => true,
-        PhpType::Union(members) => members.iter().any(|member| matches!(member, PhpType::Void)),
-        _ => false,
     }
 }

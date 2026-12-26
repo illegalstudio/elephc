@@ -5,8 +5,6 @@
 //!
 //! Called from:
 //! - `crate::list_id_prelude::inject_if_used`.
-//! - `crate::list_id_prelude::program_uses_list_identifiers`, which the autoload
-//!   prelude probe calls after name resolution.
 //!
 //! Key details:
 //! - Runs before name resolution, so function `Name`s are raw source text; matched
@@ -31,17 +29,11 @@ pub(super) fn program_uses_list_identifiers(program: &[Stmt]) -> bool {
     program.iter().any(stmt_refs_listid)
 }
 
-/// Returns whether a function name is the identifier-listing surface, compared
-/// case-insensitively on its unqualified last segment.
-///
-/// `timezone_identifiers_list` is the procedural alias. Name resolution rewrites
-/// that alias and `DateTimeZone::listIdentifiers` to `__elephc_list_identifiers`
-/// before the autoload probe scans a loaded file, so the desugared name counts too.
+/// Returns whether a function name is the `timezone_identifiers_list` procedural
+/// alias, compared case-insensitively on its unqualified last segment.
 fn name_is_listid_fn(name: &Name) -> bool {
-    name.last_segment().is_some_and(|segment| {
-        segment.eq_ignore_ascii_case("timezone_identifiers_list")
-            || segment.eq_ignore_ascii_case("__elephc_list_identifiers")
-    })
+    name.last_segment()
+        .is_some_and(|segment| segment.eq_ignore_ascii_case("timezone_identifiers_list"))
 }
 
 /// Returns whether a function name is PHP's `eval` construct.
@@ -117,7 +109,6 @@ fn packed_field_refs_listid(_field: &PackedField) -> bool {
 fn instanceof_target_refs_listid(target: &InstanceOfTarget) -> bool {
     match target {
         InstanceOfTarget::Name(_) => false,
-        InstanceOfTarget::Generic(_) => false,
         InstanceOfTarget::Expr(expr) => expr_refs_listid(expr),
     }
 }
@@ -127,8 +118,6 @@ fn instanceof_target_refs_listid(target: &InstanceOfTarget) -> bool {
 /// `ExprKind` cannot silently bypass detection.
 fn expr_refs_listid(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Runtime(runtime) => runtime.exprs().any(expr_refs_listid),
-        ExprKind::Reference(inner) => expr_refs_listid(inner),
         // `require`/`include` in expression position: recurse into the path expression. This is a
         // transient parser node expanded by the resolver before later passes, but the match must
         // stay exhaustive so a new `ExprKind` cannot silently bypass detection.
@@ -249,9 +238,7 @@ fn expr_refs_listid(expr: &Expr) -> bool {
         ExprKind::ExprCall { callee, args } => {
             expr_refs_listid(callee) || args.iter().any(expr_refs_listid)
         }
-        ExprKind::NewObject { args, .. } | ExprKind::NewGeneric { args, .. } => {
-            args.iter().any(expr_refs_listid)
-        }
+        ExprKind::NewObject { args, .. } => args.iter().any(expr_refs_listid),
         ExprKind::NewDynamic { name_expr, args } => {
             expr_refs_listid(name_expr) || args.iter().any(expr_refs_listid)
         }
@@ -286,8 +273,6 @@ fn stmt_refs_listid(stmt: &Stmt) -> bool {
         StmtKind::RefAssign { .. }
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
-        | StmtKind::Goto(_)
-        | StmtKind::GotoLabel(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::FunctionVariantGroup { .. }
@@ -457,9 +442,8 @@ mod tests {
     //! - `cargo test` through Rust's test harness.
     //!
     //! Key details:
-    //! - Source-form tests match `inject_if_used` before name resolution. The
-    //!   desugared `__elephc_list_identifiers` test matches the autoload probe,
-    //!   which scans files after name resolution rewrites both call forms.
+    //! - Tests parse raw source (pre name-resolution), matching the stage at which
+    //!   `program_uses_list_identifiers` runs inside `inject_if_used`.
 
     use super::*;
 
@@ -474,14 +458,6 @@ mod tests {
     fn detects_procedural_call() {
         assert!(program_uses_list_identifiers(&parse(
             r#"<?php $z = timezone_identifiers_list(DateTimeZone::EUROPE);"#
-        )));
-    }
-
-    /// The function name left by name resolution is detected.
-    #[test]
-    fn detects_desugared_function() {
-        assert!(program_uses_list_identifiers(&parse(
-            r#"<?php $z = __elephc_list_identifiers(128, "");"#
         )));
     }
 

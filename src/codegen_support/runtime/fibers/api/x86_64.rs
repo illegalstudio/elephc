@@ -38,18 +38,15 @@ pub(super) fn emit_throw_state_error_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r12, rdi");                                        // r12 = message bytes pointer
     emitter.instruction("mov r13, rsi");                                        // r13 = message length
 
-    emitter.instruction("mov rax, 56");                                         // request the standard Throwable payload size
+    emitter.instruction("mov rax, 24");                                         // FiberError object size (8 class_id + 16 message property)
     emitter.instruction("call __rt_heap_alloc");                                // rax = freshly allocated payload pointer
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(6))); // materialize the Throwable heap kind word
+    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(4))); // materialize the object heap kind word
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the kind in the uniform heap header
     emitter.instruction("call __rt_object_handle_acquire");                     // bind the new object to its PHP object handle
     abi::emit_load_symbol_to_reg(emitter, "r10", "_fiber_error_class_id", 0);   // r10 = runtime class id of FiberError
     emitter.instruction("mov QWORD PTR [rax], r10");                            // store FiberError class id at the object header
     emitter.instruction("mov QWORD PTR [rax + 8], r12");                        // message property low half = bytes pointer
     emitter.instruction("mov QWORD PTR [rax + 16], r13");                       // message property high half = byte length
-    emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous exception defaults to null
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // _exc_value = the freshly built FiberError
     emitter.instruction("call __rt_throw_current");                             // unwind into the active try/catch chain (no return)
     emitter.instruction("ud2");                                                 // defensive trap: __rt_throw_current must not return here
@@ -199,8 +196,6 @@ pub(super) fn emit_resume_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = receiver fiber state
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // is the fiber currently paused at Fiber::suspend()?
     emitter.instruction("je __rt_fiber_resume_state_ok");                       // proceed only when the fiber is suspended
-    emitter.instruction("mov rax, r13");                                        // retire the transferred input when state validation rejects the resume
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
     abi::emit_symbol_address(emitter, "rdi", "_fiber_msg_not_suspended");       // rdi = pointer to the static error message
     emitter.instruction("mov esi, 43");                                         // rsi = error message length in bytes
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
@@ -249,19 +244,14 @@ pub(super) fn emit_suspend_x86_64(emitter: &mut Emitter) {
     // Raises without returning, so the suspension site's second hook never runs.
     // r12 is NULL on this path, which is exactly what the park recorded.
     super::common::emit_instr_unpark_hook(emitter, "__rt_fiber_suspend_outside_no_instr_x", "r12");
-    emitter.instruction("mov rax, r13");                                        // an invalid suspension still consumes its independent input owner
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
     abi::emit_symbol_address(emitter, "rdi", "_fiber_msg_suspend_outside");     // rdi = pointer to the static error message
     emitter.instruction("mov esi, 33");                                         // rsi = error message length in bytes
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise FiberError; this call does not return
     emitter.label("__rt_fiber_suspend_state_ok");
-    super::super::force_close::suspend_guard(emitter);
     emitter.instruction("cmp QWORD PTR [rip + _unser_active], 0");              // is global unserialize parser state currently owned?
     emitter.instruction("je __rt_fiber_suspend_unserialize_ok_x");              // switching is safe only when no parser context is live
     // Also raises without returning, and also before the switch.
     super::common::emit_instr_unpark_hook(emitter, "__rt_fiber_suspend_unser_no_instr_x", "r12");
-    emitter.instruction("mov rax, r13");                                        // release the rejected transfer before raising the parser-state error
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
     abi::emit_symbol_address(emitter, "rdi", "_fiber_msg_suspend_unserialize"); // rdi = stable FiberError message for the forbidden switch
     emitter.instruction("mov esi, 52");                                         // rsi = error message length in bytes
     emitter.instruction("call __rt_fiber_throw_state_error");                   // raise before publishing a yielded value or Suspended state

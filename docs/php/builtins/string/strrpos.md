@@ -1,6 +1,8 @@
 ---
 title: "strrpos()"
 description: "Finds the numeric position of the last occurrence of a substring."
+sidebar:
+  order: 930
 ---
 
 ## strrpos()
@@ -20,9 +22,8 @@ Finds the numeric position of the last occurrence of a substring.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/string/strrpos.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/string/strrpos.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

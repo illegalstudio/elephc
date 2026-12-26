@@ -16,21 +16,6 @@ use crate::codegen_support::platform::Arch;
 /// Emits every public BCMath runtime entry and its target-specific shared implementation.
 pub(crate) fn emit_bcmath(emitter: &mut Emitter) {
     for (label, slot, common) in [
-        ("__rt_bcnumber_add", "_elephc_bcmath_number_add_fn", "__rt_bcmath_binary"),
-        ("__rt_bcnumber_ceil", "_elephc_bcmath_number_ceil_fn", "__rt_bcmath_unary"),
-        ("__rt_bcnumber_comp", "_elephc_bcmath_number_comp_fn", "__rt_bcmath_comp"),
-        ("__rt_bcnumber_create", "_elephc_bcmath_number_create_fn", "__rt_bcmath_unary"),
-        ("__rt_bcnumber_div", "_elephc_bcmath_number_div_fn", "__rt_bcmath_binary"),
-        ("__rt_bcnumber_divmod", "_elephc_bcmath_number_divmod_fn", "__rt_bcmath_divmod"),
-        ("__rt_bcnumber_floor", "_elephc_bcmath_number_floor_fn", "__rt_bcmath_unary"),
-        ("__rt_bcnumber_mod", "_elephc_bcmath_number_mod_fn", "__rt_bcmath_binary"),
-        ("__rt_bcnumber_mul", "_elephc_bcmath_number_mul_fn", "__rt_bcmath_binary"),
-        ("__rt_bcnumber_pow", "_elephc_bcmath_number_pow_fn", "__rt_bcmath_binary"),
-        ("__rt_bcnumber_powmod", "_elephc_bcmath_number_powmod_fn", "__rt_bcmath_powmod"),
-        ("__rt_bcnumber_round", "_elephc_bcmath_number_round_fn", "__rt_bcmath_round"),
-        ("__rt_bcnumber_sqrt", "_elephc_bcmath_number_sqrt_fn", "__rt_bcmath_unary_scaled"),
-        ("__rt_bcnumber_sub", "_elephc_bcmath_number_sub_fn", "__rt_bcmath_binary"),
-
         ("__rt_bcadd", "_elephc_bcmath_add_fn", "__rt_bcmath_binary"),
         ("__rt_bcsub", "_elephc_bcmath_sub_fn", "__rt_bcmath_binary"),
         ("__rt_bcmul", "_elephc_bcmath_mul_fn", "__rt_bcmath_binary"),
@@ -161,7 +146,7 @@ fn emit_throw_dynamic_bcmath_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x10, x11, [sp, #24]");                             // reload the owned dynamic message pair
     emitter.instruction("stp x10, x11, [x0, #8]");                              // install the throwable message pointer and length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "x0");
     emitter.instruction("str xzr, [x0, #40]");                                  // previous exception defaults to null
     abi::emit_symbol_address(emitter, "x9", "_exc_value");
     emitter.instruction("str x0, [x9]");                                        // publish the active BCMath throwable
@@ -207,7 +192,7 @@ fn emit_throw_dynamic_bcmath_error_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the owned dynamic message length
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // install the throwable message length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
+    crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous exception defaults to null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);          // publish the active BCMath throwable
     emitter.instruction("mov rsp, rbp");                                        // release the dynamic-error frame before unwinding

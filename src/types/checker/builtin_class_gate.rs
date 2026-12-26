@@ -45,20 +45,15 @@ pub(crate) const ALWAYS_REGISTERED_THROWABLES: &[&str] = &[
     "JsonException",
 ];
 
-/// Throwables `inject_builtin_throwables` registers only when the program names them.
+/// Throwables `inject_builtin_throwables` registers that nothing in elephc can raise.
 ///
-/// `AssertionError` is the exception: `assert()` raises it through `_assertion_error_class_id`,
-/// so `throwables_to_register` also registers it for a program that calls `assert` or spells the
-/// name as a callable string. An unmatched `match` ends in `Terminator::Fatal` rather than
-/// throwing `UnhandledMatchError` — a real gap against reference PHP, and closing it will give
-/// the class the EIR reference that makes it survive this gate on its own.
+/// Neither has a `_*_class_id` symbol: `assert()` is not implemented, so `AssertionError` has no
+/// producer; and an unmatched `match` ends in `Terminator::Fatal` rather than throwing
+/// `UnhandledMatchError` — a real gap against reference PHP, and closing it will give the class
+/// the EIR reference that makes it survive this gate on its own.
 const UNRAISED_THROWABLES: &[&str] = &[
     "AssertionError",
     "UnhandledMatchError",
-    "ClosedGeneratorException",
-    "CompileError",
-    "ParseError",
-    "RequestParseBodyException",
 ];
 
 /// (class, parent) for the SPL exception hierarchy, in `builtin_spl_exceptions` order.
@@ -120,12 +115,9 @@ fn spl_pulls_in_every_exception(spl_surface_registered: bool) -> bool {
 /// it against the codegen list.
 ///
 /// THREE THINGS REGISTER EVERYTHING, and each names its class somewhere no static walk can read.
-/// A runtime-sourced or unparsable `eval` resolves names at runtime, and
-/// `codegen::eval_constructor_helpers::BUILTIN_THROWABLE_CONSTRUCTOR_CLASSES` emits a
-/// constructor bridge for all twenty-five for exactly that reason; a parsable literal fragment
-/// is scanned as inline code instead and registers only the throwables its source names, unless
-/// it carries a dynamic hazard of its own. `unserialize` reads its class name out of its DATA.
-/// And `new $c` with a
+/// `eval` resolves names at runtime, and `codegen::eval_constructor_helpers::
+/// BUILTIN_THROWABLE_CONSTRUCTOR_CLASSES` emits a constructor bridge for all twenty-five for
+/// exactly that reason. `unserialize` reads its class name out of its DATA. And `new $c` with a
 /// computed name reaches every entry in
 /// `codegen_support::dynamic_new::supported_dynamic_new_builtin_class_names`, which contains all
 /// of these. It widens even when a literal assigned the variable earlier, because at the `new`
@@ -157,12 +149,6 @@ pub(crate) fn throwables_to_register(
         if program_names(&usage, name) {
             insert_with_ancestors(name, &mut wanted);
         }
-    }
-    // `__rt_assert` raises AssertionError by id, for a direct call and for a callable string
-    // (`call_user_func('assert', ...)`); a name computed at run time finds it unregistered and
-    // the runtime falls back to `Error`.
-    if usage.references("assert") || usage.literals.contains(&php_symbol_key("assert")) {
-        wanted.insert("AssertionError".to_string());
     }
     if spl_pulls_in_every_exception(spl_surface_registered) {
         for (name, _) in SPL_EXCEPTION_PARENTS {
@@ -249,13 +235,7 @@ fn insert_with_ancestors(name: &str, wanted: &mut HashSet<String>) {
         current = SPL_EXCEPTION_PARENTS
             .iter()
             .find(|(child, _)| *child == class_name)
-            .map(|(_, parent)| *parent)
-            .or_else(|| match class_name {
-                "ParseError" => Some("CompileError"),
-                "CompileError" => Some("Error"),
-                "ClosedGeneratorException" | "RequestParseBodyException" => Some("Exception"),
-                _ => None,
-            });
+            .map(|(_, parent)| *parent);
     }
 }
 
@@ -291,14 +271,6 @@ mod tests {
         ] {
             assert!(!wanted.contains(name), "{name} should have been gated out");
         }
-    }
-
-    /// `assert()` raises AssertionError with no class name in the source, directly or through a
-    /// callable string.
-    #[test]
-    fn calling_assert_registers_assertion_error() {
-        assert!(registered("<?php assert($x > 1);").contains("AssertionError"));
-        assert!(registered("<?php call_user_func('assert', false);").contains("AssertionError"));
     }
 
     /// Naming `RuntimeException` alone must register it without dragging in the SPL surface.
@@ -363,10 +335,8 @@ mod tests {
         assert!(wanted.contains("ReflectionException"));
     }
 
-    /// The cases where the class name is somewhere no static walk can read it: resolved at
-    /// runtime by an eval whose source is itself only known at runtime, by a computed call or
-    /// `new $c` inside a literal eval, carried in unserialize's payload, or computed into a
-    /// `new $c`.
+    /// The three cases where the class name is somewhere no static walk can read it: resolved at
+    /// runtime by eval, carried in unserialize's payload, or computed into a `new $c`.
     ///
     /// The last is the one that nearly slipped through. Every builtin throwable is in
     /// `supported_dynamic_new_builtin_class_names`, so `new $c` can construct any of them, and
@@ -376,9 +346,7 @@ mod tests {
     #[test]
     fn a_name_no_walk_can_read_registers_everything() {
         for source in [
-            "<?php eval($argv[1]);",
-            "<?php eval('$c = $argv[1]; throw new $c(\"x\");');",
-            "<?php eval('include $argv[1];');",
+            "<?php eval('throw new DomainException(\"x\");');",
             "<?php $e = unserialize($payload);",
             "<?php $c = $argv[1]; throw new $c('x');",
         ] {
@@ -387,17 +355,6 @@ mod tests {
                 assert!(wanted.contains(name), "{name} missing for: {source}");
             }
         }
-    }
-
-    /// A literal eval is read like inline code: the throwable its source names is registered
-    /// with its ancestors, and the rest of the family stays out.
-    #[test]
-    fn a_literal_eval_registers_only_the_throwables_its_source_names() {
-        let wanted = registered("<?php eval('throw new DomainException(\"x\");');");
-        assert!(wanted.contains("DomainException"));
-        assert!(wanted.contains("LogicException"));
-        assert!(!wanted.contains("RangeException"));
-        assert!(!wanted.contains("ReflectionException"));
     }
 
     /// `new $c` widens even when a literal assigned `$c` earlier, and that is not laziness: at

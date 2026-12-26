@@ -1,6 +1,8 @@
 ---
 title: "is_readable() - internals"
 description: "Compiler internals for is_readable(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 282
 ---
 
 ## `is_readable()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for is_readable(): lowering path, type checks, 
 ## Where it lives
 
 - **Signature**: [`src/builtins/io/is_readable.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/io/is_readable.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

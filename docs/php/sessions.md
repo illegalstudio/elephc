@@ -226,11 +226,10 @@ The layer also carries the compile-time-baked `opcache.*` block (see
 [OPcache](opcache.md)):
 `ini_get('opcache.enable')` reports its raw INI string,
 `ini_set()` on an `opcache.*` key reports failure because the value is baked
-into the binary, and the unfiltered `ini_get_all()` returns both blocks together
-with the Core, `standard` and mbstring directives elephc models (`memory_limit`,
-`include_path`, `max_execution_time`, `zend.assertions`, `assert.*`,
-`highlight.*`, `mbstring.*`), all sorted ascending by name. A directive elephc
-does not model still returns `false` from `ini_get()`/`ini_set()`.
+into the binary, and the unfiltered `ini_get_all()` returns both blocks —
+`session.*` first, in registration order, then `opcache.*`, sorted ascending.
+Any directive outside those two blocks still returns `false` from
+`ini_get()`/`ini_set()`.
 
 `ini_get_all($extension)` filters by module name the way php-src does: the name
 is matched VERBATIM against the lowercase module registry with no case folding,
@@ -279,11 +278,9 @@ server reads the body frame-by-frame and, before
 your handler runs, writes a progress array into the session file so a concurrent
 poll request can observe how far the upload has advanced.
 
-Tracking is **off by default** since PHP 8.5.13 (the serializer-mismatch
-advisory, CVE-2026-115560). It activates only when
-`session.upload_progress.enabled` is on, the request is a multipart upload, and
-it supplies a valid session ID. Non-cookie IDs are accepted when
-`session.use_only_cookies` is off. The progress key is
+Tracking activates when `session.upload_progress.enabled` is on, the request is
+a multipart upload, and it supplies a valid session ID. Non-cookie IDs are
+accepted when `session.use_only_cookies` is off. The progress key is
 taken from a form field named `session.upload_progress.name` (default
 `PHP_SESSION_UPLOAD_PROGRESS`), which must appear **before** the file fields, as
 in PHP. The value is stored under `$_SESSION[session.upload_progress.prefix . $value]`
@@ -318,22 +315,11 @@ every file and the whole entry are marked `done => true`. If
 so the upload request's own handler never sees it — matching PHP, where only a
 concurrent poll request observes the intermediate states.
 
-The trigger-field value becomes part of a `$_SESSION` key, so it is written with
-the same structural rules as a session key: a value containing the `php`
-serializer's `|` entry separator (or a NUL) is not tracked, and `php_binary` keys
-above 127 bytes are skipped. The upload itself still completes; only its progress
-report is unavailable. Client filenames and field names in the progress snapshot
-have `|` and NUL percent-encoded as `%7C` and `%00`, so a session file written
-with one serializer can never smuggle an extra serialized entry into a `php`
-reader configured with a different serializer. `$_FILES['name']` still carries
-the exact client filename.
-
 Because elephc has no `php.ini`, the `enabled` and `cleanup` directives can be
 seeded before the worker/broker/handler process tree is created from the
 `ELEPHC_SESSION_UPLOAD_PROGRESS_ENABLED` /
 `ELEPHC_SESSION_UPLOAD_PROGRESS_CLEANUP` environment variables (mirroring
-`session.auto_start`); when unset, progress tracking is **disabled** and cleanup
-is enabled, matching PHP 8.5.13. Configuration needed
+`session.auto_start`); otherwise they use the PHP defaults. Configuration needed
 before the body drain can also be supplied through `ELEPHC_SESSION_NAME`,
 `ELEPHC_SESSION_SAVE_PATH`, `ELEPHC_SESSION_SERIALIZE_HANDLER`, and
 `ELEPHC_SESSION_USE_ONLY_COOKIES`. These deployment values seed both the
@@ -341,52 +327,15 @@ pre-handler upload tracker and the request's later `session_start()`, so the
 cookie name, file path, serializer, and transport policy cannot diverge between
 the two phases.
 
-While `session.upload_progress.enabled` is on, PHP 8.5.13 rejects runtime
-changes to session ini settings, and elephc does the same. `ini_set()`,
-`ini_restore()`, `session_start([...])` options, `session_name()`,
-`session_save_path()`, `session_cache_limiter()`, `session_cache_expire()`,
-`session_set_cookie_params()`, `session_module_name()`, and
-`session_set_save_handler()` throw
-`Error: Session ini settings cannot be changed at runtime when session.upload_progress.enabled is On`.
-The upload-progress rule runs before the active-session `false` path, matching
-php-src's modify handlers, so an active session throws rather than silently
-returning `false`.
-Configure `session.serialize_handler` and the other session directives in the
-deployment environment before the worker starts instead of changing them from
-request code.
-
 Notes and limitations specific to elephc:
 
 - Progress writes support `php`, `php_serialize`, and `php_binary` session
   serialization.
 - `tmp_name` is always the empty string: uploads are buffered in memory rather
   than spooled to a temporary file, so there is no temp path to report.
-- `ELEPHC_SESSION_SERIALIZE_HANDLER` must be identical for every server that
-  shares a `save_path`. Mixing serializers over one session store is not a
-  supported deployment: a file written by one format can be ambiguous to a
-  reader configured for another (the same guidance applies to PHP's
-  `session.serialize_handler`).
 - The web worker buffers a request's body before its handler runs, so an
   upload request cannot observe its **own** intermediate progress; a separate
   concurrent request must poll the session to read live progress.
-
-### Session security boundaries
-
-- `session_start()` deserializes stored values and runs `__wakeup()` /
-  `__unserialize()` on stored objects. As in PHP, do not put untrusted data into
-  `$_SESSION` in a shape that could hydrate an object, and never share a
-  `save_path` with a deployment whose `ELEPHC_SESSION_SERIALIZE_HANDLER` differs.
-- Session IDs are validated as a whole, including embedded NUL bytes: a
-  client-supplied value such as `validprefix\0junk` is rejected instead of being
-  truncated to the valid prefix. Only `a-zA-Z0-9,-` IDs of 1-256 bytes are
-  accepted.
-- The `php` and `php_binary` readers refuse a file that is exactly one complete
-  serialized value (the `php_serialize` layout) instead of splitting it into
-  `key|value` entries. A file written by the wrong handler therefore cannot
-  inject an object even when application data happens to contain `|`.
-- Prefer `session.use_strict_mode=1`, keep `save_path` outside the document root
-  and private to the server user, and enable `session.upload_progress` only
-  when progress reporting is actually needed.
 
 ## URL rewriting (`session.use_trans_sid`)
 
@@ -442,7 +391,7 @@ Three runnable `--web` examples live under `examples/`:
   rewriting: same-origin links, forms, and a `Location:` redirect gain the
   session id while off-host and `mailto:` URLs are left untouched.
 
-Each compiles with `cargo run -- build --web examples/<name>/main.php` and runs as a
+Each compiles with `cargo run -- --web examples/<name>/main.php` and runs as a
 standalone server binary.
 
 ## Limitations

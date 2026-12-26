@@ -1,6 +1,8 @@
 ---
 title: "bcceil()"
 description: "Rounds an arbitrary-precision decimal number up to an integer."
+sidebar:
+  order: 553
 ---
 
 ## bcceil()
@@ -18,9 +20,8 @@ Rounds an arbitrary-precision decimal number up to an integer.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/math/bcceil.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/math/bcceil.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

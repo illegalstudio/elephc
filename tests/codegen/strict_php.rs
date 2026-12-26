@@ -28,7 +28,7 @@ fn compile_strict_cli_and_run(source: &str) -> String {
         .expect("failed to run elephc CLI");
     assert!(
         compile_out.status.success(),
-        "elephc build --strict-php failed: {}",
+        "elephc --strict-php failed: {}",
         String::from_utf8_lossy(&compile_out.stderr)
     );
 
@@ -38,6 +38,8 @@ fn compile_strict_cli_and_run(source: &str) -> String {
         output.status.success(),
         "strict-compiled binary exited with error"
     );
+
+    let _ = fs::remove_dir_all(&dir);
     String::from_utf8(output.stdout).unwrap()
 }
 
@@ -57,6 +59,8 @@ fn compile_cli_expect_error(source: &str, flags: &[&str]) -> String {
         !compile_out.status.success(),
         "expected elephc to fail with flags {flags:?}, but it succeeded"
     );
+
+    let _ = fs::remove_dir_all(&dir);
     String::from_utf8_lossy(&compile_out.stderr).into_owned()
 }
 
@@ -93,39 +97,6 @@ echo ptr_get(41);
 "#,
     );
     assert_eq!(out, "42");
-}
-
-/// Reflection of a user declaration wins over an Elephc-only builtin signature with the same name.
-#[test]
-fn test_strict_php_reflection_uses_shadowing_user_signature() {
-    let out = compile_strict_cli_and_run(
-        r#"<?php
-function ptr_get(int $left, int $right): int { return $left + $right; }
-$dump = (new ReflectionParameter("ptr_get", 0))->getDeclaringFunction()->__toString();
-echo strpos($dump, "Parameters [2]") !== false ? "2" : "0";
-echo strpos($dump, 'int $left') !== false ? "L" : "l";
-echo strpos($dump, 'int $right') !== false ? "R" : "r";
-echo strpos($dump, "<user>") !== false ? "U" : "u";
-echo (new ReflectionParameter("ptr_get", 0))->getDeclaringFunction()->isInternal() ? "I" : "U";
-"#,
-    );
-    assert_eq!(out, "2LRUU");
-}
-
-/// Reflection keeps a strict-php user declaration's signature when it shadows an extension name.
-#[test]
-fn test_strict_php_reflection_dump_uses_shadowing_user_signature() {
-    let out = compile_strict_cli_and_run(
-        r#"<?php
-function ptr_get(int $left, int $right): int { return $left + $right; }
-$dump = (new ReflectionParameter("ptr_get", 0))->getDeclaringFunction()->__toString();
-echo strpos($dump, "Parameters [2]") !== false ? "2" : "0";
-echo strpos($dump, 'int $left') !== false ? "L" : "l";
-echo strpos($dump, 'int $right') !== false ? "R" : "r";
-echo strpos($dump, "<user>") !== false ? "U" : "u";
-"#,
-    );
-    assert_eq!(out, "2LRU");
 }
 
 /// Verifies every call form dispatches a strict-hidden extension builtin name to the user
@@ -246,7 +217,7 @@ fn test_strict_php_extension_syntax_fails() {
 /// Verifies strict PHP accepts an otherwise unused define for mixed PHP/LFC projects.
 #[test]
 fn test_strict_php_with_unused_define_is_valid() {
-    let output = compile_cli_file_and_run_with_flags(
+    let output = compile_cli_file_and_run(
         "<?php echo 1;",
         &["--strict-php", "--define", "FEATURE"],
     );
@@ -298,7 +269,7 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
         .expect("failed to run elephc CLI");
     assert!(
         compile_out.status.success(),
-        "elephc build --strict-php failed: {}",
+        "elephc --strict-php failed: {}",
         String::from_utf8_lossy(&compile_out.stderr)
     );
 
@@ -308,6 +279,8 @@ fn compile_strict_cli_and_run_expect_failure(source: &str) -> String {
         !output.status.success(),
         "expected the strict binary to fail at runtime"
     );
+
+    let _ = fs::remove_dir_all(&dir);
     format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-**Source:** `crates/elephc-chopper/src/syntax/parser/` — `expr/`, `stmt/`, `control.rs`, `attributes.rs`, `keyword_name.rs`, `ast/`, `mod.rs`
+**Source:** `src/parser/` — `expr/`, `stmt/`, `control.rs`, `attributes.rs`, `keyword_name.rs`, `ast/`, `mod.rs`
 
 The parser takes the token stream from the [lexer](the-lexer.md) and builds an **Abstract Syntax Tree** (AST) — a tree structure that represents the program's meaning, not just its text.
 
@@ -32,7 +32,7 @@ The tree encodes that `2 * 3` happens before `+ 1` — **operator precedence** i
 
 ## The AST types
 
-**File:** `crates/elephc-chopper/src/syntax/parser/ast/`
+**File:** `src/parser/ast/`
 
 The AST has two main node types:
 
@@ -48,7 +48,6 @@ Things that have a value:
 | `BoolLiteral(bool)` | `true`, `false` | |
 | `Null` | `null` | |
 | `Variable(String)` | `$x` | Name without `$` |
-| `Reference(Expr)` | `[&$x]`, `$arr[0] = &$x` | `&$place` inside an array literal or an array/property reference assignment. The wrapper marks storage aliasing; ordinary expression contexts lower its inner value. |
 | `BinaryOp { left, op, right }` | `$a + $b` | See operator table below |
 | `InstanceOf { value, target }` | `$obj instanceof User`, `$obj instanceof $className` | Class/interface runtime type check. The target is either a named class/interface target or a dynamic target expression. |
 | `Negate(Expr)` | `-$x` | Unary minus |
@@ -83,7 +82,6 @@ Things that have a value:
 | `IncludeValue { path, once, required }` | `$x = require 'f.php';`, `return include $p;` | Transient node for an `include`/`require` used in expression position. The resolver fully expands it (inlining the included file in the caller's scope and capturing its top-level `return`), so no later phase ever sees it. |
 | `ConstRef(Name)` | `MAX_RETRIES`, `Config\PORT`, `\App\Config\PORT` | Reference to a user-defined constant |
 | `NewObject { class_name, args }` | `new Point(1, 2)`, `new App\Model\User()` | Object instantiation |
-| `NewGeneric { class_type, args }` | `new Box<int>(5)` | Construction of a generic class at explicit type arguments; `class_type` is always a `TypeExpr::GenericClass`. Lives only between parsing and monomorphization, which rewrites it to an ordinary `NewObject` naming the instantiated class. |
 | `NewDynamic { name_expr, args }` | `new $cls(1, 2)` | Object instantiation where the class name comes from a runtime string expression. Resolved through the runtime class table at codegen time (`__rt_new_by_name`). |
 | `NewScopedObject { receiver, args }` | `new self()`, `new static()`, `new parent()` | Object instantiation against a static receiver. Distinct from `NewObject` (which carries a fixed `Name`) so codegen can honour late static binding for `static`. |
 | `NewDynamicObject { class_name, fallback_class, required_parent, args }` | (internal) | Synthetic factory used by compiler-provided methods that construct an object from a runtime class-string while constraining it to a known parent class. Not produced from source syntax. |
@@ -105,17 +103,8 @@ Things that have a value:
 | `ClassConstant { receiver }` | `MyClass::class`, `\App\C::class`, `self::class`, `parent::class`, `static::class` | The PHP `::class` reflection literal. Codegen lowers it to a string literal carrying the fully-qualified class name. `static::class` follows late static binding. |
 | `ObjectClassName { object }` | `$object::class`, `make_object()::class` | Runtime `::class` lookup for an object-valued expression. The object expression remains structural so later passes evaluate it once and read its concrete runtime class. |
 | `ScopedConstantAccess { receiver, name }` | `MyClass::LIMIT`, `self::DEFAULT_SIZE` | User-declared class constant access through `::`; later phases resolve the receiver and constant metadata. |
-| `Runtime(RuntimeExpr)` | (runtime fragments) | Source-level syntax retained for interpretation before compiler-specific desugaring (`ast/runtime.rs`): unary plus, computed object-member calls, static members with a computed class or member, explicit generic calls, and statement-position writes. Built by the shared parser in runtime fragment mode and consumed by Magician's AST lowering. |
 
 ### Statements (`Stmt`)
-
-The parser also emits synthetic statement groups. Their structure can carry
-checker specializations, such as nested appends into an empty array, and
-source-map boundaries. File and namespace statement lists expose groups that
-contain declarations before function discovery. Name resolution reuses the same
-rule for transformed programs. Both stages preserve ordinary lowered groups. Flattening
-every synthetic group can change types, autovivification and source maps.
-
 
 Things that do something:
 
@@ -136,14 +125,12 @@ Each `Stmt` also carries a source `span` and an `attributes` list. The list is p
 | `NestedArrayAssign { target, value }` | `$arr[0][1] = 5;`, `$obj->items[0] = 5;` |
 | `ArrayPush { array, value }` | `$arr[] = 5;` |
 | `TypedAssign { type_expr, name, value }` | `int $x = 42;`, `buffer<int> $xs = buffer_new<int>(8);` |
-| `FunctionDecl { name, type_params, params, param_attributes, variadic, variadic_by_ref, variadic_type, return_type, by_ref_return, body }` | `function foo(int $a, &$b, string $c = "x"): string { }`, `function &ref(): int { ... }` , params is `Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>` where the tuple stores name, declared type, default value, and `is_ref` (pass by reference). `param_attributes` stores the PHP 8 attribute groups attached to each parameter (aligned with `params`, plus the variadic when present). `variadic` is `Option<String>` for variadic parameters (`...$args`), `variadic_by_ref` is `true` for a by-reference variadic (`&...$args`), `variadic_type` is the optional declared element type on that variadic (`int ...$xs`), `return_type` is an optional declared `TypeExpr`, and `by_ref_return` is `true` when declared `function &f()` so calls return a reference (alias) to the returned lvalue rather than a copy |
+| `FunctionDecl { name, params, param_attributes, variadic, variadic_by_ref, variadic_type, return_type, by_ref_return, body }` | `function foo(int $a, &$b, string $c = "x"): string { }`, `function &ref(): int { ... }` — params is `Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>` where the tuple stores name, declared type, default value, and `is_ref` (pass by reference). `param_attributes` stores the PHP 8 attribute groups attached to each parameter (aligned with `params`, plus the variadic when present). `variadic` is `Option<String>` for variadic parameters (`...$args`), `variadic_by_ref` is `true` for a by-reference variadic (`&...$args`), `variadic_type` is the optional declared element type on that variadic (`int ...$xs`), `return_type` is an optional declared `TypeExpr`, and `by_ref_return` is `true` when declared `function &f()` so calls return a reference (alias) to the returned lvalue rather than a copy |
 | `FunctionVariantGroup { name, variants }` | Internal resolver metadata for include-loaded hidden function implementations behind one public name |
 | `FunctionVariantMark { name, variant }` | Internal include-body marker that activates the hidden function variant loaded at that runtime include point |
 | `Return(Option<Expr>)` | `return $x;` or `return;` |
 | `Break(usize)` | `break;`, `break 2;` |
 | `Continue(usize)` | `continue;`, `continue 2;` |
-| `Goto(String)` | `goto name;`. Exists only until `goto` lowering, which runs on each file right after conditional compilation and rewrites every jump into loops and `continue N` |
-| `GotoLabel(String)` | `name:` at statement position. Validated and removed by `goto` lowering; later passes treat one as a statement that does nothing |
 | `Include { path, once, required }` | `include 'file.php';` |
 | `IncludeOnceMark { label }` | Internal resolver lowering for regular `include` / `require`, marking the resolved file as loaded for later `*_once` guards |
 | `IncludeOnceGuard { label, body }` | Internal resolver lowering for `include_once` / `require_once`; codegen checks a per-file flag before emitting the guarded body |
@@ -158,11 +145,11 @@ Each `Stmt` also carries a source `span` and an `attributes` list. The list is p
 | `ListUnpack { vars, value }` | `[$a, $b] = [1, 2];` for simple local positional destructuring; skipped, keyed, nested, and non-local destructuring patterns lower to `Synthetic` assignment statements |
 | `Global { vars }` | `global $x, $y;` — declares variables as referencing global storage |
 | `StaticVar { name, init }` | `static $count = 0;` — declares a variable that persists across function calls. `static $count;` without an initializer is also accepted and desugars to `init = null`, matching PHP |
-| `ClassDecl { name, generics, extends, implements, is_abstract, is_final, is_readonly_class, trait_uses, properties, constants, methods }` | `final readonly class Point extends Shape implements Named { use NamedTrait; ... }` |
-| `EnumDecl { name, generics, backing_type, cases, implements, trait_uses, methods, constants }` | `enum Status: int { case Ok = 1; case Err = 2; }` , `trait_uses` holds `use Trait;` clauses inside the enum body, flattened into enum method metadata by the checker |
+| `ClassDecl { name, extends, implements, is_abstract, is_final, is_readonly_class, trait_uses, properties, constants, methods }` | `final readonly class Point extends Shape implements Named { use NamedTrait; ... }` |
+| `EnumDecl { name, backing_type, cases, implements, trait_uses, methods, constants }` | `enum Status: int { case Ok = 1; case Err = 2; }` — `trait_uses` holds `use Trait;` clauses inside the enum body, flattened into enum method metadata by the checker |
 | `PackedClassDecl { name, fields }` | `packed class Vec2 { public float $x; public float $y; }` |
-| `InterfaceDecl { name, generics, extends, properties, methods, constants }` | `interface Named extends Stringable { public string $name { get; } public function name(): string; }` |
-| `TraitDecl { name, generics, trait_uses, properties, constants, methods }` | `trait Named { public const KIND = "name"; ... }` — `generics` holds the type parameters of `trait Holder<T>`, `None` for an ordinary trait |
+| `InterfaceDecl { name, extends, properties, methods, constants }` | `interface Named extends Stringable { public string $name { get; } public function name(): string; }` |
+| `TraitDecl { name, trait_uses, properties, constants, methods }` | `trait Named { public const KIND = "name"; ... }` |
 | `PropertyAssign { object, property, value }` | `$p->x = 10;` |
 | `StaticPropertyAssign { receiver, property, value }` | `Counter::$count = 10;`, `self::$count = 10;` |
 | `StaticPropertyArrayPush { receiver, property, value }` | `Counter::$items[] = 10;`, `self::$items[] = 10;` |
@@ -176,7 +163,7 @@ Each `Stmt` also carries a source `span` and an `attributes` list. The list is p
 
 Constructor property promotion is normalized during class-body parsing. A parameter such as `public int $id` in `__construct` becomes a `ClassProperty` plus a synthetic leading `PropertyAssign` statement equivalent to `$this->id = $id;`. Parameter defaults stay on the constructor signature rather than `ClassProperty.default`, matching PHP's distinction between promoted parameter defaults and property defaults. By-reference promoted parameters preserve a `by_ref` flag on the generated property so codegen can bind the property slot to the referenced argument or to a heap reference cell when a default value is used. Later passes otherwise see ordinary properties and ordinary constructor assignments.
 
-There is no `Declare` statement kind. `declare(directive=literal, ...)` is parsed by `crates/elephc-chopper/src/syntax/parser/stmt/declare.rs` and lowered directly to `Synthetic`: the statement form `declare(strict_types=1);` becomes an empty `Synthetic(vec![])`, while the block form `declare(ticks=1) { ... }` (single statement, braced block, or alternative `: ... enddeclare;` syntax) becomes a `Synthetic` wrapping the body statements so they execute in the enclosing scope. Directive values must be literals; the parser enforces PHP's rules that `strict_types` takes only `0` or `1`, must be the very first statement in the script, and cannot use block mode. `encoding` is compile-time syntax only. `ticks` sets the value `crates/elephc-chopper/src/syntax/parser/ticks.rs` tracks for the file: after each statement, `parse_stmt` asks that module to wrap the statement as `Synthetic([stmt, \__elephc_tick(N);])` when php-src would emit a `TICKS` opcode after it (per item for `echo`/`global`/`static`/`unset` lists), and the internal `__elephc_tick` builtin lowers to a Core operation that counts statements and runs the tick functions. `strict_types` is applied: once the directive passes those checks, the parser records it on its per-file source profile (`crate::source::declare_strict_types`), which stamps `Stmt::strict_types` on every statement parsed afterwards. Because PHP requires the directive to be the file's first statement, "afterwards" is exactly "the rest of this file", and the flag survives include/autoload merging so the type checker can pick strict or coercive parameter binding per call site (`src/types/param_binding.rs`).
+There is no `Declare` statement kind. `declare(directive=literal, ...)` is parsed by `src/parser/stmt/declare.rs` and lowered directly to `Synthetic`: the statement form `declare(strict_types=1);` becomes an empty `Synthetic(vec![])`, while the block form `declare(ticks=1) { ... }` (single statement, braced block, or alternative `: ... enddeclare;` syntax) becomes a `Synthetic` wrapping the body statements so they execute in the enclosing scope. Directive values must be literals; the parser enforces PHP's rules that `strict_types` takes only `0` or `1`, must be the very first statement in the script, and cannot use block mode. `ticks` and `encoding` are compile-time syntax only, but `strict_types` is applied: once the directive passes those checks, the parser records it on its per-file source profile (`crate::source::declare_strict_types`), which stamps `Stmt::strict_types` on every statement parsed afterwards. Because PHP requires the directive to be the file's first statement, "afterwards" is exactly "the rest of this file", and the flag survives include/autoload merging so the type checker can pick strict or coercive parameter binding per call site (`src/types/param_binding.rs`).
 
 ### Statement dispatch
 
@@ -193,7 +180,7 @@ At statement level, parsing is split between `parser/mod.rs` and the `stmt/` sub
 | `Interface` | Interface declaration |
 | `Trait` | Trait declaration |
 | `Function` | Function declaration |
-| `Namespace` | Namespace declaration, or an expression statement when `\` follows (a relative name such as `namespace\helper();`) |
+| `Namespace` | Namespace declaration |
 | `Use` | Namespace import declaration |
 | `Declare` | `declare(...)` directive; lowers to `Synthetic` (see above) |
 | `Return` | Return statement |
@@ -243,15 +230,9 @@ Parsed type annotations use `TypeExpr` before the checker resolves them into
 
 ```
 Int  Float  Bool  False  Str  Void  Never  Iterable
-Array(Box<TypeExpr>)  AssocArray { key, value }
-Ptr(Option<Name>)  Buffer(Box<TypeExpr>)  Named(Name)
-GenericClass { name, args }  CallableSig { params, ret }
+Array(Box<TypeExpr>)  Ptr(Option<Name>)  Buffer(Box<TypeExpr>)  Named(Name)
 Nullable(Box<TypeExpr>)  Union(Vec<TypeExpr>)  Intersection(Vec<TypeExpr>)
 ```
-
-A nested pointer target is encoded in the `Ptr` name, for example
-`ptr<ptr<u8>>` becomes `Ptr(Some(Name::unqualified("ptr<u8>")))`. Class-name consumers
-unwrap nested target strings with `names::pointer_target_leaf` or `pointer_target_leaf_name`.
 
 `Iterable` represents PHP's `iterable` pseudo-type in parameter, return,
 property, and typed-local annotations. `False` is PHP's literal `false` type,
@@ -260,19 +241,6 @@ type of a typed array annotation. Nullable shorthand (`?T`), explicit unions
 (`T|U`), and PHP 8.1 intersections (`A&B`, where every member must be a
 class/interface type) are represented separately so the checker can reject
 invalid forms such as `?T|U` and normalize accepted declarations.
-
-`AssocArray` is the declared `array<K, V>` hash layout, distinct from the
-packed `array<T>` represented by `Array`. `GenericClass` names a class or
-interface with type arguments; specialization rewrites it to an ordinary
-`Named` type. `CallableSig` carries parameter and return annotations for
-checking and inference while preserving ordinary callable descriptor storage.
-
-Generic function and method declarations carry `type_params`; explicit calls
-carry `type_args`. Class-like declarations carry optional `generics` metadata.
-`NewGeneric { class_type, args }`, generic static receivers, and generic
-`instanceof` targets are transient forms rewritten to ordinary concrete class
-references by specialization before EIR lowering. See
-[Generics](../beyond-php/generics.md).
 
 ### Class-related types
 
@@ -284,29 +252,21 @@ references by specialization before EIR lowering. See
 | `Attribute` | `name`, `args`, `span` | A PHP 8 attribute entry from a `#[...]` group. The parser validates names and optional argument expressions. Class, method, property, and method-parameter names plus supported literal args feed `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, and the supported Reflection `getAttributes()` APIs. Method parameter names, positions, optional/variadic/by-reference flags, declared-type presence, and method-parameter attributes feed the supported `ReflectionMethod::getParameters()` / `ReflectionParameter` slice. |
 | `AttributeGroup` | `attributes`, `span` | One bracketed attribute group. Declaration sites can carry one or more groups. |
 | `EnumCaseDecl` | `name`, `value`, `span`, `attributes` | A backed or unit enum case declaration, with declaration-level attributes preserved in the AST. |
-| `ClassConst` | `name`, `visibility`, `is_final`, `type_expr`, `value`, `span`, `attributes` | A class, interface, or trait constant declaration. A declarator list (`const A = 1, B = 2;`) yields one entry per name, and `span` covers that entry's own declarator (`B = 2`). |
-| `ClassProperty` | `name`, `visibility`, `set_visibility`, `type_expr`, `hooks`, `readonly`, `is_final`, `is_static`, `is_abstract`, `by_ref`, `is_promoted`, `default`, `span`, `attributes` | A property declaration inside a class, trait, or interface, optionally carrying separate setter visibility, a parsed property type declaration, hook contract, static-property marker, by-reference promotion marker, or declaration-level attributes. A declarator list (`public int $a = 1, $b;`) yields one entry per name, and a class-body entry's `span` covers its own declarator (`$a = 1`) |
-| `ClassMethod` | `name`, `type_params`, `visibility`, `is_static`, `is_abstract`, `is_final`, `has_body`, `params`, `param_attributes`, `variadic`, `return_type`, `body`, `span`, `attributes` | A method declaration inside a class, trait, or interface, including source-order parameter attribute groups |
+| `ClassConst` | `name`, `visibility`, `is_final`, `value`, `span`, `attributes` | A class, interface, or trait constant declaration. A declarator list (`const A = 1, B = 2;`) yields one entry per name, and `span` covers that entry's own declarator (`B = 2`). |
+| `ClassProperty` | `name`, `visibility`, `type_expr`, `hooks`, `readonly`, `is_final`, `is_static`, `is_abstract`, `by_ref`, `default`, `span`, `attributes` | A property declaration inside a class, trait, or interface, optionally carrying a parsed property type declaration, hook contract, static-property marker, by-reference promotion marker, or declaration-level attributes. A declarator list (`public int $a = 1, $b;`) yields one entry per name, and a class-body entry's `span` covers its own declarator (`$a = 1`) |
+| `ClassMethod` | `name`, `visibility`, `is_static`, `is_abstract`, `is_final`, `has_body`, `params`, `param_attributes`, `variadic`, `return_type`, `body`, `span`, `attributes` | A method declaration inside a class, trait, or interface, including source-order parameter attribute groups |
 | `CatchClause` | `exception_types`, `variable`, `body` | A catch arm. `exception_types` supports both single-type and PHP-style multi-catch (`TypeA | TypeB`), and `variable` is optional for PHP 8-style `catch (Exception)` |
-| `StaticReceiver` | `Named(Name)`, `Generic(TypeExpr)`, `Self_`, `Static`, `Parent`, `Dynamic(Box<Expr>)` | Left-hand side of `ClassName::method()`, `self::method()`, `static::method()`, and `parent::method()`. `Generic` holds a generic class named with type arguments (`Box<int>::of(1)`) until monomorphization collapses it to `Named`. `Dynamic` is the runtime class-name expression of `$class::$property` and `$class::CONST` (a `$class::method()` call and `new $class()` are parsed into other nodes); constant folding rewrites a string-literal static-property receiver (`"Foo"::$p`) to `Named`, the type checker rejects every other dynamic receiver in compiled code, and `eval()` runs the PHP form through Magician's own parser |
-| `TraitUse` | `trait_names`, `type_args`, `adaptations`, `span` | A `use TraitA, TraitB { ... }` clause inside a class or trait body; `type_args` holds the type arguments of `use Holder<int>`, aligned with `trait_names` |
+| `StaticReceiver` | `Named(Name)`, `Self_`, `Static`, `Parent` | Left-hand side of `ClassName::method()`, `self::method()`, `static::method()`, and `parent::method()` |
+| `TraitUse` | `trait_names`, `adaptations`, `span` | A `use TraitA, TraitB { ... }` clause inside a class or trait body |
 | `TraitAdaptation` | `Alias { trait_name: Option<Name>, method, alias: Option<String>, visibility: Option<Visibility> }`, `InsteadOf { trait_name: Option<Name>, method, instead_of: Vec<Name> }` | PHP-style trait conflict resolution and aliasing |
 | `UseItem` / `UseKind` | `kind`, `name`, `alias` | Namespace import entries for `use`, `use function`, `use const`, and group-use declarations |
 | `CallableTarget` | `Function(Name)`, `StaticMethod { receiver, method }`, `Method { object, method }` | Structured target of first-class callable syntax such as `foo(...)` or `Cls::bar(...)` |
-
-Dynamic first-class callable forms (`$callback(...)`, `($expression)(...)`, and
-`factory()(...)`) become a fully qualified `Closure` static call with an internal method marker
-with the source expression as its sole argument. This preserves one evaluation
-and lets existing AST walkers visit it. The checker and EIR lowering recognize this marker separately from `fromCallable`,
-so invalid dynamic values raise `Error` while the explicit factory raises `TypeError`.
-Both paths validate once and use `NormalizeCallable`, whose result owns a descriptor
-reference and participates in temporary cleanup.
 
 Every AST node carries a `Span` from the source, so error messages in later phases can point to the right location. A `Span` stores the start position (`line`, `col`) plus an exclusive end position (`end_line`, `end_col`); the expression parser widens the end through the last consumed token (e.g. through a call's closing `)` or a binary expression's right operand) while keeping the start anchored, so diagnostics can underline the full expression extent.
 
 ## The Pratt parser
 
-**File:** `crates/elephc-chopper/src/syntax/parser/expr/`
+**File:** `src/parser/expr/`
 
 Parsing expressions with operators is the hardest part. Consider:
 
@@ -335,9 +295,7 @@ assignment          7          6         RIGHT (lvalue targets)
 ^  (bitwise XOR)   17         18         left
 &  (bitwise AND)   19         20         left
 == != <> === !==   21         22         left
-<=>                21         22         left (compiled source)
-< > <= >=          23         24         left
-<=>                23         24         left (runtime eval fragments)
+< > <= >= <=>      23         24         left
 |>                 24         25         left (dedicated Pipe node)
 << >>              25         26         left
 .  (concat)        27         28         left
@@ -351,10 +309,6 @@ unary (- ! ~ @ clone)  35                prefix
 **Left-associative** operators have `right_bp > left_bp`. This means `1 + 2 + 3` parses as `(1 + 2) + 3`.
 
 **Right-associative** operators have `right_bp < left_bp`. This means `2 ** 3 ** 4` parses as `2 ** (3 ** 4)`.
-
-In compiled source, `<=>` groups with equality, so `1 <=> 2 < 3` parses as
-`1 <=> (2 < 3)`. Runtime eval fragments retain the interpreter's ordering
-precedence for `<=>`.
 
 For `??`, the Pratt table still uses `BinOp::NullCoalesce` to assign binding power, but the parser builds a dedicated `ExprKind::NullCoalesce { value, default }` node rather than a generic `BinaryOp`.
 
@@ -450,7 +404,6 @@ Before looking for infix operators, the parser handles **prefix** constructs —
 | `Identifier` / `\Identifier` / qualified name + `(` | Parse as function call with arguments |
 | `Identifier` / `\Identifier` / qualified name + `(...)` | Parse as first-class callable → `FirstClassCallable(CallableTarget::Function)` |
 | `Identifier` / `\Identifier` / qualified name (no `(`) | Parse as constant reference → `ConstRef` |
-| `namespace` + `\` + name | A relative name, parsed like the three rows above. The name parser resolves it on the spot to the fully qualified name in the namespace being parsed (`namespace\helper()` in `App` is `\App\helper()`). `parser::relative_names` tracks that namespace structurally: `namespace X;` sets it, a braced `namespace X { ... }` sets it for its body and restores the previous one at its `}`, and every parsed file starts in the global namespace |
 | `function` + `(` | Parse anonymous function (closure) → `Closure` |
 | `fn` + `(` | Parse arrow function → `Closure` (with `is_arrow = true`) |
 | `static` + `function` / `fn` + `(` | Parse static closure → `Closure` (with `is_static = true`); the type checker rejects `$this` inside the body |
@@ -479,9 +432,9 @@ After parsing a prefix, the parser checks for postfix operators:
 - `::` on a dynamic (non-name) receiver: `$obj::class` / `expr::class` builds `ObjectClassName`, and `$cls::method(args)` / `$cls::$method(args)` desugar to `call_user_func([$cls, $method], ...args)`; any other dynamic `$class::X` access is rejected
 - `++` / `--` in expression position on a property, static property, or array element: the postfix form desugars through `desugar_lvalue_incdec()` to an `ExprKind::Assignment` whose prelude captures the old value into a hidden `__elephc_incdec_*` temporary, so `$k = $this->i++;` reads the pre-increment value
 
-Member names after `->` / `?->` may be a plain identifier, a variable (`->$name`), a brace-enclosed expression (`->{$expr}`), or — per PHP 8's semi-reserved rule — any keyword (`->class`, `->print`, `->static`, ...), whose exact source spelling is preserved via the lexer's `TokenMetadata` and the shared bareword mapper in `crates/elephc-chopper/src/syntax/parser/keyword_name.rs`. The same mapper serves named-argument labels, `::` scoped access, and method/constant declaration names.
+Member names after `->` / `?->` may be a plain identifier, a variable (`->$name`), a brace-enclosed expression (`->{$expr}`), or — per PHP 8's semi-reserved rule — any keyword (`->class`, `->print`, `->static`, ...), whose exact source spelling is preserved via the lexer's `TokenMetadata` and the shared bareword mapper in `src/parser/keyword_name.rs`. The same mapper serves named-argument labels, `::` scoped access, and method/constant declaration names.
 
-At statement level, the `stmt/` module (`stmt/oop/`) also parses `trait` declarations and class/trait-body `use` clauses. That `use` handling is intentionally context-sensitive so it does not interfere with closure capture lists like `function () use ($x) { ... }`.
+At statement level, `stmt.rs` also parses `trait` declarations and class/trait-body `use` clauses. That `use` handling is intentionally context-sensitive so it does not interfere with closure capture lists like `function () use ($x) { ... }`.
 
 ```php
 $arr[0]          →  ArrayAccess { array: Variable("arr"), index: IntLiteral(0) }
@@ -497,9 +450,9 @@ parent::boot()   →  StaticMethodCall { receiver: Parent, method: "boot", args:
 
 ## Statement parsing
 
-**Files:** `crates/elephc-chopper/src/syntax/parser/stmt/`, `crates/elephc-chopper/src/syntax/parser/control.rs`
+**Files:** `src/parser/stmt/`, `src/parser/control.rs`
 
-Statement parsing is simpler — after `parse()` has peeled off top-level `extern` blocks, `parse_stmt()` in `stmt/mod.rs` looks at the current token to decide what kind of statement to parse:
+Statement parsing is simpler — after `parse()` has peeled off top-level `extern` blocks, `stmt.rs` looks at the current token to decide what kind of statement to parse:
 
 | Current token | Parse as |
 |---|---|
@@ -529,11 +482,9 @@ Statement parsing is simpler — after `parse()` has peeled off top-level `exter
 | `Return` | Return with optional expression |
 | `Break` | Break statement with optional positive integer level |
 | `Continue` | Continue statement with optional positive integer level |
-| `Goto` | `goto` followed by a plain label name and `;` (`parser/stmt/goto.rs`) |
-| `Identifier` followed by `Colon` | A jump label (`name:`), checked before the expression-statement fallback |
 | `Include` / `Require` / `IncludeOnce` / `RequireOnce` | Include statement (path is parsed as an expression and later folded by the resolver when it is a compile-time string) |
 | `Const` | Constant declaration (`const NAME = value;`) |
-| `Namespace` | Namespace declaration (`namespace App\Core;` or `namespace App\Core { ... }`); `namespace` followed by `\` is a relative name instead (`namespace\helper();`) and parses as an expression statement |
+| `Namespace` | Namespace declaration (`namespace App\Core;` or `namespace App\Core { ... }`) |
 | `Use` | Namespace import declaration (`use Foo\Bar;`, `use function Foo\bar as baz;`) |
 | `Declare` | `declare(...)` directive statement or block; lowers to `Synthetic` |
 | `Global` | Global variable declaration (`global $x, $y;`) |
@@ -583,8 +534,8 @@ Each `catch` becomes a `CatchClause { exception_types, variable, body }`. `excep
 
 ## How it connects
 
-The parser's output — `Program` (which is `Vec<Stmt>`) — first feeds into per-file magic-constant lowering, then elephc's build-time conditional pass for `ifdef`, then per-file `goto` lowering, then into the [resolver](how-elephc-works.md), then into the dedicated name-resolution pass that canonicalizes namespace-aware names, and finally into the [type checker](the-type-checker.md):
+The parser's output — `Program` (which is `Vec<Stmt>`) — first feeds into per-file magic-constant lowering, then elephc's build-time conditional pass for `ifdef`, then into the [resolver](how-elephc-works.md), then into the dedicated name-resolution pass that canonicalizes namespace-aware names, and finally into the [type checker](the-type-checker.md):
 
 ```
-[(Token, TokenMetadata), ...] → Parser → Program (Vec<Stmt>) → MagicConstants → Conditional → Goto lowering → Resolver → NameResolver → Type Checker
+[(Token, TokenMetadata), ...] → Parser → Program (Vec<Stmt>) → MagicConstants → Conditional → Resolver → NameResolver → Type Checker
 ```

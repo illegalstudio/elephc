@@ -2,7 +2,7 @@
 //! End-to-end regressions for builtin lookup parity across AOT code and eval.
 //!
 //! Called from:
-//! - `cargo test --test codegen_tests_eval eval_builtin_parity` through Rust's test harness.
+//! - `cargo test --test codegen_tests eval_builtin_parity` through Rust's test harness.
 //!
 //! Key details:
 //! - Fixtures verify `function_exists()` and namespaced builtin fallback before
@@ -12,7 +12,7 @@ use std::fmt::Write;
 
 use crate::support::{
     compile_and_run, compile_and_run_capture_with_regex, compile_and_run_with_regex,
-    elephc_cli_command_with_eval_catalog_native, fs, make_cli_test_dir, run_binary,
+    elephc_cli_command_with_mbstring_native, fs, make_cli_test_dir, run_binary,
 };
 
 /// Compiles and runs an eval fixture with both native regex providers explicitly enabled.
@@ -21,7 +21,7 @@ fn compile_and_run_with_mbstring_and_regex(source: &str) -> String {
     let php = dir.join("main.php");
     fs::write(&php, source).expect("write eval builtin catalog fixture");
 
-    let compiled = elephc_cli_command_with_eval_catalog_native(&dir)
+    let compiled = elephc_cli_command_with_mbstring_native(&dir)
         .args(["--with-mbstring", "--with-regex"])
         .arg(&php)
         .output()
@@ -39,6 +39,7 @@ fn compile_and_run_with_mbstring_and_regex(source: &str) -> String {
         String::from_utf8_lossy(&executed.stderr)
     );
     let stdout = String::from_utf8(executed.stdout).expect("eval builtin output must be UTF-8");
+    fs::remove_dir_all(&dir).expect("remove eval builtin catalog fixture");
     stdout
 }
 
@@ -106,11 +107,6 @@ echo function_exists("StRlEn") ? "M" : "m";');
 /// Verifies eval `function_exists()` sees every compiler builtin available on the host target.
 #[test]
 fn test_eval_function_exists_covers_static_builtin_catalog() {
-    if crate::support::skip_without_gmp_native(
-        "test_eval_function_exists_covers_static_builtin_catalog",
-    ) {
-        return;
-    }
     let mut fragment = String::new();
     let target = elephc::codegen_support::platform::Target::detect_host();
     for name in elephc::builtin_metadata::php_visible_builtin_names_for_target(target) {
@@ -765,23 +761,6 @@ try { array_chunk([1], 0); } catch (ValueError $e) { echo ":", $e->getMessage();
     let out = compile_and_run(&native_then_dynamic_eval(body));
 
     let expected = r#"[1,2][3]{"5":"x","k":"y"}{"9":"z"}:array_chunk(): Argument #2 ($length) must be greater than 0"#;
-    assert_eq!(out, format!("{expected}|{expected}"));
-}
-
-/// Verifies the eval interpreter raises the compiled backend's catchable `ValueError` when
-/// `array_combine()` receives arrays of different lengths.
-///
-/// Eval detected the mismatch but failed the whole eval call with a runtime fatal instead of
-/// throwing PHP's `ValueError` (#2631). Both halves print PHP 8.5's output.
-#[test]
-fn test_eval_array_combine_length_mismatch_value_error() {
-    let body = r#"try { array_combine(["a", "b"], [1]); } catch (ValueError $e) { echo get_class($e), ":", $e->getMessage(); }
-try { call_user_func("array_combine", [], [1]); } catch (ValueError $e) { echo ";", $e->getMessage(); }
-echo ";", json_encode(array_combine(["k"], [7]));"#;
-    let out = compile_and_run(&native_then_dynamic_eval(body));
-
-    let message = "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements";
-    let expected = format!("ValueError:{message};{message};{{\"k\":7}}");
     assert_eq!(out, format!("{expected}|{expected}"));
 }
 

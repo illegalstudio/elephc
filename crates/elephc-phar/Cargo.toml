@@ -1,11 +1,10 @@
 [package]
 name = "elephc-phar"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-homepage.workspace = true
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
 description = "Pure-Rust PHAR/TAR/ZIP archive bridge for elephc phar:// runtime paths"
+publish = false
 
 [lib]
 crate-type = ["staticlib", "rlib"]

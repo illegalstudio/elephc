@@ -22,7 +22,6 @@ pub(super) fn eval_native_function_registrations(
             signature: function_signature_from_eir(function),
             bridge_supported: function_signature_can_bridge_with_eval(function),
             is_internal: function.flags.is_internal,
-            runtime_builtin: false,
         })
         .collect()
 }
@@ -64,9 +63,6 @@ pub(super) fn eval_native_constructor_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
-        if crate::ftp_prelude::is_session_class(class_name, class_info) {
-            continue;
-        }
         let Some(signature) = class_info.methods.get(&method_key) else {
             continue;
         };
@@ -89,9 +85,6 @@ pub(super) fn eval_native_property_type_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
-        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
-            continue;
-        }
         collect_eval_native_instance_property_types(class_name, class_info, &mut registrations);
         collect_eval_native_static_property_types(class_name, class_info, &mut registrations);
     }
@@ -222,9 +215,6 @@ pub(super) fn eval_native_property_default_registrations(
     let mut classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in classes {
-        if class_info.is_internal && crate::ftp_prelude::owns_private_members(class_name) {
-            continue;
-        }
         let default_context = EvalNativeDefaultContext::for_class(ctx.module, class_name);
         collect_eval_native_instance_property_defaults(
             class_name,
@@ -255,15 +245,7 @@ pub(super) fn eval_native_member_attribute_registrations(
         collect_eval_native_property_attributes(class_name, class_info, &mut registrations);
         collect_eval_native_class_constant_attributes(class_name, class_info, &mut registrations);
     }
-    let mut registrations = dedupe_eval_native_member_attribute_registrations(registrations);
-    // Free functions have no inherited duplicates; repeatable attributes must retain every entry.
-    for function in ctx.module.functions.iter().filter(|function| function_has_eval_metadata(function)) {
-        collect_eval_native_member_attributes(
-            NATIVE_MEMBER_ATTRIBUTE_FUNCTION, &function.name, "",
-            &function.attribute_names, &function.attribute_args, &mut registrations,
-        );
-    }
-    registrations
+    dedupe_eval_native_member_attribute_registrations(registrations)
 }
 
 /// Removes inherited duplicate member-attribute registrations by normalized metadata key.

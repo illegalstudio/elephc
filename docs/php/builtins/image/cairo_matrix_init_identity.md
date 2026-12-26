@@ -1,6 +1,8 @@
 ---
 title: "cairo_matrix_init_identity()"
 description: "Creates an identity transformation matrix."
+sidebar:
+  order: 413
 ---
 
 ## cairo_matrix_init_identity()
@@ -17,9 +19,8 @@ Creates an identity transformation matrix.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

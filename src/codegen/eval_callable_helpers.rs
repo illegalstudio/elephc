@@ -19,7 +19,7 @@ use crate::codegen::abi;
 use crate::codegen::callable_descriptor::{
     self, CallableDescriptorInvocation, CallableDescriptorShape,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::codegen::callable_dispatch::{
     self, RuntimeCallableCase, RuntimeCallableSelector, RuntimeStaticMethodCallableCase,
@@ -31,12 +31,6 @@ use crate::ir::Module;
 use crate::names::{function_symbol, method_symbol, php_symbol_key, static_method_symbol};
 use crate::parser::ast::Visibility;
 use crate::types::{callable_wrapper_sig, FunctionSig, PhpType};
-
-#[cfg(test)]
-mod tests;
-mod shared_cast;
-pub(super) mod argument_owners;
-pub(super) use shared_cast::{emit_aarch64_cast_eval_callable_arg, emit_x86_64_cast_eval_callable_arg};
 
 const EVAL_RECEIVER_CAPTURE_PARAM: &str = "__elephc_eval_callable_receiver";
 const MIXED_METHOD_TAG_OFFSET: usize = 0;
@@ -81,38 +75,16 @@ enum EvalInstanceCallableShape {
     ObjectInvoke,
 }
 
-/// Label an eval invoker is emitted under until its text is known to be new.
-const PENDING_INVOKER_LABEL: &str = "__elephc_eval_callable_invoker_pending";
-
 /// Stable label allocator for eval bridge helper bodies emitted outside `FunctionContext`.
 struct EvalCallableEmitState {
     next_id: usize,
     argument_normalizer_needed: bool,
-    /// Emitted invoker bodies, as written under [`PENDING_INVOKER_LABEL`], mapped to the label
-    /// that carries that body.
-    invoker_bodies: HashMap<String, String>,
 }
 
 impl EvalCallableEmitState {
     /// Creates an empty label state for one eval callable-support emission pass.
     fn new() -> Self {
-        Self { next_id: 0, argument_normalizer_needed: false, invoker_bodies: HashMap::new() }
-    }
-
-    /// Returns the label carrying `body`, an invoker emitted under [`PENDING_INVOKER_LABEL`],
-    /// naming and recording it the first time that text is seen.
-    ///
-    /// The placeholder names the invoker and prefixes each of its local labels, so two bodies
-    /// share a label exactly when their instructions are the same. `filed` receives the body
-    /// under its real label only when it is new.
-    fn emitted_invoker(&mut self, body: String, filed: impl FnOnce(&str)) -> String {
-        if let Some(existing) = self.invoker_bodies.get(&body) {
-            return existing.clone();
-        }
-        let label = self.next_label("callable_invoker");
-        filed(&body.replace(PENDING_INVOKER_LABEL, &label));
-        self.invoker_bodies.insert(body, label.clone());
-        label
+        Self { next_id: 0, argument_normalizer_needed: false }
     }
 
     /// Returns a unique global/local label for generated eval callable support.
@@ -206,17 +178,14 @@ pub(super) fn emit_eval_callable_descriptor_support(
     if let Some(label) = dynamic_descriptor_label.as_deref() {
         emit_eval_callback_wrapper(module, emitter, label);
     }
-    let support = EvalCallableDescriptorSupport {
+    EvalCallableDescriptorSupport {
         argument_normalizer_needed: state.argument_normalizer_needed,
         string_cases,
         instance_array_cases,
         static_array_cases,
         object_cases,
         dynamic_descriptor_label,
-    };
-    shared_cast::emit(module, emitter, data, &support);
-    argument_owners::emit(emitter);
-    support
+    }
 }
 
 /// Emits the static descriptor template for eval-owned callback values.
@@ -362,8 +331,8 @@ fn emit_aarch64_eval_dynamic_callable_invoker(
     emit_aarch64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
     emitter.instruction("ldr x0, [sp, #32]");                                   // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    emitter.instruction("bl __rt_mixed_unbox");                                 // expose the Throwable object payload
+    abi::emit_store_reg_to_symbol(emitter, "x1", "_exc_value", 0);
     emitter.instruction("bl __rt_throw_current");                               // enter the native Throwable unwinder
     emitter.label(done_label);
     emitter.instruction("ldr x0, [sp, #24]");                                   // return the boxed Mixed callback result
@@ -412,23 +381,14 @@ fn emit_x86_64_eval_dynamic_callable_invoker(
     emit_x86_64_eval_dynamic_callable_fatal(emitter, data);
     emitter.label(throwable_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the boxed Throwable returned by magician
-    abi::emit_call_label(emitter, "__rt_throwable_take_boxed");
-    abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    emitter.instruction("call __rt_mixed_unbox");                               // expose the Throwable object payload
+    abi::emit_store_reg_to_symbol(emitter, "rdi", "_exc_value", 0);
     emitter.instruction("call __rt_throw_current");                             // enter the native Throwable unwinder
     emitter.label(done_label);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the boxed Mixed callback result
     emitter.instruction("mov rsp, rbp");                                        // discard invoker scratch storage
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the descriptor invoker caller
-}
-
-/// Returns the byte offsets of the eval context and the wrapped boxed callback in an eval
-/// callback adapter.
-pub(crate) fn eval_callback_adapter_capture_offsets() -> (usize, usize) {
-    (
-        dynamic_capture_offset(EVAL_DYNAMIC_CONTEXT_CAPTURE),
-        dynamic_capture_offset(EVAL_DYNAMIC_CALLBACK_CAPTURE),
-    )
 }
 
 /// Returns the byte offset for one dynamic eval callable descriptor capture.
@@ -502,8 +462,7 @@ fn eval_user_function_sigs(module: &Module) -> Vec<(String, FunctionSig)> {
         .functions
         .iter()
         .filter(|function| {
-            function.has_source_identity()
-                && !function.flags.is_main && !function.name.starts_with("_class_propinit_")
+            !function.flags.is_main && !function.name.starts_with("_class_propinit_")
         })
         .map(|function| {
             (
@@ -653,8 +612,7 @@ fn eval_static_method_callable_cases(
                 .get(&method_key)
                 .map(String::as_str)
                 .unwrap_or(class_name);
-            if emitted_methods.contains(&(impl_class.to_string(), method_key.clone(), true))
-                || super::intrinsic_static_descriptor_entry_supported(impl_class, &method_key) {
+            if emitted_methods.contains(&(impl_class.to_string(), method_key.clone(), true)) {
                 candidates.push((
                     class_name.clone(),
                     method_name.clone(),
@@ -795,7 +753,7 @@ fn receiver_bound_instance_method_case(
     }
 }
 
-/// Emits a descriptor invoker out of line, after the function that first needed it.
+/// Emits a descriptor invoker inline and branches around its global entry body.
 ///
 /// `current_class` is the class that DECLARES the callee, which is the scope `self::`,
 /// `static::` and `parent::` resolve in when the invoker materializes a parameter default.
@@ -812,13 +770,15 @@ fn emit_eval_runtime_callable_invoker_inline(
 ) -> String {
     state.argument_normalizer_needed |=
         super::runtime_callable_invoker::needs_callable_argument_normalizer(sig);
+    let label = state.next_label("callable_invoker");
+    let done_label = state.next_label("callable_invoker_done");
     let defaults = super::runtime_callable_invoker::resolve_invoker_defaults(
         module,
         current_class,
         sig,
     );
     let invoker = RuntimeCallableInvoker {
-        label: PENDING_INVOKER_LABEL,
+        label: &label,
         sig,
         captures,
         mbstring_operation: None,
@@ -826,22 +786,13 @@ fn emit_eval_runtime_callable_invoker_inline(
         owns_string_return,
         php_return_status: true,
         defaults: &defaults,
-        scalar_guards: None,
     };
-    // Owner callbacks outlive this placeholder body, including when an identical body is dropped.
-    // Allocate their real label before detaching so body renaming cannot invalidate the cache.
-    let owner_label = state.next_label("callable_argument_owners");
-    let _ = super::runtime_callable_invoker::prepare_invoker_owner_visitor(
-        emitter, data, sig.params.len(), &owner_label);
-    // See `Emitter::begin_out_of_line` for the branch-range failure that splicing caused.
-    let scope = emitter.begin_out_of_line();
+    let enclosing = emitter.current_text_section();
+    abi::emit_jump(emitter, &done_label);
     super::runtime_callable_invoker::emit_runtime_callable_invoker(emitter, data, &invoker);
-    let body = emitter.end_detached(scope);
-    // Most callees share a few shapes: an `eval()` program emitted 633 of these invokers with
-    // 148 distinct bodies. Shared owner callbacks are already filed under stable labels, and
-    // data entries are content-deduplicated strings and floats, so a body whose text matches
-    // an earlier one is dropped for that one's label.
-    state.emitted_invoker(body, |body| emitter.push_out_of_line(body))
+    emitter.reopen_text_section(enclosing);
+    emitter.label(&done_label);
+    label
 }
 
 /// Returns a hidden receiver parameter name that cannot collide with visible parameters.
@@ -869,9 +820,8 @@ fn emit_eval_instance_method_descriptor_entry_wrapper(
 ) -> String {
     let visible_arg_types = descriptor_visible_arg_types(sig);
     let wrapper_label = state.next_label("callable_instance_method");
-    // Out of line, not spliced into the caller: see `Emitter::begin_out_of_line`. The label is
-    // referenced only from a static descriptor in data, so its position is free.
-    let scope = emitter.begin_out_of_line();
+    let done_label = state.next_label("callable_instance_method_done");
+    abi::emit_jump(emitter, &done_label);
     emitter.label(&wrapper_label);
     emit_eval_instance_method_descriptor_entry_wrapper_body(
         emitter,
@@ -879,7 +829,7 @@ fn emit_eval_instance_method_descriptor_entry_wrapper(
         method_key,
         &visible_arg_types,
     );
-    emitter.end_out_of_line(scope);
+    emitter.label(&done_label);
     wrapper_label
 }
 
@@ -894,9 +844,8 @@ fn emit_eval_static_method_descriptor_entry_wrapper(
 ) -> String {
     let visible_arg_types = descriptor_visible_arg_types(sig);
     let wrapper_label = state.next_label("static_method_descriptor_entry");
-    // Out of line, not spliced into the caller: see `Emitter::begin_out_of_line`. The label is
-    // referenced only from a static descriptor in data, so its position is free.
-    let scope = emitter.begin_out_of_line();
+    let done_label = state.next_label("static_method_descriptor_entry_done");
+    abi::emit_jump(emitter, &done_label);
     emitter.label(&wrapper_label);
     emit_eval_static_method_descriptor_entry_wrapper_body(
         emitter,
@@ -905,7 +854,7 @@ fn emit_eval_static_method_descriptor_entry_wrapper(
         &visible_arg_types,
         called_class_id,
     );
-    emitter.end_out_of_line(scope);
+    emitter.label(&done_label);
     wrapper_label
 }
 
@@ -968,10 +917,7 @@ fn emit_eval_instance_method_descriptor_entry_wrapper_body(
             actual_stack_offsets[idx],
         );
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(emitter, padding);
     abi::emit_call_label(emitter, &method_symbol(class_name, method_key));
-    abi::emit_release_temporary_stack(emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(emitter, actual_overflow_bytes);
     }
@@ -1041,10 +987,7 @@ fn emit_eval_static_method_descriptor_entry_wrapper_body(
             );
         }
     }
-    let padding = abi::outgoing_call_stack_pad_bytes(emitter.target, actual_overflow_bytes);
-    abi::emit_reserve_temporary_stack(emitter, padding);
     abi::emit_call_label(emitter, &static_method_symbol(impl_class, method_key));
-    abi::emit_release_temporary_stack(emitter, padding);
     if actual_overflow_bytes > 0 {
         abi::emit_release_temporary_stack(emitter, actual_overflow_bytes);
     }
@@ -1290,7 +1233,7 @@ fn align16(value: usize) -> usize {
 }
 
 /// Converts the ARM64 boxed eval argument slot into a callable descriptor pointer.
-fn emit_aarch64_cast_eval_callable_arg_inline(
+pub(super) fn emit_aarch64_cast_eval_callable_arg(
     module: &Module,
     emitter: &mut Emitter,
     data: &mut DataSection,
@@ -1350,7 +1293,6 @@ fn emit_aarch64_cast_eval_callable_arg_inline(
         miss_label,
         "x0",
     );
-    abi::emit_jump(emitter, &format!("{}_callable_cast_done", label_prefix));
     if support.has_dynamic_descriptor() {
         emitter.label(&dynamic_label);
         emit_aarch64_eval_dynamic_callable_descriptor(
@@ -1366,7 +1308,7 @@ fn emit_aarch64_cast_eval_callable_arg_inline(
 }
 
 /// Converts the x86_64 boxed eval argument slot into a callable descriptor pointer.
-fn emit_x86_64_cast_eval_callable_arg_inline(
+pub(super) fn emit_x86_64_cast_eval_callable_arg(
     module: &Module,
     emitter: &mut Emitter,
     data: &mut DataSection,
@@ -1427,7 +1369,6 @@ fn emit_x86_64_cast_eval_callable_arg_inline(
         miss_label,
         "rax",
     );
-    abi::emit_jump(emitter, &format!("{}_callable_cast_done", label_prefix));
     if support.has_dynamic_descriptor() {
         emitter.label(&dynamic_label);
         emit_x86_64_eval_dynamic_callable_descriptor(
@@ -1456,7 +1397,10 @@ fn emit_aarch64_eval_dynamic_callable_descriptor(
         .as_deref()
         .expect("dynamic eval callable descriptor must exist");
     let is_callable_symbol = module.target.extern_symbol("__elephc_eval_is_callable");
-    abi::load_at_offset(emitter, "x0", shared_cast::CONTEXT_SLOT);
+    emitter.instruction(&format!(                                               // load the active eval context for dynamic callable validation
+        "ldr x0, [x29, #{}]",
+        AARCH64_EVAL_CONTEXT_FROM_FP_OFFSET
+    ));
     emitter.instruction(&format!("cbz x0, {}", fail_label));                    // reject dynamic eval callables when no context is active
     emitter.instruction("ldr x1, [x29, #-16]");                                 // pass the original boxed eval callback value
     abi::emit_call_label(emitter, &is_callable_symbol);
@@ -1473,7 +1417,10 @@ fn emit_aarch64_eval_dynamic_callable_descriptor(
     );
     emitter.instruction("bl __rt_heap_alloc");                                  // allocate runtime descriptor storage with eval captures
     callable_descriptor::emit_copy_static_descriptor_to_runtime(emitter, "x0", descriptor_label);
-    abi::load_at_offset(emitter, "x10", shared_cast::CONTEXT_SLOT);
+    emitter.instruction(&format!(                                               // reload the active eval context for descriptor capture 0
+        "ldr x10, [x29, #{}]",
+        AARCH64_EVAL_CONTEXT_FROM_FP_OFFSET
+    ));
     abi::emit_store_to_address(
         emitter,
         "x10",

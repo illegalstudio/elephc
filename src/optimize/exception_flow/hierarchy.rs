@@ -43,27 +43,6 @@ mod tests {
         assert!(hierarchy.is_subtype("RuntimeException", "Error"));
         assert!(!hierarchy.is_subtype("RuntimeException", "Exception"));
     }
-
-    /// Registered builtin parents are transitive without overriding explicit source relations.
-    #[test]
-    fn test_nullable_fallback_flow_registered_exception_parents() {
-        let tokens = crate::lexer::tokenize("<?php class RuntimeException extends Error {}").unwrap();
-        let program = crate::parser::parse(&tokens).unwrap();
-        let mut hierarchy = ExceptionHierarchy::from_program(&program, HashSet::new());
-        hierarchy.add_registered_parents(&[
-            ("TypeError".to_string(), "Error".to_string()),
-            ("ArgumentCountError".to_string(), "TypeError".to_string()),
-            ("JsonException".to_string(), "Exception".to_string()),
-            ("RuntimeException".to_string(), "Exception".to_string()),
-        ]);
-        assert!(hierarchy.is_subtype("ArgumentCountError", "TypeError"));
-        assert!(hierarchy.is_subtype("ArgumentCountError", "tHrOwAbLe"));
-        assert!(hierarchy.is_subtype("JsonException", "Exception"));
-        assert!(!hierarchy.is_subtype("JsonException", "Error"));
-        assert!(!hierarchy.is_subtype("TypeError", "Exception"));
-        assert!(hierarchy.is_subtype("RuntimeException", "Error"));
-        assert!(!hierarchy.is_subtype("RuntimeException", "Exception"));
-    }
 }
 
 /// Canonical class/interface relations used to compare thrown and caught types.
@@ -133,16 +112,6 @@ impl ExceptionHierarchy {
         hierarchy.collect_program_declarations(program);
         hierarchy.add_throwable_roots();
         hierarchy
-    }
-
-    /// Fills missing nominal parent edges while preserving source and checked metadata.
-    pub(super) fn add_registered_parents(&mut self, parents: &[(String, String)]) {
-        for (name, parent) in parents {
-            let key = php_symbol_key(name);
-            if self.class_names.insert(key.clone()) {
-                self.parents.insert(key, parent.clone());
-            }
-        }
     }
 
     /// Adds the PHP root throwable relations needed even when no checker metadata is supplied.
@@ -367,9 +336,6 @@ impl ExceptionHierarchy {
     /// term; anything unproven keeps the caller on the conservative program-wide destructor
     /// summary.
     pub(super) fn class_owns_no_destructible_storage(&self, class_name: &str) -> bool {
-        if matches!(php_symbol_key(class_name).as_str(), "fiber" | "generator") {
-            return false;
-        }
         if self.flattened_storage_proofs {
             return self
                 .scalar_only_storage_classes
@@ -405,7 +371,7 @@ impl ExceptionHierarchy {
 /// declared property list never mentions, so a class with either is refused outright.
 fn class_info_owns_only_scalar_storage(info: &ClassInfo) -> bool {
     !info.has_property_hash_storage()
-        && info.owned_reference_property_slots.is_empty()
+        && info.owned_reference_properties.is_empty()
         && info
             .properties
             .iter()
@@ -426,11 +392,10 @@ fn php_type_is_non_destructible(php_type: &PhpType) -> bool {
         | PhpType::False
         | PhpType::Void
         | PhpType::Never
-        | PhpType::Narrow(_)
         | PhpType::TaggedScalar => true,
         PhpType::Union(members) => members.iter().all(php_type_is_non_destructible),
         PhpType::Object(_)
-        | PhpType::Mixed | PhpType::DeclaredCallable
+        | PhpType::Mixed
         | PhpType::Iterable
         | PhpType::Callable
         | PhpType::Array(_)
@@ -507,9 +472,6 @@ pub(super) fn type_expr_is_non_destructible(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Never => true,
         TypeExpr::Nullable(inner) => type_expr_is_non_destructible(inner),
         TypeExpr::Union(members) => members.iter().all(type_expr_is_non_destructible),
-        // Containers and callables can hold an object, and a generic class IS a class — all of
-        // them answer the way `Named` does, which is the conservative side of this predicate.
-        TypeExpr::AssocArray { .. } | TypeExpr::GenericClass { .. } | TypeExpr::CallableSig { .. } => false,
         TypeExpr::Named(_)
         | TypeExpr::Iterable
         | TypeExpr::Array(_)

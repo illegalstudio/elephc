@@ -1,14 +1,16 @@
 ---
 title: "cairo_set_line_join() - internals"
 description: "Compiler internals for cairo_set_line_join(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 436
 ---
 
 ## `cairo_set_line_join()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_set_line_join`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13452](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13452) (`cairo_set_line_join`)
 - **Function symbol**: `cairo_set_line_join()`
 
 

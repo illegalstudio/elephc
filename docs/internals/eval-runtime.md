@@ -1,6 +1,6 @@
 ---
 title: "Eval Runtime Architecture"
-description: "How Magician executes PHP at runtime, how Elephc compiles eligible literal fragments, and how the two paths share values and scope."
+description: "How literal eval is planned for AOT lowering, when Magician is linked, and how native and interpreted scopes share values."
 sidebar:
   order: 9
 ---
@@ -9,82 +9,16 @@ sidebar:
 `src/ir_lower/program.rs`, `src/codegen/lower_inst/builtins/eval.rs`,
 `src/codegen_support/runtime/eval_bridge.rs`,
 `src/codegen_support/runtime/eval_scope.rs`, and
-[`crates/elephc-magician/`](../../crates/elephc-magician/README.md).
+`crates/elephc-magician/`.
 
-## Runtime roles
+Eval is an experimental hybrid feature. Ordinary elephc source and eligible
+literal eval fragments are compiled ahead of time. Only fragments that require
+runtime parsing or dynamic symbol behavior use the optional Magician
+interpreter. The resulting executable remains standalone: Magician is a static
+bridge library, not an external PHP or Zend dependency.
 
-Magician is Elephc's embedded PHP interpreter. It lowers parsed runtime source
-to EvalIR and executes it through a bytecode engine for eligible fragments and
-a tree walker for the wider supported subset. It runs `eval()` fragments that
-require runtime evaluation, handles includes reached by interpreted code, and
-powers the [interactive REPL](../compiling/repl.md). The compiler links Magician
-as a static library when a program needs it.
-
-Ordinary Elephc source and eligible literal `eval()` fragments compile ahead of
-time. Both paths use Elephc's runtime value representation. The native bridge
-synchronizes caller scope, registers native declarations for lookup, and transfers
-values and exceptions across the boundary. See [Eval and Magician](../php/eval.md)
-for the PHP-visible behavior and compatibility limits.
-
-## Scope and value synchronization
-
-Dynamic eval scope flushes mark imported native snapshots clean with the private
-scope-set flag `SCOPE_FLAG_NATIVE_SNAPSHOT`. Interpreter assignments, in-place
-reference writes and unset markers carry the existing dirty bit. Dynamic local
-reload skips clean snapshots even when the conservative access mask selects every
-name or two names share a mask bit. This prevents a stale snapshot from replacing a
-property changed through another native alias. AOT eval scope writes remain dirty;
-literal scope reload keeps its existing path. Eval barriers preserve the payload
-types of property-backed references. Native parameter entry hints retain their
-physical cell ABI while their post-eval value views and detached local storage
-become Mixed in value-returning functions. Reference-returning functions keep their
-existing cell representation for the declared reference return ABI.
-
-Native reads probe a managed reference's canonical wrapper before using its legacy
-payload layout. The current boxed child supplies the PHP tag for the requested
-logical view, including a Mixed read after eval changes a typed parameter's value.
-Raw and headerless references continue to load through their original physical ABI.
-An owning `LoadRefCellValue` copies a typed parameter's current value into Mixed:
-canonical children are cloned, and raw concrete payloads are boxed once. The copy
-has explicit allocation and reference-count effects, and its cleanup survives
-local-load borrowing finalization. Scalar reference parameter writes also invalidate
-the entry value view, so later body reads copy the actual published PHP value.
-Output builtin arguments recover the original local from that load's slot metadata;
-regex captures, OpenSSL tags and PCNTL outputs keep writing through the shared place.
-Preparing an OpenSSL output preserves an already boxed native reference value view.
-Local append, indexed statements and simple offset assignment expressions select
-the reference's physical layout before using a writable view. Canonical cells lend their current child to the Mixed
-writer; raw native cells use the concrete writer and its existing ABI writeback.
-Detached locals use their boxed frame storage. The layout choice applies to the
-mutation receiver, while ordinary value observations continue to own copies.
-Offset-expression predicates release their owned observation after testing its tag;
-the expression result is staged independently across the raw and canonical writers.
-Deep stores, appends and captured updates select that same local root layout before
-traversing writable child cells, preserving computed key and RHS evaluation order.
-Direct native reference foreach sources use a live selected view and the existing iterator
-origin/writeback protocol; by-value foreach sources retain their value-copy behavior.
-When eval still shares the imported canonical
-wrapper, reload preserves that identity and skips the legacy scalar projection.
-
-AOT reflector construction retains declaration metadata without copying current
-static-property values. Builtin reflector accessors materialize a fresh current
-map through EIR, selecting the reflected class at runtime and omitting uninitialized
-properties. A reflector therefore does not extend a displaced static object's life.
-Current-map selection borrows the reflector's private name string, including the
-heap-owned name installed by eval construction. The accessor leaves that string
-owned by the reflector across repeated native calls and final teardown.
-
-Owned property value reads detach array boxes even when the getter already returned
-an owning lease. Retaining the same property box is insufficient: a COW write replaces
-the payload in that box. The copy preserves array and callable metadata; object reads
-keep their shared identity. Write-context property fetches retain their attached path.
-
-Constructorless native allocation probes dynamic classes through the private
-`__elephc_eval_try_allocate_object_v1` ABI when Magician is linked. Prelude
-factories with no eval local borrow the context of the active interpreter-to-native
-frame. The existing dynamic allocator initializes defaults and registers the new
-object in that context without invoking its constructor. A missing context or class
-returns the normal class-lookup miss; an escaping Throwable keeps the outcome ABI.
+For PHP-visible behavior and the supported fragment subset, see
+[Eval](../php/eval.md). This page documents the compiler/runtime boundary.
 
 ## Pipeline position
 
@@ -104,14 +38,9 @@ eval($code)
   -> target-aware assembly and optional bridge linking
 ```
 
-The front end reads a parsable source literal as inline code: reachability,
-prelude pruning and the throwable, SPL and Reflection checker gates keep what
-the fragment names and drop the rest, exactly as for the same statements written
-outside `eval`. Only a runtime-sourced or unparsable `eval`, or a dynamic hazard
-inside the fragment (a computed call or callable, `new $c`, `include`, a
-namespace), keeps the previous whole-surface behaviour. The AOT decision itself
-still happens during EIR lowering, after the front end has preserved PHP's
-dynamic semantics and diagnostics.
+The checker and AST optimizer deliberately stay conservative even for a source
+literal. The more precise AOT decision happens during EIR lowering, after the
+front end has already preserved PHP's dynamic semantics and diagnostics.
 
 ## Execution-path decision
 
@@ -136,58 +65,6 @@ shapes, `try`/`throw`, unsupported control flow, and unsupported static calls.
 Eligibility is intentionally conservative: a fragment falls back rather than
 being partially compiled with different observable behavior.
 
-## Magician bytecode slice
-
-The interpreter still walks EvalIR. A second consumer compiles a narrow fragment
-to a flat opcode list and runs that list on an explicit frame stack.
-`RuntimeValueOps` remains the only value semantics.
-
-The slice accepts echo and print, literals, locals, unary operators, arithmetic,
-comparisons, concatenation, boolean operators (including short circuit), ternary
-and elvis expressions, assignment expressions and increment/decrement statements,
-casts except `(array)`, `if` / `while` / `do-while` / `for`, loop `break` and
-`continue`, `return`, and positional calls whose arity matches a simple function
-declaration in the same fragment. Arrays, properties, class syntax, references,
-`??`, and other unsupported forms are named compile gaps
-(`bytecode compile: unsupported ...`). Calls without an admitted declaration,
-including ordinary builtin calls, are `UnresolvedCall` gaps. The tree
-walker then runs the whole fragment. Effects, declarations, and scope writes
-still run on every execution; only the executable form is cached.
-
-A program defines its top-level functions before its first statement
-(`define_program_functions` emits their `DefineFn` instructions first), matching
-the early binding the tree walker performs at program entry. A function declared
-inside a block or another function is defined when its instruction is reached.
-
-The cache is keyed by the eval source bytes (64 KiB, 256 entries, including
-gaps) and is separate from the parse cache. A frame records the resume
-instruction index, the value-stack base, and the scope. That record is what a
-future `yield` or `Fiber::suspend` would park. Line numbers and exception
-regions are omitted until EvalIR carries the spans those tables need. A walker
-call into a compiled body, and a compiled call to another compiled body, both
-enter the same loop. The positional fast path is only the exact-arity case with
-no references, defaults, variadics, or types.
-
-Both consumers use the same object adapters for output and scalar casts, and
-the same cleanup helpers for operands and call arguments. The shared dispatcher
-owns fallback argument evaluation and cleanup, including binding failures.
-Fast calls register ordinary PHP argument and
-backtrace metadata against boxed scopes, whose addresses stay stable as the
-explicit stack grows. Returns and errors remove that metadata before releasing
-the activation scope. Compiled declarations retain the walker's collision check
-against existing generic function templates.
-
-Each admitted call resolves its target before argument evaluation. An already
-defined compiled callee with an exact positional signature is retained for the
-fast call. Otherwise the shared tree-walker dispatcher receives the original
-source arguments and the current scope, skipping the flattened argument opcodes.
-This preserves builtin precedence, retained native and generic callees,
-by-reference parameters, and errors that must occur before argument effects.
-Discarded direct calls run the same `NoDiscard` warning policy as statement
-execution, while explicit assignments and used values remain silent. Signal
-safe points occur at original statement boundaries, so a queued async handler
-observes a completed assignment before the next statement begins.
-
 ## Runtime-created throwables
 
 An `eval()` declaration can introduce a class that the compiler cannot resolve
@@ -207,17 +84,6 @@ completed EIR module. This accounts for actual local-slot types and supported
 static function/method targets before setting `RuntimeFeatures::eval_bridge`.
 Consequently, the presence of `EvalLiteralCall` alone does not imply that the
 binary links Magician.
-
-When a module does link Magician, named and dynamic object-relation predicates
-recover eval-created object owners by runtime identity before consulting a
-caller context. Context-free native values probe the global eval registry only
-when the requested class, interface, enum, trait or alias is registered there;
-ordinary native names use generated class metadata directly. This preserves
-eval aliases without cloning the complete global declaration registry for each
-native `instanceof`, `is_a()` or `is_subclass_of()` probe. The owner lookup uses
-the process-local dynamic-object registry, so eval-enabled modules pay that
-lookup even for native values in exchange for distinguishing an eval object's
-PHP-visible class from its native backing allocation.
 
 ## EIR representation
 
@@ -279,105 +145,17 @@ front-end safety rules.
 When interpreter fallback is required, generated code performs these steps:
 
 1. Coerce the code argument to a PHP string.
-2. Lazily allocate the activation's `EvalContext` handle and attach the module's
-   immutable native catalog on a cache hit. A cache miss leaves the catalog
-   unpublished until a later guard requires it.
-3. Set the strict-PHP/version profile and call-site file, directory, namespace,
-   class, trait, function and method metadata. Ensure the activation `EvalScope`
-   and, when needed, `EvalGlobalScope` handles.
-4. Compute the fragment's conservative caller-scope access mask. Ask
-   `__elephc_eval_context_can_flush_without_native_catalog` whether replacing
-   existing local and global cells is safe and whether the activation still
-   has a numeric-deferral budget. Otherwise, register and publish the complete
-   native catalog before flushing any scope owner.
-5. Flush selected locals and globals or the complete eligible scope into boxed
-   cells, mark global aliases and attach the global scope to the context.
-6. Ask `__elephc_eval_context_can_defer_native_catalog` whether the parsed
-   fragment and current scopes can execute safely without native metadata. If
-   not, register and publish the complete catalog before executing PHP. Both
-   guards share one registration block and an already published catalog is
-   reused. Registration includes AOT functions, methods, constructors, class
-   metadata, constants, parameter names, defaults and visibility information.
-7. Push the caller class scope when required and call
-   `__elephc_eval_execute_with_deferred_catalog` through the target-aware ABI,
-   then restore that class scope.
-8. Reload dirty, created or unset scope entries and propagate return/fatal/
+2. Lazily allocate the `EvalContext`, activation `EvalScope`, and, when needed,
+   `EvalGlobalScope`.
+3. Register bridge-compatible AOT functions, methods, constructors, class
+   metadata, parameter names, defaults, and visibility information.
+4. Flush visible locals, by-reference cells, closure captures, and eligible
+   globals into boxed scope cells.
+5. Set call-site file, directory, namespace, class, trait, function, and method
+   metadata used by magic constants.
+6. Call `__elephc_eval_execute` through the target-aware ABI.
+7. Reload dirty, created, or unset scope entries and propagate return/fatal/
    throwable state through the normal generated runtime paths.
-
-The catalog also carries the runtime-bridge builtins: registry builtins the
-interpreter does not implement, listed by
-`elephc_builtin_contract::eval_runtime_bridge_names()`. Registration
-(`src/codegen/lower_inst/builtins/eval/runtime_bridge.rs`) publishes each one
-as an internal native function whose entry is the builtin's callable wrapper,
-so a fragment that calls it runs the `__rt_*` routine compiled code runs.
-Scalar parameters the contract declares nullable keep `null` in the registered
-signature. Magician binds these functions with PHP's internal-function rules
-(`crates/elephc-magician/src/interpreter/builtins/runtime_bridge.rs`): the
-contract deprecation, the deprecation and cast of `null` passed to a
-non-nullable scalar, and the internal `ArgumentCountError` wording. A builtin
-deprecated under the selected profile registers a wrapper variant that does not
-raise the deprecation again; the wrapper compiled dynamic calls use (first-class
-callables, string callables, callbacks) raises it at its entry. Because the
-wrappers are emitted for every eval host, the host links the bridge libraries
-they reference even when the program never names the builtin.
-
-A bounded proof permits the first 512 straight-line numeric scalar evals in
-one activation to execute while the native catalog remains unpublished. The
-next eval uses the existing full-catalog path before flushing scope owners,
-limiting repeated proof work in long loops. The saturating execution counter
-belongs to the activation and is not shared with the immutable catalog.
-Class imports are postponed only while the catalog is unready; an earlier
-metadata-dependent fragment upgrades the same activation immediately. The
-legacy `__elephc_eval_execute` entry retains eager class imports for existing
-bridge consumers.
-
-### Selective dynamic scope synchronization
-
-Before crossing into Magician, generated code asks the parser or parse cache for
-a conservative 64-bit mask of caller-scope names used by the fragment. The
-parser and native code use the same FNV-1a name hash. Each set bit gates both the
-pre-eval flush and post-eval reload for that name. Hash collisions can only
-cause an additional name to be synchronized.
-
-Selective synchronization is restricted to direct numeric scalar arithmetic
-and assignment expressions. Calls, strings, references, variable variables,
-arrays, objects, `$GLOBALS`, includes, handlers, introspection, and every other
-syntax class select the complete scope. Parse failures and fragments larger
-than 64 KiB also select the complete scope. Once a context encounters one of
-those cases, the full-scope requirement remains active for that function
-activation. A later activation creates a fresh context.
-
-A selected `Mixed` or union binding keeps the narrow mask only when its current
-runtime value is an integer, float, or boolean. Other tags promote that call to
-full synchronization. Throwable writeback reloads the selected or complete
-scope before native propagation, using the same mask as normal completion.
-
-Generated modules own a private, aligned, zero-initialized catalog token. The
-bridge assigns it a process-unique generation and retains up to eight catalogs
-per thread, ordered by last use. Reloading an image initializes a new token and
-cannot select callbacks from an older generation. Eviction removes the cache's
-ownership; already attached contexts keep their metadata alive. Registration
-failures disable publication for that context. Valid metadata replacements keep
-the registration ABI's legacy zero result and are distinguished internally from
-rejected inputs. Legacy bridge consumers using
-`__elephc_eval_context_new` continue to register independently.
-
-A cache hit shares Rust-owned descriptions and module-lifetime callback
-addresses without cloning signature maps. The cache contains no runtime cells,
-scopes, dynamic declarations, reference targets, handlers or materialized
-parameter defaults. Those remain activation-local. Native metadata writes and
-appending dynamic declared names use copy-on-write for the affected collection.
-Opaque descriptors never cross threads through this cache. Module callbacks
-and default factories must remain loaded while a context using them is live.
-
-Before native writeback, Magician validates returned values and visible scope
-graphs for restricted foreign PCNTL callables. Each context has a sticky
-capability set when a foreign callable is retained or copied, or a foreign-context
-closure target is registered. Contexts that have never acquired that metadata
-skip the graph walk and scope-cell collection. Once set, the capability stays
-active through handler replacement and pin cleanup. Full validation then covers
-cyclic containers, globals, detached handlers, and scope writes before a throw.
-Ordinary scope synchronization and throwable propagation use the same paths.
 
 Magician has no direct PCRE2 symbols in its base static library. If the final
 EIR module requires the regex runtime, generated eval setup registers the
@@ -418,18 +196,6 @@ the formatter copies them, and escaped `__toString()` exceptions enter the nativ
 `__rt_throw_current` path so surrounding compiled `try`/`catch` blocks remain
 authoritative.
 
-An eval-declared class that extends a compiled class keeps the compiled parent's
-class id in its object header, so class-id tables and vtables select the
-parent's method. Every native object-to-string route therefore asks
-`__elephc_eval_dynamic_object_has_to_string` first
-(`abi::emit_eval_object_has_to_string`) and uses the string-context bridge when
-it answers yes: the shared casts, the compiled `__toString` dispatch, explicit
-`__toString()` calls on a typed receiver, and `unserialize()`'s
-`allowed_classes`. The uncaught-exception report asks
-`__elephc_eval_dynamic_object_class_name` for the class name for the same
-reason. The probes are emitted only when the eval bridge is linked, and not for
-a receiver whose static class is final.
-
 Scope setters retain the value stored in the context; getters expose borrowed
 handles. An expression consumer that requires an owned PHP value copies that
 borrowed cell through the shared scope-copy helper. Arrays retain their cursor
@@ -438,20 +204,6 @@ objects and resources preserve their PHP identity. Normal returns, runtime
 fatals, thrown values, early fragment returns, and function cleanup must all
 balance those cells. Persistent declarations and metadata live in the eval
 context until its owning generated function or process scope is destroyed.
-
-Dynamic callable binders borrow the caller's evaluated arguments and own any
-materialized defaults, coercions or variadic collectors. They retire those
-internal owners after the activation scope has preserved its return value and
-completed reference writeback. A failed binding releases every prepared owner.
-
-The final ABI owner of an eval context also releases its stored static locals,
-static properties and materialized class constants. Generated
-`__elephc_eval_context_free` calls Rust's `__elephc_eval_context_free_v2`, which
-returns an owned destructor exception after retiring every detached batch. The
-native adapter propagates that exception after Rust returns. Destructor dispatch
-stays registered during these releases, and nested ABI owner releases cannot
-free the context while the batch is running. Retained callback owners and PCNTL
-registrations continue to defer final reclamation.
 
 Cycle collection uses `__elephc_eval_gc_collect_cycles_v2(Throwable **out)`:
 native exceptions are caught below the Rust activation and returned as an owned
@@ -463,13 +215,6 @@ after the callback returns from Rust. These versioned symbols have no legacy
 aliases, so incompatible prebuilt Magician archives fail at link time instead
 of calling a different argument ABI. The eval-context layout version is separate.
 
-Scalar bitwise NOT uses `__elephc_eval_value_bit_not_v1(value, result_out)`.
-Its native handler contains both TypeError and exceptions from float-conversion
-diagnostic callbacks below the Rust activation. Status zero publishes an owned
-Mixed result; status two leaves a pending Throwable for the interpreter's normal
-catch machinery. The callback restores exception, call-frame, diagnostic, and
-GC suppression state before returning. There is no unprotected legacy alias.
-
 The Rust-only `RuntimeCellHandle` records whether an expression borrows a stored
 cell or transfers an owner. Native C-ABI arguments and by-reference slots remain
 raw cell pointers, never the Rust handle structure. Core adapters and scalar
@@ -479,11 +224,6 @@ temporary results; assignments transfer an owner and balance replacements even
 when the old and new cell pointers coincide. Class-default collection builders
 also acquire a lease for defaults borrowed from persistent class constants or
 enum cases before inserting and releasing their temporary operands.
-
-By-value `foreach` likewise owns its evaluated receiver until iteration finishes.
-The receiver lease survives body callbacks and replacement of its source local,
-then retires on normal completion, `break`, `return`, or failure. Literal temporary
-arrays do not depend on a scope binding to keep their owner balanced.
 
 Builtin lookup is also shared at the contract boundary. Magician joins its
 implementation hooks to the same `BuiltinId` used by the compiler. For compatible
@@ -514,144 +254,6 @@ callable invocation. This mode is separate from the nested-write fetch, which
 COW-normalizes the outer container and detaches the selected zval before
 mutation.
 
-Native instance and static methods returning by reference publish a reference-cell
-address in the integer result register. The eval bridge copies the referenced
-value into an owned Mixed result before retiring the transferred cell lease,
-using the descriptor invoker's shared conversion. It does not read the by-value
-ownership marker for these returns. Eval receives a value copy rather than a
-binding to the native reference cell.
-
-Static intrinsic dispatch admits the reviewed `Fiber::suspend` method wrapper.
-The wrapper clones the boxed suspension value before the runtime consumes it,
-omits the hidden called-class argument, and publishes the returned cell's
-ownership marker. Generic eval method calls and callable lookup share this
-admission rule, so suspension inside an eval callback reaches the same native
-coroutine boundary on every supported target.
-
-Rust-owned temporary argument arrays for native constructors, instance methods
-and static methods publish an extended activation on the current coroutine stack.
-Its pure visitor reports the actual Rust pointer field as an owning graph edge.
-Taking that cell clears the field before native cleanup can execute PHP; a Rust
-guard detaches the pinned record after the protected native boundary returns.
-The visitor adds no retain and does not treat copied borrowed handles as owners.
-The same inventory covers independently acquired source argument leases and
-temporary reference receivers through dispatch, writeback and cleanup. Each
-source field disappears before its release can reenter PHP. Shared reference
-provenance follows ownership from its original field into the native pin's
-owning field. That field remains visible while argument preparation is pending;
-native parameter entry clears it before consuming the lease. Borrowed descriptors
-do not add another graph edge.
-Binder-owned default values, callable conversions and variadic keys remain visible
-through native invocation and reference writeback. Native function descriptors also
-publish their Rust-owned argument array, independently of its retained entries.
-Argument cleanup moves its obligations into stable slots and clears each slot
-before release. The promoted call result has a separate slot until cleanup ends,
-so a destructor that suspends cannot turn the held result into an external root.
-Synthesized wrapper and magic-method arguments expose their original owner vectors
-through dispatch, then transfer those obligations to the shared cleanup slots.
-Owned operand prefixes stay visible while later operands are evaluated, and their
-complete inventory remains visible through the consumer. This includes temporary
-method receivers. Cleanup transfers the leases into slots cleared before release.
-
-## Runtime generic specialization
-
-`crates/elephc-generics` owns structural type terms, conflict detection, written argument binding,
-dependent defaults, and the specialization depth limit shared by the compiler and Magician.
-Compiler adapters live in `src/generics/shared.rs`; runtime dispatch lives in
-`crates/elephc-magician/src/interpreter/generics/` and its parent module.
-
-Chopper records the positions of type-parameter uses while parsing the declaration. Magician
-lowers the AST to EvalIR and retains an `EvalGenericTemplate` with the declaration prototype,
-runtime tokens, lexical imports and namespace, and those token positions. Replay
-substitutes those positions only, preserving unrelated identifiers and literal bytes. Constructor
-slots have separate lexical identities so promotion and shadowing remain correct.
-Class-reference type arguments are consumed only after lookahead parses a complete list;
-ordinary comparisons after `instanceof` or `new` remain expression operators.
-PHPDoc inheritance edits match the complete written parent name within the tag's `extends` or
-`implements` clause, with at most one inserted list per parent and native arguments taking priority.
-
-Runtime dispatch borrows arguments after their single source-order evaluation, completes bindings,
-checks bounds, and replays a concrete ordinary declaration. Functions and classes enter the normal
-context registries; method specializations are cached by declaring class and concrete method name.
-Eval and included-program entry share strict-PHP checks, CLI-global seeding, direct
-template hoisting, and early binding through `execute_program_statements`.
-Early binding (`statements/early_binding.rs`) declares, before the first statement, the
-top-level functions and the class, interface and trait shapes PHP links at compile time, and
-returns per-statement flags so execution and resumed jumps skip them. Binding evaluates no
-member (constants and defaults are evaluated at their first use), and it is the moment a class
-copies its parent's default table (`eval_record_declaration_snapshot`): program entry for a
-class bound early, its statement for any other.
-Nested statement lists register and validate templates only when execution reaches their
-declaration, preserving return, throw, break, and continue behavior and redeclaration errors.
-Constructor inference omits null and empty arrays using concrete runtime tags, so zero-property
-native objects still contribute their class types.
-Class relation registration instantiates generic parents, interfaces, and traits before ordinary
-validation. A recursion guard rejects cyclic generic inheritance, and type growth is bounded.
-Signature compatibility projects concrete bindings through class and interface ancestors,
-including specializations that have not yet entered the runtime registry. Variance checks
-run again before specialization or cached class access, using the current dependency registry
-so later trait, class-parent, or interface declarations cannot invalidate an earlier promise.
-They include public and protected trait members and nested trait uses, with method-local slots
-shielded from enclosing template substitutions. Qualified adaptations resolve against the
-complete trait-use list before the effective imported method surface is checked.
-Class identities put class and constructor slots in a single argument list. Constructor slots
-remain part of the registry key; class-shaped inference and variance compare only class slots.
-Written lists extending beyond class slots bind the combined class/constructor parameters, so
-concrete names and parent references resolve independently of specialization cache order.
-Failed initialization releases the allocated receiver on property-default, argument-binding, or
-constructor errors and suppresses its destructor. An escaped `$this` retains class/property
-metadata until its remaining owners release it, matching PHP's failed-construction behavior.
-
-Generated-code context calls and callable dispatch use the same specialization resolver before
-ordinary binding. The public context-call entry points live in `interpreter/context_calls.rs`;
-first-class function callables may retain a template name until arguments determine its slots.
-
-Structural `EvalParameterTypeVariant::Generic` contracts validate boxed arrays and typed callbacks
-at existing argument and return boundaries. Indexed contracts reject associative storage. Typed
-local writes validate before mutation, including nullable and union array arms, normalized keys,
-and the existing contents of a selected union arm. Local reference groups collect every declared
-contract. Persistent wrappers carry those contracts in `context/local_types.rs`, so aliases,
-reference parameters, captures, and returned array references enforce the same constraints.
-The metadata borrows runtime storage and uses allocation retirement tokens to prevent contracts
-from following reused addresses. Rejected typed declarations restore the previous local contract,
-and property writes preserve shared wrappers while validating before mutation.
-Replacing a wrapper's value refreshes its element aliases and cursor metadata from the RHS
-before releasing the previous payload; a replacement without metadata clears the old entries.
-Array-element writeback copies the live receiver's metadata onto its shallow clone before
-replacing shared storage, including nested `Cell` targets. Updating one element preserves
-sibling references and the current or exhausted array cursor.
-Independent value copies retain their ordinary COW semantics.
-Float and bool keys use a temporary integer
-cell for contract validation; that cell is released on success and failure, while storage receives
-the original key so native normalization and diagnostics keep their existing operands. No new
-value representation or target-specific ABI is introduced. PHPDoc token provenance preserves strict
-mode acceptance; `EvalProgram` records native syntax for rejection before execution. The current
-file-cache layout includes retained templates, tokens, imports, structural types, typed locals,
-and the conservative caller-scope access mask, alongside preserved source spelling for direct
-and first-class function calls, native deferred-default error expressions, and retained readonly
-setter contracts.
-`FORMAT_VERSION` in `crates/elephc-magician/src/script_cache/file_store.rs` identifies the complete
-serialized layout; incompatible entries are rejected before decoding. Format changes invalidate
-older generic and ordinary eval entries, including incorrectly rewritten PHPDoc parents and
-member annotations discarded after uppercase or mixed-case native class-like keywords.
-Earlier format changes also invalidated stored parse errors for valid comparisons after class references.
-The format guard covers the combined serialized IR and its corresponding type sources.
-Format 28 records the source change for bytecode-backed function metadata. Executable
-images remain excluded from serialization, but the conservative source guard still
-requires a new cache identity.
-Retained token streams distinguish reserved words used as qualified-name segments, so
-entries written before that token variant was introduced must also be rejected.
-Format 24 also retains method reference-return flags and generic dimension-write
-statements; older entries cannot describe that combined layout.
-
-Native callable defaults retain array-unpack operands through a private array-element marker.
-Registration validates and normalizes that marker before execution; it is not public PHP syntax.
-The interpreter evaluates each unpack operand once, appends numeric entries, overwrites string
-keys, and releases partial results if evaluation fails. Generated code checks registration results
-before installing a default factory. Native class-initialization errors have a separate catalog
-entry from reflected property defaults: static access checks visibility first, then initialization,
-without invalidating an independently readable `ReflectionProperty` default.
-
 ## Parsing and cache
 
 Dynamic source is parsed into Magician's immutable EvalIR. The process-wide
@@ -669,65 +271,6 @@ execution. Large one-off fragments bypass it instead of occupying global cache
 capacity. Included files have their own memo (`parse_script_cached`), with the
 same cap: a file starts in HTML mode and a fragment in PHP mode, so the same
 bytes parse to different programs and must never share a key.
-
-A few source forms have their own EvalIR nodes rather than a builtin call.
-`EvalExpr::ErrorSuppress` implements `@` the way php-src's `BEGIN_SILENCE` /
-`END_SILENCE` do: it masks `error_reporting` down to the fatal levels through the
-generated runtime's `__elephc_eval_error_reporting` hook (the eval context keeps the
-mask when no runtime is linked) and restores it on every exit, so the native warning
-dispatcher hides diagnostics raised by eval code and by compiled code it calls.
-Compiled `@` uses the runtime suppression depth instead; both leave a user error
-handler in place. `EvalExpr::Throw` raises through the pending-Throwable channel that
-calls already use. `EvalStmt::ConstDecl` registers a `const` statement's
-namespace-qualified name when it runs, with PHP's profile-dependent redefinition
-warning; lowering first checks that the initializer is a constant expression
-(`lower/constant_expressions.rs`), so an invalid one refuses the whole fragment, and
-wraps each property-fetch receiver in `EvalExpr::ConstantPropertyReceiver`, which raises
-PHP's `Error` unless the receiver is an enum case. A `throw` statement or expression whose
-operand is not a `Throwable` object raises PHP's catchable `Error` instead. `EvalFunction` and `EvalStmt::FunctionDecl` record `function &f()` for
-reflection; such a function is kept out of the bytecode slice.
-
-`EvalStmt::DimensionWrite` carries a complete receiver expression, an optional
-index, a compound operator, and the RHS. Magician prepares computed roots and
-keys before evaluating the RHS, then resolves live variable and property storage.
-The dimension writer retains every traversed parent, applies native object
-handlers directly, and propagates copied array replacements back through their
-index, property, static-property, or local attachment. Ordinary overloaded dimensions
-returning a non-object insert a discard attachment and emit an indirect-modification
-notice: the disposable copy never goes back through `offsetSet`. Failed native
-write-select results also discard replacements, without duplicating their notice.
-Object-handle children preserve shared mutation. Inherited builtin `ArrayObject`
-and `ArrayIterator` getters keep write-through storage, including eval subclasses;
-writeback uses the builtin storage method rather than an eval `offsetSet` override.
-A native subclass overriding `offsetSet` raises an explicit unsupported-write Error
-when a nested array replacement needs writeback, because its bridge has no separate
-non-virtual entry. For ordinary overloaded dimensions, by-reference `offsetGet`
-runs once and object results retain the identity path. A non-object result raises
-`Error: Unsupported dimension write: by-reference offsetGet`, for both eval and
-native methods, after its selected owner has joined reverse cleanup. Absent array children autovivify without read warnings; all
-intermediate owners retire in reverse order on normal completion and failure.
-A temporary array without an attachment is refused before mutation. The parser shares these mutation tails with `for`
-clauses, and the property-hook and static-local visitors cover the new statement.
-
-Nested `UnsetArrayElement` receivers reuse `PreparedWriteReceiver`: computed roots
-and inner keys are captured first, the final key runs once, and
-`finish_property_unset_receiver` then selects live storage without creating missing
-dimensions. Object leaves use the captured key with the existing unset adapter;
-array leaves raise an explicit unsupported-storage Error. Captures retire in reverse
-order even when key evaluation or an unset handler throws.
-Dimension hops distinguish quiet nulls and deprecated false values from invalid
-scalar containers. The AOT unset traversal applies the same check before its quiet
-offset read, protecting a temporary parent across diagnostic callbacks and throws.
-Both traversals carry the next fetch kind to distinguish string offsets used as
-objects from those used as arrays. Eval validates object indexability before its
-read bridge, and compiled closure cells use the same catchable object-as-array Error.
-Object leaves keep native adapters or eval-aware public ArrayAccess method dispatch
-after an interface check. Property-container fetches reject compiled and eval-backed
-Closure identities after converting the name; final property removal stays quiet.
-Closure offset errors use their known class name before ordinary class lookup,
-including when compiled callable cells share a function with opaque eval.
-Receiver, converted-name and result owners remain published through these checks
-and through normal cleanup.
 
 ## Runtime script cache
 
@@ -819,8 +362,7 @@ same configuration. The blacklist is loaded once per process.
   `opcache.file_cache_read_only` writes nothing and deletes nothing.
 - **bincode is not self-describing**, so an entry written for another EvalIR
   shape can decode into plausible garbage. `format_guard` fingerprints the
-  code lines of `eval_ir/*.rs`, serialized lexer tokens and parser import state,
-  the generic type contract, `segments.rs` and `errors.rs`; when it fails,
+  code lines of `eval_ir/*.rs`, `segments.rs` and `errors.rs`; when it fails,
   bump `FORMAT_VERSION` and re-record the fingerprint. A change to the stored
   header (`CacheFile`, in `file_store.rs`) is invisible to the guard and needs
   a manual bump. Never reuse a version number that has been published.

@@ -34,7 +34,13 @@ pub(super) fn lower_throw_error(ctx: &mut FunctionContext<'_>, inst: &Instructio
         .get(data.as_raw() as usize)
         .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))?
         .clone();
-    exceptions::emit_error(ctx, &message);
+    // The location is taken from the instruction itself: a guard raised for a statement the
+    // user wrote (a by-reference `foreach` over an iterator) carries its span and php names
+    // that line, while a guard with no span keeps the previous location-less wording.
+    let location = inst
+        .span
+        .and_then(|span| ctx.module.source_path.clone().map(|file| (file, span.line)));
+    exceptions::emit_error_at(ctx, &message, location);
     Ok(())
 }
 
@@ -71,7 +77,7 @@ pub(super) fn lower_try_push_handler(ctx: &mut FunctionContext<'_>, inst: &Instr
         abi::int_arg_reg_name(ctx.emitter.target, 0),
         handler_offset - TRY_HANDLER_JMP_BUF_OFFSET,
     );
-    ctx.emitter.save_exception_handler();
+    ctx.emitter.bl_c("setjmp");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &handler_label);
     Ok(())
 }
@@ -166,4 +172,26 @@ pub(super) fn lower_update_array_guard(ctx: &mut FunctionContext<'_>, inst: &Ins
     abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), register,
         crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET);
     Ok(())
+}
+
+/// Lowers `Op::InternalCallTraceFrame`: publishes the synthetic `#N file(line): func(args)`
+/// activation record a deferred internal-call error needs in the uncaught trace.
+pub(super) fn lower_internal_call_trace_frame(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let name = match inst.immediate {
+        Some(crate::ir::Immediate::Data(data)) => ctx
+            .module
+            .data
+            .strings
+            .get(data.as_raw() as usize)
+            .cloned()
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let location = inst
+        .span
+        .and_then(|span| ctx.module.source_path.clone().map(|file| (file, span.line)));
+    super::exceptions::emit_internal_method_trace_frame(ctx, None, &name, &inst.operands, location)
 }

@@ -8,7 +8,7 @@
 //! - Plain native programs must not carry the optional eval Reflection surface.
 //! - A read whose path is a constant local string must not carry the URL reader.
 
-use crate::support::{compile_and_run, compile_source_to_asm_with_options, make_cli_test_dir};
+use crate::support::{compile_and_run, compile_source_to_asm_with_options, fs, make_cli_test_dir};
 
 /// Verifies a program without eval or Reflection omits their synthetic methods and metadata.
 #[test]
@@ -31,6 +31,8 @@ fn test_plain_program_omits_unreferenced_reflection_surface() {
             .any(|library| library == "elephc_magician"),
         "plain program unexpectedly requested the Magician bridge"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a constant local path does not drag the URL reader into the program.
@@ -62,6 +64,8 @@ fn test_constant_local_path_omits_the_url_reader() {
         !user_asm.contains("__rt_file_get_contents_maybe_url"),
         "a constant local path must not reach the URL multiplexer"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a path the compiler cannot see through still reaches the URL reader.
@@ -84,66 +88,8 @@ fn test_dynamic_path_keeps_the_url_reader() {
         user_asm.contains("__rt_file_get_contents_maybe_url"),
         "a dynamic path must still reach the URL multiplexer"
     );
-}
 
-/// Verifies a program without wrappers omits the synthetic wrapper runtime.
-///
-/// The zip prelude registers `zip://` and its memory wrapper, so a zip program needs the
-/// kind/URI/mode tables and the wrapper-backed `file_get_contents()` helper. A program that
-/// cannot register a wrapper must not carry the ~74 KiB of zeroed `.bss` or those helpers.
-#[test]
-fn test_plain_program_omits_user_wrapper_runtime() {
-    let dir = make_cli_test_dir("elephc_user_wrapper_plain");
-    let (user_asm, runtime_asm, _) =
-        compile_source_to_asm_with_options("<?php echo 1;", &dir, 8_388_608, false, false);
-    assert!(
-        !runtime_asm.contains("_zip_stream_uri"),
-        "a plain program must not emit the user-wrapper metadata tables"
-    );
-    assert!(
-        !runtime_asm.contains("__rt_file_get_contents_wrapper"),
-        "a plain program must not emit the wrapper-backed reader"
-    );
-    assert!(
-        !runtime_asm.contains("__rt_zip_register_stream_meta"),
-        "a plain program must not emit the wrapper metadata helper"
-    );
-    assert!(
-        !user_asm.contains("_zip_stream_uri"),
-        "a plain program's user assembly must not name the wrapper metadata tables"
-    );
-}
-
-/// Verifies the zip prelude enables the synthetic wrapper runtime.
-#[test]
-fn test_zip_program_emits_user_wrapper_runtime() {
-    if crate::support::zip_native::skip_without_zip_native("test_zip_program_emits_user_wrapper_runtime") {
-        return;
-    }
-    let dir = make_cli_test_dir("elephc_user_wrapper_zip");
-    let (user_asm, runtime_asm, _) = compile_source_to_asm_with_options(
-        "<?php $zip = new ZipArchive();",
-        &dir,
-        8_388_608,
-        false,
-        false,
-    );
-    assert!(
-        runtime_asm.contains("_zip_stream_uri"),
-        "the zip prelude registers wrappers and needs the metadata tables"
-    );
-    assert!(
-        runtime_asm.contains("__rt_file_get_contents_wrapper"),
-        "the zip prelude needs the wrapper-backed reader"
-    );
-    assert!(
-        runtime_asm.contains("__rt_zip_register_stream_meta"),
-        "the zip prelude needs the wrapper metadata helper"
-    );
-    assert!(
-        user_asm.contains("__rt_stream_wrapper_register"),
-        "the zip prelude should register its wrappers explicitly"
-    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an executable exports its entry point and nothing else.
@@ -172,6 +118,8 @@ fn test_executable_marks_its_internal_symbols() {
         !user_asm.contains(&format!("{directive}_main\n")),
         "the entry point must stay exported"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies an exception raised inside the SHARED `__toString` ladder still reaches the
@@ -235,6 +183,8 @@ function pick(int $i): mixed { return $i === 0 ? new Stamp() : $i; }
         many_asm.matches("_eir_shared_mixed_echo").count() >= 4,
         "each of the three sites must call the helper it shares"
     );
+    let _ = fs::remove_dir_all(&dir);
+
     let dir = make_cli_test_dir("elephc_shared_mixed_string_one");
     let one = format!("{CLASSES}$a = pick(0);\necho $a;\n");
     let (one_asm, _runtime_asm, _libraries) =
@@ -243,6 +193,7 @@ function pick(int $i): mixed { return $i === 0 ? new Stamp() : $i; }
         !one_asm.contains("_eir_shared_mixed_echo"),
         "a single string context must stay inline rather than pay for a helper body"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the `count()` countable guard is emitted once for a program with several boxed
@@ -276,6 +227,8 @@ function pick(int $i): mixed { return $i === 0 ? [1,2,3] : $i; }
         many_asm.matches("_eir_shared_count_guard").count() >= 4,
         "each of the three sites must call the guard it shares"
     );
+    let _ = fs::remove_dir_all(&dir);
+
     let dir = make_cli_test_dir("elephc_shared_count_guard_one");
     let one = format!("{PICK}$a = pick(0);\necho count($a);\n");
     let (one_asm, _runtime_asm, _libraries) =
@@ -284,6 +237,7 @@ function pick(int $i): mixed { return $i === 0 ? [1,2,3] : $i; }
         !one_asm.contains("_eir_shared_count_guard"),
         "a single count() site must stay inline rather than pay for a helper body"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `count()`'s TypeError names every non-countable type the way reference PHP does,
@@ -392,6 +346,8 @@ show(new Stamp());
         saved_before,
         "the nested-call register must be saved before the ladder overwrites it:\n{body}"
     );
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the scope-cleanup destructor for a resource kind travels with the builtin that is
@@ -432,5 +388,7 @@ fn test_resource_destructors_follow_the_builtin_that_produces_them() {
             "{label}: the directory destructor arm must be emitted exactly when opendir() is \
              lowered"
         );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

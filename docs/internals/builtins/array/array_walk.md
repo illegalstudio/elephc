@@ -1,6 +1,8 @@
 ---
 title: "array_walk() - internals"
 description: "Compiler internals for array_walk(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 46
 ---
 
 ## `array_walk()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for array_walk(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/array_walk.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/array_walk.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -37,7 +39,7 @@ description: "Compiler internals for array_walk(): lowering path, type checks, a
 ## Signature summary
 
 ```php
-function array_walk(array &$array, callable $callback): bool
+function array_walk(array $array, callable $callback): void
 ```
 
 ## What the type checker enforces

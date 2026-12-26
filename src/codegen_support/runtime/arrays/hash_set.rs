@@ -7,17 +7,6 @@
 //!
 //! Key details:
 //! - Hash helpers must normalize PHP keys and preserve bucket layout, ownership, and iteration conventions.
-//! - An ordinary overwrite stores the replacement BEFORE releasing the old value and never
-//!   touches the table afterwards: the release can run a destructor that reads, grows or
-//!   replaces the table, as PHP's own assignment order allows.
-//! - The probe never stops at a tombstone: only an empty slot (or having probed every slot)
-//!   proves the key absent, and the new entry then takes the FIRST non-live slot of the chain
-//!   so tombstones are reused instead of accumulating.
-//! - When that walk reached min(256, max(8, capacity / 4)) slots and the chosen slot is a
-//!   tombstone, the entries are rebuilt without tombstones (`__rt_hash_compact`) and the write
-//!   restarts from the hash. A compacted table has no tombstone, so the restart cannot compact
-//!   again. The ceiling keeps the walk short on large tables; a rebuild costs O(capacity) and
-//!   needs about a fifth of the slots to have turned into tombstones first, so it amortizes.
 //! - `__rt_hash_set` is the PHP element-assignment entry point. Overwriting an entry that
 //!   carries runtime value tag 11 writes through its managed reference cell: the previous cell
 //!   payload is released and the replacement is published to every alias in the set, so a live
@@ -28,18 +17,11 @@
 //! - `__rt_hash_set_value` is the bucket-replacing sibling for array-building helpers whose
 //!   destination was cloned from a user array. It detaches a reference entry first, matching
 //!   `zend_hash_update`, so building a new array never mutates the array it was copied from.
-//! - `__rt_hash_set_shared` is restricted to a pending append selected before a diagnostic
-//!   callback. It preserves the exact payload retained by a surviving child copy.
-//! - `__rt_hash_set_owned_refusal` keeps ordinary COW and retires only the separate helper
-//!   owner when a mixed-key storeback refuses a nullable-reference assignment.
 
-use crate::codegen_support::abi;
-use crate::codegen_support::callable_invoker_args::{INVOKER_ARG_REF_CELL_TAG, INVOKER_ARG_TAGGED_SCALAR_SOURCE};
+use crate::codegen_support::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use super::hash_layout;
-
-mod persistent_references;
 
 /// hash_set: insert or update a normalized int/string key-value pair in the hash table.
 /// Grows the table automatically if load factor exceeds 75%, persists newly
@@ -55,14 +37,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_set ---");
     emitter.label_global("__rt_hash_set");
-    emitter.instruction("mov x9, #0");                                          // ordinary writes retain the hash COW boundary
-    emitter.instruction("b __rt_hash_set_entry");                               // share insertion and update machinery
-    emitter.label_global("__rt_hash_set_shared");
-    emitter.instruction("mov x9, #1");                                          // pending append mutates its pre-callback selected payload
-    emitter.instruction("b __rt_hash_set_entry");                               // keep selected-payload mode distinct from exceptional owner retirement
-    emitter.label_global("__rt_hash_set_owned_refusal");
-    emitter.instruction("mov x9, #2");                                          // a mixed-key caller supplied a separate owner to retire on refusal
-    emitter.label_shared("__rt_hash_set_entry");
 
     // -- set up stack frame, save all inputs --
     // Stack layout:
@@ -73,7 +47,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     //   [sp, #32] = value_hi (x4)
     //   [sp, #40] = value_tag (x5)
     //   [sp, #48] = probe index (saved across calls)
-    //   [sp, #56] = selected shared-payload mode
     //   [sp, #64] = saved x29
     //   [sp, #72] = saved x30
     emitter.instruction("sub sp, sp, #80");                                     // allocate 80 bytes on the stack
@@ -84,19 +57,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("str x3, [sp, #24]");                                   // save value_lo
     emitter.instruction("str x4, [sp, #32]");                                   // save value_hi
     emitter.instruction("str x5, [sp, #40]");                                   // save value_tag
-    emitter.instruction("str x9, [sp, #56]");                                   // preserve the pending-append selection mode
-    emitter.instruction("str x0, [sp, #0]");                                    // save the candidate hash table before null normalization
-    super::hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
-    emitter.instruction("cbnz x0, __rt_hash_set_have_table");                   // a live table skips the null-hash allocation
-    emitter.instruction("mov x0, #4");                                          // allocate a four-entry hash for a null dynamic-property slot
-    emitter.instruction("ldr x1, [sp, #40]");                                   // preserve the caller's value tag as the hash value type
-    emitter.instruction("bl __rt_hash_new");                                    // create the missing hash table
-    emitter.instruction("str x0, [sp, #0]");                                    // publish the freshly allocated table
-    emitter.label("__rt_hash_set_have_table");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the candidate table
-    emitter.instruction("tbnz x9, #0, __rt_hash_set_ready");                    // only selected-payload mode bypasses the ordinary COW boundary
-    emitter.instruction("bl __rt_hash_ensure_unique");                          // split ordinary shared hash tables before mutation
-    emitter.label("__rt_hash_set_ready");
+    emitter.instruction("bl __rt_hash_ensure_unique");                          // split shared hash tables before insert/update mutates storage
     emitter.instruction("str x0, [sp, #0]");                                    // save the unique hash_table_ptr
 
     // -- check load factor: grow if count * 4 >= capacity * 3 (75%) --
@@ -131,7 +92,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_set_probe");
     emitter.instruction("cmp x10, x6");                                         // check if we've probed all slots
-    emitter.instruction("b.ge __rt_hash_set_absent");                           // every slot was probed without an empty one: the key is absent
+    emitter.instruction("b.ge __rt_hash_set_done");                             // if probed all, table is full (shouldn't happen)
 
     // -- compute entry address: entries + index * 64 --
     emitter.instruction("ldr x9, [sp, #48]");                                   // load current probe index
@@ -140,13 +101,10 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     // -- check occupied field --
     emitter.instruction("ldr x13, [x12]");                                      // x13 = occupied flag of this entry
-    emitter.instruction("cmp x13, #1");                                         // check if slot is live
-    emitter.instruction("b.eq __rt_hash_set_compare");                          // live slots compare their key below
-    emitter.instruction("cbz x13, __rt_hash_set_absent");                       // an empty slot ends the chain: the key is absent
-    emitter.instruction("b __rt_hash_set_advance");                             // a tombstone does not end the chain: the key may lie further on
+    emitter.instruction("cmp x13, #1");                                         // check if slot is occupied
+    emitter.instruction("b.ne __rt_hash_set_insert");                           // if empty (0) or tombstone (2), insert here
 
-    // -- slot is live: compare keys to check for update --
-    emitter.label("__rt_hash_set_compare");
+    // -- slot is occupied: compare keys to check for update --
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = our key_ptr
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = our key_len
     emitter.instruction("ldr x3, [x12, #8]");                                   // x3 = existing key_ptr in entry
@@ -164,8 +122,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
 
     emitter.instruction("cbnz x0, __rt_hash_set_update");                       // if keys match, update existing entry
 
-    // -- keys don't match (or the slot is a tombstone), advance to next slot --
-    emitter.label("__rt_hash_set_advance");
+    // -- keys don't match, advance to next slot --
     emitter.instruction("add x9, x9, #1");                                      // index += 1
     emitter.instruction("udiv x7, x9, x6");                                     // x7 = index / capacity
     emitter.instruction("msub x9, x7, x6, x9");                                 // x9 = index % capacity (wrap around)
@@ -175,54 +132,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("add x10, x10, #1");                                    // probe_count += 1
     emitter.instruction("b __rt_hash_set_probe");                               // try next slot
 
-    // -- key absent: pick the first non-live slot of its probe chain --
-    // x9 = current probe index, x10 = slots probed so far, x5 = table, x6 = capacity.
-    emitter.label("__rt_hash_set_absent");
-    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the probe index the chain ended on
-    emitter.instruction("cbz x10, __rt_hash_set_insert");                       // nothing was skipped: the first probed slot is the empty one
-    emitter.instruction("lsr x14, x6, #2");                                     // x14 = capacity / 4
-    emitter.instruction("mov x15, #8");                                         // floor of the compaction threshold
-    emitter.instruction("cmp x14, x15");                                        // compare capacity / 4 with the floor
-    emitter.instruction("csel x14, x14, x15, hi");                              // x14 = max(8, capacity / 4)
-    emitter.instruction("mov x15, #256");                                       // ceiling: a large table must not tolerate chains of capacity / 4
-    emitter.instruction("cmp x14, x15");                                        // compare the threshold with the ceiling
-    emitter.instruction("csel x14, x14, x15, lo");                              // x14 = min(256, max(8, capacity / 4))
-    emitter.instruction("cmp x10, x14");                                        // did the chain walk reach the threshold?
-    emitter.instruction("cset x14, hs");                                        // x14 = 1 when a tombstone in this chain warrants a compaction
-    emitter.instruction("subs x9, x9, x10");                                    // recover the chain start: current index - probe count
-    emitter.instruction("b.pl __rt_hash_set_scan_start");                       // a non-negative start needs no wrap correction
-    emitter.instruction("add x9, x9, x6");                                      // the chain wrapped past the table end: add the capacity back
-    emitter.label("__rt_hash_set_scan_start");
-    emitter.instruction("mov x10, #0");                                         // fresh counter for the scan of the chain
-    emitter.label("__rt_hash_set_scan");
-    emitter.instruction("cmp x10, x6");                                         // has the scan visited every slot?
-    emitter.instruction("b.ge __rt_hash_set_done");                             // no free slot exists (the load factor prevents this)
-    hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
-    emitter.instruction("ldr x13, [x12]");                                      // x13 = occupied flag of this entry
-    emitter.instruction("cmp x13, #1");                                         // is the slot live?
-    emitter.instruction("b.ne __rt_hash_set_scan_found");                       // the first empty or tombstone slot receives the key
-    emitter.instruction("add x9, x9, #1");                                      // index += 1
-    emitter.instruction("cmp x9, x6");                                          // did the index reach the capacity?
-    emitter.instruction("csel x9, xzr, x9, hs");                                // wrap to slot zero at the end of the table
-    emitter.instruction("add x10, x10, #1");                                    // scanned += 1
-    emitter.instruction("b __rt_hash_set_scan");                                // inspect the next slot of the chain
-    emitter.label("__rt_hash_set_scan_found");
-    emitter.instruction("cbz x14, __rt_hash_set_scan_claim");                   // a short walk claims the slot as it is
-    emitter.instruction("cmp x13, #2");                                         // a long walk that ends on a tombstone means dead slots lengthen the chain
-    emitter.instruction("b.eq __rt_hash_set_compact");                          // drop the tombstones, then insert again
-    emitter.label("__rt_hash_set_scan_claim");
-    emitter.instruction("str x9, [sp, #48]");                                   // publish the slot the insertion will claim
-    emitter.instruction("b __rt_hash_set_insert");                              // claim it
-
-    // -- rebuild the entry storage without tombstones and redo the insertion --
-    // A freshly compacted table has no tombstone, so the retried walk cannot trigger this again.
-    emitter.label("__rt_hash_set_compact");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the table whose chains hold tombstones
-    emitter.instruction("bl __rt_hash_compact");                                // rebuild its entries at the same capacity, keeping the header identity
-    emitter.instruction("str x0, [sp, #0]");                                    // publish the compacted table
-    emitter.instruction("b __rt_hash_set_no_grow");                             // hash the key again against the compacted entries
-
-    // -- insert into the first non-live slot --
+    // -- insert into empty/tombstone slot --
     emitter.label("__rt_hash_set_insert");
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload inserted key_ptr
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload inserted key_len
@@ -291,7 +201,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("ldr x15, [x14]");                                      // inspect the boxed Mixed runtime tag
     emitter.instruction(&format!("cmp x15, #{}", INVOKER_ARG_REF_CELL_TAG));    // does this box alias caller storage for a ref argument?
     emitter.instruction("b.eq __rt_hash_set_invoker_reference_write");          // preserve the marker and write through to its caller local
-    persistent_references::emit_probe(emitter);
     emitter.label("__rt_hash_set_check_reference");
     emitter.instruction(&format!("cmp x13, #{}", INVOKER_ARG_REF_CELL_TAG));    // does the existing entry belong to a PHP reference set?
     emitter.instruction("b.eq __rt_hash_set_reference_write");                  // reference entries are written through, never detached
@@ -305,23 +214,23 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("b.hs __rt_hash_set_release_any");                      // tags 4-7 all release through the uniform dispatcher
     emitter.instruction("b __rt_hash_set_write_value");                         // scalars/bools/floats do not need release before overwrite
 
-    // -- publish the replacement, then release the overwritten payload last --
-    // The release can run a destructor that reads, grows or replaces this very table, so the
-    // entry must already hold the replacement and nothing may touch the table afterwards.
     emitter.label("__rt_hash_set_release_any");
-    emitter.instruction("ldr x0, [x12, #24]");                                  // keep the previous heap-backed value pointer for the release below
-    emit_publish_replacement_aarch64(emitter);
+    emitter.instruction("ldr x0, [x12, #24]");                                  // load the previous heap-backed value pointer from the entry
     emitter.instruction("bl __rt_decref_any");                                  // release the overwritten payload through the uniform dispatcher
-    emitter.instruction("b __rt_hash_set_done");                                // the entry already holds the replacement
+    emitter.instruction("b __rt_hash_set_recompute_entry");                     // recompute the entry address after the release helper
 
     emitter.label("__rt_hash_set_release_callable");
-    emitter.instruction("ldr x0, [x12, #24]");                                  // keep the previous callable descriptor pointer for the release below
-    emit_publish_replacement_aarch64(emitter);
+    emitter.instruction("ldr x0, [x12, #24]");                                  // load the previous callable descriptor pointer from the entry
     emitter.instruction("bl __rt_callable_descriptor_release");                 // release the overwritten callable descriptor
-    emitter.instruction("b __rt_hash_set_done");                                // the entry already holds the replacement
+    emitter.instruction("b __rt_hash_set_recompute_entry");                     // recompute the entry address after the release helper
+
+    emitter.label("__rt_hash_set_recompute_entry");
+    emitter.instruction("ldr x5, [sp, #0]");                                    // reload hash table pointer after helper call
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload probe index after helper call
+    hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
+    emitter.instruction("b __rt_hash_set_write_value");                         // ordinary released payloads must not fall into reference-cell write-through
 
     // -- write through a boxed descriptor-invoker marker stored in a Mixed hash entry --
-    persistent_references::emit_write(emitter);
     emitter.label("__rt_hash_set_invoker_reference_write");
     emitter.instruction("ldr x15, [x14, #16]");                                 // load the caller storage's runtime representation tag
     emitter.instruction("cmp x15, #7");                                         // does the caller local hold a boxed Mixed handle?
@@ -340,9 +249,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
     emitter.instruction("ldr x14, [x12, #24]");                                 // reload the boxed invoker marker
     emitter.instruction("ldr x14, [x14, #8]");                                  // load the caller's Mixed storage address
-    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-        emitter, "x14", "x13", "x15", "__rt_hash_set_invoker_phpref_payload",
-    );
     emitter.instruction("ldr x0, [x14]");                                       // save the previous boxed Mixed owner for release
     emitter.instruction("ldr x13, [sp, #24]");                                  // load the owned replacement box
     emitter.instruction("str x13, [x14]");                                      // publish the replacement before a destructor can throw
@@ -350,8 +256,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_set_done");                                // the argument hash still owns the unchanged marker wrapper
 
     emitter.label("__rt_hash_set_invoker_reference_raw");
-    emitter.instruction(&format!("cmp x15, #{INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores a nullable integer payload and tag
-    emitter.instruction("b.eq __rt_hash_set_invoker_reference_tagged");         // decode boxed replacements before publishing both words
     emitter.instruction("ldr x14, [x14, #8]");                                  // load the concrete caller-storage address
     emitter.instruction("ldr x0, [x14]");                                       // retain the previous low payload for optional release
     emitter.instruction("ldr x13, [sp, #24]");                                  // load replacement value_lo
@@ -373,44 +277,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_invoker_reference_release_callable");
     emitter.instruction("bl __rt_callable_descriptor_release");                 // release the overwritten callable after publication
     emitter.instruction("b __rt_hash_set_done");                                // return the unchanged argument hash
-
-    emitter.label("__rt_hash_set_invoker_reference_tagged");
-    emitter.instruction("ldr x14, [x14, #8]");                                  // address the caller's inline tagged-scalar slot
-    emitter.instruction("ldr x0, [sp, #40]");                                   // inspect the replacement PHP representation
-    emitter.instruction("cmp x0, #7");                                          // a Mixed replacement owns a box that must be decoded
-    emitter.instruction("b.eq __rt_hash_set_invoker_reference_tagged_box");     // preserve the boxed value until both words are published
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, "x0", "__rt_hash_set_invoker_reference_tagged_valid",
-        "__rt_hash_set_invoker_reference_tagged_invalid",
-    );
-    emitter.label("__rt_hash_set_invoker_reference_tagged_invalid");
-    emitter.instruction("ldr x1, [sp, #24]");                                   // consume the rejected direct payload with its original PHP tag
-    emitter.instruction("ldr x2, [sp, #32]");                                   // preserve string lengths and other high words during cleanup
-    abi::emit_call_label(emitter, "__rt_hash_to_mixed_box_owned");
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label("__rt_hash_set_invoker_reference_tagged_valid");
-    emitter.instruction("ldr x1, [sp, #24]");                                   // load the direct nullable-integer payload
-    emitter.instruction("str x1, [x14]");                                       // publish the scalar payload
-    emitter.instruction("str x0, [x14, #8]");                                   // publish its actual PHP tag
-    emitter.instruction("b __rt_hash_set_done");                                // the marker remains owned by the argument hash
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // load the replacement box owned by this write
-    abi::emit_push_reg_pair(emitter, "x0", "x14");
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, "x0", "__rt_hash_set_invoker_reference_tagged_box_valid",
-        "__rt_hash_set_invoker_reference_tagged_box_invalid",
-    );
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box_invalid");
-    abi::emit_pop_reg_pair(emitter, "x0", "x14");
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box_valid");
-    abi::emit_load_temporary_stack_slot(emitter, "x14", 8);
-    emitter.instruction("str x1, [x14]");                                       // publish the unboxed scalar payload
-    emitter.instruction("str x0, [x14, #8]");                                   // publish the unboxed null or integer tag
-    abi::emit_pop_reg_pair(emitter, "x0", "x14");
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    emitter.instruction("b __rt_hash_set_done");                                // retire the consumed box without changing marker identity
 
     // -- write through an existing PHP reference set instead of replacing the entry --
     emitter.label("__rt_hash_set_reference_write");
@@ -436,7 +302,12 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_set_done");                                // value_lo, value_hi and value_tag keep describing the cell
 
     emitter.label("__rt_hash_set_write_value");
-    emit_publish_replacement_aarch64(emitter);
+    emitter.instruction("ldr x13, [sp, #24]");                                  // load value_lo
+    emitter.instruction("str x13, [x12, #24]");                                 // update value_lo in entry
+    emitter.instruction("ldr x13, [sp, #32]");                                  // load value_hi
+    emitter.instruction("str x13, [x12, #32]");                                 // update value_hi in entry
+    emitter.instruction("ldr x13, [sp, #40]");                                  // load value_tag
+    emitter.instruction("str x13, [x12, #40]");                                 // update value_tag in entry
 
     // -- tear down stack frame and return --
     emitter.label("__rt_hash_set_done");
@@ -446,19 +317,6 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 
     emit_hash_set_value_aarch64(emitter);
-}
-
-/// Writes the saved replacement payload and tag into the ARM64 entry addressed by `x12`.
-///
-/// Leaves `x0` untouched so an update can carry the overwritten payload across the store and
-/// release it only after the entry holds the replacement.
-fn emit_publish_replacement_aarch64(emitter: &mut Emitter) {
-    emitter.instruction("ldr x13, [sp, #24]");                                  // load value_lo
-    emitter.instruction("str x13, [x12, #24]");                                 // update value_lo in entry
-    emitter.instruction("ldr x13, [sp, #32]");                                  // load value_hi
-    emitter.instruction("str x13, [x12, #32]");                                 // update value_hi in entry
-    emitter.instruction("ldr x13, [sp, #40]");                                  // load value_tag
-    emitter.instruction("str x13, [x12, #40]");                                 // update value_tag in entry
 }
 
 /// Emits the ARM64 `__rt_hash_set_value`, the bucket-replacing sibling of `__rt_hash_set`.
@@ -489,7 +347,8 @@ fn emit_hash_set_value_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_get");                                    // x0 = found, x4 = matching entry address
     emitter.instruction("cbz x0, __rt_hash_set_value_forward");                 // a missing key is an ordinary insert
     emitter.instruction("ldr x9, [x4, #40]");                                   // load the existing entry's runtime value tag
-    persistent_references::emit_value_detach_probe(emitter);
+    emitter.instruction("cmp x9, #11");                                         // does this entry belong to a PHP reference set?
+    emitter.instruction("b.ne __rt_hash_set_value_forward");                    // ordinary entries need no detach
     emitter.instruction("ldr x0, [x4, #24]");                                   // load the managed reference cell this entry owns
     emitter.instruction("str xzr, [x4, #24]");                                  // retire the detached payload before releasing it
     emitter.instruction("str xzr, [x4, #32]");                                  // reference entries carry no high payload word
@@ -519,14 +378,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: hash_set ---");
     emitter.label_global("__rt_hash_set");
-    emitter.instruction("xor r10d, r10d");                                      // ordinary writes retain the hash COW boundary
-    emitter.instruction("jmp __rt_hash_set_x86_entry");                         // share insertion and update machinery
-    emitter.label_global("__rt_hash_set_shared");
-    emitter.instruction("mov r10d, 1");                                         // pending append mutates its pre-callback selected payload
-    emitter.instruction("jmp __rt_hash_set_x86_entry");                         // keep selected-payload mode independent from refusal ownership
-    emitter.label_global("__rt_hash_set_owned_refusal");
-    emitter.instruction("mov r10d, 2");                                         // identify the caller's extra destination owner on nullable refusal
-    emitter.label("__rt_hash_set_x86_entry");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving hash-insert spill slots
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved table/key/value tuple
@@ -540,22 +391,8 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save the low payload word across the probe and optional update paths
     emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save the high payload word across the probe and optional update paths
     emitter.instruction("mov QWORD PTR [rbp - 48], r9");                        // save the runtime value tag across the probe and optional update paths
-    emitter.instruction("mov QWORD PTR [rbp - 64], r10");                       // preserve the pending-append selection mode
-    super::hash_set_reference_layout::emit_shared_tagged_reference_selection(emitter);
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the candidate hash-table pointer before null normalization
-    emitter.instruction("test rdi, rdi");                                       // is the dynamic-property hash slot still null?
-    emitter.instruction("jnz __rt_hash_set_x86_have_table");                    // a live table skips the null-hash allocation
-    emitter.instruction("mov rdi, 4");                                          // allocate a four-entry hash for a null dynamic-property slot
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // preserve the caller's value tag as the hash value type
-    emitter.instruction("call __rt_hash_new");                                  // create the missing hash table
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // publish the freshly allocated table
-    emitter.instruction("mov rdi, rax");                                        // keep the new table as the mutation target
-    emitter.label("__rt_hash_set_x86_have_table");
-    emitter.instruction("mov rax, rdi");                                        // selected mode returns the original table without a COW helper call
-    emitter.instruction("test r10, 1");                                         // only pending-append selection bypasses COW
-    emitter.instruction("jnz __rt_hash_set_x86_ready");                         // yes, preserve that exact payload identity
-    emitter.instruction("call __rt_hash_ensure_unique");                        // split ordinary shared associative arrays before mutation
-    emitter.label("__rt_hash_set_x86_ready");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the candidate hash-table pointer so the copy-on-write helper sees the current mutation target
+    emitter.instruction("call __rt_hash_ensure_unique");                        // split shared associative arrays before insert/update mutates shared storage
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the unique hash-table pointer that subsequent probe logic must mutate
 
     // -- check load factor: grow if count * 4 >= capacity * 3 (75%) --
@@ -579,24 +416,14 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor edx, edx");                                        // clear the high dividend half before dividing the 64-bit hash by the capacity
     emitter.instruction("div r11");                                             // compute hash % capacity using the SysV integer divide remainder register
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // save the initial probe index so the loop can survive helper calls
-    emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // no slot of the probe chain has been skipped yet
 
     emitter.label("__rt_hash_set_probe");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer at the top of every probe iteration
-    emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the number of slots probed so far
-    emitter.instruction("cmp rax, QWORD PTR [r10 + 8]");                        // has every slot of the table been probed?
-    emitter.instruction("jae __rt_hash_set_absent");                            // a chain without an empty slot proves the key absent
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current probe index before deriving the slot address
     hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
     emitter.instruction("mov r13, QWORD PTR [r12]");                            // load the occupied marker for the probed hash-entry slot
-    emitter.instruction("cmp r13, 1");                                          // check whether the current probe landed on a live entry
-    emitter.instruction("je __rt_hash_set_compare");                            // live entries compare their key below
-    emitter.instruction("test r13, r13");                                       // distinguish an empty slot from a tombstone
-    emitter.instruction("je __rt_hash_set_absent");                             // an empty slot ends the chain: the key is absent
-    emitter.instruction("jmp __rt_hash_set_advance");                           // a tombstone does not end the chain: the key may lie further on
-
-    // -- live slot: compare keys to check for update --
-    emitter.label("__rt_hash_set_compare");
+    emitter.instruction("cmp r13, 1");                                          // check whether the current probe landed on an occupied entry
+    emitter.instruction("jne __rt_hash_set_insert");                            // empty or tombstone entries can be claimed immediately for insertion
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the incoming key pointer to the x86_64 string-equality helper
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // pass the incoming key length to the x86_64 string-equality helper
     emitter.instruction("mov rdx, QWORD PTR [r12 + 8]");                        // pass the stored entry key pointer to the equality helper
@@ -604,9 +431,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_key_eq");                               // compare the existing normalized key with the inserted key before deciding between update and probe
     emitter.instruction("test rax, rax");                                       // check whether the probed slot already stores the same logical key
     emitter.instruction("jne __rt_hash_set_update");                            // overwrite the existing payload instead of probing further when the keys match
-
-    // -- key mismatch or tombstone: advance to the next slot --
-    emitter.label("__rt_hash_set_advance");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the equality helper clobbered caller-saved registers
     emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // reload the table capacity before advancing the linear-probe cursor
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the current probe index before incrementing it
@@ -617,67 +441,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_hash_set_store_probe");
     emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // persist the updated probe index before the next loop iteration
-    emitter.instruction("add QWORD PTR [rbp - 96], 1");                         // one more slot of the chain has been probed
     emitter.instruction("jmp __rt_hash_set_probe");                             // continue probing until an empty slot or existing matching key is found
-
-    // -- key absent: pick the first non-live slot of its probe chain --
-    // r12 addresses the probed slot when nothing was skipped; otherwise the chain is rescanned.
-    emitter.label("__rt_hash_set_absent");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 96]");                       // reload the number of slots probed before the chain ended
-    emitter.instruction("test rax, rax");                                       // was the first probed slot already the empty one?
-    emitter.instruction("je __rt_hash_set_insert");                             // yes, r12 already addresses it
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer for the rescan
-    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // reload the table capacity for the rescan
-    emitter.instruction("mov r13, r11");                                        // r13 = capacity
-    emitter.instruction("shr r13, 2");                                          // r13 = capacity / 4
-    emitter.instruction("cmp r13, 8");                                          // compare capacity / 4 with the floor
-    emitter.instruction("jae __rt_hash_set_threshold_ready");                   // a large table uses capacity / 4
-    emitter.instruction("mov r13, 8");                                          // floor of the compaction threshold
-    emitter.label("__rt_hash_set_threshold_ready");
-    emitter.instruction("cmp r13, 256");                                        // compare the threshold with the ceiling
-    emitter.instruction("jbe __rt_hash_set_threshold_capped");                  // a threshold within the ceiling is kept
-    emitter.instruction("mov r13, 256");                                        // ceiling: a large table must not tolerate chains of capacity / 4
-    emitter.label("__rt_hash_set_threshold_capped");
-    emitter.instruction("xor r14d, r14d");                                      // r14 = 0 unless the walk reached the threshold
-    emitter.instruction("cmp rax, r13");                                        // did the chain walk reach min(256, max(8, capacity / 4))?
-    emitter.instruction("setae r14b");                                          // r14 = 1 when a tombstone in this chain warrants a compaction
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the index the chain ended on
-    emitter.instruction("sub rdx, rax");                                        // recover the chain start: current index - probe count
-    emitter.instruction("jns __rt_hash_set_scan_start");                        // a non-negative start needs no wrap correction
-    emitter.instruction("add rdx, r11");                                        // the chain wrapped past the table end: add the capacity back
-    emitter.label("__rt_hash_set_scan_start");
-    emitter.instruction("xor ecx, ecx");                                        // fresh counter for the scan of the chain
-    emitter.label("__rt_hash_set_scan");
-    emitter.instruction("cmp rcx, r11");                                        // has the scan visited every slot?
-    emitter.instruction("jae __rt_hash_set_full");                              // no free slot exists (the load factor prevents this)
-    hash_layout::emit_entry_address(emitter, "r12", "r10", "rdx");
-    emitter.instruction("cmp QWORD PTR [r12], 1");                              // is the slot live?
-    emitter.instruction("jne __rt_hash_set_scan_found");                        // the first empty or tombstone slot receives the key
-    emitter.instruction("add rdx, 1");                                          // advance to the next slot of the chain
-    emitter.instruction("cmp rdx, r11");                                        // did the index reach the capacity?
-    emitter.instruction("jb __rt_hash_set_scan_next");                          // in bounds, keep it
-    emitter.instruction("xor edx, edx");                                        // wrap to slot zero at the end of the table
-    emitter.label("__rt_hash_set_scan_next");
-    emitter.instruction("add rcx, 1");                                          // scanned += 1
-    emitter.instruction("jmp __rt_hash_set_scan");                              // inspect the next slot of the chain
-    emitter.label("__rt_hash_set_scan_found");
-    emitter.instruction("test r14, r14");                                       // did the walk reach the compaction threshold?
-    emitter.instruction("je __rt_hash_set_scan_claim");                         // a short walk claims the slot as it is
-    emitter.instruction("cmp QWORD PTR [r12], 2");                              // a long walk that ends on a tombstone means dead slots lengthen the chain
-    emitter.instruction("je __rt_hash_set_compact");                            // drop the tombstones, then insert again
-    emitter.label("__rt_hash_set_scan_claim");
-    emitter.instruction("mov QWORD PTR [rbp - 56], rdx");                       // publish the slot the insertion will claim (r12 addresses it)
-    emitter.instruction("jmp __rt_hash_set_insert");                            // claim it
-
-    // -- rebuild the entry storage without tombstones and redo the insertion --
-    // A freshly compacted table has no tombstone, so the retried walk cannot trigger this again.
-    emitter.label("__rt_hash_set_compact");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the table whose chains hold tombstones
-    emitter.instruction("call __rt_hash_compact");                              // rebuild its entries at the same capacity, keeping the header identity
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // publish the compacted table
-    emitter.instruction("jmp __rt_hash_set_no_grow_x");                         // hash the key again against the compacted entries
-    emitter.label("__rt_hash_set_full");
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // no free slot: leave through the epilogue returning the unchanged table
 
     emitter.label("__rt_hash_set_insert");
     emitter.instruction("mov QWORD PTR [r12], 1");                              // mark the selected entry slot as occupied before filling its payload fields
@@ -748,7 +512,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     let boxed_marker_compare = format!("cmp QWORD PTR [r14], {}", INVOKER_ARG_REF_CELL_TAG);
     emitter.instruction(&boxed_marker_compare);                                 // does this box alias caller storage for a ref argument?
     emitter.instruction("je __rt_hash_set_invoker_reference_write_x");          // preserve the marker and write through to its caller local
-    persistent_references::emit_probe(emitter);
     emitter.label("__rt_hash_set_check_reference_x");
     emitter.instruction(&format!("cmp r13, {}", INVOKER_ARG_REF_CELL_TAG));     // does the existing entry belong to a PHP reference set?
     emitter.instruction("je __rt_hash_set_reference_write_x");                  // reference entries are written through, never detached
@@ -762,24 +525,21 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jae __rt_hash_set_release_any_x");                     // arrays, hashes, objects, and boxed mixed values need release
     emitter.instruction("jmp __rt_hash_set_write_value_x");                     // scalar values own no heap payload
 
-    // -- publish the replacement, then release the overwritten payload last --
-    // The release can run a destructor that reads, grows or replaces this very table, so the
-    // entry must already hold the replacement and nothing may touch the table afterwards.
     emitter.label("__rt_hash_set_release_any_x");
-    emitter.instruction("mov r14, QWORD PTR [r12 + 24]");                       // keep the overwritten heap-backed payload for the release below
-    emit_publish_replacement_x86_64(emitter);
-    emitter.instruction("mov rax, r14");                                        // pass the overwritten payload to the uniform release dispatcher
-    emitter.instruction("call __rt_decref_any");                                // release the overwritten hash value after storing the replacement
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the entry already holds the replacement
+    emitter.instruction("mov rax, QWORD PTR [r12 + 24]");                       // pass the overwritten heap-backed payload to the uniform release dispatcher
+    emitter.instruction("call __rt_decref_any");                                // release the overwritten hash value before storing the replacement
+    emitter.instruction("jmp __rt_hash_set_recompute_entry_x");                 // recompute the entry address after the release helper
 
     emitter.label("__rt_hash_set_release_callable_x");
-    emitter.instruction("mov r14, QWORD PTR [r12 + 24]");                       // keep the overwritten callable descriptor for the release below
-    emit_publish_replacement_x86_64(emitter);
-    emitter.instruction("mov rax, r14");                                        // pass the overwritten descriptor to the descriptor release helper
-    emitter.instruction("call __rt_callable_descriptor_release");               // release the overwritten callable descriptor after storing the replacement
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the entry already holds the replacement
+    emitter.instruction("mov rax, QWORD PTR [r12 + 24]");                       // pass the overwritten callable descriptor to the descriptor release helper
+    emitter.instruction("call __rt_callable_descriptor_release");               // release the overwritten callable descriptor before storing the replacement
 
-    persistent_references::emit_write(emitter);
+    emitter.label("__rt_hash_set_recompute_entry_x");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the release helper clobbered caller-saved registers
+    emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current probe index for entry-address reconstruction
+    hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
+    emitter.instruction("jmp __rt_hash_set_write_value_x");                     // ordinary released payloads must not fall into reference-cell write-through
+
     emitter.label("__rt_hash_set_invoker_reference_write_x");
     emitter.instruction("mov r13, QWORD PTR [r14 + 16]");                       // load the caller storage's runtime representation tag
     emitter.instruction("cmp r13, 7");                                          // does the caller local hold a boxed Mixed handle?
@@ -797,9 +557,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
     emitter.instruction("mov r14, QWORD PTR [r12 + 24]");                       // reload the boxed invoker marker
     emitter.instruction("mov r14, QWORD PTR [r14 + 8]");                        // load the caller's Mixed storage address
-    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
-        emitter, "r14", "r10", "r11", "__rt_hash_set_invoker_phpref_payload_x",
-    );
     emitter.instruction("mov rax, QWORD PTR [r14]");                            // save the previous boxed Mixed owner for release
     emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                       // load the owned replacement box
     emitter.instruction("mov QWORD PTR [r14], r13");                            // publish the replacement before a destructor can throw
@@ -807,8 +564,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the argument hash still owns the unchanged marker wrapper
 
     emitter.label("__rt_hash_set_invoker_reference_raw_x");
-    emitter.instruction(&format!("cmp r13, {INVOKER_ARG_TAGGED_SCALAR_SOURCE}")); // source shape12 stores a nullable integer payload and tag
-    emitter.instruction("je __rt_hash_set_invoker_reference_tagged_x");         // decode boxed replacements before publishing both words
     emitter.instruction("mov r14, QWORD PTR [r14 + 8]");                        // load the concrete caller-storage address
     emitter.instruction("mov rax, QWORD PTR [r14]");                            // retain the previous low payload for optional release
     emitter.instruction("mov r11, QWORD PTR [rbp - 32]");                       // load replacement value_lo
@@ -830,44 +585,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_hash_set_invoker_reference_release_callable_x");
     emitter.instruction("call __rt_callable_descriptor_release");               // release the overwritten callable after publication
     emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // return the unchanged argument hash
-
-    emitter.label("__rt_hash_set_invoker_reference_tagged_x");
-    emitter.instruction("mov r14, QWORD PTR [r14 + 8]");                        // address the caller's inline tagged-scalar slot
-    emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // inspect the replacement PHP representation
-    emitter.instruction("cmp rax, 7");                                          // a Mixed replacement owns a box that must be decoded
-    emitter.instruction("je __rt_hash_set_invoker_reference_tagged_box_x");     // preserve the boxed value until both words are published
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, "rax", "__rt_hash_set_invoker_reference_tagged_valid_x",
-        "__rt_hash_set_invoker_reference_tagged_invalid_x",
-    );
-    emitter.label("__rt_hash_set_invoker_reference_tagged_invalid_x");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // consume the rejected direct payload with its original PHP tag
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // preserve string lengths and other high words during cleanup
-    abi::emit_call_label(emitter, "__rt_hash_to_mixed_x86_box_owned");
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label("__rt_hash_set_invoker_reference_tagged_valid_x");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // load the direct nullable-integer payload
-    emitter.instruction("mov QWORD PTR [r14], rdi");                            // publish the scalar payload
-    emitter.instruction("mov QWORD PTR [r14 + 8], rax");                        // publish its actual PHP tag
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // the marker remains owned by the argument hash
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box_x");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the replacement box owned by this write
-    abi::emit_push_reg_pair(emitter, "rax", "r14");
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    crate::codegen_support::callable_invoker_args::emit_tagged_scalar_ref_assignment_guard(
-        emitter, "rax", "__rt_hash_set_invoker_reference_tagged_box_valid_x",
-        "__rt_hash_set_invoker_reference_tagged_box_invalid_x",
-    );
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box_invalid_x");
-    abi::emit_pop_reg_pair(emitter, "rax", "r14");
-    super::container_refusal_owner::emit_throw(emitter);
-    emitter.label("__rt_hash_set_invoker_reference_tagged_box_valid_x");
-    abi::emit_load_temporary_stack_slot(emitter, "r14", 8);
-    emitter.instruction("mov QWORD PTR [r14], rdi");                            // publish the unboxed scalar payload
-    emitter.instruction("mov QWORD PTR [r14 + 8], rax");                        // publish the unboxed null or integer tag
-    abi::emit_pop_reg_pair(emitter, "rax", "r14");
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    emitter.instruction("jmp __rt_hash_set_reference_done_x");                  // retire the consumed box without changing marker identity
 
     emitter.label("__rt_hash_set_reference_write_x");
     emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // reload the replacement runtime value tag
@@ -899,7 +616,12 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // value_lo, value_hi and value_tag keep describing the cell
 
     emitter.label("__rt_hash_set_write_value_x");
-    emit_publish_replacement_x86_64(emitter);
+    emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                       // reload the replacement low payload word for the existing key slot
+    emitter.instruction("mov QWORD PTR [r12 + 24], r13");                       // overwrite the stored low payload word in the existing hash entry
+    emitter.instruction("mov r13, QWORD PTR [rbp - 40]");                       // reload the replacement high payload word for the existing key slot
+    emitter.instruction("mov QWORD PTR [r12 + 32], r13");                       // overwrite the stored high payload word in the existing hash entry
+    emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // reload the replacement runtime value tag for the existing key slot
+    emitter.instruction("mov QWORD PTR [r12 + 40], r13");                       // overwrite the stored runtime value tag in the existing hash entry
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the unchanged hash-table pointer after an in-place value update
     emitter.instruction("mov r14, QWORD PTR [rbp - 88]");                       // restore the caller's r14 before leaving the update path
     emitter.instruction("mov r13, QWORD PTR [rbp - 80]");                       // restore the caller's r13 before leaving the update path
@@ -909,19 +631,6 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the caller with the existing hash-table pointer in rax
 
     emit_hash_set_value_linux_x86_64(emitter);
-}
-
-/// Writes the saved replacement payload and tag into the x86_64 entry addressed by `r12`.
-///
-/// Uses only `r13` as scratch so an update can carry the overwritten payload in `r14` across
-/// the store and release it only after the entry holds the replacement.
-fn emit_publish_replacement_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                       // reload the replacement low payload word for the existing key slot
-    emitter.instruction("mov QWORD PTR [r12 + 24], r13");                       // overwrite the stored low payload word in the existing hash entry
-    emitter.instruction("mov r13, QWORD PTR [rbp - 40]");                       // reload the replacement high payload word for the existing key slot
-    emitter.instruction("mov QWORD PTR [r12 + 32], r13");                       // overwrite the stored high payload word in the existing hash entry
-    emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // reload the replacement runtime value tag for the existing key slot
-    emitter.instruction("mov QWORD PTR [r12 + 40], r13");                       // overwrite the stored runtime value tag in the existing hash entry
 }
 
 /// Emits the x86_64 `__rt_hash_set_value`, mirroring [`emit_hash_set_value_aarch64`].
@@ -945,7 +654,8 @@ fn emit_hash_set_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_get");                                  // rax = found, r8 = matching entry address
     emitter.instruction("test rax, rax");                                       // did the destination already contain this key?
     emitter.instruction("jz __rt_hash_set_value_forward_x");                    // a missing key is an ordinary insert
-    persistent_references::emit_value_detach_probe(emitter);
+    emitter.instruction("cmp QWORD PTR [r8 + 40], 11");                         // does this entry belong to a PHP reference set?
+    emitter.instruction("jne __rt_hash_set_value_forward_x");                   // ordinary entries need no detach
     emitter.instruction("mov rax, QWORD PTR [r8 + 24]");                        // load the managed reference cell this entry owns
     emitter.instruction("mov QWORD PTR [r8 + 24], 0");                          // retire the detached payload before releasing it
     emitter.instruction("mov QWORD PTR [r8 + 32], 0");                          // reference entries carry no high payload word
@@ -968,41 +678,6 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// The probe loop never inserts on a non-live slot directly: tombstones advance the probe and
-    /// only the absent path picks the insertion slot, on every target.
-    #[test]
-    fn hash_set_probes_past_tombstones_on_every_target() {
-        for name in [
-            "macos-aarch64",
-            "ios-arm64",
-            "ios-sim-arm64",
-            "linux-aarch64",
-            "linux-x86_64",
-        ] {
-            let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_hash_set(&mut emitter);
-            let assembly = emitter.output();
-            let probe = assembly.split("__rt_hash_set_probe:\n").nth(1).unwrap();
-            let loop_body = probe.split("__rt_hash_set_absent:\n").next().unwrap();
-            let (to_insert, to_absent, to_advance) = if name == "linux-x86_64" {
-                ("jne __rt_hash_set_insert", "je __rt_hash_set_absent", "jmp __rt_hash_set_advance")
-            } else {
-                ("b.ne __rt_hash_set_insert", "b.ge __rt_hash_set_absent", "b __rt_hash_set_advance")
-            };
-            assert!(!loop_body.contains(to_insert), "{name}: probe loop inserts on a non-live slot directly");
-            assert!(loop_body.contains(to_absent), "{name}: probe loop must reach the absent path on an empty slot");
-            assert!(loop_body.contains(to_advance), "{name}: a tombstone must advance the probe");
-            assert!(assembly.contains("__rt_hash_set_absent:\n"), "{name}: missing absent path");
-            assert!(assembly.contains("__rt_hash_set_scan_found:\n"), "{name}: absent path must scan for the first non-live slot");
-            let compact = assembly.split("__rt_hash_set_compact:\n").nth(1).unwrap_or_else(|| panic!("{name}: missing compaction path"));
-            let call = if name == "linux-x86_64" { "call __rt_hash_compact" } else { "bl __rt_hash_compact" };
-            let retry = if name == "linux-x86_64" { "jmp __rt_hash_set_no_grow_x" } else { "b __rt_hash_set_no_grow" };
-            let compact = compact.split("__rt_hash_set_insert:\n").next().unwrap();
-            assert!(compact.contains(call), "{name}: compaction must rebuild the entries");
-            assert!(compact.contains(retry), "{name}: compaction must redo the hash and the insertion");
-        }
-    }
-
     /// Mixed variadic hashes preserve boxed invoker markers and update caller storage on every ABI.
     #[test]
     fn hash_set_writes_through_boxed_invoker_reference_markers_on_every_target() {
@@ -1016,9 +691,6 @@ mod tests {
             let mut emitter = Emitter::new(Target::parse(name).unwrap());
             emit_hash_set(&mut emitter);
             let assembly = emitter.output();
-            let prelookup = assembly.find("__rt_hash_get").unwrap();
-            let cow = assembly.find("__rt_hash_ensure_unique").unwrap();
-            assert!(prelookup < cow, "{name}: shared nullable references must refuse writes before COW consumes the caller owner");
             let update = assembly.split("__rt_hash_set_update:\n").nth(1).unwrap();
             let (marker_branch, write_label, publish, release) = if name == "linux-x86_64" {
                 (
@@ -1042,36 +714,6 @@ mod tests {
                 write_through.find(publish).unwrap() < write_through.find(release).unwrap(),
                 "{name}: publish replacement before releasing the previous Mixed owner"
             );
-            let (tagged_label, tagged_store) = if name == "linux-x86_64" {
-                ("__rt_hash_set_invoker_reference_tagged_x:", "mov QWORD PTR [r14 + 8], rax")
-            } else {
-                ("__rt_hash_set_invoker_reference_tagged:", "str x0, [x14, #8]")
-            };
-            let tagged = write_through.split(tagged_label).nth(1).unwrap();
-            assert!(tagged.contains(tagged_store), "{name}: nullable sources publish their actual PHP tag");
-            assert!(tagged.contains("__rt_mixed_unbox"), "{name}: boxed replacements must be decoded");
-            assert!(tagged.contains("__rt_decref_mixed"), "{name}: the consumed replacement box must retire");
-            let suffix = if name == "linux-x86_64" { "_x" } else { "" };
-            for shape in ["tagged", "tagged_box"] {
-                let valid = format!("__rt_hash_set_invoker_reference_{shape}_valid{suffix}:");
-                let invalid = format!("__rt_hash_set_invoker_reference_{shape}_invalid{suffix}:");
-                let guard_end = tagged.find(&invalid).unwrap();
-                let publication = tagged.find(&valid).unwrap();
-                let rejected = &tagged[guard_end..publication];
-                assert!(rejected.find("__rt_tagged_reference_assignment_error_new").unwrap()
-                    < rejected.find("__rt_decref_mixed").unwrap(),
-                    "{name}: {shape} must root the refusal before destructor cleanup");
-                assert!(rejected.find("__rt_decref_mixed").unwrap()
-                    < rejected.find("__rt_throw_current").unwrap(),
-                    "{name}: {shape} must release a rejected replacement before throwing");
-                assert!(!rejected.contains(tagged_store), "{name}: {shape} modified the caller on refusal");
-                let guard = &tagged[..guard_end];
-                for tag in [0, 8] {
-                    let compare = if name == "linux-x86_64" { format!("cmp rax, {tag}") }
-                        else { format!("cmp x0, #{tag}") };
-                    assert!(guard.contains(&compare), "{name}: {shape} accepts only integer and null tags");
-                }
-            }
         }
     }
 }

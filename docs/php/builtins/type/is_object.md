@@ -1,6 +1,8 @@
 ---
 title: "is_object()"
 description: "Checks whether a variable is an object."
+sidebar:
+  order: 968
 ---
 
 ## is_object()
@@ -18,9 +20,8 @@ Checks whether a variable is an object.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/types/is_object.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/types/is_object.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -18,67 +18,19 @@
 //!   the uniform heap-kind word (heap kind 4 = object) ahead of the
 //!   payload, writes the class id at offset 0, and zeroes the property
 //!   region so later property-store paths see clean memory.
-//! - A class whose layout reserves a dynamic-property tail
-//!   (`_class_object_dynamic_prop_flags`, which includes `stdClass`) gets its
-//!   empty hash allocated before the property-default thunk runs, exactly as
-//!   `new C` does, so an instance built by name is never missing the storage
-//!   every instance of that class carries.
 //! - On miss: returns 0 (null), which EIR object lowering boxes as PHP
 //!   null (`gettype()` reports "NULL").
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::codegen_support::platform::Target;
-
-    /// Hydration and reflection receive registered cells after defaults and before the return.
-    #[test]
-    fn native_by_name_sources_register_after_property_initialization_on_every_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            emit_new_by_name(&mut emitter, true);
-            let assembly = emitter.output();
-            let label = if target.arch == Arch::X86_64 { "__rt_nbn_return_allocated_x86:" }
-                else { "__rt_nbn_return_allocated:" };
-            let (initialized, returning) = assembly.split_once(label).unwrap();
-            assert!(initialized.contains("_class_propinit_ptrs"), "{name}");
-            assert!(returning.find("__rt_reference_sources_bind_object").unwrap()
-                < returning.find("ret").unwrap(), "{name}: bind before exposing the hydrated object");
-            let mut emitter = Emitter::new(target);
-            emit_new_by_name(&mut emitter, false);
-            assert!(!emitter.output().contains("__rt_reference_sources_bind_object"), "{name}");
-        }
-    }
-
-    /// An object built by name publishes its dynamic-property hash before property defaults run.
-    #[test]
-    fn native_by_name_allocates_the_dynamic_property_hash_before_defaults_on_every_target() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let target = Target::parse(name).unwrap();
-            let mut emitter = Emitter::new(target);
-            emit_new_by_name(&mut emitter, false);
-            let assembly = emitter.output();
-            let label = if target.arch == Arch::X86_64 { "__rt_nbn_no_dyn_hash_x86:" } else { "__rt_nbn_no_dyn_hash:" };
-            let (tail, defaults) = assembly.split_once(label).unwrap();
-            assert!(tail.contains("_class_object_dynamic_prop_flags"), "{name}");
-            assert!(tail.contains("__rt_hash_new"), "{name}");
-            assert!(tail.contains("_class_object_payload_sizes"), "{name}");
-            assert!(defaults.contains("_class_propinit_ptrs"), "{name}: hash precedes defaults");
-        }
-    }
-}
 
 
 /// new_by_name: instantiate a class by its textual name.
 /// Input:  AArch64 x1 = name pointer, x2 = name length
 ///         x86_64  rax = name pointer, rdx = name length
 /// Output: object pointer, or 0 when no class with that name is known.
-pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
+pub fn emit_new_by_name(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_new_by_name_linux_x86_64(emitter, native_validation);
+        emit_new_by_name_linux_x86_64(emitter);
         return;
     }
 
@@ -137,12 +89,6 @@ pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
     emitter.instruction("ldr x13, [x10, #24]");                                 // obj_size
     emitter.instruction("str x12, [sp, #32]");                                  // save class_id across the heap call
     emitter.instruction("str x13, [sp, #40]");                                  // save obj_size across the heap call
-    abi::emit_symbol_address(emitter, "x10", "_class_initcheck_ptrs");
-    emitter.instruction("ldr x10, [x10, x12, lsl #3]");                         // preallocation default-error thunk
-    emitter.instruction("cbz x10, __rt_nbn_initcheck_ok");                      // valid defaults need no early check
-    emitter.instruction("mov x0, #0");                                          // invalid thunk never uses a this operand
-    emitter.instruction("blr x10");                                             // raise the EIR default error before allocating
-    emitter.label("__rt_nbn_initcheck_ok");
     emit_runtime_managed_match_aarch64(emitter);
 
     // -- allocate the object payload --
@@ -166,23 +112,6 @@ pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
     emitter.instruction("b __rt_nbn_zero");                                     // continue zeroing
 
     emitter.label("__rt_nbn_done");
-    // -- a class with a dynamic-property tail gets its empty hash now, exactly as `new C` does --
-    emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
-    abi::emit_symbol_address(emitter, "x10", "_class_object_dynamic_prop_flags");
-    emitter.instruction("ldr x10, [x10, x12, lsl #3]");                         // does this class reserve a dynamic-property tail?
-    emitter.instruction("cbz x10, __rt_nbn_no_dyn_hash");                       // classes without the tail keep their layout untouched
-    emitter.instruction("str x0, [sp, #40]");                                   // save the object across the hash allocation (obj_size slot is free now)
-    emitter.instruction("mov x0, #4");                                          // initial capacity of the dynamic-property hash
-    emitter.instruction("mov x1, #7");                                          // value_type = 7 (boxed Mixed)
-    emitter.instruction("bl __rt_hash_new");                                    // x0 = empty dynamic-property hash
-    emitter.instruction("mov x9, x0");                                          // keep the hash while the object and layout are reloaded
-    emitter.instruction("ldr x0, [sp, #40]");                                   // restore the object pointer
-    emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
-    abi::emit_symbol_address(emitter, "x10", "_class_object_payload_sizes");
-    emitter.instruction("ldr x10, [x10, x12, lsl #3]");                         // class-declared payload size
-    emitter.instruction("sub x10, x10, #8");                                    // the dynamic-property pointer is the final payload word
-    emitter.instruction("str x9, [x0, x10]");                                   // publish the hash in the object's tail slot
-    emitter.label("__rt_nbn_no_dyn_hash");
     // -- run the per-class property-default thunk, if this class has one --
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload the matched class_id
     abi::emit_symbol_address(emitter, "x10", "_class_propinit_ptrs");
@@ -193,9 +122,6 @@ pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
     emitter.instruction("ldr x0, [sp, #40]");                                   // restore the object pointer (the thunk may clobber x0)
     emitter.label("__rt_nbn_no_propinit");
     emitter.label("__rt_nbn_return_allocated");
-    if native_validation {
-        abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
-    }
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
     emitter.instruction("ret");                                                 // return the object pointer
@@ -208,7 +134,7 @@ pub fn emit_new_by_name(emitter: &mut Emitter, native_validation: bool) {
 }
 
 /// Emits the Linux x86_64 object runtime helper for new by name.
-fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool) {
+fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: new_by_name ---");
     emitter.label_global("__rt_new_by_name");
@@ -261,13 +187,6 @@ fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool)
     emitter.instruction("mov rdx, QWORD PTR [r10 + 24]");                       // obj_size
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // stash class_id
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // stash obj_size
-    abi::emit_symbol_address(emitter, "r10", "_class_initcheck_ptrs");
-    emitter.instruction("mov r10, QWORD PTR [r10 + rcx*8]");                    // preallocation default-error thunk
-    emitter.instruction("test r10, r10");                                       // valid defaults need no early check
-    emitter.instruction("jz __rt_nbn_initcheck_ok_x86");                        // skip the absent error thunk
-    emitter.instruction("xor edi, edi");                                        // invalid thunk never uses a this operand
-    emitter.instruction("call r10");                                            // raise the EIR default error before allocating
-    emitter.label("__rt_nbn_initcheck_ok_x86");
     emit_runtime_managed_match_x86_64(emitter);
 
     // -- allocate the object payload --
@@ -294,23 +213,6 @@ fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool)
     emitter.instruction("jmp __rt_nbn_zero_x86");                               // continue zeroing
 
     emitter.label("__rt_nbn_done_x86");
-    // -- a class with a dynamic-property tail gets its empty hash now, exactly as `new C` does --
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
-    abi::emit_symbol_address(emitter, "r10", "_class_object_dynamic_prop_flags");
-    emitter.instruction("mov r10, QWORD PTR [r10 + rcx*8]");                    // does this class reserve a dynamic-property tail?
-    emitter.instruction("test r10, r10");                                       // classes without the tail keep their layout untouched
-    emitter.instruction("jz __rt_nbn_no_dyn_hash_x86");                         // skip the hash allocation
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the object across the hash allocation (obj_size slot is free now)
-    emitter.instruction("mov edi, 4");                                          // initial capacity of the dynamic-property hash
-    emitter.instruction("mov esi, 7");                                          // value_type = 7 (boxed Mixed)
-    emitter.instruction("call __rt_hash_new");                                  // rax = empty dynamic-property hash
-    emitter.instruction("mov rdx, rax");                                        // keep the hash while the object and layout are reloaded
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object pointer
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
-    abi::emit_symbol_address(emitter, "r10", "_class_object_payload_sizes");
-    emitter.instruction("mov r10, QWORD PTR [r10 + rcx*8]");                    // class-declared payload size
-    emitter.instruction("mov QWORD PTR [rax + r10 - 8], rdx");                  // publish the hash in the final payload word (the tail slot)
-    emitter.label("__rt_nbn_no_dyn_hash_x86");
     // -- run the per-class property-default thunk, if this class has one --
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // reload the matched class_id
     abi::emit_symbol_address(emitter, "r10", "_class_propinit_ptrs"); // property-init thunk table base
@@ -323,10 +225,6 @@ fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool)
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // restore the object pointer (the thunk may clobber rax)
     emitter.label("__rt_nbn_no_propinit_x86");
     emitter.label("__rt_nbn_return_allocated_x86");
-    if native_validation {
-        abi::emit_reg_move(emitter, "rdi", "rax");
-        abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");
-    }
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the object pointer
@@ -341,17 +239,14 @@ fn emit_new_by_name_linux_x86_64(emitter: &mut Emitter, native_validation: bool)
 /// Emits ARM64 class-id checks for runtime-managed builtin payload layouts.
 fn emit_runtime_managed_match_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x12, [sp, #32]");                                  // reload matched class id for runtime-managed allocation checks
-    emitter.instruction("mov x1, xzr");                                         // SplDoublyLinkedList default mode: FIFO, no fix bit
     abi::emit_symbol_address(emitter, "x10", "_spl_dll_class_id");
     emitter.instruction("ldr x10, [x10]");                                      // load SplDoublyLinkedList class id
     emitter.instruction("cmp x12, x10");                                        // is the requested class SplDoublyLinkedList?
     emitter.instruction("b.eq __rt_nbn_alloc_spl_dll");                         // allocate the SPL list payload for SplDoublyLinkedList
-    emitter.instruction("mov x1, #6");                                          // SplStack default mode: FIX | LIFO
     abi::emit_symbol_address(emitter, "x10", "_spl_stack_class_id");
     emitter.instruction("ldr x10, [x10]");                                      // load SplStack class id
     emitter.instruction("cmp x12, x10");                                        // is the requested class SplStack?
     emitter.instruction("b.eq __rt_nbn_alloc_spl_dll");                         // allocate the shared SPL list payload for SplStack
-    emitter.instruction("mov x1, #4");                                          // SplQueue default mode: FIX
     abi::emit_symbol_address(emitter, "x10", "_spl_queue_class_id");
     emitter.instruction("ldr x10, [x10]");                                      // load SplQueue class id
     emitter.instruction("cmp x12, x10");                                        // is the requested class SplQueue?
@@ -374,15 +269,12 @@ fn emit_runtime_managed_match_aarch64(emitter: &mut Emitter) {
 
 /// Emits x86_64 class-id checks for runtime-managed builtin payload layouts.
 fn emit_runtime_managed_match_x86_64(emitter: &mut Emitter) {
-    emitter.instruction("xor esi, esi");                                        // SplDoublyLinkedList default mode: FIFO, no fix bit
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_dll_class_id", 0);
     emitter.instruction("cmp rcx, r10");                                        // is the requested class SplDoublyLinkedList?
     emitter.instruction("je __rt_nbn_alloc_spl_dll_x86");                       // allocate the SPL list payload for SplDoublyLinkedList
-    emitter.instruction("mov esi, 6");                                          // SplStack default mode: FIX | LIFO
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_stack_class_id", 0);
     emitter.instruction("cmp rcx, r10");                                        // is the requested class SplStack?
     emitter.instruction("je __rt_nbn_alloc_spl_dll_x86");                       // allocate the shared SPL list payload for SplStack
-    emitter.instruction("mov esi, 4");                                          // SplQueue default mode: FIX
     abi::emit_load_symbol_to_reg(emitter, "r10", "_spl_queue_class_id", 0);
     emitter.instruction("cmp rcx, r10");                                        // is the requested class SplQueue?
     emitter.instruction("je __rt_nbn_alloc_spl_dll_x86");                       // allocate the shared SPL list payload for SplQueue

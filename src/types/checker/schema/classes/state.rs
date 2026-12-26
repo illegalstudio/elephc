@@ -27,11 +27,12 @@ use super::constants::resolve_lexical_class_constant_value;
 #[derive(Default)]
 pub(super) struct ClassBuildState {
     pub(super) allow_dynamic_properties: bool,
+    /// Set for builtin SPL containers whose dynamic property creation php reports as deprecated.
+    pub(super) dynamic_property_creation_deprecated: bool,
     pub(super) prop_types: Vec<(String, PhpType)>,
     pub(super) property_offsets: HashMap<String, usize>,
     pub(super) property_declaring_classes: HashMap<String, String>,
     pub(super) defaults: Vec<Option<Expr>>,
-    pub(super) deferred_property_default_error: Option<String>,
     pub(super) property_visibilities: HashMap<String, Visibility>,
     pub(super) property_set_visibilities: HashMap<String, Visibility>,
     pub(super) declared_properties: HashSet<String>,
@@ -61,7 +62,6 @@ pub(super) struct ClassBuildState {
     pub(super) abstract_methods: HashSet<String>,
     pub(super) vtable_methods: Vec<String>,
     pub(super) vtable_slots: HashMap<String, usize>,
-    pub(super) narrowed_vtable_slots: HashMap<String, crate::types::NarrowedVtableSlot>,
     pub(super) static_method_visibilities: HashMap<String, Visibility>,
     pub(super) final_static_methods: HashSet<String>,
     pub(super) static_method_declaring_classes: HashMap<String, String>,
@@ -93,8 +93,10 @@ impl ClassBuildState {
             state.inherit_static_methods(parent);
             state.interfaces = parent.interfaces.clone();
             state.allow_dynamic_properties = parent.allow_dynamic_properties;
+            // A subclass of a container that deprecates dynamic property creation reports the
+            // same deprecation php reports for the parent.
+            state.dynamic_property_creation_deprecated = parent.dynamic_property_creation_deprecated;
             state.property_hooks = parent.property_hooks.clone();
-            state.deferred_property_default_error = parent.deferred_property_default_error.clone();
         }
         state
     }
@@ -138,14 +140,14 @@ impl ClassBuildState {
             class_id,
             declaration_span: class.span,
             is_internal,
-            php_name: None,
-            owns_php_name: false,
             parent: class.extends.clone(),
             is_abstract: class.is_abstract,
             is_final: class.is_final,
             is_readonly_class: class.is_readonly_class,
             allow_dynamic_properties: self.allow_dynamic_properties
-                || class_has_allow_dynamic_properties(class),
+                || class_has_allow_dynamic_properties(class)
+                || class_has_deprecated_dynamic_properties(class),
+            dynamic_property_creation_deprecated: class_has_deprecated_dynamic_properties(class),
             eval_property_storage: false,
             clone_override_property_storage: false,
             scope_dynamic_property_storage: false,
@@ -160,8 +162,6 @@ impl ClassBuildState {
                 })
                 .collect::<Result<HashMap<_, _>, CompileError>>()?,
             constant_order: class.constants.iter().map(|c| c.name.clone()).collect(),
-            property_initialization_order: Vec::new(),
-            trait_collision_defaults: Vec::new(),
             constant_deprecations: class
                 .constants
                 .iter()
@@ -207,7 +207,6 @@ impl ClassBuildState {
             property_offsets: self.property_offsets,
             property_declaring_classes: self.property_declaring_classes,
             defaults: self.defaults,
-            deferred_property_default_error: self.deferred_property_default_error,
             property_visibilities: self.property_visibilities,
             property_set_visibilities: self.property_set_visibilities,
             declared_properties: self.declared_properties,
@@ -216,7 +215,6 @@ impl ClassBuildState {
             readonly_properties: self.readonly_properties,
             reference_properties: self.reference_properties,
             owned_reference_properties: HashSet::new(),
-            owned_reference_property_slots: HashSet::new(),
             promoted_properties: self.promoted_properties,
             property_reference_slots: self.property_reference_slots,
             abstract_properties: self.abstract_properties,
@@ -242,7 +240,6 @@ impl ClassBuildState {
             abstract_methods: self.abstract_methods,
             vtable_methods: self.vtable_methods,
             vtable_slots: self.vtable_slots,
-            narrowed_vtable_slots: self.narrowed_vtable_slots,
             static_method_visibilities: self.static_method_visibilities,
             final_static_methods: self.final_static_methods,
             static_method_declaring_classes: self.static_method_declaring_classes,
@@ -250,7 +247,6 @@ impl ClassBuildState {
             abstract_static_methods: self.abstract_static_methods,
             static_vtable_methods: self.static_vtable_methods,
             static_vtable_slots: self.static_vtable_slots,
-            declared_interfaces: class.implements.clone(),
             interfaces: self.interfaces,
             constructor_param_to_prop,
         })
@@ -294,6 +290,24 @@ pub(super) fn class_has_allow_dynamic_properties(class: &FlattenedClass) -> bool
             super::super::validation::matches_global_builtin_attribute(
                 attr,
                 "AllowDynamicProperties",
+            )
+        })
+    })
+}
+
+/// Returns `true` if the class declaration carries elephc's internal
+/// `#[\ElephcDeprecatedDynamicProperties]` marker attribute.
+///
+/// Builtin SPL containers (`ArrayObject`, `ArrayIterator`) accept dynamic property creation the
+/// way every php class does — with php 8.5's `Creation of dynamic property C::$n is deprecated`
+/// report — while still reserving the per-object hash the attribute-driven storage path needs.
+/// The marker is elephc-internal: a user class never writes it.
+pub(super) fn class_has_deprecated_dynamic_properties(class: &FlattenedClass) -> bool {
+    class.attributes.iter().any(|group| {
+        group.attributes.iter().any(|attr| {
+            super::super::validation::matches_global_builtin_attribute(
+                attr,
+                "ElephcDeprecatedDynamicProperties",
             )
         })
     })
@@ -444,7 +458,6 @@ impl ClassBuildState {
         }
         self.vtable_methods = parent.vtable_methods.clone();
         self.vtable_slots = parent.vtable_slots.clone();
-        self.narrowed_vtable_slots = parent.narrowed_vtable_slots.clone();
     }
 
     /// Copies all non-private, non-final static method metadata from `parent`

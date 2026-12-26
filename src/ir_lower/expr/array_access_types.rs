@@ -9,28 +9,6 @@
 
 use super::*;
 
-/// Resolves one native dimension adapter shared by every non-null arm of a receiver type.
-pub(super) fn native_dimension_method_for_type(
-    ctx: &LoweringContext<'_, '_>, ty: &PhpType,
-    operation: elephc_builtin_contract::ObjectDimension,
-) -> Option<&'static str> {
-    match ty {
-        PhpType::Object(class) => crate::types::builtin_classes::native_dimension_method(
-            class, operation, ctx.classes),
-        PhpType::Union(members) => {
-            let mut shared = None;
-            for member in members {
-                if matches!(member, PhpType::Void | PhpType::Never) { continue; }
-                let method = native_dimension_method_for_type(ctx, member, operation)?;
-                if shared.is_some_and(|previous| previous != method) { return None; }
-                shared = Some(method);
-            }
-            shared
-        }
-        _ => None,
-    }
-}
-
 /// Returns true when every possible object arm satisfies PHP's `ArrayAccess` interface.
 pub(crate) fn type_satisfies_array_access_for_ir(
     ctx: &LoweringContext<'_, '_>,
@@ -38,7 +16,7 @@ pub(crate) fn type_satisfies_array_access_for_ir(
 ) -> bool {
     match ty {
         PhpType::Object(class_name) => {
-            object_name_supports_dimensions_for_ir(ctx, class_name)
+            object_name_satisfies_interface_for_ir(ctx, class_name, "ArrayAccess")
         }
         PhpType::Union(members) => {
             let mut saw_object = false;
@@ -55,72 +33,6 @@ pub(crate) fn type_satisfies_array_access_for_ir(
         }
         _ => false,
     }
-}
-
-/// Returns true when every possible object arm reads a dimension in `BP_VAR_IS` mode through
-/// php's standard handler, which asks `offsetExists` before `offsetGet`. Internal classes with
-/// their own `read_dimension` (SimpleXML, ResourceBundle) answer silent reads themselves.
-pub(crate) fn type_probes_offset_exists_for_ir(
-    ctx: &LoweringContext<'_, '_>,
-    ty: &PhpType,
-) -> bool {
-    match ty {
-        PhpType::Object(class_name) => {
-            !crate::types::builtin_classes::has_native_dimensions(class_name, ctx.classes)
-                && !has_own_silent_read_dimension(ctx, class_name)
-                && object_name_satisfies_interface_for_ir(ctx, class_name, "ArrayAccess")
-        }
-        PhpType::Union(members) => {
-            let mut saw_object = false;
-            for member in members {
-                match member {
-                    PhpType::Void | PhpType::Never => {}
-                    other if type_probes_offset_exists_for_ir(ctx, other) => saw_object = true,
-                    _ => return false,
-                }
-            }
-            saw_object
-        }
-        _ => false,
-    }
-}
-
-/// Returns true when only the runtime value can tell whether a silent read reaches a user
-/// `ArrayAccess` object: a `mixed` receiver, or a union where only some arms are such objects.
-pub(crate) fn type_probes_offset_exists_at_runtime(ctx: &LoweringContext<'_, '_>, ty: &PhpType) -> bool {
-    match ty {
-        PhpType::Mixed => true,
-        PhpType::Union(members) => !type_probes_offset_exists_for_ir(ctx, ty)
-            && members.iter().any(|member| {
-                matches!(member, PhpType::Mixed) || type_probes_offset_exists_for_ir(ctx, member)
-            }),
-        _ => false,
-    }
-}
-
-/// The internal `ArrayAccess` class with its own silent `read_dimension` handler.
-pub(super) const OWN_SILENT_READ_CLASS: &str = "ResourceBundle";
-
-/// Recognizes internal classes (and their subclasses) whose php `read_dimension` handler
-/// ignores `BP_VAR_IS` and never consults `has_dimension`: `$bundle[$k] ?? $d` reads the
-/// element directly, while `isset($bundle[$k])` throws.
-pub(super) fn has_own_silent_read_dimension(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
-    let mut current = Some(name.trim_start_matches('\\'));
-    for _ in 0..=ctx.classes.len() {
-        let Some(name) = current else { return false; };
-        let Some(info) = ctx.classes.get(name) else { return false; };
-        if info.is_internal && php_symbol_key(name) == php_symbol_key(OWN_SILENT_READ_CLASS) {
-            return true;
-        }
-        current = info.parent.as_deref();
-    }
-    false
-}
-
-/// Resolves array syntax independently of PHP-visible interface membership.
-pub(super) fn object_name_supports_dimensions_for_ir(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
-    crate::types::builtin_classes::has_native_dimensions(name, ctx.classes)
-        || object_name_satisfies_interface_for_ir(ctx, name, "ArrayAccess")
 }
 
 /// Returns true when a class or interface name satisfies the requested interface.

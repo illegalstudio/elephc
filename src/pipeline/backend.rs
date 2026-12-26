@@ -6,7 +6,6 @@
 //!
 //! Key details:
 //! - Assembly-only output returns before runtime-object preparation, native resolution, assembly, and linking.
-//! - Every failure is returned as a `PipelineFailure`; the files written are returned in the outcome.
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,11 +13,6 @@ use super::*;
 
 /// Inputs consumed by the post-EIR backend and linker pipeline.
 pub(super) struct BackendInputs<'a> {
-    pub(super) repl_build: bool,
-    /// Whether to print the final `Compiled '...' -> '...'` line. An `elephc test` build
-    /// turns it off: the binary lives under the cache and is run immediately, so the line
-    /// would only push the suite's own report down the terminal.
-    pub(super) announce_success: bool,
     pub(super) filename: &'a str,
     pub(super) with_crates: &'a HashSet<String>,
     pub(super) ini_overrides: &'a [(String, String)],
@@ -26,9 +20,6 @@ pub(super) struct BackendInputs<'a> {
     /// `extension_loaded()` alongside archive-derived bridge extensions. Needed
     /// because the shared `elephc_pdo` archive cannot identify a surface by itself.
     pub(super) linked_php_surfaces: &'a [String],
-    /// Real PHP extensions the project hosts: their archives, the Zend engine
-    /// archive they resolve against, and the C++ runtime when one needs it.
-    pub(super) hosted_php_ext: Option<&'a crate::php_ext::install::HostedExtensions>,
     pub(super) ir_module: ir::Module,
     pub(super) web: bool,
     pub(super) web_isolation: codegen::WebIsolation,
@@ -44,23 +35,12 @@ pub(super) struct BackendInputs<'a> {
     pub(super) instrument: crate::codegen::Instrumentation,
     pub(super) heap_debug: bool,
     pub(super) exported_functions: &'a HashMap<String, exports::ExportedFunction>,
-    pub(super) exported_constants: &'a [crate::phpext::ExportedConstant],
-    pub(super) exported_classes: &'a [crate::phpext::classes::ExportedClass],
     pub(super) regalloc_linear: bool,
     pub(super) emit_debug_info: bool,
     pub(super) keep_symbols: bool,
     pub(super) output_paths: &'a OutputPaths,
     pub(super) emit_source_map: bool,
-    /// The entry text that was compiled when it did not come from the file at `filename`, so
-    /// the source map's checksum names the text its mappings describe.
-    pub(super) source_text: Option<&'a str>,
     pub(super) emit_asm: bool,
-    /// The managed native-package cache root a library compilation chose, `None` for the
-    /// command line's environment-derived root.
-    pub(super) native_cache_dir: Option<&'a Path>,
-    /// The `php-config` a library compilation chose for a PHP extension, `None` for the
-    /// environment's.
-    pub(super) php_config: Option<&'a Path>,
     pub(super) timings: &'a mut CompileTimings,
 }
 
@@ -79,15 +59,12 @@ fn restrict_to_owner(path: &std::path::Path) -> std::io::Result<()> {
 
 /// Runs the backend half of a build: emit the assembly, assemble it, and link
 /// the result against the runtime and whichever bridge crates were requested.
-pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
+pub(super) fn emit_and_link(inputs: BackendInputs<'_>) {
     let BackendInputs {
-        repl_build,
-        announce_success,
         filename,
         with_crates,
         ini_overrides,
         linked_php_surfaces,
-        hosted_php_ext,
         mut ir_module,
         web,
         web_isolation,
@@ -103,27 +80,25 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         instrument,
         heap_debug,
         exported_functions,
-        exported_constants,
-        exported_classes,
         regalloc_linear,
         emit_debug_info,
         keep_symbols,
         output_paths,
         emit_source_map,
-        source_text,
         emit_asm,
-        native_cache_dir,
-        php_config,
         timings,
     } = inputs;
 
-    // Dynamic source is opaque to AOT feature detection, so `--with-regex` and
-    // `--with-mbstring` force their runtime families and native requirements.
-    for flag in with_crates.iter() {
-        crate::codegen_support::force_runtime_features_for_flag(
-            &mut ir_module.required_runtime_features,
-            flag,
-        );
+    // Dynamic source is opaque to AOT feature detection. `--with-regex`
+    // explicitly enables the ordinary regex runtime/native requirement and
+    // lets eval setup register that managed provider with Magician.
+    if with_crates.contains("regex") {
+        ir_module.required_runtime_features.regex = true;
+    }
+    if with_crates.contains("mbstring") {
+        ir_module.required_runtime_features.mbstring = true;
+        ir_module.required_runtime_features.mbregex = true;
+        ir_module.required_runtime_features.mbstring_mime = true;
     }
     let probe = with_crates.contains("probe");
     if probe {
@@ -134,42 +109,16 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         let key = match crate::probe_key::build_key() {
             Ok(key) => key,
             Err(error) => {
-                return Err(PipelineFailure::message(
-                    FailureKind::Configuration,
-                    format!(
-                        "Error: --instrument and --apm need a build key and {error}.\n  \
-                         Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
-                    ),
-                ));
+                crate::progress::clear();
+                eprintln!(
+                    "Error: --with-monitoring needs a build key and {error}.\n  \
+                     Set ELEPHC_PROBE_KEY to 64 hex characters to supply one."
+                );
+                process::exit(1);
             }
         };
-        crate::errors::sink::emit_line(
-            crate::errors::sink::LineSeverity::Note,
-            format!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key)),
-        );
+        eprintln!("probe build fingerprint: {}", crate::probe_key::fingerprint(&key));
         ir_module.probe_key = Some(key);
-    }
-    // The eval catalog exposes the PHP 8.5 URI classes, so linking the interpreter makes its
-    // compiled method bodies reference the URI bridge even when the AOT source never names it.
-    let mut required_libraries = required_libraries.to_vec();
-    let eval_linked = required_libraries.iter().any(|library| library == "elephc_magician")
-        || extra_link_libs.iter().any(|library| library == "elephc_magician")
-        || ir_module.required_runtime_features.eval_bridge;
-    if eval_linked
-        && crate::codegen_support::compile_php_version() >= crate::php_version::PhpVersion::Php85
-        && !required_libraries.iter().any(|library| library == "elephc_uri")
-    {
-        required_libraries.push("elephc_uri".to_string());
-    }
-    // The eval catalog also registers the callable wrapper of every runtime-bridge builtin,
-    // and a wrapper references the bridge its builtin calls (`str_shuffle` and the global
-    // Mt19937 state) whether or not the AOT source names that builtin.
-    if eval_linked {
-        for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
-            if !required_libraries.iter().any(|required| required == library) {
-                required_libraries.push(library.to_string());
-            }
-        }
     }
     let configures_mbstring = ir_module.required_runtime_features.mbstring
         || ir_module.required_runtime_features.mbregex
@@ -178,7 +127,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         ir_module.required_runtime_features.mbstring_mime |= ini_overrides.iter().any(|(name, _)| {
             name == "mbstring.http_output_conv_mimetypes"
         });
-        ir_module.mbstring_startup = Some(crate::mbstring_startup::arguments(ini_overrides));
+        ir_module.mbstring_startup = Some(super::mbstring_configuration::arguments(ini_overrides));
     }
     let mut runtime_features = ir_module.required_runtime_features;
     // `--web` selects the output-capture variant of `__rt_stdout_write`. This is the
@@ -230,27 +179,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         }
     }
 
-    if emit == Emit::Phpext && (hosted_php_ext.is_some() || !planned_link_libraries.is_empty()) {
-        return Err(PipelineFailure::message(FailureKind::Configuration, PHPEXT_CORE_RUNTIME_ONLY));
-    }
-
     let requires_elephc_tls = planned_link_libraries
         .iter()
         .any(|library| library == "elephc_tls");
-    // A dynamic callable wrapper of a stream builtin publishes only the readers this link
-    // resolves, so a program that never names `parse_ini_file()` still links.
-    let links = |name: &str| {
-        planned_link_libraries.iter().any(|library| library == name)
-            || runtime_link_requirements.iter().any(|requirement| {
-                matches!(requirement, LinkRequirement::SystemLibrary(library) if library == name)
-            })
-    };
-    codegen::set_linked_stream_readers(codegen::LinkedStreamReaders {
-        phar: links("elephc_phar"),
-        zlib: links("z"),
-        bz2: links("bz2"),
-        tokenizer: links("elephc_tokenizer"),
-    });
 
     // Report the bridges actually linked into THIS compilation to
     // `extension_loaded()` / `get_loaded_extensions()`. Each planned bridge is
@@ -293,45 +224,27 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     ) {
         Ok(output) => output,
         Err(err) => {
-            return Err(PipelineFailure::message(
-                FailureKind::Backend,
-                format!("EIR backend error: {}", err),
-            ));
+            crate::progress::clear();
+            eprintln!("EIR backend error: {}", err);
+            process::exit(1);
         }
     };
     runtime_features.handler_state |= generated_user_asm.handler_state;
     runtime_features.object_clone |= generated_user_asm.object_clone;
-    runtime_features.addcslashes |= generated_user_asm.addcslashes;
     let user_asm = if emit_debug_info {
         debug_info::inject_line_directives(&generated_user_asm.asm, filename, target.platform)
     } else {
         generated_user_asm.asm
     };
-    let user_asm = if emit == Emit::Phpext {
-        match crate::phpext::build::assembly(&user_asm, heap_size, target, runtime_features) {
-            Ok(asm) => asm,
-            Err(error) => {
-                return Err(PipelineFailure::message(
-                    FailureKind::Backend,
-                    format!("PHP extension error: {error}"),
-                ));
-            }
-        }
-    } else { user_asm };
     timings.record_since("codegen", phase_started);
 
     crate::progress::phase("write-asm");
     let phase_started = Instant::now();
     if let Err(e) = crate::pipeline::artifact_io::write_artifact(&output_paths.asm, user_asm.as_bytes()) {
-        return Err(PipelineFailure::message(
-            FailureKind::Io,
-            format!("Error writing '{}': {}", output_paths.asm.display(), e),
-        ));
+        crate::progress::clear();
+        eprintln!("Error writing '{}': {}", output_paths.asm.display(), e);
+        process::exit(1);
     }
-    let mut files = ProducedFiles {
-        assembly: Some(output_paths.asm.clone()),
-        ..ProducedFiles::default()
-    };
     timings.record_since("write-asm", phase_started);
 
     if emit_source_map {
@@ -341,18 +254,15 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             source_map::write_source_map(
                 &user_asm,
                 Path::new(filename),
-                source_text,
                 &output_paths.asm,
                 &output_paths.source_map,
             )
         {
-            return Err(PipelineFailure::message(
-                FailureKind::Io,
-                format!("Source map error: {}", err),
-            ));
+            crate::progress::clear();
+            eprintln!("Source map error: {}", err);
+            process::exit(1);
         }
         timings.record_since("source-map", phase_started);
-        files.source_map = Some(output_paths.source_map.clone());
     }
 
     if emit_asm {
@@ -366,24 +276,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             ),
             timings.elapsed(),
         );
-        return Ok(PipelineOutcome::new(OutcomeMode::Assembly, files, timings));
-    }
-
-    if emit == Emit::Phpext {
-        crate::progress::phase("php-extension-link");
-        let phase_started = Instant::now();
-        if let Err(error) = crate::phpext::build::link(&user_asm, exported_functions, exported_constants, exported_classes, target, &output_paths.bin, php_config) {
-            return Err(PipelineFailure::message(
-                FailureKind::Toolchain,
-                format!("PHP extension error: {error}"),
-            ));
-        }
-        timings.record_since("php-extension-link", phase_started);
-        crate::progress::clear();
-        timings.report();
-        crate::progress::finish_ok(&format!("Compiled '{}' -> '{}'", filename, output_paths.bin.display()), timings.elapsed());
-        files.artifact = Some(output_paths.bin.clone());
-        return Ok(PipelineOutcome::new(OutcomeMode::Artifact, files, timings));
+        return;
     }
 
     crate::progress::phase("runtime-cache");
@@ -396,10 +289,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     ) {
         Ok(runtime_object) => runtime_object,
         Err(err) => {
-            return Err(PipelineFailure::message(
-                FailureKind::Toolchain,
-                runtime_cache_failure_message(target, err),
-            ));
+            crate::progress::clear();
+            eprintln!("Runtime cache error: {}", err);
+            process::exit(1);
         }
     };
     timings.record_since("runtime-cache", phase_started);
@@ -414,44 +306,52 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             LinkRequirement::Bridge(_) | LinkRequirement::SystemLibrary(_) => None,
         })
         .collect();
-    // Bridges that are thin adapters over a C library declare that library's
-    // symbols without linking them. A bridge reaches `planned_link_libraries`
-    // either because the program uses its surface (its prelude's `extern` block
-    // or a `BuiltinRequirement::Bridge`) or because `--with-<name>` forces it,
-    // and in both cases the final link resolves the library from the project's
-    // managed native package instead of failing on undefined symbols.
-    // `crate::linker::native_packages` owns the bridge-to-package table and its
-    // link order; `--print-capabilities` reports the same table.
-    native_requirements.extend(
-        crate::linker::native_packages_for_libraries(&planned_link_libraries)
-            .into_iter()
-            .map(NativeRequirement::package),
-    );
-    let resolved_native = match native_cache_dir {
-        Some(cache_root) => crate::native_deps::resolve_for_compilation_in_cache(
-            Path::new(filename),
-            target,
-            &native_requirements,
-            cache_root,
-        ),
-        None => crate::native_deps::resolve_for_compilation(
-            Path::new(filename),
-            target,
-            &native_requirements,
-        ),
-    };
-    let mut resolved_native = match resolved_native {
+    // The curl bridge is a Rust `staticlib` (`elephc_curl`, planned above like any
+    // other bridge) that itself links against the managed native `curl` package
+    // (which pulls in `openssl`/`zlib` transitively through the catalog). Unlike
+    // `regex`, curl has no `RuntimeFeatures` bit: `elephc_curl` reaches
+    // `planned_link_libraries` either because the program actually uses curl (every
+    // curl `RuntimeFnId` declares `BuiltinRequirement::Bridge("elephc_curl")`, and the
+    // curl prelude is injected only when `src/curl_prelude/detect.rs` finds a `curl_*`
+    // reference) or because `--with-curl` forces it explicitly with no such reference;
+    // this mirrors that into the native requirement so the
+    // final link resolves `libcurl.a`/`libssl.a`/`libcrypto.a`/`libz.a` instead of
+    // failing on `elephc_curl`'s undefined libcurl symbols.
+    if planned_link_libraries
+        .iter()
+        .any(|library| library == "elephc_curl")
+    {
+        native_requirements.push(NativeRequirement::package("curl"));
+    }
+    // The xml bridge is the same shape as curl: `elephc_xml` is a Rust `staticlib`
+    // whose parser is libxml2 itself, reached through the Elephc-owned C shim the
+    // managed `libxml2` package builds and archives next to `libxml2.a`. It has no
+    // `RuntimeFeatures` bit either: `elephc_xml` reaches `planned_link_libraries`
+    // because the program names part of the surface (the xml prelude is injected
+    // only when `src/xml_prelude` detects an `xml_*`/`xmlwriter_*` call or an
+    // `XMLParser`/`XMLWriter` reference, and its `extern "elephc_xml"` block is what
+    // requires the bridge) or because `--with-xml` forces it. Mirroring that into
+    // the native requirement makes the final link resolve
+    // `libelephc_libxml2_shim.a` + `libxml2.a` from the project's catalog package
+    // instead of failing on the bridge's undefined `elephc_libxml2_v1_*`/`xml*`
+    // symbols — and, exactly like curl, there is no system `-lxml2` fallback.
+    if planned_link_libraries
+        .iter()
+        .any(|library| library == "elephc_xml")
+    {
+        native_requirements.push(NativeRequirement::package("libxml2"));
+    }
+    let resolved_native = match crate::native_deps::resolve_for_compilation(
+        Path::new(filename),
+        target,
+        &native_requirements,
+    ) {
         Ok(resolved) => resolved,
         Err(error) => {
-            return Err(PipelineFailure::message(FailureKind::NativeDependency, error.to_string())
-                .with_recovery(error.recovery_parts()));
+            eprintln!("{error}");
+            process::exit(1);
         }
     };
-    if let Some(hosted) = hosted_php_ext {
-        if let Err(error) = append_hosted_extensions(&mut resolved_native, hosted, target) {
-            return Err(PipelineFailure::message(FailureKind::MissingBridge, error));
-        }
-    }
     let link_plan = crate::link_planning::build(crate::link_planning::LinkPlanningInputs {
         user_libraries: extra_link_libs,
         user_search_paths: extra_link_paths,
@@ -463,21 +363,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         web,
     });
 
-    // Keep only the post-link values before another process builds the object.
-    // Large source graphs otherwise retain their assembly and EIR throughout assembly.
-    let post_link_probe_key = ir_module.probe_key;
-    let post_link_warning = dynamic_eval_capability_warning(
-        runtime_features,
-        crate::ir_lower::module_runs_interpreted_code(&ir_module),
-    );
-    drop(user_asm);
-    drop(ir_module);
-
     crate::progress::phase("assemble");
     let phase_started = Instant::now();
-    if let Err(message) = linker::assemble(target, &output_paths.asm, &output_paths.obj) {
-        return Err(PipelineFailure::message(FailureKind::Toolchain, message));
-    }
+    linker::assemble(target, &output_paths.asm, &output_paths.obj);
     timings.record_since("assemble", phase_started);
 
     for (lib_name, flag_name) in linker::bridges_in(&planned_link_libraries) {
@@ -494,11 +382,9 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     if matches!(emit, Emit::Staticlib) {
         // The consuming project performs the final link and supplies bridge and
         // managed-native archives alongside this library.
-        if let Err(message) = linker::archive(&output_paths.bin, &output_paths.obj, &runtime_object.path) {
-            return Err(PipelineFailure::message(FailureKind::Toolchain, message));
-        }
+        linker::archive(&output_paths.bin, &output_paths.obj, &runtime_object.path);
     } else {
-        let linked = linker::link_with_plan_and_inputs(
+        if let Err(error) = linker::link_with_plan(
             target,
             emit,
             &output_paths.bin,
@@ -506,44 +392,12 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
             &runtime_object.path,
             &link_plan,
             &forced_bridge_libs,
-        );
-        match linked {
-            Ok(inputs) if repl_build => {
-                let path = output_paths.bin.with_extension("inputs.json");
-                let contents = serde_json::to_vec(&inputs).expect("serializable linker inputs");
-                if let Err(error) = fs::write(&path, contents) {
-                    return Err(PipelineFailure::message(
-                        FailureKind::Io,
-                        format!("Cannot record REPL dependencies: {error}"),
-                    ));
-                }
-            }
-            Ok(_) => {}
-            // A failed tool already printed its own complete diagnostic, without a prefix.
-            Err(linker::LinkError::Tool { message }) => {
-                return Err(PipelineFailure::message(FailureKind::Toolchain, message));
-            }
-            Err(error @ linker::LinkError::Bundle { .. }) => {
-                let recovery = match &error {
-                    linker::LinkError::Bundle { recovery, .. } => recovery.clone(),
-                    _ => None,
-                };
-                return Err(PipelineFailure::message(
-                    FailureKind::MissingBridge,
-                    format!("Linker error: {error}"),
-                )
-                .with_recovery(recovery.map(|command| (command, None))));
-            }
-            Err(error) => {
-                return Err(PipelineFailure::message(
-                    FailureKind::MissingBridge,
-                    format!("Linker error: {error}"),
-                ));
-            }
+        ) {
+            eprintln!("Linker error: {error}");
+            process::exit(1);
         }
     }
     timings.record_since("link", phase_started);
-    files.artifact = Some(output_paths.bin.clone());
 
     if let Some(header_path) = &output_paths.header {
         let library_stem = header_path
@@ -555,12 +409,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         if let Err(error) =
             crate::pipeline::artifact_io::write_artifact(header_path, header.as_bytes())
         {
-            return Err(PipelineFailure::message(
-                FailureKind::Io,
-                format!("Error writing '{}': {}", header_path.display(), error),
-            ));
+            crate::progress::clear();
+            eprintln!("Error writing '{}': {}", header_path.display(), error);
+            process::exit(1);
         }
-        files.header = Some(header_path.clone());
     }
 
     // With --debug-info the DWARF line tables must be preserved past object
@@ -577,118 +429,42 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
     // the symbol table and have no other way to get names.
     if !emit_debug_info && !keep_symbols {
         if let Err(error) = linker::strip_symbols(target, emit, &output_paths.bin) {
-            crate::errors::sink::emit_line(
-                crate::errors::sink::LineSeverity::Warning,
-                format!("Warning: could not strip symbols ({error}); keeping the larger binary"),
-            );
+            eprintln!("Warning: could not strip symbols ({error}); keeping the larger binary");
         }
     }
-    if keep_obj_for_debug {
-        files.object = Some(output_paths.obj.clone());
-    } else {
+    if !keep_obj_for_debug {
         let _ = fs::remove_file(&output_paths.obj);
     }
 
     // Write the build key next to the binary: `elephc monitor <address> --key`
     // reads it to run the HMAC handshake. Keep it like a `.env` secret.
-    if let Some(key) = post_link_probe_key {
+    if let Some(key) = ir_module.probe_key {
         let sidecar = output_paths.bin.with_extension("key");
         if let Err(err) = crate::pipeline::artifact_io::write_private_artifact(
             &sidecar,
             crate::probe_key::to_hex(&key).as_bytes(),
         ) {
-            crate::errors::sink::emit_line(
-                crate::errors::sink::LineSeverity::Warning,
-                format!("warning: could not write the build key {}: {err}", sidecar.display()),
+            eprintln!("warning: could not write the build key {}: {err}", sidecar.display());
+        } else if let Err(err) = restrict_to_owner(&sidecar) {
+            // Not fatal — the key is still usable — but say it, because the
+            // whole point of the file is that only its owner can read it.
+            eprintln!(
+                "warning: could not restrict {} to its owner: {err}",
+                sidecar.display()
             );
-        } else {
-            if let Err(err) = restrict_to_owner(&sidecar) {
-                // Not fatal — the key is still usable — but say it, because the
-                // whole point of the file is that only its owner can read it.
-                crate::errors::sink::emit_line(
-                    crate::errors::sink::LineSeverity::Warning,
-                    format!(
-                        "warning: could not restrict {} to its owner: {err}",
-                        sidecar.display()
-                    ),
-                );
-            }
-            files.build_key = Some(sidecar);
         }
     }
 
     crate::progress::clear();
     timings.report();
-    if let Some(warning) = post_link_warning {
-        crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Warning, warning);
+    if let Some(warning) = dynamic_eval_capability_warning(
+        runtime_features,
+        crate::ir_lower::module_runs_interpreted_code(&ir_module),
+    ) {
+        eprintln!("{warning}");
     }
-    if announce_success {
-        crate::progress::finish_ok(
-            &format!("Compiled '{}' -> '{}'", filename, output_paths.bin.display()),
-            timings.elapsed(),
-        );
-    }
-    Ok(PipelineOutcome::new(OutcomeMode::Artifact, files, timings))
-}
-
-/// The diagnostic for a runtime object that could not be prepared. An Apple target whose SDK
-/// cannot be located fails while assembling its runtime; that is reported by the SDK's own
-/// install hint alone, as the link reports it, rather than as a runtime-cache failure. The SDK
-/// is looked up again only on this failure path, and only its exact diagnostic is unwrapped.
-fn runtime_cache_failure_message(target: Target, error: String) -> String {
-    if target.platform == crate::codegen_support::platform::Platform::MacOS {
-        if let Err(sdk_error) = crate::linker::apple_sdk_path(target) {
-            if error.ends_with(&sdk_error) {
-                return sdk_error;
-            }
-        }
-    }
-    format!("Runtime cache error: {error}")
-}
-
-/// Appends each hosted PHP extension's archive to the link, then the engine
-/// they all resolve Zend symbols from (`libelephc_zend.a`, the elephc-zend
-/// bridge). Static archives resolve in command-line order on GNU ld, so the
-/// engine must come after every extension, and after the bridges a program
-/// links by name (which precede managed archives). A C++ extension also needs
-/// the platform's C++ runtime, which nothing else in a compiled program links.
-fn append_hosted_extensions(
-    resolved: &mut Vec<crate::native_deps::ResolvedNativePackage>,
-    hosted: &crate::php_ext::install::HostedExtensions,
-    target: Target,
-) -> Result<(), String> {
-    let engine = crate::linker::bridge_archive("elephc_zend").map_err(|error| error.to_string())?;
-    let cxx_runtime = match target.platform {
-        crate::codegen_support::platform::Platform::Linux => "stdc++",
-        _ => "c++",
-    };
-    let packages = hosted.extensions.iter().map(|extension| {
-        let mut system_libraries = extension.record.libraries.clone();
-        if extension.record.cxx {
-            system_libraries.push(cxx_runtime.to_string());
-        }
-        crate::native_deps::ResolvedNativePackage {
-            package: format!("extension:{}", extension.name),
-            artifact_root: extension.artifact_dir.clone(),
-            archives: vec![extension.archive()],
-            system_libraries,
-            library_paths: extension.record.library_dirs.iter().map(std::path::PathBuf::from).collect(),
-            frameworks: Vec::new(),
-        }
-    });
-    resolved.extend(packages);
-    resolved.push(crate::native_deps::ResolvedNativePackage {
-        package: crate::link_planning::HOSTED_ENGINE_PACKAGE.to_string(),
-        artifact_root: engine.parent().map(Path::to_path_buf).unwrap_or_default(),
-        archives: vec![engine],
-        library_paths: Vec::new(),
-        // The engine's `php_iconv_string` uses the system iconv, a separate
-        // library on Apple targets (part of the C library on Linux).
-        system_libraries: match target.platform {
-            crate::codegen_support::platform::Platform::Linux => vec!["dl".to_string(), "pthread".to_string(), "m".to_string()],
-            _ => vec!["iconv".to_string()],
-        },
-        frameworks: Vec::new(),
-    });
-    Ok(())
+    crate::progress::finish_ok(
+        &format!("Compiled '{}' -> '{}'", filename, output_paths.bin.display()),
+        timings.elapsed(),
+    );
 }

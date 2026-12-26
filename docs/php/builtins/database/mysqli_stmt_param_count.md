@@ -1,6 +1,8 @@
 ---
 title: "mysqli_stmt_param_count()"
 description: "Returns how many placeholders a prepared statement has."
+sidebar:
+  order: 173
 ---
 
 ## mysqli_stmt_param_count()
@@ -18,9 +20,8 @@ Returns how many placeholders a prepared statement has.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through an injected elephc-PHP prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

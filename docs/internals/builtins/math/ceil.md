@@ -1,6 +1,8 @@
 ---
 title: "ceil() - internals"
 description: "Compiler internals for ceil(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 567
 ---
 
 ## `ceil()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for ceil(): lowering path, type checks, and run
 ## Where it lives
 
 - **Signature**: [`src/builtins/math/ceil.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/math/ceil.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

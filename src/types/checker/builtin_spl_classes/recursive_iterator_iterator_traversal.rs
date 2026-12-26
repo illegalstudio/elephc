@@ -9,7 +9,7 @@
 //! - State arrays track iterators, frame states, and frame depths in parallel.
 //! - Advance logic preserves self-first, child-first, and leaves-only traversal modes.
 
-use crate::parser::ast::{BinOp, Expr, ExprKind, Stmt, TypeExpr};
+use crate::parser::ast::{BinOp, Expr, Stmt, TypeExpr};
 
 use super::common::*;
 use super::recursive_array::assume_recursive_iterator_expr;
@@ -54,6 +54,11 @@ fn recursive_iterator_iterator_current_valid_expr() -> Expr {
     property_access(this_expr(), "currentValid")
 }
 
+/// Returns `$this->inIteration`, php's guard for the begin/end-iteration hooks.
+fn recursive_iterator_iterator_in_iteration_expr() -> Expr {
+    property_access(this_expr(), "inIteration")
+}
+
 /// Builds the AST expression for recursive iterator iterator valid.
 fn recursive_iterator_iterator_valid_expr() -> Expr {
     recursive_iterator_iterator_current_valid_expr()
@@ -94,9 +99,70 @@ fn recursive_iterator_iterator_slot_for_depth_expr(depth: Expr) -> Expr {
 }
 
 /// Builds the synthetic method body for recursive iterator iterator construct.
+/// Builds the synthetic body resolving the RII root: an IteratorAggregate goes through
+/// its `getIterator()` first, and the result must be a RecursiveIterator (php-src's
+/// constructor throws otherwise). Runs in its own method because the argument must be
+/// `mixed`-typed so the aggregate's `getIterator()` dispatches at runtime.
+pub(super) fn recursive_iterator_iterator_resolve_root_body() -> Vec<Stmt> {
+    vec![
+        assign_stmt("inner", var_expr("iterator")),
+        if_stmt(
+            instanceof_expr(var_expr("inner"), "IteratorAggregate"),
+            vec![
+                assign_stmt("aggregate", var_expr("inner")),
+                assign_stmt(
+                    "inner",
+                    method_call(var_expr("aggregate"), "getIterator", Vec::new()),
+                ),
+                // php raises LogicException when getIterator() does not return a Traversable.
+                if_stmt(
+                    not_expr(instanceof_expr(var_expr("inner"), "Traversable")),
+                    vec![throw_stmt(new_object_expr(
+                        "LogicException",
+                        vec![binary_expr(
+                            binary_expr(
+                                function_call("get_class", vec![var_expr("aggregate")]),
+                                BinOp::Concat,
+                                string_expr("::getIterator() must return an object that implements Traversable"),
+                            ),
+                            BinOp::Concat,
+                            string_expr(""),
+                        )],
+                    ))],
+                    None,
+                ),
+            ],
+            None,
+        ),
+        if_stmt(
+            not_expr(instanceof_expr(var_expr("inner"), "RecursiveIterator")),
+            vec![throw_stmt(new_object_expr(
+                "InvalidArgumentException",
+                vec![string_expr(
+                    "An instance of RecursiveIterator or IteratorAggregate creating it is required",
+                )],
+            ))],
+            None,
+        ),
+        return_stmt(method_call(
+            this_expr(),
+            "__elephcAssumeRecursiveIterator",
+            vec![var_expr("inner")],
+        )),
+    ]
+}
+
 pub(super) fn recursive_iterator_iterator_construct_body() -> Vec<Stmt> {
     vec![
-        property_assign_stmt(this_expr(), "root", var_expr("iterator")),
+        property_assign_stmt(
+            this_expr(),
+            "root",
+            method_call(
+                this_expr(),
+                "__elephcResolveRoot",
+                vec![var_expr("iterator")],
+            ),
+        ),
         property_assign_stmt(this_expr(), "mode", var_expr("mode")),
         property_assign_stmt(this_expr(), "flags", var_expr("flags")),
         property_assign_stmt(this_expr(), "iterators", empty_array_expr()),
@@ -105,6 +171,8 @@ pub(super) fn recursive_iterator_iterator_construct_body() -> Vec<Stmt> {
         property_assign_stmt(this_expr(), "depth", int_expr(0)),
         property_assign_stmt(this_expr(), "slot", int_expr(0)),
         property_assign_stmt(this_expr(), "currentValid", bool_expr(false)),
+        property_assign_stmt(this_expr(), "inIteration", bool_expr(false)),
+        property_assign_stmt(this_expr(), "maxDepth", int_expr(-1)),
     ]
 }
 
@@ -122,36 +190,53 @@ pub(super) fn recursive_iterator_iterator_rewind_body() -> Vec<Stmt> {
             "rewind",
             Vec::new(),
         )),
-        property_array_push_stmt(this_expr(), "iterators", recursive_iterator_iterator_root_expr()),
-        property_array_push_stmt(this_expr(), "states", int_expr(0)),
-        property_array_push_stmt(this_expr(), "depths", int_expr(0)),
-        expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
+        if_stmt(
+            method_call(recursive_iterator_iterator_root_expr(), "valid", Vec::new()),
+            vec![
+                property_array_push_stmt(this_expr(), "iterators", recursive_iterator_iterator_root_expr()),
+                property_array_push_stmt(this_expr(), "states", int_expr(0)),
+                property_array_push_stmt(this_expr(), "depths", int_expr(0)),
+            ],
+            None,
+        ),
+        // php fires `beginIteration()` after the root frame exists but before the first advance,
+        // so a hook that calls `next()` really moves the loop on. `in_iteration` guards a nested
+        // rewind from re-firing it, and marks the run live for the first exhausted `valid()`.
+        if_stmt(
+            not_expr(recursive_iterator_iterator_in_iteration_expr()),
+            vec![expr_stmt(method_call(this_expr(), "beginIteration", Vec::new()))],
+            None,
+        ),
+        property_assign_stmt(this_expr(), "inIteration", bool_expr(true)),
+        if_stmt(
+            method_call(recursive_iterator_iterator_root_expr(), "valid", Vec::new()),
+            vec![expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new()))],
+            None,
+        ),
     ]
 }
 
 /// Builds the synthetic method body for recursive iterator iterator valid.
 ///
-/// PHP asks the active sub-iterator (`spl_recursive_it_valid_ex`), not a cached flag, so an
-/// overridden `valid()` on the inner iterator runs once more per `foreach` iteration.
+/// php fires the `endIteration()` hook from `valid()` the first time it reports an exhausted
+/// iterator, then clears the in-iteration flag so a later probe does not repeat it. The internal
+/// readers (`current`/`key`) test `currentValid` directly, so only the public method fires it.
 pub(super) fn recursive_iterator_iterator_valid_body() -> Vec<Stmt> {
     vec![
-        assign_stmt("slot", recursive_iterator_iterator_slot_expr()),
-        assign_stmt("iterators", recursive_iterator_iterator_iterators_expr()),
         if_stmt(
-            binary_expr(var_expr("slot"), BinOp::Lt, int_expr(0)),
-            return_body(bool_expr(false)),
+            recursive_iterator_iterator_valid_expr(),
+            return_body(bool_expr(true)),
             None,
         ),
         if_stmt(
-            binary_expr(var_expr("slot"), BinOp::GtEq, count_expr(var_expr("iterators"))),
-            return_body(bool_expr(false)),
+            recursive_iterator_iterator_in_iteration_expr(),
+            vec![
+                property_assign_stmt(this_expr(), "inIteration", bool_expr(false)),
+                expr_stmt(method_call(this_expr(), "endIteration", Vec::new())),
+            ],
             None,
         ),
-        return_stmt(method_call(
-            array_access(var_expr("iterators"), var_expr("slot")),
-            "valid",
-            Vec::new(),
-        )),
+        return_stmt(bool_expr(false)),
     ]
 }
 
@@ -188,9 +273,17 @@ pub(super) fn recursive_iterator_iterator_key_body() -> Vec<Stmt> {
 }
 
 /// Builds the synthetic method body for recursive iterator iterator next.
+///
+/// php's `next()` always advances, even from a not-yet-started state: `beginIteration()` may call
+/// `$this->next()` to skip the first element, and that call has to move the loop on. The frame
+/// count guard only keeps a `next()` before any `rewind()` from reading a missing root frame.
 pub(super) fn recursive_iterator_iterator_next_body() -> Vec<Stmt> {
     vec![if_stmt(
-        recursive_iterator_iterator_valid_expr(),
+        binary_expr(
+            count_expr(recursive_iterator_iterator_iterators_expr()),
+            BinOp::Gt,
+            int_expr(0),
+        ),
         vec![expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new()))],
         None,
     )]
@@ -290,11 +383,15 @@ pub(super) fn recursive_iterator_iterator_advance_body() -> Vec<Stmt> {
             recursive_iterator_iterator_depth_at_current_slot(),
         ),
         assign_stmt("iterator", recursive_iterator_iterator_current_iterator_expr()),
+        if_stmt(
+            not_expr(method_call(var_expr("iterator"), "valid", Vec::new())),
+            recursive_iterator_iterator_pop_invalid_frame_body(),
+            None,
+        ),
         assign_stmt(
             "state",
             recursive_iterator_iterator_state_at_current_slot(),
         ),
-        // -- RS_NEXT: advance the inner iterator first; the RS_START pass validates it --
         if_stmt(
             binary_expr(var_expr("state"), BinOp::StrictEq, int_expr(2)),
             vec![
@@ -303,16 +400,6 @@ pub(super) fn recursive_iterator_iterator_advance_body() -> Vec<Stmt> {
                 expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
                 return_void_stmt(),
             ],
-            None,
-        ),
-        // -- RS_START/RS_TEST is the only state that probes the inner iterator --
-        if_stmt(
-            binary_expr(var_expr("state"), BinOp::StrictEq, int_expr(0)),
-            vec![if_stmt(
-                not_expr(method_call(var_expr("iterator"), "valid", Vec::new())),
-                recursive_iterator_iterator_pop_invalid_frame_body(),
-                None,
-            )],
             None,
         ),
         if_stmt(
@@ -342,6 +429,10 @@ fn recursive_iterator_iterator_pop_invalid_frame_body() -> Vec<Stmt> {
                     TypeExpr::Int,
                     binary_expr(recursive_iterator_iterator_depth_expr(), BinOp::Sub, int_expr(1)),
                 ),
+                // Publish the frame as valid for the hook: php's `endChildren()` observes the
+                // depth of the level being left through `getDepth()`.
+                property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+                expr_stmt(method_call(this_expr(), "endChildren", Vec::new())),
                 property_assign_stmt(
                     this_expr(),
                     "depth",
@@ -362,40 +453,50 @@ fn recursive_iterator_iterator_pop_invalid_frame_body() -> Vec<Stmt> {
 /// Builds the synthetic method body for recursive iterator iterator advance self first.
 fn recursive_iterator_iterator_advance_self_first_body() -> Vec<Stmt> {
     vec![
-        // -- RS_CHILD: the previous `next()` returned the element, descend now --
         if_stmt(
-            binary_expr(var_expr("state"), BinOp::StrictEq, int_expr(1)),
+            binary_expr(var_expr("state"), BinOp::StrictEq, int_expr(0)),
+            vec![
+                property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(1)),
+                property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+                expr_stmt(method_call(this_expr(), "nextElement", Vec::new())),
+                return_void_stmt(),
+            ],
+            None,
+        ),
+        assign_stmt(
+            "hasChildren",
+            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
+        ),
+        assign_stmt(
+            "canDescend",
+            binary_expr(
+                var_expr("hasChildren"),
+                BinOp::And,
+                binary_expr(
+                    binary_expr(property_access(this_expr(), "maxDepth"), BinOp::StrictEq, int_expr(-1)),
+                    BinOp::Or,
+                    binary_expr(
+                        recursive_iterator_iterator_depth_expr(),
+                        BinOp::Lt,
+                        property_access(this_expr(), "maxDepth"),
+                    ),
+                ),
+            ),
+        ),
+        if_stmt(
+            var_expr("canDescend"),
             vec![
                 assign_stmt("child", method_call(var_expr("iterator"), "getChildren", Vec::new())),
                 if_stmt(
                     not_expr(function_call("is_null", vec![var_expr("child")])),
                     recursive_iterator_iterator_descend_current_child_body(int_expr(2)),
-                    Some(vec![
-                        property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
-                        expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
-                        return_void_stmt(),
-                    ]),
+                    None,
                 ),
-                return_void_stmt(),
             ],
             None,
         ),
-        // -- RS_START/RS_TEST: one `hasChildren()` decides whether this element recurses --
-        assign_stmt(
-            "hasChildren",
-            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
-        ),
-        property_array_assign_stmt(
-            this_expr(),
-            "states",
-            recursive_iterator_iterator_slot_expr(),
-            expr(ExprKind::Ternary {
-                condition: Box::new(var_expr("hasChildren")),
-                then_expr: Box::new(int_expr(1)),
-                else_expr: Box::new(int_expr(2)),
-            }),
-        ),
-        property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+        property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
+        expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
         return_void_stmt(),
     ]
 }
@@ -403,12 +504,12 @@ fn recursive_iterator_iterator_advance_self_first_body() -> Vec<Stmt> {
 /// Builds the synthetic method body for recursive iterator iterator advance children first or leaves.
 fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<Stmt> {
     vec![
-        // -- RS_SELF (CHILD_FIRST only): children are exhausted, yield the parent --
         if_stmt(
             binary_expr(var_expr("state"), BinOp::StrictEq, int_expr(1)),
             vec![
                 property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
                 property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+                expr_stmt(method_call(this_expr(), "nextElement", Vec::new())),
                 return_void_stmt(),
             ],
             None,
@@ -417,33 +518,69 @@ fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<St
             "hasChildren",
             method_call(var_expr("iterator"), "hasChildren", Vec::new()),
         ),
+        assign_stmt(
+            "canDescend",
+            binary_expr(
+                var_expr("hasChildren"),
+                BinOp::And,
+                binary_expr(
+                    binary_expr(property_access(this_expr(), "maxDepth"), BinOp::StrictEq, int_expr(-1)),
+                    BinOp::Or,
+                    binary_expr(
+                        recursive_iterator_iterator_depth_expr(),
+                        BinOp::Lt,
+                        property_access(this_expr(), "maxDepth"),
+                    ),
+                ),
+            ),
+        ),
         if_stmt(
-            var_expr("hasChildren"),
+            var_expr("canDescend"),
             vec![
                 assign_stmt("child", method_call(var_expr("iterator"), "getChildren", Vec::new())),
                 if_stmt(
                     not_expr(function_call("is_null", vec![var_expr("child")])),
                     recursive_iterator_iterator_non_self_child_body(),
-                    Some(vec![
-                        property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
-                        property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
-                        return_void_stmt(),
-                    ]),
+                    None,
                 ),
+            ],
+            None,
+        ),
+        if_stmt(
+            binary_expr(var_expr("hasChildren"), BinOp::And, not_expr(var_expr("canDescend"))),
+            vec![
+                // at the max depth an element with children is skipped whole: not yielded
+                // (leaves-only) and not descended into; mark the frame done and move on.
+                property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
+                expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
                 return_void_stmt(),
             ],
-            Some(vec![
-                property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
-                property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
-                return_void_stmt(),
-            ]),
+            None,
         ),
+        property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
+        property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+        expr_stmt(method_call(this_expr(), "nextElement", Vec::new())),
+        return_void_stmt(),
     ]
 }
 
 /// Builds the synthetic method body for recursive iterator iterator non self child.
 fn recursive_iterator_iterator_non_self_child_body() -> Vec<Stmt> {
-    recursive_iterator_iterator_descend_current_child_body(int_expr(2))
+    let mut body = recursive_iterator_iterator_descend_current_child_body(int_expr(2));
+    body.push(if_stmt(
+        binary_expr(
+            recursive_iterator_iterator_mode_expr(),
+            BinOp::StrictEq,
+            int_expr(0),
+        ),
+        vec![
+            property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(2)),
+            expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
+            return_void_stmt(),
+        ],
+        None,
+    ));
+    body
 }
 
 /// Builds the synthetic method body for recursive iterator iterator descend current child.
@@ -455,31 +592,41 @@ fn recursive_iterator_iterator_descend_current_child_body(parent_state: Expr) ->
         ),
         expr_stmt(method_call(var_expr("recursiveChild"), "rewind", Vec::new())),
         if_stmt(
-            binary_expr(
-                recursive_iterator_iterator_mode_expr(),
-                BinOp::StrictEq,
-                int_expr(2),
-            ),
-            vec![property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(1))],
-            Some(vec![property_array_assign_stmt(
-                this_expr(),
-                "states",
-                recursive_iterator_iterator_slot_expr(),
-                parent_state,
-            )]),
+            method_call(var_expr("recursiveChild"), "valid", Vec::new()),
+            vec![
+                if_stmt(
+                    binary_expr(
+                        recursive_iterator_iterator_mode_expr(),
+                        BinOp::StrictEq,
+                        int_expr(2),
+                    ),
+                    vec![property_array_assign_stmt(this_expr(), "states", recursive_iterator_iterator_slot_expr(), int_expr(1))],
+                    Some(vec![property_array_assign_stmt(
+                        this_expr(),
+                        "states",
+                        recursive_iterator_iterator_slot_expr(),
+                        parent_state,
+                    )]),
+                ),
+                typed_assign_stmt(
+                    "nextDepth",
+                    TypeExpr::Int,
+                    binary_expr(recursive_iterator_iterator_depth_expr(), BinOp::Add, int_expr(1)),
+                ),
+                typed_assign_stmt("nextSlot", TypeExpr::Int, count_expr(recursive_iterator_iterator_iterators_expr())),
+                property_array_push_stmt(this_expr(), "iterators", var_expr("recursiveChild")),
+                property_array_push_stmt(this_expr(), "states", int_expr(0)),
+                property_array_push_stmt(this_expr(), "depths", var_expr("nextDepth")),
+                property_assign_stmt(this_expr(), "depth", var_expr("nextDepth")),
+                property_assign_stmt(this_expr(), "slot", var_expr("nextSlot")),
+                // The child was just proven valid; publish it so `beginChildren()`'s
+                // `getDepth()` reports the new level instead of 0.
+                property_assign_stmt(this_expr(), "currentValid", bool_expr(true)),
+                expr_stmt(method_call(this_expr(), "beginChildren", Vec::new())),
+                expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
+                return_void_stmt(),
+            ],
+            None,
         ),
-        typed_assign_stmt(
-            "nextDepth",
-            TypeExpr::Int,
-            binary_expr(recursive_iterator_iterator_depth_expr(), BinOp::Add, int_expr(1)),
-        ),
-        typed_assign_stmt("nextSlot", TypeExpr::Int, count_expr(recursive_iterator_iterator_iterators_expr())),
-        property_array_push_stmt(this_expr(), "iterators", var_expr("recursiveChild")),
-        property_array_push_stmt(this_expr(), "states", int_expr(0)),
-        property_array_push_stmt(this_expr(), "depths", var_expr("nextDepth")),
-        property_assign_stmt(this_expr(), "depth", var_expr("nextDepth")),
-        property_assign_stmt(this_expr(), "slot", var_expr("nextSlot")),
-        expr_stmt(method_call(this_expr(), "__elephcAdvance", Vec::new())),
-        return_void_stmt(),
     ]
 }

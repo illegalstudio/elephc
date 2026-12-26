@@ -1,6 +1,8 @@
 ---
 title: "__elephc_curl_easy_set_callback() - internals"
 description: "Compiler internals for __elephc_curl_easy_set_callback(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1084
 ---
 
 ## `__elephc_curl_easy_set_callback()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_curl_easy_set_callback(): lowering
 ## Where it lives
 
 - **Signature**: [`src/builtins/curl/__elephc_curl_easy_set_callback.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/curl/__elephc_curl_easy_set_callback.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

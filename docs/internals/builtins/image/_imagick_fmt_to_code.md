@@ -1,14 +1,16 @@
 ---
 title: "_imagick_fmt_to_code() - internals"
 description: "Compiler internals for _imagick_fmt_to_code(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1175
 ---
 
 ## `_imagick_fmt_to_code()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_imagick_fmt_to_code`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:4382](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L4382) (`_imagick_fmt_to_code`)
 - **Function symbol**: `_imagick_fmt_to_code()`
 
 

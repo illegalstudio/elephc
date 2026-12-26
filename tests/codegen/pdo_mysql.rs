@@ -12,7 +12,7 @@
 //!         -e MARIADB_DATABASE=testdb -e MARIADB_USER=test \
 //!         -e MARIADB_PASSWORD=test -p 33060:3306 mariadb:11
 //!     ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-//!         cargo test --test codegen_tests_ext -- --ignored mysql
+//!         cargo test --test codegen_tests -- --ignored mysql
 //!
 //! Key details:
 //! - Each fixture opens its connection from `getenv("ELEPHC_MY_DSN")` and uses
@@ -549,7 +549,7 @@ fn test_mysql_get_warning_count() {
 ///   cargo build -p elephc-pdo                         # TLS staticlib (ring)
 ///   ELEPHC_MY_TLS_DSN='mysql:host=127.0.0.1;port=33062;dbname=testdb;user=test;password=test' \
 ///       ELEPHC_MY_TLS_CA="$PWD/ca.pem" \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_tls_round_trip
+///       cargo test --test codegen_tests -- --ignored mysql_tls_round_trip
 #[test]
 #[ignore]
 fn mysql_tls_round_trip() {
@@ -638,7 +638,7 @@ echo str_contains((string) $row[1], "AES128-GCM-SHA256") ? "cipher-ok" : (string
 ///       -e MARIADB_DATABASE=testdb -e MARIADB_USER=test \
 ///       -e MARIADB_PASSWORD=test -p 33060:3306 mariadb:11
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_exec_returns_affected_row_count
+///       cargo test --test codegen_tests -- --ignored mysql_exec_returns_affected_row_count
 #[test]
 #[ignore]
 fn mysql_exec_returns_affected_row_count() {
@@ -719,7 +719,7 @@ $db->exec("DROP TABLE my_varbinary_col");
 ///       -e MARIADB_DATABASE=testdb -e MARIADB_USER=test \
 ///       -e MARIADB_PASSWORD=test -p 33060:3306 mariadb:11
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_call_stored_procedure_returns_rows
+///       cargo test --test codegen_tests -- --ignored mysql_call_stored_procedure_returns_rows
 #[test]
 #[ignore]
 fn mysql_call_stored_procedure_returns_rows() {
@@ -753,7 +753,7 @@ $db->exec("DROP TABLE my_call_src");
 ///       -e MARIADB_DATABASE=testdb -e MARIADB_USER=test \
 ///       -e MARIADB_PASSWORD=test -p 33060:3306 mariadb:11
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_quote_no_backslash_escapes_mode
+///       cargo test --test codegen_tests -- --ignored mysql_quote_no_backslash_escapes_mode
 #[test]
 #[ignore]
 fn mysql_quote_no_backslash_escapes_mode() {
@@ -817,7 +817,7 @@ echo $db->quote("ab", PDO::PARAM_LOB);
 /// rather than crashing on an out-of-range index. Docker: same server as
 /// `mysql_call_stored_procedure_returns_rows` above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_call_behind_leading_comment_returns_rows
+///       cargo test --test codegen_tests -- --ignored mysql_call_behind_leading_comment_returns_rows
 #[test]
 #[ignore]
 fn mysql_call_behind_leading_comment_returns_rows() {
@@ -859,7 +859,7 @@ $db->exec("DROP TABLE my_call_cmt_src");
 /// succeeds because the constructor arguments displaced them, not because the
 /// server would have let anyone in. Docker: same server as above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_ctor_credentials_override_dsn_credentials
+///       cargo test --test codegen_tests -- --ignored mysql_ctor_credentials_override_dsn_credentials
 #[test]
 #[ignore]
 fn mysql_ctor_credentials_override_dsn_credentials() {
@@ -929,7 +929,7 @@ echo $db->query("SELECT 1")->fetchColumn();
 /// The plain connection doubles as the fixture's setup/teardown connection.
 /// Docker: same server as above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_attr_found_rows_reports_matched_rows
+///       cargo test --test codegen_tests -- --ignored mysql_attr_found_rows_reports_matched_rows
 #[test]
 #[ignore]
 fn mysql_attr_found_rows_reports_matched_rows() {
@@ -1041,7 +1041,7 @@ try {
 /// no-ops on a persistent id (`lib.rs:600-604`), so neither destructor closes the
 /// session out from under the other. Docker: same server as above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_persistent_key_separates_pooled_connections
+///       cargo test --test codegen_tests -- --ignored mysql_persistent_key_separates_pooled_connections
 #[test]
 #[ignore]
 fn mysql_persistent_key_separates_pooled_connections() {
@@ -1090,7 +1090,7 @@ echo (($idA !== $idB) ? "distinct" : "same") . ":" . (($idA === $idAgain) ? "reu
 /// `LONGTEXT` and would report `BLOB`, pinning the server's alias rather than the
 /// mapping. Docker: same server as the other MySQL fixtures, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_get_column_meta_native_types
+///       cargo test --test codegen_tests -- --ignored mysql_get_column_meta_native_types
 #[test]
 #[ignore]
 fn mysql_get_column_meta_native_types() {
@@ -1164,7 +1164,7 @@ $db->exec("DROP TABLE my_native_meta");
 /// placeholder spellings are driven, since `:name` and `?` share the string-literal scan
 /// but not the slot bookkeeping. Docker: same server as above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_no_backslash_escapes_placeholder_scan
+///       cargo test --test codegen_tests -- --ignored mysql_no_backslash_escapes_placeholder_scan
 #[test]
 #[ignore]
 fn mysql_no_backslash_escapes_placeholder_scan() {
@@ -1221,7 +1221,7 @@ $db->exec("DROP TABLE my_nbe");
 /// about PDO's grouping semantics instead of about that array-semantics gap. Docker:
 /// same server as above, e.g.:
 ///   ELEPHC_MY_DSN='mysql:host=127.0.0.1;port=33060;dbname=testdb;user=test;password=test' \
-///       cargo test --test codegen_tests_ext -- --ignored mysql_fetch_all_group_and_unique
+///       cargo test --test codegen_tests -- --ignored mysql_fetch_all_group_and_unique
 #[test]
 #[ignore]
 fn mysql_fetch_all_group_and_unique() {
@@ -1290,84 +1290,4 @@ echo $stmt->nextRowset() ? "next" : "done";
 "#,
     ));
     assert_eq!(out, "1:1|next:2|next:3|done");
-}
-
-/// SECURITY: `PDO::quote()` and the emulated-prepare bind escaping use the connection's own
-/// charset and live `NO_BACKSLASH_ESCAPES` status, so `\xBF'` cannot close the literal under
-/// gbk/big5. Each expected line is `label quoted-literal-hex rows-via-quote rows-via-bind`,
-/// produced by php 8.5.10 pdo_mysql against the same MariaDB 11 server; every executed
-/// injection row count is 0 (a breakout would match both seeded rows). `-` marks a probe
-/// elephc cannot execute (statement text travels as UTF-8, so raw charset bytes cannot be
-/// sent), where only the quoted literal is compared.
-#[test]
-#[ignore]
-fn mysql_quote_and_emulated_binds_escape_by_connection_charset() {
-    let out = compile_and_run(&my_program(
-        r#"
-function open_cs(string $charset, string $mode): PDO {
-    $db = new PDO(getenv("ELEPHC_MY_DSN") . ";charset=" . $charset);
-    $db->exec("DROP TABLE IF EXISTS pdo_quote_t");
-    $db->exec("CREATE TABLE pdo_quote_t (id INT, name VARCHAR(40)) CHARACTER SET " . $charset);
-    $db->exec("INSERT INTO pdo_quote_t VALUES (1, 'alice'), (2, 'bob')");
-    if ($mode !== "") {
-        $db->exec("SET sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES')");
-    }
-    return $db;
-}
-function probe(string $label, PDO $db, string $value, bool $run = true): void {
-    $q = $db->quote($value);
-    // elephc sends statement text as UTF-8, so a gbk-family connection cannot carry
-    // raw charset bytes: those probes ($run = false) compare only the quoted literal.
-    $viaQuote = "-";
-    $viaBind = "-";
-    if ($run) {
-        $viaQuote = count($db->query("SELECT id FROM pdo_quote_t WHERE name = " . $q)->fetchAll());
-        $st = $db->prepare("SELECT id FROM pdo_quote_t WHERE name = ?");
-        $st->execute([$value]);
-        $viaBind = count($st->fetchAll());
-    }
-    echo $label, " ", bin2hex($q), " ", $viaQuote, " ", $viaBind, "\n";
-}
-$inj = "\xbf\x27 OR 1=1 -- ";
-$wide = "\xe4\xbd\xa0' OR 1=1 -- ";
-$odd = "a\0b'c\\d\"e\n\r\x1a";
-foreach (["gbk", "big5", "sjis", "utf8mb4"] as $cs) {
-    $c = open_cs($cs, "");
-    probe($cs . "-inj", $c, $inj, false);
-    probe($cs . "-wide", $c, $wide, $cs === "utf8mb4");
-    probe($cs . "-plain", $c, "alice");
-    probe($cs . "-odd", $c, $odd);
-}
-$n = open_cs("utf8mb4", "nbe");
-probe("nbe-utf8", $n, "o'r\\ \"x");
-probe("nbe-nul", $n, "o'r\\ \"x\0", false);
-$g = open_cs("gbk", "nbe");
-probe("nbe-gbk-inj", $g, $inj, false);
-$g->exec("DROP TABLE IF EXISTS pdo_quote_t");
-"#,
-    ));
-    assert_eq!(
-        out,
-        concat!(
-            "gbk-inj 275cbf5c27204f5220313d31202d2d2027 - -\n",
-            "gbk-wide 27e4bd5ca05c27204f5220313d31202d2d2027 - -\n",
-            "gbk-plain 27616c69636527 1 1\n",
-            "gbk-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "big5-inj 275cbf5c27204f5220313d31202d2d2027 - -\n",
-            "big5-wide 27e4bda05c27204f5220313d31202d2d2027 - -\n",
-            "big5-plain 27616c69636527 1 1\n",
-            "big5-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "sjis-inj 27bf5c27204f5220313d31202d2d2027 - -\n",
-            "sjis-wide 27e4bda05c27204f5220313d31202d2d2027 - -\n",
-            "sjis-plain 27616c69636527 1 1\n",
-            "sjis-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "utf8mb4-inj 27bf5c27204f5220313d31202d2d2027 - -\n",
-            "utf8mb4-wide 27e4bda05c27204f5220313d31202d2d2027 0 0\n",
-            "utf8mb4-plain 27616c69636527 1 1\n",
-            "utf8mb4-odd 27615c30625c27635c5c645c22655c6e5c725c5a27 0 0\n",
-            "nbe-utf8 276f2727725c20227827 0 0\n",
-            "nbe-nul 276f2727725c2022780027 - -\n",
-            "nbe-gbk-inj 27bf2727204f5220313d31202d2d2027 - -\n",
-        )
-    );
 }

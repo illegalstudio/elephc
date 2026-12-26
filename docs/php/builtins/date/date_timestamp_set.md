@@ -1,6 +1,8 @@
 ---
 title: "date_timestamp_set()"
 description: "Sets a DateTime from a Unix timestamp."
+sidebar:
+  order: 214
 ---
 
 ## date_timestamp_set()
@@ -19,9 +21,8 @@ Sets a DateTime from a Unix timestamp.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported through the Elephc compiler.
+- **`eval()` (magician interpreter)**: supported through the procedural date/time alias dispatcher.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

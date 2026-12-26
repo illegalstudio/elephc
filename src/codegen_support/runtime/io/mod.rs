@@ -20,10 +20,7 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 
 mod basename;
 mod backtrace_arg;
-mod backtrace_variadic;
 mod cstr;
-mod csv_controls;
-mod csv_parse;
 mod disk_space;
 mod dirname;
 mod dirname_levels;
@@ -34,16 +31,10 @@ mod file;
 mod file_get_contents;
 mod file_get_contents_range;
 mod file_get_contents_url;
-mod file_get_contents_wrapper;
 mod file_put_contents;
-mod fileinfo_streams;
-mod fileinfo_stat;
-mod fileinfo_cast;
 mod fd_write;
 mod fnmatch;
 mod fopen;
-mod fopen_php_url;
-mod simplexml_wrapper_failure;
 mod fputcsv;
 mod fread;
 mod fwrite;
@@ -51,7 +42,6 @@ mod http_response;
 mod response_metadata;
 mod php_input;
 mod stdout_write;
-mod stream_write_notice;
 mod ob_buffer;
 mod ob_pop;
 mod ob_process;
@@ -94,17 +84,7 @@ mod opendir_glob;
 mod socket_scheme;
 mod format_sockaddr;
 mod data_stream;
-mod stream_bunzip;
-mod stream_decode_buffer;
 mod stream_filter;
-mod stream_inflate;
-mod stream_inner_sources;
-pub(crate) mod include_open;
-pub(crate) mod include_read;
-pub(crate) mod url_password;
-pub(crate) mod ob_handler_fatal;
-mod stream_php_filter;
-mod stream_url_contents;
 mod fsockopen;
 mod ftp;
 mod http;
@@ -112,20 +92,16 @@ mod https;
 mod notification;
 mod stream_wrapper_register;
 mod stream_wrapper_unregister;
-mod stream_registry;
 mod http_build_request;
 mod stream_context_get_ssl_peer_name;
 mod apply_socket_opts;
-mod stream_context_get_bool_option;
 mod stream_context_get_int_option;
 mod stream_context_get_string_option;
 mod stream_context_set_option_4;
+mod stream_copy_to_stream;
 mod stream_get_contents;
 mod stream_get_line;
-mod read_ahead;
 mod stream_get_meta_data;
-mod zip_stream_meta;
-mod stream_wrapper_class;
 mod stream_socket_accept;
 mod stream_socket_client;
 mod pclose;
@@ -153,7 +129,6 @@ mod tempnam;
 mod path_is_wrapper;
 mod readfile_wrapper;
 mod user_filter;
-mod user_filter_lifecycle;
 mod user_filter_brigade;
 mod stash_connect_host;
 mod touch_meta_array;
@@ -166,15 +141,11 @@ mod user_wrapper_set_option;
 mod user_wrapper_url_stat;
 mod print_r_walk;
 mod print_r_buffer;
-mod debug_zval;
 mod var_dump_object;
 mod var_dump_walk;
 
 pub(crate) use basename::emit_basename;
 pub(crate) use backtrace_arg::emit_backtrace_print_arg;
-pub(crate) use backtrace_variadic::{
-    emit_backtrace_print_variadic, VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE,
-};
 pub(crate) use cstr::emit_cstr;
 pub(crate) use disk_space::emit_disk_space;
 pub(crate) use dirname::emit_dirname;
@@ -188,22 +159,17 @@ pub(crate) use file_get_contents_range::{
     emit_file_get_contents_range, FILE_GET_CONTENTS_SEEK_MESSAGES,
 };
 pub(crate) use file_get_contents_url::emit_file_get_contents_url;
-pub(crate) use file_get_contents_wrapper::emit_file_get_contents_wrapper;
 pub(crate) use fd_write::emit_fd_write;
 pub(crate) use file_put_contents::emit_file_put_contents;
-pub(crate) use fileinfo_streams::emit_fileinfo_streams;
 pub(crate) use fnmatch::emit_fnmatch;
 pub(crate) use fopen::emit_fopen;
-pub(crate) use simplexml_wrapper_failure::emit_simplexml_wrapper_failure;
 pub(crate) use fputcsv::emit_fputcsv;
 pub(crate) use fread::emit_fread;
 pub(crate) use fwrite::emit_fwrite;
-pub(crate) use http_response::{emit_flush, emit_header, emit_http_response_code};
+pub(crate) use http_response::{emit_header, emit_http_response_code};
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;
-pub(crate) use stream_write_notice::emit_stream_write_notice;
 pub(crate) use phar_read::emit_phar_read;
-pub(crate) use fopen_php_url::emit_fopen_php_url;
 pub(crate) use phar_write::emit_phar_write;
 pub(crate) use fs::emit_fs;
 pub(crate) use getcwd::emit_getcwd;
@@ -240,39 +206,25 @@ pub(crate) use format_sockaddr::{
     emit_format_sockaddr_in, emit_format_sockaddr_in6, emit_format_sockaddr_unix,
 };
 pub(crate) use data_stream::emit_data_stream;
-pub(crate) use stream_bunzip::emit_stream_bunzip;
-pub(crate) use stream_decode_buffer::emit_stream_decode_buffer;
 pub(crate) use stream_filter::emit_apply_stream_filter;
-pub(crate) use stream_inflate::emit_stream_inflate;
-pub(crate) use stream_inner_sources::emit_stream_inner_sources;
-pub(crate) use include_open::emit_include_open;
-pub(crate) use include_read::emit_include_read;
-pub(crate) use url_password::emit_url_password;
-pub(crate) use ob_handler_fatal::emit_ob_handler_fatal;
-pub(crate) use stream_php_filter::emit_stream_php_filter;
-pub(crate) use stream_url_contents::{emit_stream_url_contents, emit_stream_url_data, FLAG_INCLUDE};
 pub(crate) use fsockopen::emit_fsockopen;
 pub(crate) use ftp::emit_ftp;
 pub(crate) use http::emit_http;
 pub(crate) use https::emit_https;
 pub(crate) use stream_wrapper_register::emit_stream_wrapper_register;
 pub(crate) use stream_wrapper_unregister::emit_stream_wrapper_unregister;
-pub(crate) use stream_registry::emit_stream_registry;
 pub(crate) use http_build_request::emit_http_build_request;
 pub(crate) use stream_context_get_ssl_peer_name::emit_get_ssl_peer_name;
 pub(crate) use apply_socket_opts::{
     emit_apply_socket_bindto, emit_apply_socket_client_opts, emit_apply_socket_server_opts,
 };
-pub(crate) use stream_context_get_bool_option::emit_get_bool_context_option;
 pub(crate) use stream_context_get_int_option::emit_get_int_context_option;
 pub(crate) use stream_context_get_string_option::emit_get_string_context_option;
 pub(crate) use stream_context_set_option_4::emit_stream_context_set_option_4;
+pub(crate) use stream_copy_to_stream::emit_stream_copy_to_stream;
 pub(crate) use stream_get_contents::emit_stream_get_contents;
 pub(crate) use stream_get_line::emit_stream_get_line;
-pub(crate) use read_ahead::{emit_read_ahead, RAW_COUNT_SYMBOL as READ_AHEAD_RAW_COUNT_SYMBOL};
 pub(crate) use stream_get_meta_data::emit_stream_get_meta_data;
-pub(crate) use zip_stream_meta::emit_zip_register_stream_meta;
-pub(crate) use stream_wrapper_class::emit_stream_wrapper_class;
 pub(crate) use stream_socket_accept::emit_stream_socket_accept;
 pub(crate) use stream_socket_client::emit_stream_socket_client;
 pub(crate) use pclose::emit_pclose;
@@ -300,10 +252,9 @@ pub(crate) use tempnam::emit_tempnam;
 pub(crate) use user_filter::{
     emit_apply_user_stream_filter, emit_resolve_user_filter_id,
     emit_stream_filter_attach_user, emit_stream_filter_register,
+    emit_user_filter_release_fd,
 };
 pub(crate) use user_filter_brigade::emit_user_filter_brigade_invoke;
-pub(crate) use user_wrapper::emit_stream_close_mode;
-pub(crate) use user_filter_lifecycle::emit_user_filter_release_fd;
 pub(crate) use user_wrapper::{
     emit_box_wrapper_stat_result, emit_user_wrapper_fclose, emit_user_wrapper_feof,
     emit_user_wrapper_fflush, emit_user_wrapper_flock, emit_user_wrapper_fread,
@@ -330,23 +281,21 @@ pub(crate) use print_r_walk::{
     emit_print_r_close, emit_print_r_hash, emit_print_r_indexed, emit_print_r_int_key,
     emit_print_r_open, emit_print_r_spaces, emit_print_r_str_key, emit_print_r_value,
 };
-pub(crate) use print_r_buffer::{
-    emit_pr_append, emit_pr_finish, emit_pr_write,
-};
+pub(crate) use print_r_buffer::{emit_pr_append, emit_pr_finish, emit_pr_write};
 pub(crate) use ob_buffer::{
     emit_ob_append, emit_ob_contents, emit_ob_flush_all, emit_ob_gated_ops, emit_ob_get_pop_ops,
-    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start, OB_MAX_LEVELS,
+    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start,
 };
 pub(crate) use ob_handler::{
     emit_ob_apply_handler, emit_ob_eval_trampoline, emit_ob_invoke_descriptor,
     emit_ob_notice_named, emit_ob_result_to_bytes,
 };
 pub(crate) use ob_status::{emit_ob_get_status, emit_ob_list_handlers, emit_ob_status_entry};
-pub(crate) use debug_zval::emit_debug_zval_helpers;
 pub(crate) use var_dump_object::{
     emit_var_dump_emit_object_key, emit_var_dump_emit_recursion_line,
     emit_var_dump_emit_uninit_line, emit_var_dump_object, emit_var_dump_open_object,
-    emit_vd_obj_count, emit_vd_obj_desc, emit_vd_seen_find, emit_vd_seen_pop, emit_vd_seen_push,
+    emit_vd_container_adapters, emit_vd_dll_adapters, emit_vd_obj_count, emit_vd_obj_desc,
+    emit_vd_seen_find, emit_vd_seen_pop, emit_vd_seen_push,
 };
 pub(crate) use var_dump_walk::{
     emit_var_dump_array_bool, emit_var_dump_array_float, emit_var_dump_array_int,

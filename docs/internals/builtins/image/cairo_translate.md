@@ -1,14 +1,16 @@
 ---
 title: "cairo_translate() - internals"
 description: "Compiler internals for cairo_translate(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 446
 ---
 
 ## `cairo_translate()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_translate`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13654](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13654) (`cairo_translate`)
 - **Function symbol**: `cairo_translate()`
 
 

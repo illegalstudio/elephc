@@ -8,8 +8,7 @@
 //! Key details:
 //! - Method bodies are synthetic PHP-like AST, so normal checker and EIR lowering own behavior.
 //! - Archive writes, deletion, and supported compression controls reuse existing
-//!   runtime `phar://` paths or focused internal bridge helpers; the methods that name one
-//!   entry live in `super::phar_entries`, which takes the name as php does.
+//!   runtime `phar://` paths or focused internal bridge helpers.
 //! - Persisted metadata disables class hydration while retaining scalar and array values.
 
 use std::collections::HashMap;
@@ -20,7 +19,6 @@ use crate::parser::ast::{
 use crate::types::traits::FlattenedClass;
 
 use super::common::*;
-use super::phar_entries;
 
 /// Inserts the supported PHAR classes into the builtin metadata registry.
 pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
@@ -46,7 +44,7 @@ fn insert_phar_like_class(class_map: &mut HashMap<String, FlattenedClass>, name:
             is_final: false,
             is_readonly_class: false,
             properties: phar_properties(),
-            methods: phar_methods(name == "PharData"),
+            methods: phar_methods(),
             attributes: Vec::new(),
             constants: phar_constants(),
             used_traits: Vec::new(),
@@ -90,24 +88,13 @@ fn phar_properties() -> Vec<ClassProperty> {
 }
 
 /// Builds the supported constructor, metadata/stub helpers, write helpers, and ArrayAccess methods.
-///
-/// `is_data` mirrors PHP's `PharData` split: data archives start unsigned and never
-/// persist a default stub on construction, while executable `Phar` archives persist
-/// their default stub and receive PHP's default SHA-256 signature.
-fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
-    let class = if is_data { "PharData" } else { "Phar" };
+fn phar_methods() -> Vec<ClassMethod> {
     vec![
         method_with_body(
             "__construct",
             vec![param("filename", TypeExpr::Str)],
             Some(TypeExpr::Void),
-            // php refuses a NUL byte in the archive path before it opens anything.
-            with_nul_refusal(
-                if is_data { "PharData::__construct" } else { "Phar::__construct" },
-                1,
-                "filename",
-                phar_construct_body(is_data),
-            ),
+            phar_construct_body(),
         ),
         method_with_body(
             "__toString",
@@ -165,7 +152,7 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "setStub",
             vec![param("stub", TypeExpr::Str)],
             Some(TypeExpr::Bool),
-            phar_set_stub_body(is_data),
+            phar_set_stub_body(),
         ),
         method_with_body(
             "getStub",
@@ -188,13 +175,13 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "offsetExists",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Bool),
-            phar_entries::offset_exists_body(class),
+            phar_offset_exists_body(),
         ),
         method_with_body(
             "offsetGet",
             vec![param("offset", mixed_type())],
             Some(named_type("PharFileInfo")),
-            phar_entries::offset_get_body(class),
+            phar_offset_get_body(),
         ),
         method_with_body(
             "addFromString",
@@ -203,7 +190,7 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
                 param("contents", TypeExpr::Str),
             ],
             Some(TypeExpr::Void),
-            phar_entries::add_from_string_body(class),
+            phar_add_from_string_body(),
         ),
         method_with_body(
             "compressFiles",
@@ -257,19 +244,19 @@ fn phar_methods(is_data: bool) -> Vec<ClassMethod> {
             "delete",
             vec![param("localName", TypeExpr::Str)],
             Some(TypeExpr::Bool),
-            phar_entries::delete_body(class),
+            phar_delete_body(),
         ),
         method_with_body(
             "offsetSet",
             vec![param("offset", mixed_type()), param("value", mixed_type())],
             Some(TypeExpr::Void),
-            phar_entries::offset_set_body(class),
+            phar_offset_set_body(),
         ),
         method_with_body(
             "offsetUnset",
             vec![param("offset", mixed_type())],
             Some(TypeExpr::Void),
-            phar_entries::offset_unset_body(class),
+            phar_offset_unset_body(),
         ),
     ]
 }
@@ -345,75 +332,19 @@ fn phar_file_info_methods() -> Vec<ClassMethod> {
             "getContent",
             Vec::new(),
             Some(mixed_type()),
-            phar_file_info_get_content_body(),
+            return_body(function_call(
+                "file_get_contents",
+                vec![property_access(this_expr(), "path")],
+            )),
         ),
     ]
 }
 
 /// Builds constructor body that stores the archive path and loads any persisted
 /// stub and global metadata from the archive.
-///
-/// For an executable `Phar`, a new archive persists the default stub immediately so
-/// it exists as a signed executable phar before the first entry write. `PharData`
-/// leaves the archive untouched until an entry is written, which keeps it unsigned.
-fn phar_construct_body(is_data: bool) -> Vec<crate::parser::ast::Stmt> {
-    let mut missing_stub = vec![property_assign_stmt(
-        this_expr(),
-        "stub",
-        // `PharData` has no executable stub in PHP; `getStub()` reports an empty
-        // string until an archive that carries one is opened.
-        string_expr(if is_data {
-            ""
-        } else {
-            "<?php __HALT_COMPILER(); ?>"
-        }),
-    )];
-    if !is_data {
-        // Only a missing archive is initialized here. An existing unsigned archive is
-        // left untouched (a `PharData` container may legitimately have no stub).
-        missing_stub.push(if_stmt(
-            binary_expr(
-                function_call("file_exists", vec![var_expr("filename")]),
-                BinOp::StrictEq,
-                bool_expr(false),
-            ),
-            vec![expr_stmt(function_call(
-                "__elephc_phar_set_stub",
-                vec![
-                    var_expr("filename"),
-                    property_access(this_expr(), "stub"),
-                ],
-            ))],
-            None,
-        ));
-    }
+fn phar_construct_body() -> Vec<crate::parser::ast::Stmt> {
     vec![
         property_assign_stmt(this_expr(), "path", var_expr("filename")),
-        // An existing archive that the current `phar.require_hash` policy cannot
-        // authenticate must fail the constructor like php-src, not present an empty
-        // object through the read helpers' fallback values.
-        assign_stmt(
-            "__elephc_phar_error",
-            function_call(
-                "__elephc_phar_archive_error",
-                vec![
-                    var_expr("filename"),
-                    int_expr(if is_data { 1 } else { 0 }),
-                ],
-            ),
-        ),
-        if_stmt(
-            binary_expr(
-                var_expr("__elephc_phar_error"),
-                BinOp::StrictNotEq,
-                string_expr(""),
-            ),
-            vec![throw_stmt(new_object_expr(
-                "UnexpectedValueException",
-                vec![var_expr("__elephc_phar_error")],
-            ))],
-            None,
-        ),
         property_assign_stmt(this_expr(), "metadata", null_expr()),
         property_assign_stmt(this_expr(), "hasMetadata", bool_expr(false)),
         // Load the persisted stub, falling back to the default when none is stored.
@@ -424,7 +355,11 @@ fn phar_construct_body(is_data: bool) -> Vec<crate::parser::ast::Stmt> {
         if_stmt(
             binary_expr(var_expr("loadedStub"), BinOp::StrictNotEq, string_expr("")),
             vec![property_assign_stmt(this_expr(), "stub", var_expr("loadedStub"))],
-            Some(missing_stub),
+            Some(vec![property_assign_stmt(
+                this_expr(),
+                "stub",
+                string_expr("<?php __HALT_COMPILER(); ?>"),
+            )]),
         ),
         // Load and unserialize the persisted global metadata when present.
         assign_stmt(
@@ -519,18 +454,15 @@ fn persisted_metadata_unserialize_expr(serialized: Expr) -> Expr {
 }
 
 /// Builds `PharFileInfo::setMetadata()` as a write-through to the entry's persisted
-/// per-file metadata (no object-local copy; reads go straight back to the archive), after
-/// php's refusal of a temporary directory.
+/// per-file metadata (no object-local copy; reads go straight back to the archive).
 fn phar_file_info_set_metadata_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = phar_entries::file_info_metadata_write_check_stmts("set");
-    body.push(expr_stmt(function_call(
+    vec![expr_stmt(function_call(
         "__elephc_phar_set_file_metadata",
         vec![
             property_access(this_expr(), "path"),
             function_call("serialize", vec![var_expr("metadata")]),
         ],
-    )));
-    body
+    ))]
 }
 
 /// Builds `PharFileInfo::getMetadata()`: reads the persisted blob and unserializes it,
@@ -557,52 +489,27 @@ fn phar_file_info_has_metadata_body() -> Vec<crate::parser::ast::Stmt> {
     ))
 }
 
-/// Builds `PharFileInfo::delMetadata()`: after php's refusal of a temporary directory,
-/// clears the entry's persisted per-file metadata and reports success.
+/// Builds `PharFileInfo::delMetadata()`: clears the entry's persisted per-file
+/// metadata and reports success.
 fn phar_file_info_del_metadata_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = phar_entries::file_info_metadata_write_check_stmts("delete");
-    body.push(expr_stmt(function_call(
-        "__elephc_phar_set_file_metadata",
-        vec![property_access(this_expr(), "path"), string_expr("")],
-    )));
-    body.push(return_stmt(bool_expr(true)));
-    body
+    vec![
+        expr_stmt(function_call(
+            "__elephc_phar_set_file_metadata",
+            vec![property_access(this_expr(), "path"), string_expr("")],
+        )),
+        return_stmt(bool_expr(true)),
+    ]
 }
 
-/// Builds `PharFileInfo::getContent()`: php's refusal of a directory, then the entry read
-/// through its `phar://` URL.
-fn phar_file_info_get_content_body() -> Vec<crate::parser::ast::Stmt> {
-    let mut body = phar_entries::file_info_content_check_stmts();
-    body.push(return_stmt(function_call(
-        "file_get_contents",
-        vec![property_access(this_expr(), "path")],
-    )));
-    body
-}
-
-/// Builds `setSignatureAlgorithm()`: `Phar::OPENSSL` (16), `OPENSSL_SHA256` (17), and
-/// `OPENSSL_SHA512` (18) route to RSA signing with the selected digest and the supplied
-/// private key; the hash algorithms (MD5/SHA1/SHA256/SHA512) route to the hash-signing
-/// bridge. The archive trailer is rewritten in place.
+/// Builds `setSignatureAlgorithm()`: `Phar::OPENSSL` (16) routes to RSA-SHA1 signing
+/// with the supplied private key; the hash algorithms (MD5/SHA1/SHA256/SHA512) route to
+/// the hash-signing bridge. The archive trailer is rewritten in place.
 fn phar_set_signature_algorithm_body() -> Vec<crate::parser::ast::Stmt> {
-    let openssl = binary_expr(
-        binary_expr(var_expr("algo"), BinOp::StrictEq, int_expr(16)),
-        BinOp::Or,
-        binary_expr(
-            binary_expr(var_expr("algo"), BinOp::StrictEq, int_expr(17)),
-            BinOp::Or,
-            binary_expr(var_expr("algo"), BinOp::StrictEq, int_expr(18)),
-        ),
-    );
     vec![if_stmt(
-        openssl,
+        binary_expr(var_expr("algo"), BinOp::StrictEq, int_expr(16)),
         vec![expr_stmt(function_call(
             "__elephc_phar_sign_openssl",
-            vec![
-                property_access(this_expr(), "path"),
-                var_expr("privateKey"),
-                var_expr("algo"),
-            ],
+            vec![property_access(this_expr(), "path"), var_expr("privateKey")],
         ))],
         Some(vec![expr_stmt(function_call(
             "__elephc_phar_sign_hash",
@@ -657,16 +564,7 @@ fn phar_get_signature_body() -> Vec<crate::parser::ast::Stmt> {
 }
 
 /// Builds `setStub()` as per-object storage plus a write-through to the archive.
-///
-/// `PharData` shares the method surface but refuses a stub in PHP, so the data variant
-/// throws before touching the archive instead of converting it into an executable phar.
-fn phar_set_stub_body(is_data: bool) -> Vec<crate::parser::ast::Stmt> {
-    if is_data {
-        return vec![throw_stmt(new_object_expr(
-            "UnexpectedValueException",
-            vec![string_expr("A Phar stub cannot be set in a plain archive")],
-        ))];
-    }
+fn phar_set_stub_body() -> Vec<crate::parser::ast::Stmt> {
     vec![
         property_assign_stmt(this_expr(), "stub", var_expr("stub")),
         return_stmt(function_call(
@@ -715,6 +613,33 @@ fn phar_current_body() -> Vec<crate::parser::ast::Stmt> {
 /// Builds `count()` over the tracked entry-name list.
 fn phar_count_body() -> Vec<crate::parser::ast::Stmt> {
     return_body(count_expr(phar_entries_expr()))
+}
+
+/// Builds `offsetExists()` as a `file_get_contents()` false check.
+fn phar_offset_exists_body() -> Vec<crate::parser::ast::Stmt> {
+    return_body(binary_expr(
+        function_call("file_get_contents", vec![phar_entry_url_expr(var_expr("offset"))]),
+        BinOp::StrictNotEq,
+        bool_expr(false),
+    ))
+}
+
+/// Builds `offsetGet()` as a `PharFileInfo` entry object.
+fn phar_offset_get_body() -> Vec<crate::parser::ast::Stmt> {
+    return_body(new_object_expr(
+        "PharFileInfo",
+        vec![phar_entry_url_expr(var_expr("offset"))],
+    ))
+}
+
+/// Builds `addFromString()` as a typed `file_put_contents()` archive write.
+fn phar_add_from_string_body() -> Vec<crate::parser::ast::Stmt> {
+    let mut body = vec![expr_stmt(function_call(
+        "file_put_contents",
+        vec![phar_entry_url_expr(var_expr("localName")), var_expr("contents")],
+    ))];
+    body.extend(phar_track_entry_body(var_expr("localName")));
+    body
 }
 
 /// Builds `compressFiles()` as an archive-wide native PHAR compression rewrite.
@@ -796,6 +721,41 @@ fn phar_decompress_body() -> Vec<crate::parser::ast::Stmt> {
     ]
 }
 
+/// Builds `delete()` as an archive-entry `unlink()`.
+fn phar_delete_body() -> Vec<crate::parser::ast::Stmt> {
+    let mut body = vec![assign_stmt(
+        "deleted",
+        function_call("unlink", vec![phar_entry_url_expr(var_expr("localName"))]),
+    )];
+    body.push(if_stmt(
+        var_expr("deleted"),
+        phar_forget_entry_body(var_expr("localName")),
+        None,
+    ));
+    body.push(return_stmt(var_expr("deleted")));
+    body
+}
+
+/// Builds `offsetSet()` as a `file_put_contents()` write.
+fn phar_offset_set_body() -> Vec<crate::parser::ast::Stmt> {
+    let mut body = vec![expr_stmt(function_call(
+        "file_put_contents",
+        vec![phar_entry_url_expr(var_expr("offset")), var_expr("value")],
+    ))];
+    body.extend(phar_track_entry_body(var_expr("offset")));
+    body
+}
+
+/// Builds `offsetUnset()` as an archive-entry `unlink()`.
+fn phar_offset_unset_body() -> Vec<crate::parser::ast::Stmt> {
+    let mut body = vec![expr_stmt(function_call(
+        "unlink",
+        vec![phar_entry_url_expr(var_expr("offset"))],
+    ))];
+    body.extend(phar_forget_entry_body(var_expr("offset")));
+    body
+}
+
 /// Builds the `phar://<archive>/<entry>` URL expression for an ArrayAccess offset.
 fn phar_entry_url_expr(offset: Expr) -> Expr {
     let archive_url = binary_expr(
@@ -812,7 +772,7 @@ fn phar_entry_url_expr(offset: Expr) -> Expr {
 }
 
 /// Builds statements that append one entry name to the object-local iterator list once.
-pub(super) fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
+fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
     vec![
         assign_stmt("entryName", cast_expr(CastType::String, entry)),
         assign_stmt("seen", bool_expr(false)),
@@ -842,7 +802,7 @@ pub(super) fn phar_track_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt
 }
 
 /// Builds statements that remove one entry name from the object-local iterator list.
-pub(super) fn phar_forget_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
+fn phar_forget_entry_body(entry: Expr) -> Vec<crate::parser::ast::Stmt> {
     vec![
         assign_stmt("entryName", cast_expr(CastType::String, entry)),
         assign_stmt("newEntries", empty_array_expr()),
@@ -907,7 +867,5 @@ fn phar_constants() -> Vec<ClassConst> {
         class_const("SHA256", 3),
         class_const("SHA512", 4),
         class_const("OPENSSL", 16),
-        class_const("OPENSSL_SHA256", 17),
-        class_const("OPENSSL_SHA512", 18),
     ]
 }

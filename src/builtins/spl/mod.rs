@@ -15,7 +15,6 @@
 //!   `iterator_count`, etc.) supply a `check` hook that computes the return type
 //!   and validates the argument types.
 
-pub mod __elephc_array_iterator_allocate;
 pub mod iterator_apply;
 pub mod iterator_count;
 pub mod iterator_to_array;
@@ -28,4 +27,3 @@ pub mod spl_autoload_unregister;
 pub mod spl_classes;
 pub mod spl_object_hash;
 pub mod spl_object_id;
-mod object_argument;

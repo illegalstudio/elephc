@@ -1,6 +1,8 @@
 ---
 title: "array_any()"
 description: "Returns true when at least one array element satisfies the predicate callback."
+sidebar:
+  order: 2
 ---
 
 ## array_any()
@@ -19,9 +21,8 @@ Returns true when at least one array element satisfies the predicate callback.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

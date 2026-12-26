@@ -1,6 +1,8 @@
 ---
 title: "ptr_offset() - internals"
 description: "Compiler internals for ptr_offset(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 734
 ---
 
 ## `ptr_offset()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for ptr_offset(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`src/builtins/pointers/ptr_offset.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/pointers/ptr_offset.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

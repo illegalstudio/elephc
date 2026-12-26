@@ -37,11 +37,6 @@ pub(crate) fn normalized_array_key_type(expr: &Expr, raw_ty: PhpType) -> PhpType
         // PHP normalizes a null array key to the empty string "", so it is a
         // string key (never an integer key), and forces associative storage.
         ExprKind::Null => PhpType::Str,
-        // `int|float` is the arithmetic union a `$i++` counter carries, and php casts either
-        // member to the same integer key, so it normalizes exactly like `Int` does. Leaving it
-        // whole reached the key merge as a foreign type and widened the whole array's key to
-        // `Mixed`, which no `array_keys` lowering accepts.
-        _ if raw_ty.is_int_float_union() => PhpType::Int,
         _ => match raw_ty {
             PhpType::Int | PhpType::Bool | PhpType::False | PhpType::Float => PhpType::Int,
             PhpType::Str => PhpType::Mixed,
@@ -73,42 +68,6 @@ pub(crate) fn static_array_key_forces_hash_storage(expr: &Expr) -> bool {
     }
 }
 
-/// A static key that can leave a gap in an already non-empty packed array.
-///
-/// A packed array of length `n` already holds keys `0..n-1`. Key `0` or `1` is an
-/// overwrite or the next contiguous slot; any higher key (or a negative key) may
-/// skip, so PHP must switch to hash storage before the write.
-pub(crate) fn nonempty_array_key_forces_hash_storage(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::IntLiteral(value) => *value < 0 || *value >= 2,
-        ExprKind::FloatLiteral(value) => *value < 0.0 || *value >= 2.0,
-        _ => false,
-    }
-}
-
-/// Keeps an empty array packed only when its first explicit key is provably zero.
-/// Unknown keys can be sparse or negative, so hash storage must not create typed holes.
-pub(crate) fn empty_array_key_requires_hash_storage(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::IntLiteral(value) => *value != 0,
-        ExprKind::BoolLiteral(value) => *value,
-        ExprKind::FloatLiteral(value) => (*value as i64) != 0,
-        ExprKind::StringLiteral(value) => value != "0",
-        _ => true,
-    }
-}
-
-/// Returns whether an integer key written into the non-empty packed local `array` provably lands
-/// inside `[0, count($array)]`, so the write can neither leave a gap nor need a negative key.
-///
-/// Packed storage has no keys: slot `n` is key `n`, and a write past the logical end zero-fills
-/// the gap where PHP promotes the array to a hash (`$a = [1, 2]; $a[5] = 3;` is
-/// `{"0":1,"1":2,"5":3}`). Without a length fact the only key bounded syntactically is one that
-/// is provably `0`; the checker adds the loop-counter proofs it owns.
-pub(crate) fn nonempty_array_key_stays_in_range(index: &Expr) -> bool {
-    !empty_array_key_requires_hash_storage(index)
-}
-
 /// Merges two array key types from adjacent elements into a unified key type.
 ///
 /// If both sides have the same type, returns that type. Otherwise returns `PhpType::Mixed`
@@ -138,7 +97,44 @@ pub(crate) fn array_key_type_from_value_type(raw_ty: PhpType) -> PhpType {
     }
 }
 
-pub(crate) use elephc_chopper::syntax::call_args::is_php_integer_array_key;
+/// Returns true if `value` is a PHP-valid integer array key.
+///
+/// A valid PHP integer string is a decimal integer (optionally signed) that fits in a signed
+/// 64-bit integer (`-9223372036854775808` to `9223372036854775807`). The string must contain
+/// no leading zeros (except `"0"` itself), no leading `+`, no whitespace, and only digits
+/// possibly prefixed by a single `-` or `+`.
+///
+/// Used to determine whether a string literal should be treated as an integer key.
+pub(crate) fn is_php_integer_array_key(value: &str) -> bool {
+    if value == "0" {
+        return true;
+    }
+    let bytes = value.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let (start, negative) = if bytes[0] == b'-' {
+        if bytes.len() == 1 || bytes[1] == b'0' {
+            return false;
+        }
+        (1, true)
+    } else {
+        if bytes[0] == b'0' {
+            return false;
+        }
+        (0, false)
+    };
+    let digits = &bytes[start..];
+    if digits.is_empty() || !digits.iter().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let limit = if negative {
+        "9223372036854775808"
+    } else {
+        "9223372036854775807"
+    };
+    digits.len() < limit.len() || (digits.len() == limit.len() && digits <= limit.as_bytes())
+}
 
 /// Parses a string literal as a PHP string-offset index, returning the integer value.
 ///
@@ -163,31 +159,4 @@ pub(crate) fn parse_php_string_offset_literal(value: &str) -> Option<i64> {
         return None;
     }
     trimmed.parse::<i64>().ok()
-}
-
-/// Returns true if a write through this key leaves packed storage's contiguity unproven.
-///
-/// Packed (indexed) storage has no keys: slot `n` IS key `n`, so a write past the logical
-/// end must zero-fill every slot in between. That is only PHP's answer when the gap is
-/// zero, because php promotes a packed array to a hash the moment an integer key skips:
-///
-/// ```php
-/// $rows = [];
-/// foreach ([101, 102, 205] as $id) { $rows[$id] = "row$id"; }
-/// echo count($rows);   // php: 3
-/// ```
-///
-/// A literal key is decided exactly by `static_array_key_forces_hash_storage`. Anything
-/// else — a variable, a call, an arithmetic expression, a constant — is a value this pass
-/// cannot bound against the array's length, so the array takes hash storage, where a gap
-/// costs nothing and `count()` answers 3.
-pub(crate) fn array_key_contiguity_is_unproven(expr: &Expr) -> bool {
-    !matches!(
-        &expr.kind,
-        ExprKind::IntLiteral(_)
-            | ExprKind::BoolLiteral(_)
-            | ExprKind::FloatLiteral(_)
-            | ExprKind::StringLiteral(_)
-            | ExprKind::Null
-    )
 }

@@ -1,14 +1,16 @@
 ---
 title: "cairo_matrix_init_translate() - internals"
 description: "Compiler internals for cairo_matrix_init_translate(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 416
 ---
 
 ## `cairo_matrix_init_translate()` - internals
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/cairo.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/cairo.rs)
-- **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`cairo_matrix_init_translate`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Lowering**: [`src/image_prelude.rs`:13836](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs#L13836) (`cairo_matrix_init_translate`)
 - **Function symbol**: `cairo_matrix_init_translate()`
 
 

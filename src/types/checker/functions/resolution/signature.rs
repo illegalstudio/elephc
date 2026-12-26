@@ -28,50 +28,13 @@ impl Checker {
     ///
     /// Returns the resolved return type, or a `CompileError` if the body fails to type-check
     /// or return types are incompatible with any declared annotation.
-    ///
-    /// The body is walked again while a walk denies a local the promotable `?int` read view
-    /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
-    /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
-    /// when a call inside it collected a variadic tail the current container cannot hold.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
         decl: &FnDecl,
-        mut param_types: Vec<(String, PhpType)>,
-    ) -> Result<PhpType, CompileError> {
-        self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
-        loop {
-            let denials = self.promotable_view_denials_within(name);
-            let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
-            if self.apply_in_flight_variadic_tail(name, decl, &mut param_types) {
-                continue;
-            }
-            if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
-                continue;
-            }
-            if self.promotable_view_denials_within(name) == denials {
-                return result;
-            }
-        }
-    }
-
-    /// Walks a function body once for `resolve_function_signature`.
-    fn resolve_function_signature_walk(
-        &mut self,
-        name: &str,
-        decl: &FnDecl,
-        mut param_types: Vec<(String, PhpType)>,
+        param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
         self.completed_function_signatures.remove(name);
-        // This walk replaces whatever a previous failed walk of the body recorded.
-        self.failed_function_body_errors.remove(name);
-        // A first-call resolution builds `param_types` from the declaration or the call site;
-        // normalize it before the body and its callers share one ABI contract. Only the
-        // injected fileinfo prelude widens: a userland function that happens to be named
-        // `finfo_open` keeps its declared ABI.
-        if decl.internal_prelude {
-            crate::fileinfo_prelude::abi::widen_function_params(name, &mut param_types);
-        }
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
@@ -88,7 +51,7 @@ impl Checker {
         let callable_param_names: Vec<String> = param_types
             .iter()
             .filter(|(_, pty)| {
-                pty.is_callable_like() || is_callable_array_return_type(pty)
+                pty == &PhpType::Callable || is_callable_array_return_type(pty)
             })
             .map(|(pname, _)| pname.clone())
             .collect();
@@ -96,7 +59,7 @@ impl Checker {
             .iter()
             .enumerate()
             .filter(|(idx, (_, pty))| {
-                pty.is_callable_like()
+                pty == &PhpType::Callable
                     && decl.param_types.get(*idx).is_some_and(|type_ann| type_ann.is_some())
             })
             .map(|(_, (pname, _))| pname.clone())
@@ -127,20 +90,8 @@ impl Checker {
             if let Some(sig) = self
                 .callable_param_sigs
                 .get(&(function_key.clone(), pname.clone()))
-                .filter(|sig| !sig.is_opaque_callable())
                 .cloned()
             {
-                self.closure_return_types
-                    .insert(pname.clone(), sig.return_type.clone());
-                self.callable_sigs.insert(pname.clone(), sig);
-            } else if let Some(sig) = param_types
-                .iter()
-                .position(|(name, _)| name == pname)
-                .and_then(|index| decl.param_types.get(index))
-                .and_then(|type_ann| type_ann.as_ref())
-                .and_then(|type_ann| self.declared_callable_signature(type_ann, decl.span))
-            {
-                // No call site told us what this callable is, but the DECLARATION did.
                 self.closure_return_types
                     .insert(pname.clone(), sig.return_type.clone());
                 self.callable_sigs.insert(pname.clone(), sig);
@@ -151,7 +102,7 @@ impl Checker {
         }
 
         let provisional_sig = self.provisional_function_sig(decl, param_types.clone());
-        self.publish_function_signature(name.to_string(), provisional_sig);
+        self.functions.insert(name.to_string(), provisional_sig);
 
         let mut return_type = PhpType::Void;
         let mut all_return_infos = Vec::new();
@@ -176,12 +127,8 @@ impl Checker {
             .collect();
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return = decl.by_ref_return;
-        let prev_return_declares_callable = std::mem::replace(
-            &mut self.current_return_declares_callable,
-            decl.return_type.as_ref().is_some_and(crate::types::checker::type_expr_declares_callable),
-        );
-        self.clear_loop_storage_scope(&function_key);
-        self.begin_promotable_walk(&function_key);
+        self.loop_storage_types
+            .retain(|(scope, _), _| scope != &function_key);
         let previous_loop_storage_scope =
             std::mem::replace(&mut self.current_loop_storage_scope, function_key.clone());
         self.resolving_functions.insert(function_key.clone());
@@ -194,18 +141,12 @@ impl Checker {
         // frame's own storage and are excluded from marking outright, so they are left out.
         let pre_bound_own_storage: std::collections::HashMap<String, PhpType> =
             param_types.iter().cloned().collect();
-        let return_facts = crate::optimize::ReturnBoundaryFacts::new(decl.return_type.as_ref(),
-            decl.params.iter().zip(&decl.param_types).map(|(name, hint)| (name.as_str(), hint.as_ref())), &decl.body);
-        let body_check_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+        let body_check_result = self.with_local_storage_context(
             ref_param_names,
             param_names,
             pre_bound_own_storage,
             &decl.body,
             |checker| {
-                checker.boxed_parameter_locals.extend(decl.params.iter().enumerate()
-                    .filter(|(index, _)| decl.param_types.get(*index).is_none_or(Option::is_none))
-                    .map(|(_, name)| name.clone()));
-                checker.seed_parameter_value_proofs(&local_env);
                 for stmt in &decl.body {
                     if let Err(error) = checker.check_stmt(stmt, &mut local_env) {
                         errors.extend(error.flatten());
@@ -224,28 +165,19 @@ impl Checker {
                 }
                 Ok(())
             },
-        ));
-        self.end_promotable_walk(&function_key);
+        );
         self.current_function = previous_function;
         self.resolving_functions.remove(&function_key);
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
-        self.current_return_declares_callable = prev_return_declares_callable;
         self.callable_param_names = saved_callable_param_names;
         self.callable_array_targets = saved_callable_array_targets;
         self.callable_array_target_versions = saved_callable_array_target_versions;
         body_check_result?;
         for pname in &callable_param_names {
-            // Only a parameter no caller has described yet takes the body's own view (the
-            // declared `callable(...)` contract). A recorded entry is the merge of every
-            // caller's callback and the body, which can have reassigned the parameter, must
-            // not overwrite it; the first call site replaces a seeded entry.
-            let key = (function_key.clone(), pname.clone());
-            if !self.callable_param_sigs.contains_key(&key) {
-                if let Some(sig) = self.callable_sigs.get(pname).cloned() {
-                    self.callable_param_sigs.insert(key.clone(), sig);
-                    self.callable_param_declared_origin.insert(key);
-                }
+            if let Some(sig) = self.callable_sigs.get(pname).cloned() {
+                self.callable_param_sigs
+                    .insert((function_key.clone(), pname.clone()), sig);
             }
         }
         for (pname, saved_sig, saved_return) in saved_callable_metadata {
@@ -261,9 +193,6 @@ impl Checker {
             }
         }
         if !errors.is_empty() {
-            // Kept so the driver can find the bodies whose errors it may drop as stale initial
-            // top-level errors, and walk them again (`recheck_failed_function_bodies`).
-            self.failed_function_body_errors.insert(name.to_string(), errors.clone());
             return Err(CompileError::from_many(errors));
         }
 
@@ -277,8 +206,7 @@ impl Checker {
                     &format!("Function '{}'", name),
                 )?;
                 if !self.generator_return_type_accepts(&declared_ret) {
-                    self.require_compatible_return_hint(
-                        type_ann,
+                    self.require_compatible_return_type(
                         &declared_ret,
                         &generator_ty,
                         true,
@@ -300,8 +228,7 @@ impl Checker {
                     &format!("Function '{}' declared never must not return", name),
                 ));
             }
-            self.require_return_hint_coverage(
-                type_ann,
+            self.require_declared_return_coverage(
                 &declared_ret,
                 &decl.body,
                 decl.span,
@@ -309,8 +236,7 @@ impl Checker {
             )?;
             if !all_return_infos.is_empty() {
                 for return_info in &all_return_infos {
-                    self.require_compatible_return_hint(
-                        type_ann,
+                    self.require_compatible_return_type(
                         &declared_ret,
                         &return_info.ty,
                         return_info.has_value,
@@ -362,8 +288,8 @@ impl Checker {
             // is PHP's rule, and the thing lowering must not try to re-derive later.
             is_generator: contains_yield,
         };
-        self.publish_function_signature(name.to_string(), sig);
-        if return_type.is_callable_like() {
+        self.functions.insert(name.to_string(), sig);
+        if return_type == PhpType::Callable {
             if let Some(callable_sig) = matching_callable_sig(&callable_return_sigs) {
                 self.callable_return_sigs
                     .insert(name.to_string(), callable_sig);

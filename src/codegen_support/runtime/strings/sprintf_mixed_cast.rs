@@ -25,7 +25,7 @@ use crate::codegen_support::runtime::data::{
     UNSER_OBJECT_STRING_ERROR_PREFIX, UNSER_OBJECT_STRING_ERROR_SUFFIX,
 };
 use crate::codegen_support::sentinels::{
-    emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word,
+    emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
 };
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -203,13 +203,6 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("mov x9, #6");                                          // normalize erased objects to the object tag
     emitter.instruction("str x9, [sp, #104]");                                  // retain the normalized tag for diagnostics
     emitter.instruction("str x1, [sp, #8]");                                    // preserve the receiver for eval fallback
-    if eval_bridge {
-        // An eval class that extends a compiled one keeps the parent's class id, so the
-        // table below would select the parent's method. The bridge owns that dispatch.
-        abi::emit_eval_object_has_to_string(emitter, "x1");
-        emitter.instruction("cbnz x0, __rt_sprintf_mixed_string_eval");         // run the eval class's own or inherited conversion
-        emitter.instruction("ldr x1, [sp, #8]");                                // reload the native receiver after the bridge probe
-    }
     emitter.instruction("mov x0, x1");                                          // keep the borrowed object as the method receiver
     emitter.instruction("ldr x11, [x0]");                                       // load the object's dense runtime class id
     emitter.instruction("tbnz x11, #63, __rt_sprintf_mixed_string_eval");       // synthetic negative ids belong to eval
@@ -480,14 +473,6 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.label("__rt_sprintf_mixed_string_object_x64");
     emitter.instruction("mov QWORD PTR [rbp - 104], 6");                        // normalize erased objects to the object tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // preserve receiver for eval fallback
-    if eval_bridge {
-        // An eval class that extends a compiled one keeps the parent's class id, so the
-        // table below would select the parent's method. The bridge owns that dispatch.
-        abi::emit_eval_object_has_to_string(emitter, "rdi");
-        emitter.instruction("test rax, rax");                                   // does an eval class provide this object's conversion?
-        emitter.instruction("jnz __rt_sprintf_mixed_string_eval_x64");          // run the eval class's own or inherited conversion
-        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // reload the native receiver after the bridge probe
-    }
     emitter.instruction("mov r8, QWORD PTR [rdi]");                             // load the object's dense runtime class id
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_sprintf_mixed_string_eval_x64");               // synthetic ids belong to eval
@@ -679,12 +664,6 @@ fn emit_sprintf_warnings_linux_x86_64(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // resume string formatting with the literal Array
 
-    // The integer/float cast lowering calls this warning through the target-neutral spelling
-    // the AArch64 emitter publishes. On this target the body lives behind the `_x64` name, so
-    // expose a jump alias: the caller already placed the object, kind, eval context, and
-    // callable-descriptor arguments in rdi/rsi/rdx/rcx.
-    emitter.label_global("__rt_sprintf_warn_object_numeric");
-    emitter.instruction("jmp __rt_sprintf_warn_object_numeric_x64");            // reuse the full object/Closure warning body
     emitter.label_global("__rt_sprintf_warn_object_numeric_x64");
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish an aligned warning frame
@@ -800,7 +779,7 @@ fn emit_sprintf_string_error_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x10, x11, [sp, #16]");                             // recover the persisted message pair
     emitter.instruction("stp x10, x11, [x0, #8]");                              // store Error message pointer and length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
-    emit_throwable_creation_line_from_call_site(emitter, "x0");
+    emit_throwable_creation_line_unknown(emitter, "x0");
     emitter.instruction("str xzr, [x0, #40]");                                  // previous Throwable defaults to null
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame linkage before unwinding
@@ -867,7 +846,7 @@ fn emit_sprintf_string_error_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // recover persisted message byte length
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // store Error message byte length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
-    emit_throwable_creation_line_from_call_site(emitter, "rax");
+    emit_throwable_creation_line_unknown(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous Throwable defaults to null
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
     emitter.instruction("leave");                                               // restore the caller frame before unwinding
@@ -906,9 +885,6 @@ mod tests {
         assert!(x64.contains("_iterable_array_str"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_array_to_string_x64"), "{x64}");
         assert!(x64.contains("__rt_sprintf_warn_object_numeric_x64"), "{x64}");
-        // The integer/float cast lowering calls the target-neutral spelling on every target;
-        // x86_64 publishes it as a jump alias over the `_x64` body.
-        assert!(x64.contains("__rt_sprintf_warn_object_numeric:"), "{x64}");
         assert!(x64.contains("__rt_sprintf_throw_string_error_x64"), "{x64}");
     }
 

@@ -1,6 +1,8 @@
 ---
 title: "exp()"
 description: "Returns e raised to the power of a number."
+sidebar:
+  order: 575
 ---
 
 ## exp()
@@ -18,9 +20,8 @@ Returns e raised to the power of a number.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/math/exp.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/math/exp.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

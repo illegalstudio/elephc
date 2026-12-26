@@ -3,7 +3,7 @@
 //! `php_profile::sensitivity`'s table that `php_profile_independence_tests` cannot reach.
 //!
 //! Called from:
-//! - `cargo test --test integration php_profile_session_independence_tests::` through Rust's test harness.
+//! - `cargo test --test php_profile_session_independence_tests` through Rust's test harness.
 //!
 //! Key details:
 //!
@@ -30,7 +30,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -91,11 +91,13 @@ echo $r === false ? "rejected" : "accepted";
 ];
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
+fn make_test_dir(prefix: &str) -> PathBuf {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -158,9 +160,8 @@ fn serve_once(dir: &Path, source: &str, profile: &str, case: &str) -> String {
     let php = dir.join("prog.php");
     fs::write(&php, source).unwrap();
 
-    let output = Command::new(elephc_bin()).arg("build")
+    let output = Command::new(elephc_bin())
         .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
         .current_dir(dir)
         .args(["--web", "--php-version", profile])
         .arg(&php)
@@ -258,6 +259,8 @@ fn check_probe(name: &str) {
                  dependence the served behavior does not actually have."
             },
         );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

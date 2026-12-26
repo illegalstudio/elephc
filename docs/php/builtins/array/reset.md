@@ -1,12 +1,14 @@
 ---
 title: "reset()"
 description: "Rewinds the array's internal pointer to the first element and returns it."
+sidebar:
+  order: 64
 ---
 
 ## reset()
 
 ```php
-function reset(array &$array): mixed
+function reset(array $array): mixed
 ```
 
 Rewinds the array's internal pointer to the first element and returns it.
@@ -18,9 +20,8 @@ Rewinds the array's internal pointer to the first element and returns it.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/array/reset.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/array/reset.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

@@ -1,6 +1,8 @@
 ---
 title: "xml_parser_create_ns() - internals"
 description: "Compiler internals for xml_parser_create_ns(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1013
 ---
 
 ## `xml_parser_create_ns()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for xml_parser_create_ns(): lowering path, type
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_xml.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_xml.rs)
-- **Lowering**: [`src/xml_prelude/build/parser.rs`](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/parser.rs) (`xml_parser_create_ns`)
+- **Lowering**: [`src/xml_prelude/build/parser.rs`:1348](https://github.com/illegalstudio/elephc/blob/main/src/xml_prelude/build/parser.rs#L1348) (`xml_parser_create_ns`)
 - **Function symbol**: `xml_parser_create_ns()`
 
 

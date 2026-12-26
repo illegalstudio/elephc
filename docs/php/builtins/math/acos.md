@@ -1,6 +1,8 @@
 ---
 title: "acos()"
 description: "Returns the arccosine of a number in radians."
+sidebar:
+  order: 547
 ---
 
 ## acos()
@@ -18,9 +20,8 @@ Returns the arccosine of a number in radians.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/math/acos.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/math/acos.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

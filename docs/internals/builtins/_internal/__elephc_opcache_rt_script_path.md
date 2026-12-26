@@ -1,6 +1,8 @@
 ---
 title: "__elephc_opcache_rt_script_path() - internals"
 description: "Compiler internals for __elephc_opcache_rt_script_path(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 1136
 ---
 
 ## `__elephc_opcache_rt_script_path()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for __elephc_opcache_rt_script_path(): lowering
 ## Where it lives
 
 - **Signature**: [`src/builtins/system/__elephc_opcache_rt_script_path.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/system/__elephc_opcache_rt_script_path.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

@@ -1,6 +1,8 @@
 ---
 title: "is_long() - internals"
 description: "Compiler internals for is_long(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 965
 ---
 
 ## `is_long()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for is_long(): lowering path, type checks, and 
 ## Where it lives
 
 - **Signature**: [`src/builtins/types/is_long.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/types/is_long.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 

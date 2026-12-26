@@ -55,7 +55,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Adds two boxed Mixed cells using elephc runtime numeric semantics.
-    fn add_raw(
+    fn add(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -64,7 +64,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Subtracts two boxed Mixed cells using elephc runtime numeric semantics.
-    fn sub_raw(
+    fn sub(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -73,7 +73,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Multiplies two boxed Mixed cells using elephc runtime numeric semantics.
-    fn mul_raw(
+    fn mul(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -82,7 +82,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Divides two boxed Mixed cells using elephc runtime numeric semantics.
-    fn div_raw(
+    fn div(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -91,7 +91,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Computes modulo for two boxed Mixed cells using elephc runtime integer semantics.
-    fn modulo_raw(
+    fn modulo(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -100,7 +100,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Raises two boxed Mixed cells using elephc runtime numeric exponentiation semantics.
-    fn pow_raw(
+    fn pow(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -134,12 +134,9 @@ macro_rules! impl_numeric_string_ops {
         })
     }
 
-    /// Applies PHP bitwise NOT while routing native throws through eval's catch machinery.
+    /// Applies integer bitwise NOT through the generated runtime wrapper.
     fn bit_not(&mut self, value: RuntimeCellHandle) -> Result<RuntimeCellHandle, EvalStatus> {
-        let mut result = core::ptr::null_mut();
-        let status = unsafe { __elephc_eval_value_bit_not_v1(value.as_ptr(), &mut result) };
-        self.handle_native_cleanup_status(status)?;
-        Self::handle(result)
+        Self::handle(unsafe { __elephc_eval_value_bit_not(value.as_ptr()) })
     }
 
     /// Concatenates two boxed Mixed cells using elephc runtime string semantics.
@@ -152,7 +149,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Compares two boxed Mixed cells through the generated runtime wrapper.
-    fn compare_raw(
+    fn compare(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
@@ -164,7 +161,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Computes a PHP numeric spaceship result through the generated runtime wrapper.
-    fn spaceship_raw(
+    fn spaceship(
         &mut self,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
@@ -205,7 +202,7 @@ macro_rules! impl_numeric_string_ops {
     }
 
     /// Converts one boxed Mixed cell to PHP truthiness through the generated runtime wrapper.
-    fn truthy_raw(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+    fn truthy(&mut self, value: RuntimeCellHandle) -> Result<bool, EvalStatus> {
         Ok(unsafe { __elephc_eval_value_truthy(value.as_ptr()) != 0 })
     }
 
@@ -337,12 +334,6 @@ macro_rules! impl_numeric_string_ops {
     /// Stores the (inert) implicit-flush flag through the generated ob bridge.
     fn ob_implicit_flush(&mut self, enable: bool) -> Result<(), EvalStatus> {
         unsafe { __elephc_eval_ob_implicit_flush(i64::from(enable)) };
-        Ok(())
-    }
-
-    /// Runs the compiled runtime's `flush()` through the generated bridge.
-    fn flush(&mut self) -> Result<(), EvalStatus> {
-        unsafe { __elephc_eval_flush() };
         Ok(())
     }
 

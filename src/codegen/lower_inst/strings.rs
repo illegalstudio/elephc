@@ -8,14 +8,11 @@
 //! Key details:
 //! - PHP string coercion treats `false` and `null` as empty strings, while
 //!   integer true and ordinary ints use the existing `__rt_itoa` helper.
-//! - Those empty results publish the canonical empty string, not a leftover
-//!   pointer, so they stay distinct from the missing typed-array sentinel.
-//! - Raw pointers stringify through `__rt_ptoa`, the same "0x..." formatter `echo` uses.
 //! - Constant string values register lazy interned origins before native copies can create aliases.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Immediate, Instruction, Op};
+use crate::ir::{Immediate, Instruction};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -39,11 +36,6 @@ pub(super) fn lower_const_str(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 }
 
 /// Lowers a `::class` constant by materializing the interned class-name string.
-///
-/// `static` reads the called class's PHP-visible name, which `static::class` reports. The
-/// compiled identity of the called class, which `new static` resolves back to a class, is
-/// requested with [`crate::ir::LATE_STATIC_IDENTITY_CLASS`] instead: an instantiation of a
-/// PHPDoc template shares its visible name with every other instantiation.
 pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data_id = expect_data(inst)?;
     let class_name = ctx
@@ -54,11 +46,7 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
         .ok_or_else(|| CodegenIrError::missing_entry("class data", data_id.as_raw()))?
         .clone();
     if class_name == "static" {
-        lower_late_static_class_name(ctx, "_class_name_entries")?;
-        return store_if_result(ctx, inst);
-    }
-    if class_name == crate::ir::LATE_STATIC_IDENTITY_CLASS {
-        lower_late_static_class_name(ctx, "_class_identity_name_entries")?;
+        lower_late_static_class_name(ctx)?;
         return store_if_result(ctx, inst);
     }
     let (label, len) = ctx.intern_class_name_data(data_id)?;
@@ -68,17 +56,16 @@ pub(super) fn lower_const_class_name(ctx: &mut FunctionContext<'_>, inst: &Instr
     store_if_result(ctx, inst)
 }
 
-/// Lowers `static::class` by resolving the forwarded called-class id at runtime through the
-/// class-id indexed name `table`.
-fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+/// Lowers `static::class` by resolving the forwarded called-class id at runtime.
+fn lower_late_static_class_name(ctx: &mut FunctionContext<'_>) -> Result<()> {
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_late_static_class_name_arm64(ctx, table),
-        Arch::X86_64 => lower_late_static_class_name_x86_64(ctx, table),
+        Arch::AArch64 => lower_late_static_class_name_arm64(ctx),
+        Arch::X86_64 => lower_late_static_class_name_x86_64(ctx),
     }
 }
 
 /// Emits the AArch64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -86,7 +73,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str
     abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_name_count", 0);
     ctx.emitter.instruction("cmp x12, x10");                                    // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("b.hs {}", missing));                      // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "x11", table);
+    abi::emit_symbol_address(ctx.emitter, "x11", "_class_name_entries");
     ctx.emitter.instruction("lsl x12, x12, #4");                                // convert class id to a 16-byte class-name table offset
     ctx.emitter.instruction("add x11, x11, x12");                               // select the class-name table row for the called class
     ctx.emitter.instruction("ldr x1, [x11]");                                   // load the called class name pointer into the string result
@@ -100,7 +87,7 @@ fn lower_late_static_class_name_arm64(ctx: &mut FunctionContext<'_>, table: &str
 }
 
 /// Emits the x86_64 class-id table lookup for `static::class`.
-fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &str) -> Result<()> {
+fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let missing = ctx.next_label("static_class_missing");
     let done = ctx.next_label("static_class_done");
     emit_eval_native_frame_called_class_override_probe(ctx, &done);
@@ -108,7 +95,7 @@ fn lower_late_static_class_name_x86_64(ctx: &mut FunctionContext<'_>, table: &st
     abi::emit_load_symbol_to_reg(ctx.emitter, "r9", "_class_name_count", 0);
     ctx.emitter.instruction("cmp r8, r9");                                      // reject called-class ids outside the emitted class-name table
     ctx.emitter.instruction(&format!("jae {}", missing));                       // use an empty class name when metadata is unavailable
-    abi::emit_symbol_address(ctx.emitter, "r10", table);
+    abi::emit_symbol_address(ctx.emitter, "r10", "_class_name_entries");
     ctx.emitter.instruction("shl r8, 4");                                       // convert class id to a 16-byte class-name table offset
     ctx.emitter.instruction("add r10, r8");                                     // select the class-name table row for the called class
     ctx.emitter.instruction("mov rax, QWORD PTR [r10]");                        // load the called class name pointer into the string result
@@ -232,7 +219,7 @@ pub(super) fn lower_load_called_class_id(ctx: &mut FunctionContext<'_>, inst: &I
     store_if_result(ctx, inst)
 }
 
-/// Lowers ordinary concat or a consuming append through their shared string-pair ABI.
+/// Lowers a string concatenation by loading both string pairs into `__rt_concat`'s ABI.
 pub(super) fn lower_str_concat(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let lhs = expect_operand(inst, 0)?;
     let rhs = expect_operand(inst, 1)?;
@@ -248,8 +235,7 @@ pub(super) fn lower_str_concat(ctx: &mut FunctionContext<'_>, inst: &Instruction
             ctx.load_string_value_to_regs(rhs, "rdi", "rsi")?;
         }
     }
-    let helper = if inst.op == Op::StrAppend { "__rt_str_append" } else { "__rt_concat" };
-    abi::emit_call_label(ctx.emitter, helper);
+    abi::emit_call_label(ctx.emitter, "__rt_concat");
     store_if_result(ctx, inst)
 }
 
@@ -343,44 +329,11 @@ pub(super) fn lower_str_char_at(ctx: &mut FunctionContext<'_>, inst: &Instructio
 }
 
 /// Lowers string persistence by copying the string into runtime-owned storage.
-///
-/// A normalized `(string)` cast is marked `Bool(true)`. Its empty result is the
-/// canonical empty literal. Copying that literal allocated a block which
-/// `id(trim(...))`, concatenation, array keys, `yield`, and `try` never released.
 pub(super) fn lower_str_persist(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let value = expect_operand(inst, 0)?;
     require_string(ctx.load_value_to_result(value)?, inst)?;
-    if inst.immediate == Some(Immediate::Bool(true)) {
-        copy_normalized_cast_unless_empty(ctx, value)?;
-    } else {
-        super::ownership::persist_loaded_string(ctx, value)?;
-    }
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     store_if_result(ctx, inst)
-}
-
-/// Copies a normalized string cast, and reuses the canonical empty string when it is empty.
-fn copy_normalized_cast_unless_empty(
-    ctx: &mut FunctionContext<'_>,
-    value: crate::ir::ValueId,
-) -> Result<()> {
-    let (_, length_reg) = abi::string_result_regs(ctx.emitter);
-    let empty = ctx.next_label("str_cast_empty");
-    let done = ctx.next_label("str_cast_persist_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cbz {length_reg}, {empty}"));     // an empty cast reuses the canonical empty literal
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test {length_reg}, {length_reg}")); // an empty cast reuses the canonical empty literal
-            ctx.emitter.instruction(&format!("jz {empty}"));                    // skip the heap copy when the cast length is zero
-        }
-    }
-    super::ownership::persist_loaded_string(ctx, value)?;
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&empty);
-    emit_canonical_empty_string(ctx);
-    ctx.emitter.label(&done);
-    Ok(())
 }
 
 /// Lowers a float-to-string conversion through the existing runtime formatter.
@@ -390,7 +343,6 @@ pub(super) fn lower_float_to_string(
 ) -> Result<()> {
     let value = expect_operand(inst, 0)?;
     require_float(ctx.load_value_to_result(value)?, inst)?;
-    super::predicates::emit_nan_string_coercion_probe(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa");
     store_if_result(ctx, inst)
 }
@@ -414,38 +366,13 @@ pub(super) fn lower_resource_to_string(
     store_if_result(ctx, inst)
 }
 
-/// Converts the `?ptr<T>` word in the result register to a string: a null pointer (0) is PHP
-/// null and converts to `""` (the text `echo` prints for it), any other address to `0x...`.
-pub(in crate::codegen::lower_inst) fn emit_loaded_nullable_pointer_to_string(
-    ctx: &mut FunctionContext<'_>,
-) {
-    let null_case = ctx.next_label("nullable_pointer_to_string_null");
-    let done = ctx.next_label("nullable_pointer_to_string_done");
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &null_case);
-    abi::emit_call_label(ctx.emitter, "__rt_ptoa");
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&null_case);
-    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, ptr_reg, 0);
-    abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
-    ctx.emitter.label(&done);
-}
-
 /// Lowers an integer-like-to-string conversion, including PHP bool/null string rules.
-///
-/// Raw pointers (`ptr` and `ptr<T>`) share the integer register shape and format as the same
-/// lowercase "0x..." text `echo` prints, so concatenation, interpolation and casts agree with it.
 pub(super) fn lower_int_like_to_string(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     let value = expect_operand(inst, 0)?;
-    let loaded_ty = ctx.load_value_to_result(value)?;
-    if crate::types::is_nullable_pointer_type(&ctx.raw_value_php_type(value)?) {
-        emit_loaded_nullable_pointer_to_string(ctx);
-        return store_if_result(ctx, inst);
-    }
-    match loaded_ty.codegen_repr() {
+    match ctx.load_value_to_result(value)?.codegen_repr() {
         PhpType::Bool => {
             lower_loaded_bool_to_string(ctx)?;
             store_if_result(ctx, inst)
@@ -454,17 +381,13 @@ pub(super) fn lower_int_like_to_string(
             abi::emit_call_label(ctx.emitter, "__rt_itoa");
             store_if_result(ctx, inst)
         }
-        // A packed record address prints like the `ptr<T>` the checker types it as.
-        PhpType::Pointer(_) | PhpType::Packed(_) => {
-            abi::emit_call_label(ctx.emitter, "__rt_ptoa");
-            store_if_result(ctx, inst)
-        }
         PhpType::TaggedScalar => {
             lower_loaded_tagged_scalar_to_string(ctx)?;
             store_if_result(ctx, inst)
         }
         PhpType::Void | PhpType::Never => {
-            emit_canonical_empty_string(ctx);
+            let len_reg = abi::string_result_regs(ctx.emitter).1;
+            abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
             store_if_result(ctx, inst)
         }
         other => Err(CodegenIrError::unsupported(format!(
@@ -483,21 +406,10 @@ fn lower_loaded_tagged_scalar_to_string(ctx: &mut FunctionContext<'_>) -> Result
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
-    emit_canonical_empty_string(ctx);
+    let len_reg = abi::string_result_regs(ctx.emitter).1;
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
     ctx.emitter.label(&done_label);
     Ok(())
-}
-
-/// Publishes PHP's canonical empty string in the string result registers.
-///
-/// Length alone is not enough. On x86_64 a null-to-string coercion leaves the
-/// tagged null payload, the shared null sentinel, in the string pointer
-/// register. `var_dump` and `is_null` would then treat that empty string as null.
-pub(super) fn emit_canonical_empty_string(ctx: &mut FunctionContext<'_>) {
-    let (label, len) = ctx.data.add_string(b"");
-    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
-    abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
 }
 
 /// Converts the loaded boolean result to PHP string ABI registers.
@@ -510,7 +422,7 @@ fn lower_loaded_bool_to_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
             abi::emit_call_label(ctx.emitter, "__rt_itoa");
             ctx.emitter.instruction(&format!("b {}", done_label));              // skip the empty-string fallback after true conversion
             ctx.emitter.label(&false_label);
-            emit_canonical_empty_string(ctx);
+            ctx.emitter.instruction("mov x2, #0");                              // false has zero string length
             ctx.emitter.label(&done_label);
         }
         Arch::X86_64 => {
@@ -521,7 +433,7 @@ fn lower_loaded_bool_to_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
             abi::emit_call_label(ctx.emitter, "__rt_itoa");
             ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the empty-string fallback after true conversion
             ctx.emitter.label(&false_label);
-            emit_canonical_empty_string(ctx);
+            ctx.emitter.instruction("mov rdx, 0");                              // false has zero string length
             ctx.emitter.label(&done_label);
         }
     }
@@ -531,19 +443,13 @@ fn lower_loaded_bool_to_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
 /// Lowers `Op::StrIncDec`: PHP's `++` / `--` applied to a string value.
 ///
 /// The operand is either a concrete `Str` payload or a boxed `Mixed` cell, and the result is
-/// an owned boxed `Mixed` value because the operator can change the value's
+/// ALWAYS a freshly allocated boxed `Mixed` cell because the operator can change the value's
 /// type (`"9"++` is `int(10)`, `"az"++` is `"ba"`). A concrete string goes straight to
 /// `__rt_str_inc_dec`; a boxed value goes through `__rt_mixed_inc_dec`, which routes a string
 /// payload to the same helper and keeps every other payload on the existing numeric path.
 ///
-/// A proven nonescaping numeric update may instead use a frame cell; string or unknown
-/// tags retain the runtime path. Both paths preserve overflow promotion to float.
-///
 /// The `i64` immediate carries the delta and is `+1` for `++` and `-1` for `--`.
 pub(super) fn lower_str_inc_dec(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if let Some(offset) = inst.result.and_then(|value| ctx.numeric_cell_offsets.get(&value).copied()) {
-        return super::arithmetic::stack_cell::lower_increment(ctx, inst, offset);
-    }
     let value = expect_operand(inst, 0)?;
     let delta = super::expect_i64(inst)?;
     let operand_ty = ctx.value_php_type(value)?.codegen_repr();

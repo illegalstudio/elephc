@@ -1,6 +1,8 @@
 ---
 title: "in_array() - internals"
 description: "Compiler internals for in_array(): lowering path, type checks, and runtime helpers."
+sidebar:
+  order: 55
 ---
 
 ## `in_array()` - internals
@@ -8,7 +10,7 @@ description: "Compiler internals for in_array(): lowering path, type checks, and
 ## Where it lives
 
 - **Signature**: [`src/builtins/array/in_array.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/array/in_array.rs)
-- **Lowering**: [`src/builtins/semantics.rs`](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs) (`lower_registry_call`)
+- **Lowering**: [`src/builtins/semantics.rs`:680](https://github.com/illegalstudio/elephc/blob/main/src/builtins/semantics.rs#L680) (`lower_registry_call`)
 - **Function symbol**: `lower_registry_call()`
 
 
@@ -23,7 +25,7 @@ description: "Compiler internals for in_array(): lowering path, type checks, and
 - **Target strategy**: `runtime_call`
 - **Validation**: `checker_hook`
 - **Result type source**: `checked`
-- **Result ownership**: `non_heap`
+- **Result ownership**: `may_alias_arguments`
 - **Effects**: `static (16 declared effects)`
 - **Requirements**: `static (0 requirements)`
 - **Callable policy**: `dynamic_target`

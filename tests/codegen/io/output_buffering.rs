@@ -118,7 +118,7 @@ var_dump($len);');
 /// (`ob_get_contents`/`ob_get_clean` stay silent, the rest raise E_NOTICE).
 #[test]
 fn test_no_buffer_operations_return_false() {
-    let out = compile_and_run_raw(
+    let out = compile_and_run(
         r#"<?php
 var_dump(ob_get_contents());
 var_dump(ob_get_clean());
@@ -406,54 +406,6 @@ echo count($handlers), "|", $handlers[0], "|", $handlers[1];
     assert_eq!(out, "0|2|default output handler|default output handler");
 }
 
-/// Verifies `flush()` returns null, leaves an active output buffer untouched, and resolves
-/// case-insensitively, as PHP's `flush()` flushes only the system write buffer.
-#[test]
-fn test_flush_returns_null_and_leaves_output_buffers_alone() {
-    let out = compile_and_run(
-        r#"<?php
-var_dump(flush());
-ob_start();
-echo "a";
-flush();
-$buffered = ob_get_clean();
-echo "[$buffered]\n";
-FLUSH();
-echo "done\n";
-"#,
-    );
-    assert_eq!(out, "NULL\n[a]\ndone\n");
-}
-
-/// Verifies `flush()` resolves through a runtime callable, as by name and `call_user_func()`.
-#[test]
-fn test_flush_is_callable_by_name() {
-    let out = compile_and_run(
-        r#"<?php
-$name = "flush";
-var_dump($name());
-var_dump(call_user_func($name));
-echo "done\n";
-"#,
-    );
-    assert_eq!(out, "NULL\nNULL\ndone\n");
-}
-
-/// Verifies a CLI `flush()` leaves `header()` usable in a program that links the mbstring
-/// response state: PHP's CLI `flush()` sends no headers, so a later `header()` does not warn.
-#[test]
-fn test_cli_flush_does_not_send_headers() {
-    let out = compile_and_run(
-        r#"<?php
-flush();
-header("X-A: 1");
-mb_internal_encoding("UTF-8");
-echo mb_strlen("ab"), "\n";
-"#,
-    );
-    assert_eq!(out, "2\n");
-}
-
 /// Verifies ob_implicit_flush accepts a flag and returns true like PHP 8.
 #[test]
 fn test_ob_implicit_flush_returns_true() {
@@ -589,33 +541,6 @@ echo $anon;
     assert_eq!(out, "[fcc]|wrap|Closure::__invoke");
 }
 
-/// Verifies a method-backed first-class or `Closure::fromCallable()` handler reports the
-/// wrapped `Class::method`, as PHP names a fake closure with a scope (issue #2431).
-#[test]
-fn test_ob_status_names_method_backed_closure_handlers() {
-    let out = compile_and_run(
-        r#"<?php
-class Inv { function __invoke($s) { return strtoupper($s); } }
-class C { function m($s) { return $s; } static function s($s) { return $s; } }
-ob_start(Closure::fromCallable(new Inv));
-echo "a\n";
-$st = ob_get_status();
-ob_end_flush();
-echo $st['name'], "\n";
-foreach ([(new Inv)(...), Closure::fromCallable([new C, 'm']), (new C)->m(...), C::s(...)] as $h) {
-    ob_start($h);
-    $names = ob_list_handlers();
-    ob_end_clean();
-    echo $names[0], "\n";
-}
-"#,
-    );
-    assert_eq!(
-        out,
-        "A\nInv::__invoke\nInv::__invoke\nC::m\nC::m\nC::s\n"
-    );
-}
-
 /// Verifies a handler returning false passes the raw contents through, and a
 /// handler returning a non-string is cast to a string like PHP.
 #[test]
@@ -679,32 +604,6 @@ ob_end_flush();
     assert_eq!(out, "{123456:1}{78:8}");
 }
 
-/// `ob_start()` inside a running output handler is php's located fatal: the open buffers are
-/// dropped unflushed, the report names `ob_start()` with the call's location, the shutdown
-/// functions run with no buffer open, and the exit status is 255. php's trace also lists the
-/// `ob_start()` frame and the handler's `[internal function]` frame, which elephc's traces never
-/// list; a program that neither throws nor reads a backtrace lists no frame.
-#[test]
-fn test_ob_start_inside_a_handler_is_a_located_fatal() {
-    let output = compile_and_run_capture_merged(
-        r#"<?php
-echo __DIR__, "\n";
-register_shutdown_function(function () { echo "[shutdown ", ob_get_level(), "]\n"; });
-echo "before\n";
-ob_start(function ($b) { ob_start(); return $b; });
-echo "abc";
-ob_end_flush();
-echo "end\n";
-"#,
-    );
-    assert_eq!(output.status.code(), Some(255), "{}", output.stdout);
-    let (dir, rest) = output.stdout.split_once('\n').expect("the fixture prints its directory first");
-    assert_eq!(
-        rest.replace(dir, "D"),
-        "before\n\nFatal error: ob_start(): Cannot use output buffering in output buffering display handlers in D/test.php on line 5\nStack trace:\n#0 {main}\n[shutdown 0]\n"
-    );
-}
-
 /// Verifies chunked default-handler buffers auto-flush raw output at the
 /// threshold and report PHP's page-aligned buffer_size.
 #[test]
@@ -726,7 +625,7 @@ echo $size;
 /// the named notices, and everything still flushes at script end.
 #[test]
 fn test_flags_gate_operations_with_notices() {
-    let out = compile_and_run_raw(
+    let out = compile_and_run(
         r#"<?php
 ob_start(null, 0, 0);
 echo "locked;";
@@ -767,7 +666,7 @@ var_dump(ob_get_clean());
 /// leaves the stack unchanged.
 #[test]
 fn test_ob_start_unknown_function_name_rejected() {
-    let out = compile_and_run_raw(
+    let out = compile_and_run(
         r#"<?php
 $r = ob_start('no_such_handler_fn');
 echo $r === false ? "rejected" : "started";

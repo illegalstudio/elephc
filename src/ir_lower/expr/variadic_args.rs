@@ -211,7 +211,7 @@ pub(super) fn named_plan_actual_arg_count(
 }
 
 /// Appends the actual argument count as the first boxed Mixed collector element.
-pub(crate) fn push_func_args_count(
+fn push_func_args_count(
     ctx: &mut LoweringContext<'_, '_>,
     array: crate::ir::ValueId,
     array_ty: &PhpType,
@@ -248,10 +248,6 @@ pub(super) fn lower_variadic_tail_source_value(
         if let Some(value) = prelowered {
             return lowered_value_from_id(ctx, value);
         }
-        if is_native_selection_reference_argument(ctx, expr) {
-            let alias = stage_native_selection_reference(ctx, expr);
-            return lower_invoker_ref_variadic_arg_marker(ctx, &alias, expr.span);
-        }
         if let ExprKind::Variable(name) = &expr.kind {
             if ctx.boxed_reference_promotion_is_authorized(name, expr.span)
                 && !ctx.is_ref_bound_local(name)
@@ -260,20 +256,6 @@ pub(super) fn lower_variadic_tail_source_value(
                 ctx.promote_local_mixed_ref_cell(name, Some(expr.span));
             }
             return lower_invoker_ref_variadic_arg_marker(ctx, name, expr.span);
-        }
-        // A property by-reference rewrite stages `$temp = <place>` as the argument so the
-        // read happens at this argument's source position. Execute it, then mark the hidden
-        // local as the reference the collector transports.
-        if let ExprKind::Assignment { target, .. } = &expr.kind {
-            if let ExprKind::Variable(name) = &target.kind {
-                if name.starts_with(crate::names::SYNTHETIC_PLACE_LOCAL_STEM) {
-                    let assigned = lower_expr(ctx, expr);
-                    if ctx.value_is_owning_temporary(assigned) {
-                        crate::ir_lower::ownership::release_if_owned(ctx, assigned, Some(expr.span));
-                    }
-                    return lower_invoker_ref_variadic_arg_marker(ctx, name, expr.span);
-                }
-            }
         }
     }
     let value = prelowered
@@ -342,8 +324,7 @@ pub(super) fn variadic_container_element_type(ty: PhpType) -> PhpType {
     }
 }
 
-/// Converts a variadic tail value to its collector's element storage: a list becomes the hash
-/// a declared `array<K, V>` element is compiled for, and any value is boxed for `array<mixed>`.
+/// Boxes variadic tail values when the callee expects an `array<mixed>` slot.
 pub(super) fn coerce_variadic_tail_value(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
@@ -353,27 +334,6 @@ pub(super) fn coerce_variadic_tail_value(
     let PhpType::Array(elem_ty) = array_ty.codegen_repr() else {
         return value;
     };
-    if let Some(hash_ty) = crate::types::packed_argument_hash_storage(
-        &elem_ty,
-        &ctx.builder.value_php_type(value.value),
-    ) {
-        // A list collected by `array<K, V> ...$xs` is rebuilt as the hash the callee reads.
-        // `ArrayToHash` consumes one owner, so the source lends it a reference of its own and
-        // an owning temporary is then released like any other consumed operand.
-        let source = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
-        let converted = ctx.emit_value(
-            Op::ArrayToHash,
-            vec![source.value],
-            None,
-            hash_ty,
-            Op::ArrayToHash.default_effects(),
-            Some(span),
-        );
-        if ctx.value_is_owning_temporary(value) {
-            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
-        }
-        return converted;
-    }
     if elem_ty.codegen_repr() != PhpType::Mixed {
         return value;
     }
@@ -410,7 +370,7 @@ pub(super) fn has_static_assoc_spread_args(args: &[Expr]) -> bool {
 }
 
 /// Flattens every statically-known call spread before EIR operand materialization.
-pub(crate) fn expand_static_call_spread_args(args: &[Expr]) -> Vec<Expr> {
+pub(super) fn expand_static_call_spread_args(args: &[Expr]) -> Vec<Expr> {
     let assoc_expanded = crate::types::call_args::expand_static_assoc_spread_args(args);
     expand_static_indexed_spread_args(&assoc_expanded)
 }

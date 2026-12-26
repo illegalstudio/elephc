@@ -1,6 +1,8 @@
 ---
 title: "is_array()"
 description: "Checks whether a variable is an array."
+sidebar:
+  order: 956
 ---
 
 ## is_array()
@@ -18,9 +20,8 @@ Checks whether a variable is an array.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Available |
+- **Compiled (AOT)**: supported by the Elephc code generator.
+- **`eval()` (magician interpreter)**: supported through a declarative interpreter builtin ([`crates/elephc-magician/src/interpreter/builtins/types/is_array.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-magician/src/interpreter/builtins/types/is_array.rs)).
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 

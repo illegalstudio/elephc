@@ -211,6 +211,7 @@ echo $f->getReturn();
         "runtime-selected Fiber callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
+    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies that a runtime string user-function callback is materialized as a Fiber descriptor.
@@ -255,7 +256,7 @@ echo $f->getReturn();
 fn test_fiber_string_extern_callable_uses_descriptor_invoker() {
     let out = compile_and_run(
         r#"<?php
-extern function atoi(string $value): i32;
+extern function atoi(string $value): int;
 
 $callback = "ATOI";
 $f = new Fiber($callback);
@@ -661,7 +662,6 @@ $f4->start("A", "B", "C", "D");
 /// Verifies that a runaway recursion inside a fiber triggers the guard page at
 /// the bottom of the fiber stack and aborts with SIGSEGV/SIGBUS rather than
 /// silently corrupting the heap. The program must not reach "should-not-reach".
-/// The non-tail addition keeps this a stack-growth probe with tail-call elimination enabled.
 #[test]
 fn test_fiber_stack_overflow_faults_via_guard_page() {
     // The fiber stack now has a 16 KB PROT_NONE guard page at its bottom. A
@@ -672,7 +672,7 @@ fn test_fiber_stack_overflow_faults_via_guard_page() {
 function recurse(int $n): int {
     $buf = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
     if ($n > 1000000) return $n;
-    return 1 + recurse($n + 1);
+    return recurse($n + 1);
 }
 $f = new Fiber(function(): void {
     recurse(0);

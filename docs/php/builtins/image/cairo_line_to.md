@@ -1,6 +1,8 @@
 ---
 title: "cairo_line_to()"
 description: "Adds a straight line from the current point to the given point."
+sidebar:
+  order: 412
 ---
 
 ## cairo_line_to()
@@ -20,9 +22,8 @@ Adds a straight line from the current point to the given point.
 
 ## Availability
 
-| Compiled (AOT) | Magician (eval) |
-|---|---|
-| Available | Not available yet |
+- **Compiled (AOT)**: supported through the compiler-injected image prelude.
+- **`eval()` (magician interpreter)**: not available inside eval'd code.
 
 _No examples yet. Check `examples/` and `showcases/` for usage patterns._
 
