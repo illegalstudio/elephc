@@ -740,6 +740,79 @@ function pong(string $x): string { if (strlen($x) > 3) { return $x; } return pin
     assert_eq!(out, "zioi\n");
 }
 
+/// Unhinted mutual recursion through include variant groups refreshes the placeholder readers.
+///
+/// `od` reads the `ev` group's provisional `Int` while a variant of `ev` is being walked. It kept
+/// `int`, so `ev(4)` read an array as an integer. Covers both legs in one include, and a group of
+/// two variants called from a function of the main file.
+#[test]
+fn test_include_loaded_unhinted_mutual_recursion_refreshes_placeholder_readers() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\nif ($argc > 0) { include 'lib.php'; }\necho json_encode([ev(3), ev(4), od(3), od(4)]);",
+            ),
+            (
+                "lib.php",
+                r#"<?php
+function ev($n) { if ($n == 0) return [1]; return od($n-1); }
+function od($n) { if ($n == 0) return 7; return ev($n-1); }
+"#,
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "[7,[1],[1],7]");
+
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+function od($n) { if ($n == 0) return 7; return ev($n-1); }
+if ($argc > 5) { include 'left.php'; } else { include 'right.php'; }
+echo json_encode([ev(3), ev(4), od(3), od(4)]);
+"#,
+            ),
+            ("left.php", "<?php\nfunction ev($n) { if ($n == 0) return [1]; return od($n-1); }"),
+            ("right.php", "<?php\nfunction ev($n) { if ($n == 0) return [2]; return od($n-1); }"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "[7,[2],[2],7]");
+}
+
+/// Variants that agree only while one of them reads a placeholder are refused.
+///
+/// `left.php` infers `array<int>` from the provisional return of `od`, and `array<mixed>` once
+/// `od` is complete, while `right.php` stays `array<int>`. The group used to keep the first
+/// signature, and a nested array was read as an integer.
+#[test]
+fn test_include_variants_disagreeing_after_placeholder_refresh_are_rejected() {
+    let error = compile_files_error_message(
+        &[
+            (
+                "main.php",
+                r#"<?php
+function od($n) { if ($n == 0) return 7; return ev($n-1); }
+if ($argc > 1) { include 'left.php'; } else { include 'right.php'; }
+echo json_encode(ev(2));
+"#,
+            ),
+            ("left.php", "<?php\nfunction ev($n) { if ($n == 0) return [1]; return [od($n-1)]; }"),
+            ("right.php", "<?php\nfunction ev($n) { return [2]; }"),
+        ],
+        "main.php",
+    )
+    .expect("variants with different inferred returns must fail compilation");
+    assert_eq!(
+        error.matches("Function variants for 'ev' must have identical signatures").count(),
+        1,
+        "{error}"
+    );
+}
+
 /// Unhinted recursive include-loaded functions still infer their return from the base case.
 ///
 /// The unhinted placeholder stays `Int`, exactly as for free functions: the base case's real type

@@ -33,6 +33,10 @@ impl Checker {
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
     /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
     /// when a call inside it collected a variadic tail the current container cannot hold.
+    ///
+    /// Functions that read the provisional return type during the walk are walked again when the
+    /// final one differs. That can change this function's own return in turn, so the result is
+    /// the published type.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
@@ -50,7 +54,16 @@ impl Checker {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
-                return result;
+                let return_type = result?;
+                if !self.placeholder_return_readers.contains_key(name) {
+                    return Ok(return_type);
+                }
+                let placeholder = self.provisional_return_type(decl);
+                self.refresh_readers_of_placeholder_return(name, &placeholder)?;
+                return Ok(self
+                    .functions
+                    .get(name)
+                    .map_or(return_type, |sig| sig.return_type.clone()));
             }
         }
     }
@@ -445,7 +458,9 @@ impl Checker {
     ///   observable for a function with a base case, because the final unhinted return type is
     ///   the `wider_type` merge of every `return` and the base case's real type absorbs it. It
     ///   only survives for a function whose *only* return is the recursive call, which is
-    ///   unconditional infinite recursion and cannot produce a value anyway.
+    ///   unconditional infinite recursion and cannot produce a value anyway. *Another* function
+    ///   in the cycle can keep it as its own return type, so such readers are walked again once
+    ///   this signature completes (see `return_readers.rs`).
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the
     /// placeholder rather than raising here: the authoritative pass resolves the same hint
