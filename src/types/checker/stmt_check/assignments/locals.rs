@@ -907,6 +907,37 @@ fn merge_local_assignment_type(
                 .and_then(|original| checker.merged_assignment_type(original, ty))
         });
         if merged_ty.is_none() {
+            // Object-to-object reassignment (`$it = new ArrayIterator(…); $it = new
+            // CallbackFilterIterator($it, …)`) is legal php: a local may hold any object.
+            // The slot keeps holding a boxed object pointer either way, so the retype is safe
+            // at any nesting depth — inside a loop the binding is not "killable" by the
+            // depth-0 rule, but no slot is abandoned here, the new value simply overwrites it.
+            if !checker.strict_locals
+                && matches!(existing, PhpType::Object(_))
+                && matches!(ty, PhpType::Object(_))
+            {
+                let message = format!(
+                    "${} changes type from {} to {}; the previous value is discarded (compile with --strict-locals to make this an error)",
+                    name, existing, ty
+                );
+                if span.identifies_a_node() {
+                    checker.binding_decision_warnings.insert(
+                        (span, name.to_string()),
+                        CompileWarning::new(span, &message),
+                    );
+                } else {
+                    checker.warnings.push(CompileWarning::new(span, &message));
+                }
+                if span.identifies_a_node() {
+                    checker
+                        .local_retype_sites
+                        .entry(span)
+                        .or_default()
+                        .insert(name.to_string());
+                }
+                env.insert(name.to_string(), ty.clone());
+                return Ok(());
+            }
             // `existing` may be a FLOW FACT rather than the binding: inside a guarded region the
             // environment holds the guard's view, and `$g = glob(…); if ($g === false) { $g =
             // []; }` reached here with `false` on the left and `array<never>` on the right. That
