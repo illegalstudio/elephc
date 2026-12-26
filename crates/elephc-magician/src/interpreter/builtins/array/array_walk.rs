@@ -8,6 +8,8 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::release_cells;
+use crate::runtime_hooks::owner_frames::with_runtime_owners;
 
 eval_builtin! {
     contract: "array_walk",
@@ -26,85 +28,8 @@ pub(in crate::interpreter) fn eval_array_walk_declared_values_result(
     eval_array_walk_result(*array, *callback, context, values)
 }
 
-/// Evaluates direct PHP `array_walk()` calls and preserves element by-ref targets.
-pub(in crate::interpreter) fn eval_builtin_array_walk_call(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (array, array_target, callback) =
-        eval_array_walk_direct_args(args, context, scope, values)?;
-    eval_array_walk_ref_result_from_scope(array, array_target, callback, Some(scope), context, values)
-}
-
-/// Evaluates and binds direct `array_walk()` arguments in PHP source order.
-fn eval_array_walk_direct_args(
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<(RuntimeCellHandle, EvalReferenceTarget, RuntimeCellHandle), EvalStatus> {
-    let mut array_target = None;
-    let mut callback = None;
-    let mut positional_index = 0;
-    let mut saw_named = false;
-
-    for arg in args {
-        if arg.is_spread() {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let parameter = if let Some(name) = arg.name() {
-            saw_named = true;
-            name
-        } else {
-            if saw_named {
-                return Err(EvalStatus::RuntimeFatal);
-            }
-            let parameter = match positional_index {
-                0 => "array",
-                1 => "callback",
-                _ => return Err(EvalStatus::RuntimeFatal),
-            };
-            positional_index += 1;
-            parameter
-        };
-
-        match parameter {
-            "array" => {
-                if array_target.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                array_target = Some(super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?);
-            }
-            "callback" => {
-                if callback.is_some() {
-                    return Err(EvalStatus::RuntimeFatal);
-                }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
-            }
-            _ => return Err(EvalStatus::RuntimeFatal),
-        }
-    }
-
-    let (array, array_target) = array_target.ok_or(EvalStatus::RuntimeFatal)?;
-    let callback = callback.ok_or(EvalStatus::RuntimeFatal)?;
-    Ok((array, array_target, callback))
-}
-
-/// Walks one writable eval array by invoking a callable with element ref targets.
-pub(in crate::interpreter) fn eval_array_walk_ref_result(
-    array: RuntimeCellHandle,
-    array_target: EvalReferenceTarget,
-    callback: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_array_walk_ref_result_from_scope(array, array_target, callback, None, context, values)
-}
-
 /// Walks one writable eval array with optional lexical scope for callback names.
-fn eval_array_walk_ref_result_from_scope(
+pub(in crate::interpreter) fn eval_array_walk_ref_result(
     array: RuntimeCellHandle,
     array_target: EvalReferenceTarget,
     callback: RuntimeCellHandle,
@@ -116,12 +41,25 @@ fn eval_array_walk_ref_result_from_scope(
     callback.with_values(context, values, |callback, context, values| {
         let len = values.array_len(array)?;
         for position in 0..len {
-            let current_array = eval_reference_target_value(&array_target, context, values)?;
-            let key = values.array_iter_key(current_array, position)?;
-            let value = values.array_get(current_array, key)?;
+            let mut array_owners = Vec::new();
+            let entry = (|| {
+                let array = eval_owned_reference_target_value(
+                    &array_target, context, values, &mut array_owners,
+                )?;
+                array_owners.push(array);
+                eval_array_walk_entry(array, position, values)
+            })();
+            let mut released = Ok(());
+            for owner in array_owners.into_iter().rev() {
+                released = released.and(release_expr_result(owner, context, values));
+            }
+            let (key, value) = entry?;
+            if let Err(status) = released {
+                return release_cells(Err(status), [key, value], values);
+            }
             let ref_target = EvalReferenceTarget::NestedArrayElement {
                 array_target: Box::new(array_target.clone()),
-                index: key,
+                index: key.borrowed(),
             };
             let args = vec![
                 EvaluatedCallArg {
@@ -137,37 +75,50 @@ fn eval_array_walk_ref_result_from_scope(
                     ref_target: None,
                 },
             ];
-            let _ = eval_evaluated_callable_with_call_array_args(&callback, args, context, values)?;
+            let (args, owners) =
+                own_evaluated_call_arguments(args, |argument, _| argument.ref_target.is_some());
+            let result = with_runtime_owners(&owners, || {
+                eval_evaluated_callable_with_call_array_args(callback, args, context, values)
+            });
+            let result = finish_eval_argument_owners(result, &owners, context, values)?;
+            release_expr_result(result, context, values)?;
         }
         values.bool_value(true)
     })
 }
 
-/// Walks one eval array by invoking a callable with value and key cells.
-pub(in crate::interpreter) fn eval_array_walk_result(
+/// Reads an owned key and value for one walk step.
+fn eval_array_walk_entry(
     array: RuntimeCellHandle,
-    callback: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
+    position: usize,
     values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_array_walk_result_from_scope(array, callback, None, context, values)
+) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
+    let key = values.array_iter_key(array, position)?;
+    match values.array_iter_value(array, position) {
+        Ok(value) => Ok((key, value)),
+        Err(status) => release_cells(Err(status), [key], values),
+    }
 }
 
-/// Walks one eval array with optional lexical scope for callback names.
-fn eval_array_walk_result_from_scope(
+/// Walks one eval array by invoking a callable with value and key cells.
+fn eval_array_walk_result(
     array: RuntimeCellHandle,
     callback: RuntimeCellHandle,
-    lexical_scope: Option<&ElephcEvalScope>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
+    let callback = eval_callable_with_optional_scope(callback, context, None, values)?;
     callback.with_values(context, values, |callback, context, values| {
         let len = values.array_len(array)?;
         for position in 0..len {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let _ = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values)?;
+            let (key, value) = eval_array_walk_entry(array, position, values)?;
+            let owners = vec![value, key];
+            let args = owners.iter().map(|owner| owner.borrowed()).collect();
+            let result = with_runtime_owners(&owners, || {
+                eval_evaluated_callable_with_values(callback, args, context, values)
+            });
+            let result = finish_eval_argument_values(result, owners, context, values)?;
+            release_expr_result(result, context, values)?;
         }
         values.bool_value(true)
     })

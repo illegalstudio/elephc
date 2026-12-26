@@ -8,6 +8,7 @@
 //! - Direct calls stay on the source-sensitive by-reference path.
 
 use super::super::super::*;
+use super::mutation::{copy_entry, copy_entry_renumbered, keys_are_int, rebuilt_array, release_cells};
 
 eval_builtin! {
     contract: "array_pop",
@@ -54,8 +55,7 @@ pub(in crate::interpreter) fn eval_array_pop_shift_value_result(
         "array_shift" => 0,
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
-    let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    values.array_iter_value(array, position)
 }
 
 /// Builds the return value plus replacement array for direct pop/shift write-back.
@@ -80,111 +80,36 @@ pub(in crate::interpreter) fn eval_array_pop_shift_replacement(
         "array_shift" => 0,
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
-    let removed_key = values.array_iter_key(array, removed_position)?;
-    let removed_value = values.array_get(array, removed_key)?;
-    let replacement = match tag {
-        EVAL_TAG_ARRAY => {
-            eval_array_pop_shift_indexed_replacement(array, removed_position, len, values)?
-        }
-        EVAL_TAG_ASSOC => {
-            eval_array_pop_shift_assoc_replacement(name, array, removed_position, len, values)?
-        }
+    let removed_value = values.array_iter_value(array, removed_position)?;
+    match eval_array_without_position(name, tag, array, removed_position, len, values) {
+        Ok(replacement) => Ok((removed_value, replacement)),
+        Err(status) => release_cells(Err(status), [removed_value], values),
+    }
+}
+
+/// Rebuilds an array without one position; only `array_shift()` renumbers hash integer keys.
+fn eval_array_without_position(
+    name: &str,
+    tag: u64,
+    array: RuntimeCellHandle,
+    removed_position: usize,
+    len: usize,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let remaining = || (0..len).filter(move |position| *position != removed_position);
+    let indexed = match tag {
+        EVAL_TAG_ARRAY => true,
+        EVAL_TAG_ASSOC => name == "array_shift" && keys_are_int(array, remaining(), values)?,
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    Ok((removed_value, replacement))
-}
-
-/// Rebuilds an indexed array after removing one position and reindexing values.
-pub(in crate::interpreter) fn eval_array_pop_shift_indexed_replacement(
-    array: RuntimeCellHandle,
-    removed_position: usize,
-    len: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut result = values.array_new(len.saturating_sub(1))?;
-    let mut target = 0_i64;
-    for position in 0..len {
-        if position == removed_position {
-            continue;
-        }
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let target_key = values.int(target)?;
-        target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, value)?;
-    }
-    Ok(result)
-}
-
-/// Rebuilds an associative array after pop/shift, preserving PHP key behavior.
-pub(in crate::interpreter) fn eval_array_pop_shift_assoc_replacement(
-    name: &str,
-    array: RuntimeCellHandle,
-    removed_position: usize,
-    len: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    if name == "array_shift"
-        && eval_array_remaining_keys_are_int(array, removed_position, len, values)?
-    {
-        return eval_array_pop_shift_indexed_replacement(array, removed_position, len, values);
-    }
-
-    let mut result = values.assoc_new(len.saturating_sub(1))?;
-    let mut next_int_key = 0_i64;
-    for position in 0..len {
-        if position == removed_position {
-            continue;
-        }
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
+    let mut result = rebuilt_array(indexed, len.saturating_sub(1), values)?;
+    let mut next_key = 0_i64;
+    for position in remaining() {
+        if indexed || name == "array_shift" {
+            copy_entry_renumbered(&mut result, array, position, &mut next_key)?;
         } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
-    }
-    Ok(result)
-}
-
-/// Returns true when every remaining key is an integer after removing one element.
-pub(in crate::interpreter) fn eval_array_remaining_keys_are_int(
-    array: RuntimeCellHandle,
-    removed_position: usize,
-    len: usize,
-    values: &mut impl RuntimeValueOps,
-) -> Result<bool, EvalStatus> {
-    for position in 0..len {
-        if position == removed_position {
-            continue;
-        }
-        let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
-            return Ok(false);
+            copy_entry(&mut result, array, position)?;
         }
     }
-    Ok(true)
-}
-
-/// Evaluates direct by-reference `array_pop()` / `array_shift()` calls and writes back the array.
-pub(in crate::interpreter) fn eval_array_pop_shift_declared_call(
-    name: &str,
-    args: &[EvalCallArg],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [arg] = args else {
-        return Err(EvalStatus::RuntimeFatal);
-    };
-    let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?;
-
-    let (result, replacement) = eval_array_pop_shift_replacement(name, array, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+    Ok(result.finish())
 }

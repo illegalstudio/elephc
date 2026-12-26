@@ -39,3 +39,22 @@ pub(in crate::interpreter) fn eval_write_direct_ref_target(
         _ => write_back_method_ref_target(target, value, context, values),
     }
 }
+
+/// Hands a freshly built value to the caller lvalue, consuming its owner on every path.
+///
+/// Variable storage adopts the owner. Every other target retains the value it stores, so the
+/// original owner is retired here.
+pub(in crate::interpreter) fn eval_consume_direct_ref_target(
+    target: &EvalReferenceTarget,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if matches!(target, EvalReferenceTarget::Variable { .. }) {
+        let ownership = Some(ScopeCellOwnership::Owned);
+        return eval_write_direct_ref_target(target, value, context, values, ownership);
+    }
+    let written = eval_write_direct_ref_target(target, value, context, values, None);
+    let released = eval_release_value(context, values, value);
+    written.and(released)
+}

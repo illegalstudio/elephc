@@ -16,6 +16,10 @@ pub(in crate::interpreter) fn eval_float_value(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    let value = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(value)?))
+    let float = values.cast_float(value)?;
+    let bits = values.raw_value_word(float);
+    let released = values.release(float);
+    let bits = bits?;
+    released?;
+    Ok(f64::from_bits(bits))
 }
