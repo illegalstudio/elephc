@@ -334,15 +334,29 @@ pub(crate) fn emit_runtime_data_user(
     // (the SPL doubly-linked-list family and SplFixedArray) that the property walk cannot see.
     out.push_str(".globl _class_clone_adapter_ptrs\n_class_clone_adapter_ptrs:\n");
     if let Some(max_class_id) = max_class_id {
-        for class_id in 0..=max_class_id {
-            let adapter = match class_name_by_id.get(&class_id).map(|name| name.as_str()) {
-                Some("SplDoublyLinkedList" | "SplStack" | "SplQueue") => {
-                    Some("__rt_clone_spl_dll")
+        // Resolve the adapter through the parent chain: a subclass of SplFixedArray (or of the
+        // doubly-linked-list family) carries the same runtime-managed payload as its builtin
+        // parent, so it needs the parent's clone adapter too — a zero entry would send it down
+        // the generic property walk, which cannot see the payload and crashes on it.
+        let adapter_for = |class_id: u64| -> Option<&'static str> {
+            let mut current = Some(class_id);
+            while let Some(id) = current {
+                match class_name_by_id.get(&id).map(|name| name.as_str()) {
+                    Some("SplDoublyLinkedList" | "SplStack" | "SplQueue") => {
+                        return Some("__rt_clone_spl_dll")
+                    }
+                    Some("SplFixedArray") => return Some("__rt_clone_spl_fixed"),
+                    _ => {}
                 }
-                Some("SplFixedArray") => Some("__rt_clone_spl_fixed"),
-                _ => None,
-            };
-            match adapter {
+                current = class_info_by_id
+                    .get(&id)
+                    .and_then(|info| info.parent.as_ref())
+                    .and_then(|parent_name| class_id_by_name.get(parent_name).copied());
+            }
+            None
+        };
+        for class_id in 0..=max_class_id as u64 {
+            match adapter_for(class_id) {
                 Some(adapter) => out.push_str(&format!("    .quad {adapter}\n")),
                 None => out.push_str("    .quad 0\n"),
             }

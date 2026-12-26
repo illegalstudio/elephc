@@ -1870,7 +1870,12 @@ fn emit_clone_adapter_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x10, [x0]");                                       // copy the class id onto the clone
     emitter.instruction("str x0, [sp, #8]");                                    // save the clone payload
     emitter.instruction(&format!("ldr x0, [x9, #{}]", SPL_FIXED_STORAGE_OFFSET)); // load the source fixed storage
+    emitter.instruction("cbz x0, __rt_clone_spl_fixed_no_storage_arm");         // an unconstructed subclass has no storage yet
     emitter.instruction("bl __rt_array_clone_shallow");                         // duplicate the storage so the clone mutates independently
+    emitter.instruction("b __rt_clone_spl_fixed_store_arm");
+    emitter.label("__rt_clone_spl_fixed_no_storage_arm");
+    emitter.instruction("mov x0, #0");                                          // no storage to clone: clone stays unconstructed
+    emitter.label("__rt_clone_spl_fixed_store_arm");
     emitter.instruction("ldr x10, [sp, #8]");                                   // reload the clone payload
     emitter.instruction(&format!("str x0, [x10, #{}]", SPL_FIXED_STORAGE_OFFSET)); // install the cloned storage
     emitter.instruction("mov x0, x10");                                         // return the clone payload
@@ -1898,7 +1903,13 @@ fn emit_clone_adapter_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax], r10");                            // copy the class id onto the clone
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the clone payload
     emitter.instruction(&format!("mov rdi, QWORD PTR [r9 + {}]", SPL_FIXED_STORAGE_OFFSET)); // load the source fixed storage
+    emitter.instruction("cmp rdi, 0");                                          // an unconstructed subclass has no storage yet
+    emitter.instruction("je __rt_clone_spl_fixed_no_storage_x86");              // keep the clone unconstructed too
     emitter.instruction("call __rt_array_clone_shallow");                       // duplicate the storage so the clone mutates independently
+    emitter.instruction("jmp __rt_clone_spl_fixed_store_x86");
+    emitter.label("__rt_clone_spl_fixed_no_storage_x86");
+    emitter.instruction("xor eax, eax");                                       // no storage to clone: clone stays unconstructed
+    emitter.label("__rt_clone_spl_fixed_store_x86");
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the clone payload
     emitter.instruction(&format!("mov QWORD PTR [r10 + {}], rax", SPL_FIXED_STORAGE_OFFSET)); // install the cloned storage
     emitter.instruction("mov rax, r10");                                        // return the clone payload
