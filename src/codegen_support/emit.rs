@@ -92,6 +92,12 @@ pub struct Emitter {
     /// hosts PHP extensions. Every process-exit sequence calls it after flushing output, which
     /// is where php-src runs request shutdown (RSHUTDOWN) and then module shutdown (MSHUTDOWN).
     pub exit_hook: Option<String>,
+    /// When `true`, `marker()` emits source-map markers (`@src`/`@fn`/`@endfn`/
+    /// `@block` comments). These machine-readable markers roughly double the size
+    /// of the generated assembly, so they are only emitted when a source map is
+    /// actually requested (`--source-map`); plain compiles skip them to keep the
+    /// `.s` small and the assembler/linker memory footprint low.
+    pub source_markers: bool,
     /// Names of internal (`label()`) labels recorded while `dead_strip` is set,
     /// used by `localize_internal_labels` to rewrite them `L`-prefixed.
     internal_labels: HashSet<String>,
@@ -125,6 +131,7 @@ impl Emitter {
             phpext_output: false,
             dead_strip: false,
             exit_hook: None,
+            source_markers: true,
             internal_labels: HashSet::new(),
             out_of_line: String::new(),
             row_capture: None,
@@ -421,6 +428,14 @@ impl Emitter {
     /// Appends already formatted assembly text verbatim.
     pub fn append_text(&mut self, text: &str) {
         self.buf.push_str(text);
+    }
+
+    /// Emits a source-map marker comment (`@src`/`@fn`/`@endfn`/`@block`) only
+    /// when `source_markers` is enabled; otherwise the line is dropped entirely.
+    pub fn marker(&mut self, text: &str) {
+        if self.source_markers {
+            self.comment(text);
+        }
     }
 
     /// Emits a line comment using the target's comment prefix.

@@ -83,7 +83,7 @@ fn target_assembly_with_options(source: &str, target: &str, optimized: bool, opt
     fs::write(&php_path, source).expect("write integer range target fixture");
     let mut command = elephc_cli_command(&dir);
     command.args(options);
-    command.arg("--emit-asm").arg("--target").arg(target);
+    command.arg("--emit-asm").arg("--source-map").arg("--target").arg(target);
     if target.starts_with("ios-") {
         command.arg("--emit").arg("staticlib");
     }

@@ -247,6 +247,13 @@ threads-required = "num-test-threads"
 [profile.ci.junit]
 path = "junit.xml"
 
+# Memory-constrained runs: each codegen test spawns elephc + as + ld, so the
+# suite's peak RSS scales with test-threads. Use `cargo nextest run --profile
+# lowmem` on hosts where the default parallelism OOMs (e.g. ~6 GiB sandboxes).
+[profile.lowmem]
+test-threads = 2
+slow-timeout = { period = "120s", terminate-after = 1 }
+
 # `cargo nextest archive` captures the test binaries + the `elephc` bin, but NOT
 # the bridge staticlibs — the codegen test runner links compiled PHP programs
 # against libelephc_*.a at run time (via `ld`), so nextest can't discover them.

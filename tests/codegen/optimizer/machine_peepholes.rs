@@ -38,7 +38,7 @@ impl Fixture {
 
     /// Emits assembly for one explicit target and returns it.
     fn assembly(&self, target_name: &str) -> String {
-        let mut options = vec!["--emit-asm", "--target", target_name];
+        let mut options = vec!["--emit-asm", "--source-map", "--target", target_name];
         if target_name.starts_with("ios-") {
             options.extend(["--emit", "staticlib"]);
         }

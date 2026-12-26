@@ -1597,3 +1597,27 @@ echo implode(",", $kept);
     assert_eq!(out.stdout, "a0,aa10,aaa20,a30");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Regression test: __rt_cstr/__rt_cstr2 must not overflow the fixed 4096-byte BSS
+/// scratch buffers (_cstr_buf/_cstr_buf2) when the input string is longer than 4095
+/// bytes — the overflow used to corrupt adjacent BSS globals and destabilize the
+/// heap. Long inputs now spill into a reusable heap buffer grown on demand via realloc.
+/// Fixture: paths of 100, 5000, 10000, 20000 then back down through file_exists
+/// (cstr) and rename (cstr + cstr2) to exercise growth, reuse, and shrink paths.
+#[test]
+fn test_cstr_scratch_spills_to_reusable_heap_buffer_beyond_4096() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([100, 5000, 10000, 20000, 5000, 100] as $n) {
+    $p = str_repeat("a", $n);
+    var_dump(file_exists($p));
+    var_dump(rename($p, str_repeat("b", $n)));
+}
+echo "ok";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nok"
+    );
+}

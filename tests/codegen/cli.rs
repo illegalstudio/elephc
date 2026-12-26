@@ -1121,6 +1121,61 @@ fn test_cli_emit_asm_does_not_require_target_assembler() {
     );
 }
 
+/// Verifies source-map markers (`@src`/`@fn`) are only emitted in the assembly
+/// when `--source-map` is requested: a plain `--emit-asm` keeps the `.s` free of
+/// machine-readable markers (lower assembler/linker memory), while
+/// `--emit-asm --source-map` still emits them and writes a valid `.map` file.
+#[test]
+fn test_cli_source_map_markers_only_emitted_with_flag() {
+    let dir = make_cli_test_dir("elephc_cli_source_map_markers");
+    let php_path = dir.join("main.php");
+    fs::write(&php_path, r#"<?php
+$x = 1 + 2;
+echo $x;
+"#).unwrap();
+
+    // Plain --emit-asm: no @src markers in the assembly.
+    let output = elephc_cli_command(&dir)
+        .arg("--emit-asm")
+        .arg(&php_path)
+        .output()
+        .expect("failed to run elephc CLI with --emit-asm");
+    assert!(output.status.success());
+    let asm = fs::read_to_string(dir.join("main.s")).expect("failed to read emitted assembly");
+    assert!(
+        !asm.contains("@src"),
+        "plain --emit-asm must not emit @src source-map markers"
+    );
+    assert!(
+        !dir.join("main.map").exists(),
+        "plain --emit-asm must not write a .map file"
+    );
+    let _ = fs::remove_file(dir.join("main.s"));
+
+    // --emit-asm --source-map: markers present and a valid map is written.
+    let output = elephc_cli_command(&dir)
+        .arg("--emit-asm")
+        .arg("--source-map")
+        .arg(&php_path)
+        .output()
+        .expect("failed to run elephc CLI with --emit-asm --source-map");
+    assert!(output.status.success());
+    let asm = fs::read_to_string(dir.join("main.s")).expect("failed to read emitted assembly");
+    assert!(
+        asm.contains("@src line=2"),
+        "--source-map must emit @src markers, got asm without them"
+    );
+    let map_path = dir.join("main.map");
+    assert!(map_path.exists(), "--source-map should write the .map file");
+    let map = fs::read_to_string(&map_path).expect("failed to read source map");
+    assert!(
+        map.contains("\"format\": \"elephc-source-map\"") && map.contains("\"mappings\""),
+        "source map should be the elephc v2 format with mappings"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Verifies plain `--web` assembly keeps the compact auto-start core while
 /// pruning public session APIs and callable-handler machinery that user code
 /// does not reference.
@@ -1419,6 +1474,7 @@ echo second('plus_one');
     .unwrap();
 
     let output = elephc_cli_command(&dir)
+        .arg("--source-map")
         .arg(&php_path)
         .output()
         .expect("failed to compile callable dedup fixture");

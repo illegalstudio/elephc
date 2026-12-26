@@ -51,6 +51,7 @@ fn shared_library_readers_bypass_the_global_offset_table() {
             &module, false, false, Instrumentation::Off, false, false, false,
             Emit::Cdylib, &std::collections::HashMap::new(), false, false,
             WebIsolation::default(),
+            true, // emit_source_markers
         ).unwrap();
         let references: Vec<_> = asm.lines().map(str::trim)
             .filter(|line| line.contains("__bt_reader") && !line.ends_with(':')).collect();

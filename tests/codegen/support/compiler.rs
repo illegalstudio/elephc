@@ -771,6 +771,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         regalloc_linear,
         false,
         elephc::codegen::WebIsolation::Worker,
+        true, // emit_source_markers
     );
     drop(codegen_phase);
     let mut runtime_features = ir_module.required_runtime_features;
