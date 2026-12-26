@@ -490,8 +490,42 @@ fn load_string_arg(
     len_reg: &str,
     context: &str,
 ) -> Result<()> {
-    require_string(ctx.value_php_type(value)?, context)?;
-    ctx.load_string_value_to_regs(value, ptr_reg, len_reg)
+    let ty = ctx.value_php_type(value)?;
+    if ty == PhpType::Str {
+        return ctx.load_string_value_to_regs(value, ptr_reg, len_reg);
+    }
+    // php converts an object subject through __toString() (e.g. a SplFileInfo path
+    // passed to preg_match), so route those through the toString call first.
+    if let PhpType::Object(class_name) = &ty {
+        let normalized = class_name.trim_start_matches('\\');
+        if super::super::output_values::object_class_has_tostring(ctx, normalized) {
+            super::super::output_values::emit_object_tostring_call(ctx, value, normalized)?;
+            let (res_ptr, res_len) = abi::string_result_regs(ctx.emitter);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    if res_ptr != ptr_reg {
+                        ctx.emitter.instruction(&format!("mov {ptr_reg}, {res_ptr}"));
+                    }
+                    if res_len != len_reg {
+                        ctx.emitter.instruction(&format!("mov {len_reg}, {res_len}"));
+                    }
+                }
+                Arch::X86_64 => {
+                    if res_ptr != ptr_reg {
+                        ctx.emitter.instruction(&format!("mov {ptr_reg}, {res_ptr}"));
+                    }
+                    if res_len != len_reg {
+                        ctx.emitter.instruction(&format!("mov {len_reg}, {res_len}"));
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+    Err(CodegenIrError::unsupported(format!(
+        "{} for PHP type {:?}",
+        context, ty
+    )))
 }
 
 /// Loads the optional `preg_split()` limit, using PHP's default `-1`.
