@@ -939,6 +939,9 @@ impl Checker {
             .get(&impl_class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, false))
             .unwrap_or_default();
+        let keyed_collector = self.has_keyed_collector(&super::super::super::callables::keyed_callable_tail::method_key(
+            &impl_class_name, &method_key,
+        ));
         if let Some(class_info) = self.classes.get_mut(&impl_class_name) {
             if let Some(sig) = class_info.methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -983,7 +986,9 @@ impl Checker {
                     .get(regular_param_count)
                     .copied()
                     .unwrap_or(false);
-                if !variadic_is_declared
+                if keyed_collector {
+                    // It already holds whatever a call can pass.
+                } else if !variadic_is_declared
                     && method_variadic_tail_needs_iterable(
                         &normalized_args,
                         sig,
@@ -1713,6 +1718,9 @@ impl Checker {
             .get(class_name)
             .map(|class_info| Self::declared_method_param_flags(class_info, &method_key, true))
             .unwrap_or_default();
+        let keyed_collector = self.has_keyed_collector(&super::super::super::callables::keyed_callable_tail::method_key(
+            class_name, &method_key,
+        ));
         if let Some(class_info) = self.classes.get_mut(class_name) {
             if let Some(sig) = class_info.static_methods.get_mut(&method_key) {
                 let regular_param_count = if sig.variadic.is_some() {
@@ -1750,7 +1758,9 @@ impl Checker {
                     .get(regular_param_count)
                     .copied()
                     .unwrap_or(false);
-                if !variadic_is_declared
+                if keyed_collector {
+                    // It already holds whatever a call can pass.
+                } else if !variadic_is_declared
                     && method_variadic_tail_needs_iterable(
                         &normalized_args,
                         sig,

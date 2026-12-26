@@ -283,7 +283,7 @@ pub(crate) fn append_hidden_arguments(
         operands.push(lower_int_literal(ctx, actual_count as i64, expr).value);
     }
     if !crate::func_args::sig_collects_surplus_args(signature) { return vec![]; }
-    let tail = lower_variadic_tail_array(ctx, signature, &[], actual_count);
+    let tail = lower_variadic_tail_array(ctx, signature, &[], Vec::new(), actual_count);
     operands.push(tail.value);
     vec![tail]
 }

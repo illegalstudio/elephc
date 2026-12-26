@@ -848,7 +848,9 @@ impl Checker {
                     decl.span,
                     &format!("Variadic parameter ${}", vp),
                 )?;
-                param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
+                param_types.push((
+                    vp.clone(), crate::types::signatures::declared_variadic_container(elem_ty),
+                ));
             } else {
                 // Every collected argument decides the storage, not only the first: a body
                 // compiled for the first one's type reads the others as raw words of it. A call

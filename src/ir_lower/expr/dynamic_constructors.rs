@@ -304,6 +304,16 @@ fn dynamic_new_class_is_planning_candidate(
         return args.len() >= regular || sig.defaults[args.len()..regular].iter().all(Option::is_some);
     }
     if sig.variadic.is_some() {
+        // An unpack fills the fixed parameters and the declared collector of the class it
+        // reaches, by position or by name; only the fixed-class branch knows that signature.
+        if args.iter().any(is_spread_arg) {
+            let callee = format!("{implementation}::__construct");
+            return super::dynamic_spreads::binds_user_call_at_run_time(ctx, sig, args, &callee)
+                || super::dynamic_spreads::unpacks_only_lists(ctx, args)
+                    && !crate::func_args::sig_collects_surplus_args(sig)
+                    && !crate::types::call_args::has_named_args(args)
+                    && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok();
+        }
         // The generic dynamic-new path converts a leading scalar argument before it reaches
         // the constructor thunk, so a variadic constructor whose declared scalar parameter
         // receives a runtime-typed positional argument is constructed through the fixed-class
@@ -312,7 +322,6 @@ fn dynamic_new_class_is_planning_candidate(
         return !crate::func_args::sig_collects_surplus_args(sig)
             && !crate::func_args::sig_has_hidden_argc_param(sig)
             && !crate::types::call_args::has_named_args(args)
-            && !args.iter().any(is_spread_arg)
             && dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
             && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok();
     }

@@ -41,7 +41,11 @@ pub(super) fn lower(
     { return None; }
     let key = php_symbol_key(method);
     let signature = method_signature(ctx, object.value, method);
-    let select_all = key == "__invoke" || ctx.classes.values().any(|info|
+    // Names and unpacked values can only be matched against the parameters of one method.
+    let select_all = key == "__invoke"
+        || signature.is_none() && args.iter().any(|arg|
+            matches!(arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }))
+        || ctx.classes.values().any(|info|
         !info.methods.contains_key(&key) && info.methods.contains_key("__call"))
         || ctx.classes.values().any(|info| info.methods.get(&key).is_some_and(|sig|
             sig.variadic.is_none() && args.len() > sig.params.len()));
@@ -174,6 +178,8 @@ fn dispatch(
                 ctx.emit_owned_value(Op::MixedUnbox, vec![object.value], None, ty.clone(),
                     Op::mixed_unbox_effects(&ty), Some(span))
             };
+            // The checker saw no class, so it recorded no argument to check.
+            ctx.scalar_guards_unrecorded = true;
             let call = super::nullable_method_calls::lower_method_call_with_receiver_direct(
                 ctx, receiver, method, args, Op::MethodCall, expr,
             );

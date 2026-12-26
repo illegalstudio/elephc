@@ -374,7 +374,7 @@ $args = [0 => 10, "b" => 20];
 f(...$args, a: 5);
 "#,
     );
-    assert!(err.contains("Fatal error: Named parameter $a overwrites previous argument"));
+    assert!(err.contains("Fatal error: Uncaught Error: Named parameter $a overwrites previous argument"));
     assert!(!err.contains("named argument spread length mismatch"));
 }
 
@@ -396,7 +396,7 @@ $arr2 = [10, ...$arr1, "x" => 40, "y" => 50];
 f(...$arr2, a: 5);
 "#,
     );
-    assert!(err.contains("Fatal error: Named parameter $a overwrites previous argument"));
+    assert!(err.contains("Fatal error: Uncaught Error: Named parameter $a overwrites previous argument"));
     assert!(!err.contains("named argument spread length mismatch"));
 }
 

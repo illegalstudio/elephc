@@ -111,10 +111,12 @@ mod weak_string_unions;
 mod builtin_special_args;
 mod call_arg_coercion;
 mod scalar_param_guards;
+mod union_param_binding;
 pub(crate) use scalar_param_guards::{emit_scalar_guard, variant_public_name, ScalarGuardEmit};
 pub(crate) use unary_logic::lower_truthy_bool;
 mod positional_spreads;
 mod dynamic_spreads;
+mod dynamic_variadic_spreads;
 mod dynamic_constructors;
 use dynamic_constructors::*;
 mod named_args;
@@ -292,6 +294,7 @@ pub(crate) use call_operand_owners::{
 };
 pub(crate) use property_access::singular_object_class;
 pub(crate) use enum_argument_guards::{
+    is_declared_scalar_element,
     guard_declared_callable_return, guard_declared_callable_value,
     bind_declared_scalar_variadic_entry, guard_declared_callable_variadic_entry,
     guard_reference_argument_value, guard_reference_parameter_entry,

@@ -655,7 +655,7 @@ impl Checker {
     /// one reports `None` instead of a diagnostic: it serves a storage decision, and a receiver
     /// that cannot be resolved here is either reported by the surrounding call check or is not a
     /// call at all.
-    fn static_receiver_class_without_inference(
+    pub(super) fn static_receiver_class_without_inference(
         &self,
         receiver: &StaticReceiver,
     ) -> Option<String> {

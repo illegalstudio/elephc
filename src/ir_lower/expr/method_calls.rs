@@ -580,10 +580,11 @@ pub(super) fn lower_method_call(
         .expect("call argument scope")
         .live_property_reference_arguments = !args.iter().any(is_spread_arg);
     // PHP checks the parameters of the method the receiver's runtime class selects.
-    let guard_dispatch = receiver_class.clone().map(|class| super::GuardDispatch::Receiver {
-        receiver: object.value,
-        class,
-        is_static: false,
+    let guard_dispatch = Some(match receiver_class.clone() {
+        Some(class) => super::GuardDispatch::Receiver {
+            receiver: object.value, class, is_static: false,
+        },
+        None => super::GuardDispatch::AnyReceiver { receiver: object.value },
     });
     let call_description = receiver_class
         .map(|class_name| super::scalar_param_guards::method_guard_description(ctx, &class_name, dispatch_method, false))
@@ -600,6 +601,10 @@ pub(super) fn lower_method_call(
     ctx.scalar_guards_unrecorded = unrecorded_scalar_guards;
     let arg_values = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, "");
     ctx.scalar_guards_unrecorded = false;
+    let mut arg_values = arg_values;
+    super::union_param_binding::bind_unknown_receiver_arguments(
+        ctx, sig.as_ref(), dispatch_method, call_args, &mut arg_values, expr.span,
+    );
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;
@@ -610,7 +615,6 @@ pub(super) fn lower_method_call(
     {
         initialize_reflected_class_from_receiver(ctx, object, expr);
     }
-    let mut arg_values = arg_values;
     if method_is_fiber_start(ctx, object.value, dispatch_method) {
         for argument in &mut arg_values {
             let omitted = ctx.builder.value_defining_instruction(*argument).is_some_and(|inst| {
