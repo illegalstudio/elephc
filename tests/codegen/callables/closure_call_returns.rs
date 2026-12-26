@@ -327,3 +327,97 @@ var_dump($m("q"));
         "[hello]|[xyz]|5\narray(1) {\n  [0]=>\n  string(1) \"q\"\n}\n"
     );
 }
+
+/// Runs `source` with heap diagnostics and asserts its stdout and a clean leak summary.
+fn assert_output_and_clean_heap(source: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `++` and `--` returned directly from a closure keep the type of the variable they step.
+///
+/// `direct_closure_return_expr_type` fell through to the syntactic inference, which answers
+/// `int`, so every float below came back truncated.
+#[test]
+fn test_closure_returns_stepped_value_with_its_type() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function go() {
+    $x = 1.5;
+    $a = function () use (&$x) { return $x++; };
+    $b = function () use (&$x) { return ++$x; };
+    $c = function () use (&$x) { return $x--; };
+    $d = function () use (&$x) { return --$x; };
+    var_dump($a(), $b(), $c(), $d(), $x);
+    $v = function () use ($x) { return $x++; };
+    var_dump($v(), $v());
+    $n = 0;
+    $count = function () use (&$n) { return ++$n; };
+    var_dump($count(), $count(), $n);
+    $max = PHP_INT_MAX;
+    $over = function () use (&$max) { return ++$max; };
+    var_dump($over());
+    $null = null;
+    $old = function () use (&$null) { return $null++; };
+    var_dump($old(), $null);
+}
+go();
+function arm(int $n) { $x = 1.5; $f = fn() => $n > 0 ? $x++ : 2; return $f(); }
+function pre(int $n) { $m = PHP_INT_MAX; return match (true) { $n > 0 => ++$m, default => 2 }; }
+var_dump(arm(1), arm(0), pre(1), pre(0));
+$p = fn(float $f) => ++$f;
+$q = fn(int $i) => $i++;
+$r = function ($m) { return $m++; };
+var_dump($p(2.5), $q(4), $r(0.5));
+"#,
+        "float(1.5)\nfloat(3.5)\nfloat(3.5)\nfloat(1.5)\nfloat(1.5)\nfloat(1.5)\nfloat(1.5)\n\
+         int(1)\nint(2)\nint(2)\nfloat(9.223372036854776E+18)\nNULL\nint(1)\n\
+         float(1.5)\nint(2)\nfloat(9.223372036854776E+18)\nint(2)\n\
+         float(3.5)\nint(4)\nfloat(0.5)\n",
+    );
+}
+
+/// Other returned expressions the syntactic inference guessed as `int`: negation, assignment,
+/// element and property reads, and user constants.
+#[test]
+fn test_closure_returns_reads_and_assignments_with_their_type() {
+    assert_output_and_clean_heap(
+        r#"<?php
+const FOO = "foo";
+class Q { public static $sp = "sp"; public static float $sf = 1.5; public $p = "pp"; public $arr = [1.5]; }
+function go() {
+    $x = 1.5; $s = "ab"; $names = ["a", "b"]; $floats = [0.5]; $o = new Q; $k = "p";
+    $neg = function () use (&$x) { return -$x; };
+    $set = function () use (&$x) { return $x = 2.5; };
+    $add = function () use (&$x) { return $x += 2.5; };
+    $cat = function () use (&$s) { return $s .= "cd"; };
+    $name = function () use (&$names) { return $names[1]; };
+    $miss = fn() => @$names[7];
+    var_dump($neg(), $set(), $add(), $cat(), $name(), $miss());
+    var_dump((fn() => $floats[0])(), (fn() => FOO)(), (fn() => Q::$sp)(), (fn() => Q::$sf)());
+    var_dump((fn() => $o->$k)(), (fn() => $o->arr[0])(), (fn() => $s[0])());
+    var_dump(array_map(fn(int $i) => $names[$i], [1, 0]));
+}
+go();
+"#,
+        "float(-1.5)\nfloat(2.5)\nfloat(5)\nstring(4) \"abcd\"\nstring(1) \"b\"\nNULL\n\
+         float(0.5)\nstring(3) \"foo\"\nstring(2) \"sp\"\nfloat(1.5)\n\
+         string(2) \"pp\"\nfloat(1.5)\nstring(1) \"a\"\n\
+         array(2) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n}\n",
+    );
+}
+
+/// A closure with several returns keeps each value's type, called directly or by `array_map`.
+#[test]
+fn test_closure_with_int_and_string_returns_keeps_both() {
+    assert_output_and_clean_heap(
+        r#"<?php
+$f = function (int $n) { if ($n > 1) { return 3; } return "none"; };
+var_dump($f(1), $f(2));
+var_dump(array_map(function (int $n) { if ($n > 1) { return 3; } return "none"; }, [1, 2]));
+"#,
+        "string(4) \"none\"\nint(3)\narray(2) {\n  [0]=>\n  string(4) \"none\"\n  [1]=>\n  int(3)\n}\n",
+    );
+}

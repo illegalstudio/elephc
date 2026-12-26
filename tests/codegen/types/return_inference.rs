@@ -427,3 +427,91 @@ var_dump(merge(3));
     );
     assert_eq!(out, "bool(true)\nbool(true)\nstring(1) \"L\"\nfloat(1.5)\n");
 }
+
+/// Runs `source` with heap diagnostics and asserts its stdout and a clean leak summary.
+fn assert_output_and_clean_heap(source: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `return` converts nothing: a function without a declared return type that returns an int on
+/// one path and a string, float or array on another hands back each value unchanged.
+///
+/// `Checker::wider_type` let `Str` and `Float` absorb the other type, so `g(2)` was
+/// `string(1) "3"`, `h(2)` was `float(3)` and an array beside a string became `"Array"`.
+#[test]
+fn test_inferred_return_keeps_each_scalar_type() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function g(int $n) { if ($n > 1) { return 3; } return "none"; }
+function h(int $n) { if ($n > 1) { return 3; } return 1.5; }
+function k(int $n) { if ($n > 1) { return 2.5; } return "s" . $n; }
+function m(int $n) { if ($n > 1) { return ["x" . $n]; } return "s" . $n; }
+function t(int $n) { if ($n > 2) { return 7; } if ($n > 1) { return 2.5; } return "s"; }
+var_dump(g(1), g(2), h(1), h(2), k(1), k(2), m(1), m(2), t(1), t(2), t(3));
+"#,
+        "string(4) \"none\"\nint(3)\nfloat(1.5)\nint(3)\nstring(2) \"s1\"\nfloat(2.5)\n\
+         string(2) \"s1\"\narray(1) {\n  [0]=>\n  string(2) \"x2\"\n}\nstring(1) \"s\"\n\
+         float(2.5)\nint(7)\n",
+    );
+}
+
+/// Instance, static and overriding methods fold their returns by the same rule.
+#[test]
+fn test_inferred_method_return_keeps_each_scalar_type() {
+    assert_output_and_clean_heap(
+        r#"<?php
+class C {
+    public function g(int $n) { if ($n > 1) { return 3; } return "none"; }
+    public static function s(int $n) { if ($n > 1) { return 3; } return 1.5; }
+}
+class D extends C { public function g(int $n) { return 1.5; } }
+function show(C $c) { var_dump($c->g(1), $c->g(2)); }
+show(new C);
+show(new D);
+var_dump(C::s(1), C::s(2));
+"#,
+        "string(4) \"none\"\nint(3)\nfloat(1.5)\nfloat(1.5)\nfloat(1.5)\nint(3)\n",
+    );
+}
+
+/// Values from a mixed-scalar return stay usable where a program relied on the old conversion:
+/// typed parameters, typed properties, declared returns, string builtins and arithmetic.
+#[test]
+fn test_inferred_mixed_scalar_return_still_feeds_typed_consumers() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function g(int $n) { if ($n > 1) { return 3; } return "none"; }
+function h(int $n) { if ($n > 1) { return 3; } return 1.5; }
+function bang(string $s) { return $s . "!"; }
+function twice(float $f) { return $f * 2; }
+function text(int $n): string { return g($n); }
+class P { public string $s = ""; public float $f = 0.0; }
+$p = new P;
+$p->s = g(2);
+$p->f = h(2);
+var_dump(bang(g(1)), bang(g(2)), twice(h(1)), twice(h(2)), text(2), $p->s, $p->f);
+echo strlen(g(1)), strtoupper(g(1)), g(2) . "x", " ", h(1) + h(2), " ", number_format(h(1), 2), "\n";
+"#,
+        "string(5) \"none!\"\nstring(2) \"3!\"\nfloat(3)\nfloat(6)\nstring(1) \"3\"\n\
+         string(1) \"3\"\nfloat(3)\n4NONE3x 4.5 1.50\n",
+    );
+}
+
+/// A returned self-call adds no type of its own beside a string base case, in a function, a
+/// method and a ternary. `ir_lower::tests` pins the unboxed storage.
+#[test]
+fn test_recursive_self_call_keeps_the_base_case_string() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function pad(string $x) { if (strlen($x) > 2) { return $x; } return pad($x . "a"); }
+class R { public function m(int $n) { if ($n == 0) { return "s"; } return $this->m($n - 1); } }
+function pick(int $n) { return $n == 0 ? "z" : pick($n - 1); }
+echo implode(",", [pad("z"), pad("y")]), "\n";
+var_dump((new R)->m(3), pick(2));
+"#,
+        "zaa,yaa\nstring(1) \"s\"\nstring(1) \"z\"\n",
+    );
+}

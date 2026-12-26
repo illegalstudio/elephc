@@ -326,11 +326,8 @@ impl Checker {
             } else {
                 declared_ret
             };
-        } else if !all_return_infos.is_empty() {
-            return_type = all_return_infos[0].ty.clone();
-            for return_info in &all_return_infos[1..] {
-                return_type = Self::wider_type(&return_type, &return_info.ty);
-            }
+        } else if let Some(inferred) = Self::fold_inferred_returns(&all_return_infos) {
+            return_type = inferred;
         }
 
         let sig = FunctionSig {
@@ -442,10 +439,11 @@ impl Checker {
     /// - a body containing `yield` always produces a `Generator`, whatever the annotation says;
     /// - otherwise an explicit return hint is trusted verbatim;
     /// - an unhinted function keeps the historical `Int` placeholder. That placeholder is not
-    ///   observable for a function with a base case, because the final unhinted return type is
-    ///   the `wider_type` merge of every `return` and the base case's real type absorbs it. It
-    ///   only survives for a function whose *only* return is the recursive call, which is
-    ///   unconditional infinite recursion and cannot produce a value anyway.
+    ///   observable for a function with a base case: `Checker::fold_inferred_returns` leaves a
+    ///   returned self-call out beside a `string` or `float` base case, and every other base case
+    ///   merges with it into a type that still carries the real value. It only survives for a
+    ///   function whose *only* return is the recursive call, which is unconditional infinite
+    ///   recursion and cannot produce a value anyway.
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the
     /// placeholder rather than raising here: the authoritative pass resolves the same hint

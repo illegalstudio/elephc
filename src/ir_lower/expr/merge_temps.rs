@@ -414,6 +414,11 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
                 normalize_value_php_type(crate::types::eir_value_php_type(&storage))
             }
         }
+        // The syntactic fallback answers `int`, so `$c ? $x++ : 2` truncated a float `$x`.
+        ExprKind::PreIncrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostDecrement(name) => step_result_type(expr, &ctx.local_type(name)),
         ExprKind::ErrorSuppress(inner) => materialized_expr_type_for_merge(ctx, inner),
         // `clone $block` has the same value type as `$block`. The syntactic fallback
         // answers `int`, which stamps a literal `array<int>` and then calls a method on
@@ -960,6 +965,19 @@ pub(crate) fn emit_bool_literal(
         )
         .expect("const_bool produces a value");
     LoweredValue { value, ir_type: IrType::I64 }
+}
+
+/// Returns the type `++`/`--` yields for a variable of type `operand`, as `lower_inc_dec`
+/// produces it: the post-forms hand back the old value and the pre-forms the stepped one.
+pub(in crate::ir_lower) fn step_result_type(step: &Expr, operand: &PhpType) -> PhpType {
+    let post = matches!(step.kind, ExprKind::PostIncrement(_) | ExprKind::PostDecrement(_));
+    match operand {
+        // A float steps by 1.0 and a bool never changes, whichever form is written.
+        PhpType::Float | PhpType::Bool | PhpType::False => operand.clone(),
+        PhpType::Int | PhpType::Str if post => operand.clone(),
+        // `++PHP_INT_MAX` is a float, `"9"++` an int, and a union or a null keeps its tag.
+        _ => PhpType::Mixed,
+    }
 }
 
 /// Returns a printable static receiver name.
