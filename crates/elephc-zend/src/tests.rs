@@ -12,6 +12,7 @@
 
 use std::ffi::{c_char, c_int, CStr};
 use std::ptr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::abi::*;
@@ -1292,7 +1293,590 @@ fn hosted_modules_follow_the_request_lifecycle() {
             seen(),
             ["MINIT", "RINIT", "RSHUTDOWN", "RINIT", "ld", "RSHUTDOWN", "ld", "pld", "MSHUTDOWN"]
         );
-        assert_eq!((*left_open).r#type, -1, "closed by the request's end");
-        crate::api::zend_list_delete(left_open);
+        // `left_open` was closed (the second "ld") and freed with its request, as php-src's
+        // `zend_destroy_rsrc_list` does: nothing is left to release.
+        let _ = left_open;
+    }
+}
+
+/// The resource type `teardown_rinit` opens a resource of, for `teardown_lifecycle_*`.
+static TEARDOWN_KIND: Mutex<c_int> = Mutex::new(0);
+/// What the module's directive read in each RINIT and RSHUTDOWN, for the INI assertions.
+static TEARDOWN_SEEN: Mutex<Vec<i64>> = Mutex::new(Vec::new());
+
+/// Test helper: the current value of the `teardown.level` directive.
+unsafe fn teardown_level() -> i64 {
+    crate::ini::zend_ini_long(c"teardown.level".as_ptr(), 14, 0)
+}
+
+/// MINIT hook registering the `teardown.level` directive and the resource type RINIT opens.
+unsafe extern "C" fn teardown_minit(_type: c_int, number: c_int) -> zend_result {
+    let defs = [
+        zend_ini_entry_def {
+            name: c"teardown.level".as_ptr(),
+            on_modify: Some(teardown_on_modify),
+            mh_arg1: ptr::null_mut(),
+            mh_arg2: ptr::null_mut(),
+            mh_arg3: ptr::null_mut(),
+            value: c"1".as_ptr(),
+            displayer: None,
+            value_length: 1,
+            name_length: 14,
+            modifiable: ZEND_INI_ALL as u8,
+        },
+        std::mem::zeroed(),
+    ];
+    crate::ini::zend_register_ini_entries(defs.as_ptr(), number);
+    *TEARDOWN_KIND.lock().unwrap() =
+        crate::api::zend_register_list_destructors_ex(Some(teardown_close), None, c"teardown".as_ptr(), number);
+    event("MINIT")
+}
+/// RINIT hook recording the directive's value and leaving a block and an open resource behind.
+unsafe extern "C" fn teardown_rinit(_type: c_int, _number: c_int) -> zend_result {
+    TEARDOWN_SEEN.lock().unwrap().push(teardown_level());
+    // A request allocation the module never frees, and a resource it leaves open: both are the
+    // request's end to reclaim.
+    crate::alloc::emalloc(4096);
+    crate::api::zend_register_resource(ptr::null_mut(), *TEARDOWN_KIND.lock().unwrap());
+    event("RINIT")
+}
+/// RSHUTDOWN hook recording the directive's value as the request ends.
+unsafe extern "C" fn teardown_rshutdown(_type: c_int, _number: c_int) -> zend_result {
+    TEARDOWN_SEEN.lock().unwrap().push(teardown_level());
+    event("RSHUTDOWN")
+}
+/// Post-deactivate hook recording that it ran.
+unsafe extern "C" fn teardown_post_deactivate() -> zend_result {
+    event("POST")
+}
+/// Resource destructor recording when the resource closes.
+unsafe extern "C" fn teardown_close(_res: *mut zend_resource) {
+    event("RSRC");
+}
+/// INI handler recording the restore at the deactivation stage; accepts every value.
+unsafe extern "C" fn teardown_on_modify(
+    _entry: *mut zend_ini_entry,
+    _value: *mut zend_string,
+    _arg1: *mut std::ffi::c_void,
+    _arg2: *mut std::ffi::c_void,
+    _arg3: *mut std::ffi::c_void,
+    stage: c_int,
+) -> zend_result {
+    if stage == ZEND_INI_STAGE_DEACTIVATE {
+        event("INI");
+    }
+    SUCCESS
+}
+
+/// Verifies a request is torn down in php-src's `php_request_shutdown` order and leaves nothing
+/// behind for the next one (issues #2102, #2104, #2105):
+/// - RSHUTDOWN runs first and still sees the request's INI override; the open resource is closed,
+///   then the directive is restored through its handler at the deactivation stage, and only then
+///   does the post-deactivate hook run;
+/// - the next request's RINIT sees the configured value again;
+/// - an `emalloc` block RINIT leaves behind is freed with its request, so 100 requests end at the
+///   same live-block count, while a persistent block survives and a block the module freed or
+///   moved itself is not freed a second time.
+#[test]
+fn a_request_is_torn_down_in_php_order_and_leaves_nothing_behind() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"teardown_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.module_startup_func = Some(teardown_minit);
+        module.request_startup_func = Some(teardown_rinit);
+        module.request_shutdown_func = Some(teardown_rshutdown);
+        module.post_deactivate_func = Some(teardown_post_deactivate);
+        LIFECYCLE.lock().unwrap().clear();
+        TEARDOWN_SEEN.lock().unwrap().clear();
+        let seen = || std::mem::take(&mut *LIFECYCLE.lock().unwrap());
+        // Between the two calls the program releases the request's objects (its hosting tables):
+        // `OBJ` marks where, so the order pins resources closing before any object is freed.
+        let next_request = || {
+            crate::host::elephc_php_ext_request_shutdown();
+            event("OBJ");
+            crate::host::elephc_php_ext_request_deactivate();
+            crate::host::elephc_php_ext_request_startup();
+        };
+
+        assert!(crate::host::boot_module(module));
+        assert_eq!(seen(), ["MINIT", "RINIT"]);
+
+        // A runtime override lasts the request: RSHUTDOWN still sees 9, the next RINIT sees 1.
+        // Persistent: these outlive the request they are made in, which sweeps request strings.
+        let name = crate::string::zend_string_init(c"teardown.level".as_ptr(), 14, true);
+        let nine = crate::string::zend_string_init(c"9".as_ptr(), 1, true);
+        assert_eq!(crate::ini::zend_alter_ini_entry(name, nine, ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME), SUCCESS);
+        let persistent = crate::alloc::__zend_malloc(64);
+        let freed = crate::alloc::emalloc(32);
+        crate::alloc::efree(freed);
+        let moved = crate::alloc::erealloc(crate::alloc::emalloc(16), 4096);
+        crate::alloc::efree(moved);
+        next_request();
+        assert_eq!(seen(), ["RSHUTDOWN", "RSRC", "OBJ", "INI", "POST", "RINIT"], "php_request_shutdown order");
+        assert_eq!(*TEARDOWN_SEEN.lock().unwrap(), [1, 9, 1], "RINIT 1, RSHUTDOWN 9, next RINIT 1");
+        assert_eq!(teardown_level(), 1);
+
+        let baseline = crate::alloc::elephc_zend_live_blocks();
+        for _ in 0..100 {
+            // A request block grown through the persistent `perealloc` backend moves: the sweep
+            // must free it at its new address, never the old one.
+            crate::alloc::__zend_realloc(crate::alloc::emalloc(16), 8192);
+            // A request string and a request array (header and bucket storage) nobody releases
+            // go with the request too, as php-src's memory manager frees them.
+            crate::string::zend_string_alloc(32, false);
+            let leaked = crate::hash::_zend_new_array(0);
+            crate::hash::zend_hash_next_index_insert(leaked, &mut std::mem::zeroed());
+            next_request();
+        }
+        assert_eq!(crate::alloc::elephc_zend_live_blocks(), baseline, "each request's leftovers go with it");
+        *persistent.cast::<u8>() = 1;
+        crate::alloc::free(persistent);
+
+        // Each further request: RSHUTDOWN, its resource, its objects, post-deactivate, the next
+        // RINIT (no INI phase: nothing was changed). The program's exit then ends the last request
+        // the same way.
+        crate::host::elephc_php_ext_exit_hook();
+        let events = seen();
+        assert_eq!(events.len(), 100 * 5 + 3, "{events:?}");
+        assert_eq!(&events[..5], ["RSHUTDOWN", "RSRC", "OBJ", "POST", "RINIT"]);
+        assert_eq!(&events[events.len() - 3..], ["RSHUTDOWN", "RSRC", "POST"]);
+        crate::string::zend_string_release(name);
+        crate::string::zend_string_release(nine);
+    }
+}
+
+/// An RINIT hook that leaves one block of every request allocation family behind.
+unsafe extern "C" fn leaking_rinit(_type: c_int, _number: c_int) -> zend_result {
+    crate::alloc::emalloc(4096);
+    crate::alloc::ecalloc(4, 16);
+    crate::alloc::safe_emalloc(4, 16, 8);
+    crate::alloc::estrdup(c"left behind".as_ptr());
+    crate::alloc::erealloc(crate::alloc::emalloc(16), 4096);
+    SUCCESS
+}
+
+/// Verifies what a module allocates with the request allocator and never frees goes with its
+/// request (issue #2102), so a `--web` worker stays at the same live-block count however many
+/// requests it serves. Uses only the two calls between requests that predate the fix, as in the
+/// issue's reproduction, so it fails on a build without the sweep instead of not compiling.
+#[test]
+fn request_allocations_do_not_outlive_their_request() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"leaking_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.request_startup_func = Some(leaking_rinit);
+        assert!(crate::host::boot_module(module));
+
+        let persistent = crate::alloc::__zend_malloc(64);
+        // What an earlier test left in the engine goes with the first request, before the count.
+        crate::host::elephc_php_ext_request_shutdown();
+        crate::host::elephc_php_ext_request_startup();
+        let baseline = crate::alloc::elephc_zend_live_blocks();
+        for _ in 0..100 {
+            crate::host::elephc_php_ext_request_shutdown();
+            crate::host::elephc_php_ext_request_startup();
+        }
+        let grown = crate::alloc::elephc_zend_live_blocks() - baseline;
+        crate::alloc::free(persistent);
+        crate::host::elephc_php_ext_exit_hook();
+        assert_eq!(grown, 0, "blocks left live by 100 finished requests");
+    }
+}
+
+extern "C" {
+    /// The engine's variadic `spprintf` (`c/variadic.c`), called as extension code calls it.
+    fn zend_spprintf(message: *mut *mut c_char, max_len: usize, format: *const c_char, ...) -> usize;
+}
+
+/// The class `stateful_minit` registers, with a static property `last` declared as "default".
+static STATEFUL_CLASS: Mutex<usize> = Mutex::new(0);
+
+/// MINIT hook registering `StatefulProbe` with one static property.
+unsafe extern "C" fn stateful_minit(_type: c_int, _number: c_int) -> zend_result {
+    let mut ce: zend_class_entry = std::mem::zeroed();
+    ce.name = crate::string::intern(b"StatefulProbe");
+    let class = crate::class::zend_register_internal_class(&mut ce);
+    crate::class::zend_declare_property_string(class, c"last".as_ptr(), 4, c"default".as_ptr(), ZEND_ACC_STATIC as c_int);
+    *STATEFUL_CLASS.lock().unwrap() = class as usize;
+    SUCCESS
+}
+
+/// The text `StatefulProbe::$last` holds; panics when the class does not declare the property.
+unsafe fn stateful_last(class: *mut zend_class_entry) -> String {
+    let slot = crate::class::zend_read_static_property(class, c"last".as_ptr(), 4, false);
+    let value = slot.as_ref().expect("StatefulProbe declares $last");
+    crate::string::text(value.value.str)
+}
+
+/// Verifies engine values an extension leaks (an object, a reference, string buffers, `spprintf`
+/// output, a request table's copies) go with their request too, and that nothing the engine keeps
+/// across requests is left pointing into the swept heap: a static property restarts from its
+/// declared default, a constant registered in a request goes with it, and a persistent
+/// `smart_str`/`smart_string` keeps its contents.
+#[test]
+fn swept_requests_leave_no_engine_state_behind() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"stateful_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.module_startup_func = Some(stateful_minit);
+        assert!(crate::host::boot_module(module));
+        let class = *STATEFUL_CLASS.lock().unwrap() as *mut zend_class_entry;
+        let last = || stateful_last(class);
+
+        let mut kept: smart_str = std::mem::zeroed();
+        crate::smart_str::smart_str_appendl_ex(&mut kept, c"kept".as_ptr(), 4, true);
+        let mut kept_c: smart_string = std::mem::zeroed();
+        crate::smart_str::smart_string_appendl_ex(&mut kept_c, c"kept".as_ptr(), 4, true);
+
+        // A persistent constant an extension registers lazily, inside a request, stays registered.
+        let lazy = || crate::constants::zend_get_constant_str(c"LAZY_CONST".as_ptr(), 10);
+        crate::constants::zend_register_string_constant(c"LAZY_CONST".as_ptr(), 10, c"lazy".as_ptr(), CONST_PERSISTENT, 0);
+
+        let request = || {
+            assert_eq!(last(), "default");
+            assert_eq!(crate::string::bytes(lazy().as_ref().expect("LAZY_CONST is persistent").value.str), b"lazy");
+            let mut value = zval::UNDEF;
+            crate::zval::set_str(&mut value, crate::string::new(b"from this request"));
+            assert_eq!(crate::class::zend_update_static_property(class, c"last".as_ptr(), 4, &mut value), SUCCESS);
+            assert_eq!(last(), "from this request");
+
+            assert!(crate::constants::zend_get_constant_str(c"STATEFUL_CONST".as_ptr(), 14).is_null());
+            crate::constants::zend_register_string_constant(c"STATEFUL_CONST".as_ptr(), 14, c"value".as_ptr(), 0, 0);
+            assert!(!crate::constants::zend_get_constant_str(c"STATEFUL_CONST".as_ptr(), 14).is_null());
+
+            crate::object::zend_objects_new(crate::class::zend_standard_class_def);
+            crate::zval::zend_elephc_new_reference(ptr::null());
+            crate::string::zend_str_tolower_dup(c"ABC".as_ptr(), 3);
+            let mut buffer: smart_str = std::mem::zeroed();
+            crate::smart_str::smart_str_appendl_ex(&mut buffer, c"abc".as_ptr(), 3, false);
+            let mut buffer: smart_string = std::mem::zeroed();
+            crate::smart_str::smart_string_appendl_ex(&mut buffer, c"abc".as_ptr(), 3, false);
+            let mut text: *mut c_char = ptr::null_mut();
+            zend_spprintf(&mut text, 0, c"%d".as_ptr(), 42 as c_int);
+            let table = crate::hash::_zend_new_array(0);
+            crate::hash::zend_hash_str_update_mem(table, c"k".as_ptr(), 1, c"data".as_ptr().cast_mut().cast(), 5);
+
+            crate::host::elephc_php_ext_request_shutdown();
+            crate::host::elephc_php_ext_request_deactivate();
+            crate::host::elephc_php_ext_request_startup();
+        };
+        request();
+        let baseline = crate::alloc::elephc_zend_live_blocks();
+        for _ in 0..100 {
+            request();
+        }
+        assert_eq!(crate::alloc::elephc_zend_live_blocks(), baseline, "each request's leftovers go with it");
+        assert_eq!(crate::string::bytes(kept.s), b"kept");
+        assert_eq!(std::slice::from_raw_parts(kept_c.c.cast::<u8>(), kept_c.len), b"kept");
+        crate::smart_str::smart_str_free_ex(&mut kept, true);
+        crate::smart_str::smart_string_free_ex(&mut kept_c, true);
+        crate::host::elephc_php_ext_exit_hook();
+    }
+}
+
+/// A `free_obj` handler that ends in a fatal error, as a broken extension's might.
+unsafe extern "C" fn fatal_free_obj(_object: *mut zend_object) {
+    crate::error::fatal("free_obj failed");
+}
+
+/// Writes every kind of engine state that outlives a value: a static property, a constant, a
+/// symbol, a resource, a directive and a pending exception.
+unsafe fn write_late_state(text: &[u8]) {
+    let class = *STATEFUL_CLASS.lock().unwrap() as *mut zend_class_entry;
+    let mut value = zval::UNDEF;
+    set_str(&mut value, crate::string::new(text));
+    crate::class::zend_update_static_property(class, c"last".as_ptr(), 4, &mut value);
+    let symbols = &mut crate::startup::eg().symbol_table as *mut HashTable;
+    zend_hash_str_update(symbols, c"late".as_ptr(), 4, &mut value);
+    crate::constants::zend_register_string_constant(c"LATE_CONST".as_ptr(), 10, c"late".as_ptr(), 0, 0);
+    crate::api::zend_register_resource(ptr::null_mut(), 0);
+    let (name, nine) = (crate::string::new(b"late.level"), crate::string::new(b"9"));
+    crate::ini::zend_alter_ini_entry(name, nine, ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME);
+    crate::exception::throw_error(crate::exception::zend_ce_type_error, "late");
+}
+
+/// A `free_obj` handler that writes engine state while its request is torn down.
+unsafe extern "C" fn writing_free_obj(object: *mut zend_object) {
+    write_late_state(b"from free_obj");
+    crate::object::zend_object_std_dtor(object);
+}
+
+/// A post-deactivate hook that writes engine state after every reset step ran.
+unsafe extern "C" fn writing_post_deactivate() -> zend_result {
+    write_late_state(b"from post-deactivate");
+    SUCCESS
+}
+
+/// MINIT hook registering `StatefulProbe` and the `late.level` directive.
+unsafe extern "C" fn late_minit(kind: c_int, number: c_int) -> zend_result {
+    let mut level: zend_ini_entry_def = std::mem::zeroed();
+    level.name = c"late.level".as_ptr();
+    level.name_length = 10;
+    level.value = c"1".as_ptr();
+    level.value_length = 1;
+    level.modifiable = ZEND_INI_ALL as u8;
+    let defs = [level, std::mem::zeroed()];
+    crate::ini::zend_register_ini_entries(defs.as_ptr(), number);
+    stateful_minit(kind, number)
+}
+
+/// Verifies engine state that teardown callbacks write after its own reset step never reaches the
+/// next request, where it would point into the swept heap: neither from a `free_obj` handler nor
+/// from the post-deactivate hook, the last extension code to run.
+#[test]
+fn state_written_during_teardown_does_not_reach_the_next_request() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"late_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.module_startup_func = Some(late_minit);
+        module.post_deactivate_func = Some(writing_post_deactivate);
+        assert!(crate::host::boot_module(module));
+        let class = *STATEFUL_CLASS.lock().unwrap() as *mut zend_class_entry;
+        let handlers: &'static mut zend_object_handlers =
+            Box::leak(Box::new(ptr::read(ptr::addr_of!(crate::object::std_object_handlers))));
+        handlers.free_obj = Some(writing_free_obj);
+
+        let request = || {
+            assert_eq!(stateful_last(class), "default");
+            assert!(crate::constants::zend_get_constant_str(c"LATE_CONST".as_ptr(), 10).is_null());
+            assert!(zend_hash_str_find(&crate::startup::eg().symbol_table, c"late".as_ptr(), 4).is_null());
+            assert_eq!(crate::startup::eg().regular_list.nNumOfElements, 0);
+            assert_eq!(crate::ini::zend_ini_long(c"late.level".as_ptr(), 10, 0), 1);
+            assert!(crate::startup::eg().exception.is_null());
+
+            let object = crate::object::zend_objects_new(crate::class::zend_standard_class_def);
+            (*object).handlers = handlers;
+            let mut value = zval::UNDEF;
+            set_obj(&mut value, object);
+            crate::class::zend_update_static_property(class, c"last".as_ptr(), 4, &mut value);
+            zval_ptr_dtor(&mut value);
+            crate::host::elephc_php_ext_request_shutdown();
+            crate::host::elephc_php_ext_request_deactivate();
+            crate::host::elephc_php_ext_request_startup();
+        };
+        request();
+        let baseline = crate::alloc::elephc_zend_live_blocks();
+        for _ in 0..100 {
+            request();
+        }
+        assert_eq!(crate::alloc::elephc_zend_live_blocks(), baseline, "each request's late state goes with it");
+        crate::host::elephc_php_ext_exit_hook();
+    }
+}
+
+/// An RSHUTDOWN hook that throws an exception holding an open resource and an object a program
+/// wrapper still holds: teardown closes the one and frees the other before it clears the exception.
+unsafe extern "C" fn throwing_rshutdown(_type: c_int, _number: c_int) -> zend_result {
+    crate::exception::throw_error(crate::exception::zend_ce_type_error, "pending");
+    let exception = crate::startup::eg().exception;
+    let mut value = zval::UNDEF;
+    value.value.res = crate::api::zend_register_resource(ptr::null_mut(), 0);
+    value.u1.type_info = IS_RESOURCE_EX;
+    let scope = (*exception).ce;
+    crate::object::zend_update_property(scope, exception, c"resource".as_ptr(), 8, &mut value);
+    zval_ptr_dtor(&mut value);
+    let object = crate::object::zend_objects_new(crate::class::zend_standard_class_def);
+    crate::host::hold(object);
+    set_obj(&mut value, object);
+    crate::object::zend_update_property(scope, exception, c"object".as_ptr(), 6, &mut value);
+    SUCCESS
+}
+
+/// Verifies a closed resource and a freed object stay readable until the sweep, so clearing an
+/// exception that still holds a reference to them never touches freed memory.
+#[test]
+fn a_pending_exception_may_outlast_the_resources_and_objects_it_holds() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"throwing_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.request_shutdown_func = Some(throwing_rshutdown);
+        assert!(crate::host::boot_module(module));
+        let request = || {
+            crate::host::elephc_php_ext_request_shutdown();
+            crate::host::elephc_php_ext_request_deactivate();
+            crate::host::elephc_php_ext_request_startup();
+        };
+        request();
+        let baseline = crate::alloc::elephc_zend_live_blocks();
+        for _ in 0..100 {
+            request();
+        }
+        assert_eq!(crate::alloc::elephc_zend_live_blocks(), baseline, "nothing is freed twice or kept");
+        crate::host::elephc_php_ext_exit_hook();
+    }
+}
+
+/// How many times the program's dispatcher was called.
+static DISPATCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// A program dispatcher that only counts its calls.
+unsafe extern "C" fn counting_dispatcher(_slot: i64, _call: *mut std::ffi::c_void) -> i64 {
+    DISPATCHES.fetch_add(1, Ordering::SeqCst);
+    0
+}
+
+/// Verifies hosted closures end with their request: one an extension still holds when deactivation
+/// starts (in a static property) is freed without calling back into the program, whose tables are
+/// gone by then, and a leaked one the sweep frees is no longer known by its address, which an
+/// unrelated object of the next request may reuse. One freed earlier still releases its slot.
+#[test]
+fn hosted_closures_end_with_their_request() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"closure_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.module_startup_func = Some(stateful_minit);
+        assert!(crate::host::boot_module(module));
+        let class = *STATEFUL_CLASS.lock().unwrap() as *mut zend_class_entry;
+        crate::host::elephc_php_ext_set_dispatcher(counting_dispatcher);
+
+        crate::object::zend_object_release(crate::host::new_hosted_closure(1));
+        assert_eq!(DISPATCHES.load(Ordering::SeqCst), 1, "a closure the extension drops frees its slot");
+
+        let mut kept = zval::UNDEF;
+        set_obj(&mut kept, crate::host::new_hosted_closure(2));
+        crate::class::zend_update_static_property(class, c"last".as_ptr(), 4, &mut kept);
+        zval_ptr_dtor(&mut kept);
+        let mut leaked = zval::UNDEF;
+        set_obj(&mut leaked, crate::host::new_hosted_closure(3));
+        assert_eq!(crate::host::hosted_closure_slot(&mut leaked), Some(3));
+        crate::host::elephc_php_ext_request_shutdown();
+        crate::host::elephc_php_ext_request_deactivate();
+        assert_eq!(DISPATCHES.load(Ordering::SeqCst), 1, "no callback into the released tables");
+        // Looked up by address only: the freed object is not read.
+        assert_eq!(crate::host::hosted_closure_slot(&mut leaked), None);
+        crate::host::elephc_php_ext_request_startup();
+        assert_eq!(stateful_last(class), "default");
+        crate::host::elephc_php_ext_exit_hook();
+    }
+}
+
+/// How many times `fatal_close` ran.
+static FATAL_CLOSES: AtomicUsize = AtomicUsize::new(0);
+
+/// A resource destructor that ends in a fatal error once it is done with the resource.
+unsafe extern "C" fn fatal_close(_res: *mut zend_resource) {
+    FATAL_CLOSES.fetch_add(1, Ordering::SeqCst);
+    crate::error::fatal("resource destructor failed");
+}
+
+/// An INI handler that ends in a fatal error when its directive is restored at the request's end.
+unsafe extern "C" fn fatal_on_restore(
+    _entry: *mut zend_ini_entry,
+    _value: *mut zend_string,
+    _arg1: *mut std::ffi::c_void,
+    _arg2: *mut std::ffi::c_void,
+    _arg3: *mut std::ffi::c_void,
+    stage: c_int,
+) -> zend_result {
+    if stage == ZEND_INI_STAGE_DEACTIVATE {
+        crate::error::fatal("on_modify failed");
+    }
+    SUCCESS
+}
+
+/// MINIT hook registering `StatefulProbe` and two directives, the first with a failing restore.
+unsafe extern "C" fn failing_minit(kind: c_int, number: c_int) -> zend_result {
+    let mut first: zend_ini_entry_def = std::mem::zeroed();
+    first.name = c"failing.first".as_ptr();
+    first.name_length = 13;
+    first.on_modify = Some(fatal_on_restore);
+    first.value = c"1".as_ptr();
+    first.value_length = 1;
+    first.modifiable = ZEND_INI_ALL as u8;
+    let mut second: zend_ini_entry_def = std::mem::zeroed();
+    second.name = c"failing.other".as_ptr();
+    second.name_length = 13;
+    second.value = c"1".as_ptr();
+    second.value_length = 1;
+    second.modifiable = ZEND_INI_ALL as u8;
+    let defs = [first, second, std::mem::zeroed()];
+    crate::ini::zend_register_ini_entries(defs.as_ptr(), number);
+    stateful_minit(kind, number)
+}
+
+/// Verifies a fatal error in extension code while a request is torn down leaves the engine with no
+/// pointer into the swept heap: a static property's object whose `free_obj` fails skips neither
+/// the constants, the symbol table nor the other directives, and the next request can read and
+/// replace each of them. A resource whose destructor fails is closed all the same: the later close
+/// step never hands it to the destructor again.
+#[test]
+fn a_fatal_error_during_teardown_leaves_no_swept_pointer() {
+    let _guard = lock();
+    unsafe {
+        let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+        module.size = std::mem::size_of::<zend_module_entry>() as u16;
+        module.zend_api = ZEND_MODULE_API_NO as u32;
+        module.name = c"failing_probe".as_ptr();
+        module.version = c"1".as_ptr();
+        module.build_id = c"API20250925,NTS".as_ptr();
+        module.module_startup_func = Some(failing_minit);
+        assert!(crate::host::boot_module(module));
+        let class = *STATEFUL_CLASS.lock().unwrap() as *mut zend_class_entry;
+        let handlers: &'static mut zend_object_handlers =
+            Box::leak(Box::new(ptr::read(ptr::addr_of!(crate::object::std_object_handlers))));
+        handlers.free_obj = Some(fatal_free_obj);
+        let kind = crate::api::zend_register_list_destructors_ex(Some(fatal_close), None, c"failing".as_ptr(), 0);
+
+        for request in 0..3 {
+            assert_eq!(FATAL_CLOSES.load(Ordering::SeqCst), request, "one close per resource");
+            crate::api::zend_register_resource(ptr::null_mut(), kind);
+            assert_eq!(stateful_last(class), "default");
+            for name in [c"failing.first", c"failing.other"] {
+                assert_eq!(crate::ini::zend_ini_long(name.as_ptr(), 13, 0), 1);
+                let key = crate::string::new(name.to_bytes());
+                let nine = crate::string::new(b"9");
+                crate::ini::zend_alter_ini_entry(key, nine, ZEND_INI_USER, ZEND_INI_STAGE_RUNTIME);
+            }
+            let object = crate::object::zend_objects_new(crate::class::zend_standard_class_def);
+            (*object).handlers = handlers;
+            let mut value = zval::UNDEF;
+            set_obj(&mut value, object);
+            crate::class::zend_update_static_property(class, c"last".as_ptr(), 4, &mut value);
+            zval_ptr_dtor(&mut value);
+            assert!(crate::constants::zend_get_constant_str(c"FAILING_CONST".as_ptr(), 13).is_null());
+            crate::constants::zend_register_string_constant(c"FAILING_CONST".as_ptr(), 13, c"value".as_ptr(), 0, 0);
+            let symbols = &mut crate::startup::eg().symbol_table as *mut HashTable;
+            assert!(zend_hash_str_find(symbols, c"global".as_ptr(), 6).is_null());
+            let mut text = zval::UNDEF;
+            set_str(&mut text, crate::string::new(b"from this request"));
+            zend_hash_str_update(symbols, c"global".as_ptr(), 6, &mut text);
+
+            crate::host::elephc_php_ext_request_shutdown();
+            crate::host::elephc_php_ext_request_deactivate();
+            crate::host::elephc_php_ext_request_startup();
+        }
+        assert_eq!(crate::startup::eg().exit_status, 255, "the failures did run");
+        crate::startup::eg().exit_status = 0;
+        crate::host::elephc_php_ext_exit_hook();
     }
 }

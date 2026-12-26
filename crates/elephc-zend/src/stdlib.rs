@@ -1175,6 +1175,7 @@ mod tests {
     /// a 0xFE decimal point stay single bytes instead of turning into two-byte UTF-8 sequences.
     #[test]
     fn number_format_keeps_high_separator_bytes() {
+        let _guard = crate::tests::lock();
         unsafe {
             let formatted = _php_math_number_format(1234567.891, 2, 0xFEu8 as c_char, 0xFFu8 as c_char);
             assert_eq!(bytes(formatted), b"1\xff234\xff567\xfe89");
@@ -1185,6 +1186,7 @@ mod tests {
     /// `number_format(1234.5678, -2)` prints `1,200`.
     #[test]
     fn number_format_rounds_to_negative_places() {
+        let _guard = crate::tests::lock();
         unsafe {
             let formatted = _php_math_number_format(1234.5678, -2, b'.' as c_char, b',' as c_char);
             assert_eq!(bytes(formatted), b"1,200");

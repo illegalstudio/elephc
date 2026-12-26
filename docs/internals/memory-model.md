@@ -1429,6 +1429,30 @@ The runtime routine `__rt_heap_free`:
 
 The variant `__rt_heap_free_safe` validates that the pointer is within `_heap_buf` range before freeing — safe to call with garbage, null, or `.data` section pointers.
 
+### Request memory of hosted PHP extensions
+
+A program that hosts a PHP extension has a second heap: the engine in `crates/elephc-zend` allocates
+from the C heap, outside `_heap_buf`, so resetting the PHP arena between `--web` requests does not
+reach it. `crates/elephc-zend/src/alloc.rs` gives it php-src's request lifetime instead:
+
+- **Request blocks are recorded** while a request runs: the `emalloc` family, strings, arrays and
+  their storage, objects and references. `efree()` and `erealloc()` keep the record current.
+- **Persistent blocks are not:** MINIT allocations, the `pemalloc(…, 1)` family, persistent strings
+  and tables, interned strings and the engine's own structures live until released.
+- **The sweep** frees every block still recorded when the request ends.
+
+Generated code marks the boundaries, in the main epilogue and in the `--web` reset. Both collect
+cycles first: the wrapper of an engine object uses the hosting tables in its destructor, so it must
+run before they are released. `elephc_php_ext_request_shutdown` runs RSHUTDOWN and closes resources; the program then releases its
+hosting tables; `elephc_php_ext_request_deactivate` resets static properties, removes the request's
+constants, frees objects still held, restores INI directives, runs post-deactivate hooks and sweeps.
+Each step has its own bailout frame and detaches what it releases before running extension code, so
+a fatal error cannot leave the engine pointing into swept memory. The memory
+of closed resources and freed objects stays readable until the sweep, since later code may still drop
+a reference to one. Right before the sweep, `discard_request_state` drops, without running extension code, whatever those callbacks wrote
+back into the engine. An engine structure that outlives a request must therefore never keep a
+request block, and one that can must be reset there too.
+
 ### Reading heap usage inside a program
 
 `memory_get_usage(bool $real_usage = false): int` returns live native heap bytes.
