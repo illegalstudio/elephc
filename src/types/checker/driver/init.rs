@@ -62,6 +62,7 @@ impl Checker {
             closure_return_types: HashMap::new(),
             closure_param_hints: HashMap::new(),
             keyed_collectors: Default::default(),
+            unshared_collector_errors: Vec::new(),
             keyed_method_names: HashSet::new(),
             variadic_closures: HashSet::new(),
             callable_value_may_receive_names: false,

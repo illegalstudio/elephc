@@ -12,10 +12,13 @@
 //!   interfaces they implement share one call ABI, so their collectors must change together.
 //! - A call through a callable value may reach any method, so it selects all of them.
 //! - Compiler-injected classes keep the storage their generated bodies were written for.
+//! - Overrides that store equal elements differently (`Closure` and `object`) are selected too,
+//!   and are refused when their collectors cannot share storage.
 //! - By-reference collectors hold caller cells and are left alone.
 
 use std::collections::BTreeSet;
 
+use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::signatures::{promote_variadic_to_descriptor_container, variadic_param_index};
@@ -80,6 +83,31 @@ impl Checker {
         if !self.keyed_method_names.contains(&key) && self.args_may_pass_names(args, env) {
             self.keyed_method_names.insert(key);
         }
+    }
+
+    /// Asks for `array<mixed>` collectors in every method named `key`, because its declarations
+    /// store the same values differently. `unshared_error` is reported if that is impossible.
+    pub(crate) fn request_shared_method_storage(
+        &mut self, key: String, unshared_error: Option<CompileError>,
+    ) {
+        if let Some(error) = unshared_error {
+            self.unshared_collector_errors.push((key.clone(), error));
+        }
+        self.keyed_method_names.insert(key);
+    }
+
+    /// Returns the errors of methods that needed shared storage and did not get it. A name no
+    /// class implements has no body that could misread its elements.
+    pub(super) fn unshared_collector_failures(&self) -> Vec<CompileError> {
+        self.unshared_collector_errors.iter()
+            .filter(|(key, _)| {
+                let mut name = KeyedMethodNames::default();
+                name.keys.insert(key.clone());
+                !self.keyed_collectors.storage.contains(key)
+                    && self.keyed_method_bodies(&name).next().is_some()
+            })
+            .map(|(_, error)| error.clone())
+            .collect()
     }
 
     /// Returns the methods this walk saw a call that may pass string keys to.

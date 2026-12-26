@@ -601,7 +601,7 @@ fn check_types_pass(
     // A method default (`Stringable $s = new Text()`) is validated here, before the builtin
     // signatures below are patched.
     apply_implicit_stringable_interfaces(&mut checker.classes);
-    errors.extend(validate_variadic_contracts(&checker, &flattened_classes));
+    errors.extend(validate_variadic_contracts(&mut checker, &flattened_classes));
     errors.extend(validate_deferred_declaration_defaults(
         &mut checker,
         &flattened_classes,

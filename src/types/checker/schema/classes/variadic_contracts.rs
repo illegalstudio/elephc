@@ -22,28 +22,47 @@ use crate::types::traits::FlattenedClass;
 use crate::types::FunctionSig;
 
 use super::super::super::Checker;
-use super::super::validation::{declaration_is_source, narrows_variadic_element};
+use super::super::validation::{compare_variadic_element, declaration_is_source, VariadicElement};
 
-/// Reports each registered class or interface method whose collector narrows its contract's.
+/// What the variadic comparison found across the program.
+#[derive(Default)]
+struct Findings {
+    errors: Vec<CompileError>,
+    /// Folded method names whose collectors should move to shared storage, with the error to
+    /// report when the compiled program would misread the elements without it.
+    shared: Vec<(String, Option<CompileError>)>,
+}
+
+/// Reports each registered class or interface method whose collector narrows its contract's, and
+/// asks for shared storage where the two store the same values differently.
 /// Classes and interfaces whose schema was rejected are absent from the metadata and skipped.
 pub(crate) fn validate_variadic_contracts(
-    checker: &Checker,
+    checker: &mut Checker,
     classes: &[FlattenedClass],
 ) -> Vec<CompileError> {
-    let mut errors = Vec::new();
-    for class in classes {
-        validate_class(checker, class, &mut errors);
-    }
-    let mut interfaces: Vec<&String> = checker.interfaces.keys().collect();
-    interfaces.sort();
-    for name in interfaces {
-        validate_interface(checker, name, &mut errors);
+    let Findings { errors, shared } = compare_contracts(checker, classes);
+    for (key, unshared_error) in shared {
+        checker.request_shared_method_storage(key, unshared_error);
     }
     errors
 }
 
+/// Compares every variadic method with its contracts, without changing the checker.
+fn compare_contracts(checker: &Checker, classes: &[FlattenedClass]) -> Findings {
+    let mut findings = Findings::default();
+    for class in classes {
+        validate_class(checker, class, &mut findings);
+    }
+    let mut interfaces: Vec<&String> = checker.interfaces.keys().collect();
+    interfaces.sort();
+    for name in interfaces {
+        validate_interface(checker, name, &mut findings);
+    }
+    findings
+}
+
 /// Compares one class's variadic methods with its parent class and the interfaces it implements.
-fn validate_class(checker: &Checker, class: &FlattenedClass, errors: &mut Vec<CompileError>) {
+fn validate_class(checker: &Checker, class: &FlattenedClass, findings: &mut Findings) {
     let Some(info) = checker.classes.get(&class.name) else { return };
     let parent = info.parent.as_ref().and_then(|name| checker.classes.get(name));
     for is_static in [false, true] {
@@ -79,13 +98,13 @@ fn validate_class(checker: &Checker, class: &FlattenedClass, errors: &mut Vec<Co
                 .filter_map(|interface| interface_contract(checker, interface, key, is_static));
             let contracts = overridden.map(|sig| (sig, "overriding")).into_iter()
                 .chain(implemented.map(|sig| (sig, "implementing interface")));
-            report_first(checker, span, &class.name, name, is_static, sig, contracts, errors);
+            report_first(checker, span, &class.name, name, is_static, sig, contracts, findings);
         }
     }
 }
 
 /// Compares one interface's variadic methods with those of the interfaces it extends.
-fn validate_interface(checker: &Checker, interface: &str, errors: &mut Vec<CompileError>) {
+fn validate_interface(checker: &Checker, interface: &str, findings: &mut Findings) {
     let info = &checker.interfaces[interface];
     if info.parents.is_empty() { return; }
     for is_static in [false, true] {
@@ -104,7 +123,7 @@ fn validate_interface(checker: &Checker, interface: &str, errors: &mut Vec<Compi
             let contracts = info.parents.iter()
                 .filter_map(|parent| interface_contract(checker, parent, key, is_static))
                 .map(|sig| (sig, context));
-            report_first(checker, span, interface, name, is_static, sig, contracts, errors);
+            report_first(checker, span, interface, name, is_static, sig, contracts, findings);
         }
     }
 }
@@ -137,18 +156,30 @@ fn sorted_variadics(methods: &HashMap<String, FunctionSig>) -> Vec<(&str, &Funct
 #[allow(clippy::too_many_arguments)]
 fn report_first<'a>(
     checker: &Checker, span: Span, owner: &str, method: &str, is_static: bool, sig: &FunctionSig,
-    contracts: impl Iterator<Item = (&'a FunctionSig, &'static str)>, errors: &mut Vec<CompileError>,
+    contracts: impl Iterator<Item = (&'a FunctionSig, &'static str)>, findings: &mut Findings,
 ) {
     let kind = if is_static { "static method" } else { "method" };
+    let collector = sig.variadic.as_deref().unwrap_or_default();
     for (contract, context) in contracts {
-        match narrows_variadic_element(checker, span, sig, contract) {
-            Ok(false) => continue,
-            Ok(true) => errors.push(CompileError::new(span, &format!(
-                "Cannot change variadic parameter shape when {context} {kind}: {owner}::{method} \
-                 (${} must accept every type the inherited variadic accepts)",
-                sig.variadic.as_deref().unwrap_or_default(),
-            ))),
-            Err(error) => errors.extend(error.flatten()),
+        let changed = |reason: &str| CompileError::new(span, &format!(
+            "Cannot change variadic parameter shape when {context} {kind}: {owner}::{method} \
+             (${collector} {reason})",
+        ));
+        match compare_variadic_element(checker, span, sig, contract) {
+            Ok(VariadicElement::Accepts) => continue,
+            Ok(VariadicElement::PrefersSharedStorage) => {
+                findings.shared.push((php_symbol_key(method), None));
+                continue;
+            }
+            Ok(VariadicElement::NeedsSharedStorage) => {
+                findings.shared.push((php_symbol_key(method), Some(changed(
+                    "stores its elements differently from the inherited variadic, which this \
+                     method body does not support"))));
+                continue;
+            }
+            Ok(VariadicElement::Narrows) => findings.errors.push(
+                changed("must accept every type the inherited variadic accepts")),
+            Err(error) => findings.errors.extend(error.flatten()),
         }
         return;
     }

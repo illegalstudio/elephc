@@ -149,6 +149,9 @@ pub(crate) struct Checker {
     /// Closures and methods whose by-value variadic collector may hold string keys. Installed
     /// before the walk by `callables::keyed_closure_tail`.
     pub(crate) keyed_collectors: callables::keyed_closure_tail::KeyedCollectors,
+    /// Folded method names whose overrides misread each other's collector elements unless the
+    /// collectors share storage, with the error to report when they cannot.
+    pub(crate) unshared_collector_errors: Vec<(String, crate::errors::CompileError)>,
     /// Folded names of the methods this walk saw called with arguments that may carry string keys.
     pub(crate) keyed_method_names: HashSet<String>,
     /// Every closure literal with a by-value variadic collector this walk has met.

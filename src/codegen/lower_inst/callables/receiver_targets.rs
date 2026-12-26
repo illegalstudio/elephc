@@ -204,6 +204,7 @@ fn emit_class_id_ladder(
 ) {
     let class_reg = abi::symbol_scratch_reg(ctx.emitter);
     let expected_reg = abi::secondary_scratch_reg(ctx.emitter);
+    // -- select the method body by the receiver's class id --
     abi::emit_load_from_address(ctx.emitter, class_reg, object_reg, 0);
     for (case, label) in cases.iter().zip(labels) {
         for class_id in &case.class_ids {
@@ -211,7 +212,7 @@ fn emit_class_id_ladder(
             ctx.emitter.instruction(&format!("cmp {}, {}", class_reg, expected_reg)); // compare the receiver's runtime class with this case
             match ctx.emitter.target.arch {
                 Arch::AArch64 => ctx.emitter.instruction(&format!("b.eq {}", label)), // bind the method body this class runs
-                Arch::X86_64 => ctx.emitter.instruction(&format!("je {}", label)),  // bind the method body this class runs
+                Arch::X86_64 => ctx.emitter.instruction(&format!("je {}", label)), // bind the method body this class runs
             }
         }
     }
@@ -228,6 +229,7 @@ fn emit_descriptor_from_selected_header(
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
     let header_reg = abi::symbol_scratch_reg(ctx.emitter);
     let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    // -- retain the receiver and allocate its runtime descriptor --
     abi::emit_push_reg(ctx.emitter, result_reg);
     ctx.load_value_to_result(receiver)?;
     if !ctx.value_can_transfer_ownership_to_consumer(receiver)? {
@@ -237,6 +239,7 @@ fn emit_descriptor_from_selected_header(
     abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
     abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
     ctx.emitter.instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the new descriptor while filling it
+    // -- copy the selected header and capture the receiver --
     abi::emit_pop_reg(ctx.emitter, result_reg);
     abi::emit_pop_reg(ctx.emitter, header_reg);
     callable_descriptor::emit_copy_descriptor_header_to_runtime(

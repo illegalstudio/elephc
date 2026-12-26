@@ -128,3 +128,70 @@ echo viaP(new P), viaP(new C), (new C)->m('strlen'), viaI(new K, [fn() => 3]);
     );
     assert_eq!(out, "P2PC2abc!n2C13K2K1");
 }
+
+/// Every `Closure` is an object, so an `object` collector widens a `Closure` one, under the same
+/// name or another, in instance, static and interface methods.
+#[test]
+fn test_variadic_widens_closure_to_object() {
+    let out = compile_and_run(
+        r#"<?php
+class P { function f(Closure ...$xs) { return "p" . count($xs); } static function s(Closure ...$xs) { return "p"; } }
+class C extends P {
+    function f(object ...$xs) { $o = "c" . count($xs); foreach ($xs as $x) { $o .= get_class($x) . (is_object($x) ? "y" : "n") . ($x instanceof Closure ? "y" : "n"); } return $o; }
+    static function s(object ...$xs) { return "s" . count($xs); }
+}
+class D extends P { function f(?object ...$items) { return "d" . count($items); } }
+interface I { function k(Closure ...$c); }
+class K implements I { function k(object ...$c) { return "k" . count($c); } }
+function viaP(P $p, array $f) { return $p->f(fn() => 1, fn() => 2) . $p->f(...$f); }
+function viaI(I $i) { return $i->k(fn() => 1, fn() => 2); }
+$f = [fn() => 3];
+echo viaP(new P, $f), "|", viaP(new C, $f), "|", viaP(new D, $f), "|", viaI(new K), "|", (new C)->f(new P), "|", (new D)->f(null, new P), "|", C::s(new P);
+"#,
+    );
+    assert_eq!(out, "p2p1|c2ClosureyyClosureyyc1Closureyy|d2d1|k2|c1Pyn|d2|s1");
+}
+
+/// A `Closure` and an `object` are stored differently, so these collectors share one storage:
+/// late static, constructor, by-reference and retained elements keep their class.
+#[test]
+fn test_variadic_object_override_reads_closure_elements() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function __construct(Closure ...$c); }
+class K implements I { function __construct(object ...$c) { echo get_class($c[0]), count($c); } }
+class Z { static function s(Closure ...$c) { return "z"; } static function t() { return static::s(fn() => 1); } }
+class Y extends Z { static function s(object ...$c) { return get_class($c[0]); } }
+class P { function f(Closure ...$c) { return "p"; } function r(Closure &...$c) { return "p"; } }
+class Q extends P {
+    public array $kept = [];
+    function f(object ...$c) { usort($c, fn($a, $b) => 0); $this->kept = $c; return get_class($c[0]); }
+    function r(object &...$c) { $o = get_class($c[0]); $c[0] = new Z; return $o; }
+}
+function viaP(P $p, int $n) { return $p->f(function () use ($n) { return $n; }, fn() => 2); }
+function viaR(P $p) { $a = fn() => 1; return $p->r($a) . get_class($a); }
+echo Z::t(), Y::t();
+new K(new Z);
+new K(fn() => 1, new Z);
+$q = new Q;
+for ($i = 0; $i < 20; $i++) { $last = viaP($q, $i); }
+echo $last, count($q->kept), get_class($q->kept[1]), viaP(new P, 1), viaR(new P), viaR($q);
+"#,
+    );
+    assert_eq!(out, "zClosureZ1Closure2Closure2ClosureppClosureClosureZ");
+}
+
+/// An interface call with positional arguments only reaches a `callable` collector too. PHP 8.5
+/// accepts the declaration; earlier versions reject it.
+#[test]
+fn test_interface_closure_variadic_calls_callable_implementation() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function k(Closure ...$c); }
+class K implements I { function k(callable ...$c) { return count($c) . $c[1](); } }
+function viaI(I $i) { return $i->k(fn() => 1, fn() => "b"); }
+echo viaI(new K), (new K)->k('trim', fn() => "c");
+"#,
+    );
+    assert_eq!(out, "2b2c");
+}

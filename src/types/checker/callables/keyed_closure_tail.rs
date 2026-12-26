@@ -16,7 +16,7 @@
 //! - Some builtins refuse an exact `array` at compile time. A closure whose exact view makes
 //!   the program fail to check keeps `array<mixed>`. A method returns to its declared storage,
 //!   with every method of its name: codegen refuses more on `array<mixed>` than on `array<int>`.
-//!   So no accepted program is refused.
+//!   So no accepted program is refused, except an override that needs the shared storage.
 
 use std::collections::{BTreeSet, HashSet};
 
@@ -70,7 +70,16 @@ impl KeyedCollectors {
 /// The first run is authoritative: its errors are reported, and it answers whenever no call may
 /// pass a string key. A keyed collector is no longer a proven list, so a body that forwards it
 /// may reveal more keyed methods; the set only grows, which ends the loop.
+///
+/// Overrides that would misread each other's elements without shared storage are an error.
 pub(crate) fn check_with_keyed_collectors(check: impl Fn(&KeyedCollectors) -> Checked) -> Checked {
+    let checked = settle_keyed_collectors(check)?;
+    let failures = checked.0.unshared_collector_failures();
+    if failures.is_empty() { Ok(checked) } else { Err(CompileError::from_many(failures)) }
+}
+
+/// Finds the largest set of keyed collectors the program still checks with.
+fn settle_keyed_collectors(check: impl Fn(&KeyedCollectors) -> Checked) -> Checked {
     let mut checked = check(&KeyedCollectors::default())?;
     let mut storage = KeyedMethodNames::default();
     let mut refused_closures = HashSet::new();

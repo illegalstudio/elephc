@@ -48,6 +48,9 @@ fn test_error_override_cannot_narrow_variadic_element() {
         ("int &...$r", "string &...$q"),
         ("M ...$r", "M2 ...$q"),
         ("callable ...$r", "Closure ...$q"),
+        ("object ...$r", "Closure ...$r"),
+        ("callable ...$r", "object ...$r"),
+        ("Closure ...$r", "M ...$r"),
     ] {
         expect_error(
             &format!(
