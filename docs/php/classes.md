@@ -671,8 +671,10 @@ must be a valid callback, cannot call abstract method Shape::name()`. This cover
 `call_user_func()`, `call_user_func_array()`, `forward_static_call()`,
 `forward_static_call_array()`, `array_map()`, `array_filter()`, `array_reduce()`,
 `array_walk()`, `array_walk_recursive()`, `usort()`, `uasort()` and `uksort()`, for a callback
-written in the call. A `[static::class, 'name']` array that reaches the call through a variable
-is resolved at run time, where an abstract method still ends the program with a fatal error.
+written in the call or held by a variable or parameter. Calling such a variable, as in
+`$callback()`, throws the `Error` above. A callback read directly from a property or an array
+element, or returned by a call, is not checked: an abstract method there still ends the program
+with a fatal error.
 
 When the method is a private static method of the class that contains the call, the
 called class's own `method` still decides, as in PHP: a subclass that does not redeclare

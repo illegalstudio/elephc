@@ -91,6 +91,7 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
             }
         }
     }
+    super::abstract_static_callbacks::emit_stored_callable_call_guard(ctx, var, expr.span);
     let callable = ctx.load_local(var, Some(expr.span));
     let callable = super::declared_callables::normalize_declared_callable(ctx, callable, expr.span);
     let result_type = result_type

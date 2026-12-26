@@ -222,6 +222,54 @@ show("sorted", function() { $a = [2, 1]; usort($a, ["B", "cmp"]); return $a; });
     );
 }
 
+/// Verifies a callable array or string held by a local or a `mixed` parameter
+/// is checked at run time: abstract methods throw where PHP does, everything else runs.
+#[test]
+fn test_stored_callbacks_to_abstract_method_throw() {
+    let out = run(r#"
+abstract class A {
+    abstract static function Sm(string $x): string;
+    static function cuf() { $c = [static::class, "sm"]; return call_user_func($c, arg("z")); }
+    static function cufa() { $c = [static::class, "sm"]; return call_user_func_array($c, arg(["z"])); }
+    static function map() { $c = [static::class, "sm"]; return array_map($c, arg(["z"])); }
+    static function call() { $c = [static::class, "sm"]; return $c(arg("z")); }
+    static function text() { $c = static::class . "::sm"; return call_user_func($c, arg("z")); }
+    static function passed() { return through([static::class, "sm"]); }
+    function onObject() { $c = [static::class, "sm"]; return call_user_func($c, arg("o")); }
+}
+abstract class M extends A { }
+class B extends M { static function Sm(string $x): string { return $x; } }
+function through(mixed $c) { return call_user_func($c, arg("p")); }
+function direct(mixed $c) { return $c(arg("d")); }
+show("cuf", fn() => B::cuf()); show("cuf", fn() => A::cuf()); show("cuf", fn() => M::cuf());
+show("cufa", fn() => B::cufa()); show("cufa", fn() => A::cufa());
+show("map", fn() => B::map()); show("map", fn() => A::map());
+show("call", fn() => B::call()); show("call", fn() => M::call());
+show("text", fn() => B::text()); show("text", fn() => A::text());
+show("passed", fn() => B::passed()); show("passed", fn() => A::passed());
+show("object", fn() => (new B)->onObject());
+show("direct", fn() => direct(["B", "sm"])); show("direct", fn() => direct(["\a", "SM"]));
+show("direct", fn() => direct("A::sm")); show("direct", fn() => direct("strrev"));
+show("closure", fn() => through(fn($x) => $x)); show("name", fn() => through("strrev"));
+"#);
+    let error = "TypeError: call_user_func(): Argument #1 ($callback) must be a valid callback, cannot call abstract method";
+    assert_eq!(
+        out,
+        format!(
+            "cuf [arg]\"z\"\ncuf {error} A::Sm()\ncuf {error} M::Sm()\n\
+             cufa [arg]\"z\"\ncufa TypeError: call_user_func_array(): Argument #1 ($callback) must be a valid callback, cannot call abstract method A::Sm()\n\
+             map [arg][\"z\"]\nmap [arg]TypeError: array_map(): Argument #1 ($callback) must be a valid callback or null, cannot call abstract method A::Sm()\n\
+             call [arg]\"z\"\ncall Error: Cannot call abstract method A::Sm()\n\
+             text [arg]\"z\"\ntext {error} A::Sm()\n\
+             passed [arg]\"p\"\npassed {error} A::Sm()\n\
+             object [arg]\"o\"\n\
+             direct [arg]\"d\"\ndirect Error: Cannot call abstract method A::Sm()\n\
+             direct Error: Cannot call abstract method A::Sm()\ndirect [arg]\"d\"\n\
+             closure [arg]\"p\"\nname [arg]\"p\"\n"
+        )
+    );
+}
+
 /// Verifies the throws release live temporaries and evaluated arguments, run `finally`, and
 /// leave a loop and a generator consistent.
 #[test]
@@ -239,6 +287,13 @@ function loop(int $n): string {
         try { $o[] = str_repeat("k", $i + 1) . A::s(str_repeat("a", $n)); }
         catch (Error $e) { $o[] = "E$i"; }
         finally { $o[] = "f"; }
+        foreach (["A", "B"] as $class) {
+            $stored = [$class, "s"];
+            try { $o[] = call_user_func($stored, str_repeat("s", $n)); $o[] = $stored(str_repeat("t", $n)); }
+            catch (TypeError $e) { $o[] = "S$i"; }
+            try { $o[] = array_map($stored, [str_repeat("u", $n)])[0]; }
+            catch (TypeError $e) { $o[] = "U$i"; }
+        }
         try { $o[] = array_map(["A", "s"], [str_repeat("b", $n), "c"])[0]; }
         catch (TypeError $e) { $o[] = "T$i"; }
     }
@@ -258,7 +313,7 @@ run($argc + 1);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(
         out.stdout,
-        "E0,f,T0,E1,f,T1\n<mm>\nTypeError\n\
+        "E0,f,S0,U0,<ss>,<tt>,<uu>,T0,E1,f,S1,U1,<ss>,<tt>,<uu>,T1\n<mm>\nTypeError\n\
          gg Cannot call abstract method A::s()\n\
          fin Cannot call abstract method A::s()\n"
     );
@@ -278,12 +333,13 @@ abstract class A {
     abstract static function s(string $x): string;
     static function viaSelf(): string { return self::s("w"); }
     static function cuf() { return call_user_func([static::class, "s"], "z"); }
+    static function stored() { $c = [static::class, "s"]; return call_user_func($c, "z"); }
 }
 class B extends A {
     static function s(string $x): string { return $x; }
     static function up(): string { return parent::s("q"); }
 }
-echo A::s("x"), B::viaSelf(), B::up(), B::cuf();
+echo A::s("x"), B::viaSelf(), B::up(), B::cuf(), B::stored();
 "#,
     )
     .expect("write fixture");
@@ -302,6 +358,7 @@ echo A::s("x"), B::viaSelf(), B::up(), B::cuf();
             "{target}: missing TypeError"
         );
         assert!(assembly.contains("A__cuf_abstract_static_throw"), "{target}: missing called-class check");
+        assert!(assembly.contains("A__stored_abstract_callback_throw"), "{target}: missing stored-callback check");
         assert!(assembly.contains("_static_B_s"), "{target}: missing concrete body");
         assert!(!assembly.contains("_static_A_s\n"), "{target}: references the missing body");
     }

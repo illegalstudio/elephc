@@ -128,6 +128,30 @@ pub(super) fn abstract_bound_method_message(
         .then(|| inherited_abstract_method_message(ctx, &class_name, info, method, method_use))
 }
 
+/// Lists every abstract static method each class declares or inherits, as class name, folded
+/// method name and php-src's message, in class-id and name order for deterministic output.
+pub(super) fn declared_class_abstract_methods(
+    ctx: &LoweringContext<'_, '_>,
+    method_use: AbstractMethodUse,
+) -> Vec<(String, String, String)> {
+    let mut classes = ctx
+        .classes
+        .iter()
+        .filter(|(_, info)| !info.abstract_static_methods.is_empty())
+        .collect::<Vec<_>>();
+    classes.sort_by_key(|(_, info)| info.class_id);
+    let mut methods = Vec::new();
+    for (name, info) in classes {
+        let mut keys = info.abstract_static_methods.iter().collect::<Vec<_>>();
+        keys.sort();
+        for key in keys {
+            let message = inherited_abstract_method_message(ctx, name, info, key, method_use);
+            methods.push((name.clone(), key.clone(), message));
+        }
+    }
+    methods
+}
+
 /// Returns php-src's message for a use of the abstract `method` that `class_name` inherits.
 fn inherited_abstract_method_message(
     ctx: &LoweringContext<'_, '_>,
