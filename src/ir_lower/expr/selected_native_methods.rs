@@ -57,10 +57,13 @@ pub(super) fn lower(
 }
 
 /// Whether the values `args` supplies depend on which class's method `key` receives them.
+///
+/// A missing required argument does not: the ordinary dispatch reports it.
 fn binds_by_signature(ctx: &LoweringContext<'_, '_>, key: &str, args: &[Expr]) -> bool {
     args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. } | ExprKind::Spread(_)))
         || ctx.classes.values().any(|info| info.methods.get(key).is_some_and(|signature|
-            args.len() < crate::types::call_args::regular_param_count(signature)))
+            signature.defaults.iter().take(crate::types::call_args::regular_param_count(signature))
+                .skip(args.len()).any(Option::is_some)))
 }
 
 /// Includes accessible native classes while leaving different or eval-only signatures untouched.
