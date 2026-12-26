@@ -924,6 +924,8 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
+    // php-src closes the system logger PHP code opened, and frees the `openlog()` prefix.
+    abi::emit_call_label(ctx.emitter, "__rt_syslog_release");
     // The startup `assert.callback` binding `{main}` made lives until the program ends; an
     // application lifecycle keeps it for its requests.
     if !ctx.module.web_application {
@@ -1594,6 +1596,7 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // binds it again in a reset heap arena.
         abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
         abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
+        abi::emit_call_label(ctx.emitter, "__rt_syslog_release");
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear

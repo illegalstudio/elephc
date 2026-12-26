@@ -165,6 +165,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_time_limit_release");
     abi::emit_call_label(emitter, "__rt_assert_reset");
     abi::emit_call_label(emitter, "__rt_highlight_release");
+    // php-src closes the system logger a request opened, and frees the `openlog()` prefix.
+    abi::emit_call_label(emitter, "__rt_syslog_release");
     // `{main}` binds the startup `assert.callback` again for each request, and the previous
     // binding lives in the heap arena reset below: release it while its pointers are valid.
     abi::emit_call_label(emitter, "__rt_assert_callback_release_startup");

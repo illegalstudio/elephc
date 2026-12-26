@@ -5,7 +5,7 @@
 //! Called from:
 //! - Builtin `check:` hooks (`fgetcsv`, `fputcsv`, `str_getcsv`).
 //! - Shared `validate` hooks through `reject_numeric_param_literals()` (`time_nanosleep`,
-//!   `time_sleep_until`).
+//!   `time_sleep_until`, `syslog`) and `reject_numeric_param_literals_at()` (`openlog`).
 //!
 //! Key details:
 //! - `reject_numeric_param_literals()` refuses only an array or a non-numeric string literal at
@@ -100,13 +100,25 @@ pub(crate) fn reject_numeric_param_literals(
     input: &crate::builtins::semantics::BuiltinSemanticInput<'_>,
     expected: &[&str],
 ) -> Result<(), CompileError> {
+    let params: Vec<(usize, &str)> = expected.iter().copied().enumerate().collect();
+    reject_numeric_param_literals_at(input, &params)
+}
+
+/// Refuses, like [`reject_numeric_param_literals`], an array or a non-numeric string literal at
+/// numeric parameters that do not lead the signature: each entry is a parameter index and its
+/// type (`int`, `float`), so `openlog(string $prefix, int $flags, int $facility)` checks only
+/// indexes 1 and 2.
+pub(crate) fn reject_numeric_param_literals_at(
+    input: &crate::builtins::semantics::BuiltinSemanticInput<'_>,
+    expected: &[(usize, &str)],
+) -> Result<(), CompileError> {
     if input.args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
         return Ok(());
     }
     let Some(def) = crate::builtins::registry::lookup(input.name) else {
         return Ok(());
     };
-    for (index, ty) in expected.iter().enumerate() {
+    for &(index, ty) in expected {
         let (Some(arg), Some(arg_ty), Some((param, _))) =
             (input.args.get(index), input.arg_types.get(index), def.params.get(index))
         else {

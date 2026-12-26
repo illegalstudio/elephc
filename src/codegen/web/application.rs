@@ -122,6 +122,9 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         let intl_reset = emitter.target.extern_symbol("elephc_intl_request_reset");
         cleanup.call(emitter, &intl_reset, false);
     }
+    // The system logger a request opened closes with that request, as php-src's request
+    // shutdown does since GH-24308, after the destructors that may still have logged.
+    cleanup.call(emitter, "__rt_syslog_release", false);
     cleanup.finish(emitter);
     let done = "__rt_web_application_request_clean";
     abi::emit_branch_if_int_result_zero(emitter, done);
