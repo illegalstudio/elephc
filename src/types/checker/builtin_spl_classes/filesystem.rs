@@ -224,6 +224,7 @@ fn spl_file_object_constants() -> Vec<ClassConst> {
 fn spl_file_info_properties() -> Vec<ClassProperty> {
     vec![
         protected_storage_property("path", TypeExpr::Str),
+        storage_property_with_default("pathName", TypeExpr::Str, None),
         storage_property_with_default("fileName", TypeExpr::Str, None),
         protected_storage_property("fileClass", TypeExpr::Str),
         protected_storage_property("infoClass", TypeExpr::Str),
@@ -240,6 +241,7 @@ const CSV_CONTROL_UNSET: &str = "__elephc_csv_escape_unset__";
 fn spl_file_object_properties() -> Vec<ClassProperty> {
     vec![
         protected_storage_property("backingPath", TypeExpr::Str),
+        protected_storage_property("openMode", TypeExpr::Str),
         protected_storage_property("stream", mixed_type()),
         protected_storage_property("lines", array_type()),
         protected_storage_property("lineNumber", TypeExpr::Int),
@@ -495,6 +497,21 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
                     ))],
                     None,
                 ),
+                // Reposition via the class's own rewind()/fgets() so the temp-file buffer
+                // variant (which keeps its cursor in tempPosition, not a stream) works too:
+                // rewind, discard `line` lines, then land on the requested line number.
+                expr_stmt(method_call(this_expr(), "rewind", Vec::new())),
+                assign_stmt("__skip", int_expr(0)),
+                while_stmt(
+                    binary_expr(var_expr("__skip"), BinOp::Lt, var_expr("line")),
+                    vec![
+                        expr_stmt(method_call(this_expr(), "fgets", Vec::new())),
+                        assign_stmt(
+                            "__skip",
+                            binary_expr(var_expr("__skip"), BinOp::Add, int_expr(1)),
+                        ),
+                    ],
+                ),
                 property_assign_stmt(
                     this_expr(),
                     "lineNumber",
@@ -606,7 +623,7 @@ fn spl_temp_file_object_methods() -> Vec<ClassMethod> {
     vec![
         method_with_body(
             "__construct",
-            vec![param_default("maxMemory", TypeExpr::Int, int_expr(2_097_152))],
+            vec![param_default("maxMemory", TypeExpr::Int, int_expr(i64::MIN))],
             Some(TypeExpr::Void),
             spl_temp_file_object_construct_body(),
         ),
@@ -999,6 +1016,7 @@ fn gettype_is_array_expr(value: Expr) -> Expr {
 fn spl_file_info_construct_body() -> Vec<Stmt> {
     vec![
         property_assign_stmt(this_expr(), "path", string_copy_expr(var_expr("filename"))),
+        property_assign_stmt(this_expr(), "pathName", string_copy_expr(var_expr("filename"))),
         property_assign_stmt(
             this_expr(),
             "fileName",
@@ -1028,7 +1046,9 @@ fn spl_file_object_construct_body_with_backing(path: Expr, backing_path: Expr, m
         ),
         property_assign_stmt(this_expr(), "fileName", function_call("basename", vec![path.clone()])),
         property_assign_stmt(this_expr(), "path", string_copy_expr(path.clone())),
+        property_assign_stmt(this_expr(), "pathName", string_copy_expr(path.clone())),
         property_assign_stmt(this_expr(), "backingPath", string_copy_expr(backing_path.clone())),
+        property_assign_stmt(this_expr(), "openMode", string_copy_expr(mode.clone())),
         property_assign_stmt(
             this_expr(),
             "stream",
@@ -1064,15 +1084,24 @@ fn file_object_load_lines_body(path: Expr) -> Vec<Stmt> {
 /// Builds the SplTempFileObject constructor body.
 fn spl_temp_file_object_construct_body() -> Vec<Stmt> {
     let body = vec![
+        // php's rule: an omitted argument yields "php://temp", a negative one "php://memory",
+        // and an explicit non-negative one "php://temp/maxmemory:N" (i64::MIN marks "omitted").
         if_stmt(
-            binary_expr(var_expr("maxMemory"), BinOp::Lt, int_expr(0)),
-            vec![assign_stmt("path", string_expr("php://memory"))],
-            Some(vec![assign_stmt(
-                "path",
-                binary_expr(string_expr("php://temp/maxmemory:"), BinOp::Concat, var_expr("maxMemory")),
+            binary_expr(var_expr("maxMemory"), BinOp::StrictEq, int_expr(i64::MIN)),
+            vec![assign_stmt("path", string_expr("php://temp"))],
+            Some(vec![if_stmt(
+                binary_expr(var_expr("maxMemory"), BinOp::Lt, int_expr(0)),
+                vec![assign_stmt("path", string_expr("php://memory"))],
+                Some(vec![assign_stmt(
+                    "path",
+                    binary_expr(string_expr("php://temp/maxmemory:"), BinOp::Concat, var_expr("maxMemory")),
+                )]),
             )]),
         ),
         property_assign_stmt(this_expr(), "path", string_copy_expr(var_expr("path"))),
+        property_assign_stmt(this_expr(), "pathName", string_copy_expr(var_expr("path"))),
+        property_assign_stmt(this_expr(), "fileName", string_copy_expr(var_expr("path"))),
+        property_assign_stmt(this_expr(), "openMode", string_expr("wb")),
         property_assign_stmt(this_expr(), "backingPath", string_expr("")),
         property_assign_stmt(this_expr(), "stream", null_expr()),
         property_assign_stmt(this_expr(), "lines", empty_array_expr()),
@@ -1085,7 +1114,15 @@ fn spl_temp_file_object_construct_body() -> Vec<Stmt> {
         property_assign_stmt(this_expr(), "escape", string_expr("\\")),
         property_assign_stmt(this_expr(), "__elephcCsvEscapeSet", bool_expr(false)),
         property_assign_stmt(this_expr(), "maxLineLen", int_expr(0)),
-        property_assign_stmt(this_expr(), "tempMaxMemory", var_expr("maxMemory")),
+        property_assign_stmt(
+            this_expr(),
+            "tempMaxMemory",
+            crate::synthetic_class::e_ternary(
+                binary_expr(var_expr("maxMemory"), BinOp::StrictEq, int_expr(i64::MIN)),
+                int_expr(2_097_152),
+                var_expr("maxMemory"),
+            ),
+        ),
         property_assign_stmt(this_expr(), "tempBuffer", string_expr("")),
         property_assign_stmt(this_expr(), "tempPosition", int_expr(0)),
         property_assign_stmt(this_expr(), "tempSpilled", bool_expr(false)),
