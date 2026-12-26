@@ -8,6 +8,7 @@
 //! - Pure means no bits; observable operations must survive dead-code passes.
 
 use crate::ir::{Effects, Op, RuntimeFnId};
+use crate::types::PhpType;
 
 /// Every direct output opcode can cross into a throwing hosted PHP callback.
 #[test]
@@ -341,4 +342,41 @@ fn int_boundary_conversions_may_warn() {
     for op in [Op::EnumBackingStringToInt, Op::EnumBackingMixedToInt, Op::ReturnBoundaryMixedToInt] {
         assert!(op.default_effects().contains(Effects::MAY_WARN | Effects::MAY_THROW), "{op:?}");
     }
+}
+
+/// A comparison is a user-code boundary exactly when its operand types can pair an object with a
+/// string, including inside arrays; every other pair keeps the opcode's default effects.
+#[test]
+fn object_string_comparisons_are_user_code_boundaries() {
+    let object = PhpType::Object("Stringy".to_string());
+    let list = |ty: &PhpType| PhpType::Array(Box::new(ty.clone()));
+    for op in [Op::LooseEq, Op::LooseNotEq, Op::PhpRelCmp, Op::Spaceship] {
+        for (left, right) in [
+            (object.clone(), PhpType::Str),
+            (object.clone(), PhpType::Mixed),
+            (PhpType::Mixed, PhpType::Mixed),
+            (PhpType::Str, PhpType::Mixed),
+            (object.clone(), object.clone()),
+            (list(&object), list(&PhpType::Str)),
+        ] {
+            assert_eq!(op.comparison_effects(&left, &right), Effects::all(), "{op:?} {left:?} {right:?}");
+            assert_eq!(op.comparison_effects(&right, &left), Effects::all(), "{op:?} {right:?} {left:?}");
+        }
+        for (left, right) in [
+            (PhpType::Str, PhpType::Str),
+            (object.clone(), PhpType::Int),
+            (PhpType::Mixed, PhpType::Int),
+            (list(&PhpType::Int), list(&PhpType::Str)),
+        ] {
+            assert_eq!(
+                op.comparison_effects(&left, &right), op.default_effects(), "{op:?} {left:?} {right:?}",
+            );
+        }
+    }
+    let mixed_min_max = Op::min_max_effects(&[PhpType::Int, object, PhpType::Str]);
+    assert_eq!(mixed_min_max, Effects::all());
+    assert_eq!(
+        Op::min_max_effects(&[PhpType::Int, PhpType::Str, PhpType::Float]),
+        Op::MixedMinMax.default_effects(),
+    );
 }

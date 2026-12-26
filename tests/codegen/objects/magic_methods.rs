@@ -650,8 +650,8 @@ var_dump(empty($x));
 /// exercising every supported magic method end to end.
 ///
 /// The expectation is the example's whole stdout, so editing the example without
-/// editing this string fails here. The last four lines are the `__toString()`
-/// contexts: `implode()` renders the object element through the same conversion
+/// editing this string fails here. The last four lines compare a converted object with a
+/// string. The four before them are the `__toString()` contexts: `implode()` renders the object element through the same conversion
 /// the interpolation, concatenation and `(string)` cast beside it use, which is
 /// the shape the boxed-object cast fix restored. Verified byte-identical to host
 /// PHP 8.5.10.
@@ -674,6 +674,10 @@ fn test_example_magic_methods_compiles_and_runs() {
             "interp:  @ada\n",
             "concat:  @ada\n",
             "cast:    @ada\n",
+            "equal:   yes\n",
+            "ordered: -1\n",
+            "found:   yes\n",
+            "switch:  matched\n",
         )
     );
 }

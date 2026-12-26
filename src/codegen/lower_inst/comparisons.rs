@@ -1065,6 +1065,9 @@ fn is_string_ordering_pair(lhs_ty: &PhpType, rhs_ty: &PhpType) -> bool {
 /// Leaves the normalized ordering result in the integer result register and an IEEE
 /// unordered flag in the secondary scratch register. Spaceship ignores the flag; relational
 /// consumers use it to map every NaN predicate to `false` as PHP requires.
+///
+/// An object ordered against a string runs its `__toString()`, so the temporary boxes of such
+/// a pair stay on the exception cleanup chain until this function releases them.
 fn emit_runtime_ordering_compare(
     ctx: &mut FunctionContext<'_>,
     lhs: ValueId,
@@ -1078,10 +1081,25 @@ fn emit_runtime_ordering_compare(
     let right_direct = direct_ordering_scalar(ctx, rhs, rhs_ty)?;
     let left_box_temp = !is_mixed_like(lhs_ty) && left_direct.is_none();
     let right_box_temp = !is_mixed_like(rhs_ty) && right_direct.is_none();
+    let may_throw = crate::ir::Op::comparison_may_call_to_string(lhs_ty, rhs_ty);
+    let left_guard = left_box_temp && may_throw;
+    let right_guard = right_box_temp && may_throw;
+    let guard_size = crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
+    let left_guard_bytes = usize::from(left_guard) * guard_size;
+    let guard_bytes = left_guard_bytes + usize::from(right_guard) * guard_size;
+    if guard_bytes > 0 {
+        abi::emit_reserve_temporary_stack(ctx.emitter, guard_bytes);
+    }
     stage_ordering_operand(ctx, lhs, lhs_ty, left_direct.is_some())?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if left_guard {
+        super::callable_guards::guard_saved_owner(ctx.emitter, 16, 0);
+    }
     stage_ordering_operand(ctx, rhs, rhs_ty, right_direct.is_some())?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if right_guard {
+        super::callable_guards::guard_saved_owner(ctx.emitter, 32 + left_guard_bytes, 0);
+    }
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1117,15 +1135,21 @@ fn emit_runtime_ordering_compare(
         Arch::AArch64 => abi::emit_push_reg(ctx.emitter, "x1"),
         Arch::X86_64 => abi::emit_push_reg(ctx.emitter, "rdx"),
     }
+    if left_guard {
+        super::callable_guards::unguard_saved_owner(ctx.emitter, 96);
+    }
     if left_box_temp {
         decref_mixed_temp_at(ctx, 80);
+    }
+    if right_guard {
+        super::callable_guards::unguard_saved_owner(ctx.emitter, 96 + left_guard_bytes);
     }
     if right_box_temp {
         decref_mixed_temp_at(ctx, 64);
     }
     abi::emit_pop_reg(ctx.emitter, abi::secondary_scratch_reg(ctx.emitter));
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-    abi::emit_release_temporary_stack(ctx.emitter, 64);
+    abi::emit_release_temporary_stack(ctx.emitter, 64 + guard_bytes);
     Ok(())
 }
 

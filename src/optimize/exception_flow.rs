@@ -912,7 +912,7 @@ impl ExceptionFlowAnalysis {
                 for (patterns, body) in cases {
                     for pattern in patterns {
                         thrown = thrown.combined(operand(pattern));
-                        if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern) {
+                        if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern, pattern.span) {
                             thrown = thrown.combined(ThrownTypes::unknown());
                         }
                     }
@@ -1070,7 +1070,7 @@ impl ExceptionFlowAnalysis {
                         .combined(self.internal_conversion_throws(right));
                 } else if let Some(class_name) = binary_op_exact_throw_type(left, op, right) {
                     thrown = thrown.combined(ThrownTypes::exact(class_name));
-                } else if binary_op_has_dynamic_throw(left, op, right) {
+                } else if binary_op_has_dynamic_throw(left, op, right, expr.span) {
                     thrown = thrown.combined(ThrownTypes::unknown());
                 }
                 if effects::array_arithmetic_candidate(left, op, right) {
@@ -1663,11 +1663,10 @@ fn binary_op_exact_throw_type(
 }
 
 /// Returns whether an operator may fail but runtime operand types prevent an exact class claim.
-fn binary_op_has_dynamic_throw(left: &Expr, op: &BinOp, right: &Expr) -> bool {
+fn binary_op_has_dynamic_throw(left: &Expr, op: &BinOp, right: &Expr, span: Span) -> bool {
     match op {
-        BinOp::Eq | BinOp::NotEq => {
-            !effects::literal_scalar_operand(left) || !effects::literal_scalar_operand(right)
-        }
+        BinOp::Eq | BinOp::NotEq | BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq
+        | BinOp::Spaceship => effects::comparison_may_run_user_code(left, op, right, span),
         BinOp::Div | BinOp::Mod => !matches!(
             &right.kind,
             ExprKind::IntLiteral(value) if *value != 0

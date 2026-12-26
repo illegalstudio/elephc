@@ -453,7 +453,10 @@ impl EvalValuesHook {
                 }
                 _ => Err(EvalStatus::RuntimeFatal),
             },
-            Self::Clamp => three_args(evaluated_args, values, eval_clamp_result),
+            Self::Clamp => match evaluated_args {
+                [value, min, max] => eval_clamp_result(*value, *min, *max, context, values),
+                _ => Err(EvalStatus::RuntimeFatal),
+            },
             Self::Core => {
                 eval_core_values_result(name, evaluated_args, lexical_scope, context, values)
             }
@@ -587,8 +590,8 @@ impl EvalValuesHook {
             },
             Self::Log2 => one_arg(evaluated_args, values, eval_log2_result),
             Self::Log10 => one_arg(evaluated_args, values, eval_log10_result),
-            Self::Max => eval_max_result(evaluated_args, values),
-            Self::Min => eval_min_result(evaluated_args, values),
+            Self::Max => eval_max_result(evaluated_args, context, values),
+            Self::Min => eval_min_result(evaluated_args, context, values),
             Self::MtRand => eval_mt_rand_values_result(evaluated_args, values),
             Self::NetworkEnv => {
                 eval_network_env_values_result(name, evaluated_args, context, values)

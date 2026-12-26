@@ -78,7 +78,8 @@ fn test_eliminate_dead_code_prunes_truthy_switch_cases_and_default() {
     assert!(default.is_none());
 }
 
-/// Verifies DCE removes falsy scalar labels (0 and "") from a switch when the subject is known truthy (flag variable).
+/// Verifies DCE removes falsy scalar labels (0 and null) from a switch when the subject is known truthy (flag variable).
+/// A `""` label stays: a truthy object whose `__toString()` returns `""` equals it.
 #[test]
 fn test_eliminate_dead_code_prunes_falsy_scalar_labels_from_truthy_switch_subject() {
     let program = vec![Stmt::new(
@@ -100,7 +101,7 @@ fn test_eliminate_dead_code_prunes_falsy_scalar_labels_from_truthy_switch_subjec
                             subject: Expr::var("flag"),
                             cases: vec![
                                 (
-                                    vec![Expr::int_lit(0), Expr::string_lit("")],
+                                    vec![Expr::int_lit(0), Expr::new(ExprKind::Null, Span::dummy())],
                                     vec![Stmt::echo(Expr::int_lit(7)), Stmt::new(StmtKind::Break(1), Span::dummy())],
                                 ),
                                 (

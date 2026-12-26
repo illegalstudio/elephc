@@ -1825,6 +1825,27 @@ pub fn scalar_param_guard_reads_receiver(encoded: &str) -> bool {
         .is_some_and(|(_, table)| table.split('\u{1d}').next() == Some("o"))
 }
 
+/// Runtime kinds whose pairing makes a loose or ordering comparison call `__toString()`.
+#[derive(Clone, Copy, PartialEq)]
+enum ComparedKind {
+    /// Any PHP object.
+    Object,
+    /// A PHP string.
+    Str,
+}
+
+/// Reports whether a value of `ty`, or an element of an array of that type, can hold `kind`.
+fn type_may_reach(ty: &PhpType, kind: ComparedKind) -> bool {
+    match ty.codegen_repr() {
+        PhpType::Mixed | PhpType::Iterable => true,
+        PhpType::Object(_) => kind == ComparedKind::Object,
+        PhpType::Str => kind == ComparedKind::Str,
+        PhpType::Array(value) | PhpType::AssocArray { value, .. } => type_may_reach(&value, kind),
+        PhpType::Union(members) => members.iter().any(|member| type_may_reach(member, kind)),
+        _ => false,
+    }
+}
+
 impl Op {
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
@@ -2219,6 +2240,40 @@ impl Op {
             PhpType::Object(_) => Effects::all(),
             _ => Self::Cast.default_effects(),
         }
+    }
+
+    /// Reports whether comparing two operands with `==`, `<` or `<=>` can reach an object paired
+    /// with a string, which PHP compares by calling the object's `__toString()`.
+    ///
+    /// Arrays compare element by element and objects property by property, so a pair nested in
+    /// two arrays counts, and so do two objects, whose property types are not visible here.
+    pub fn comparison_may_call_to_string(lhs: &PhpType, rhs: &PhpType) -> bool {
+        (type_may_reach(lhs, ComparedKind::Object) && type_may_reach(rhs, ComparedKind::Str))
+            || (type_may_reach(lhs, ComparedKind::Str) && type_may_reach(rhs, ComparedKind::Object))
+            || (type_may_reach(lhs, ComparedKind::Object) && type_may_reach(rhs, ComparedKind::Object))
+    }
+
+    /// Returns the exact effects of a loose or ordering comparison of `lhs` with `rhs`.
+    ///
+    /// A pair that can call `__toString()` runs arbitrary PHP code; every other pair keeps the
+    /// opcode's default effects. The validator accepts exactly these two values.
+    pub fn comparison_effects(self, lhs: &PhpType, rhs: &PhpType) -> Effects {
+        if Self::comparison_may_call_to_string(lhs, rhs) {
+            Effects::all()
+        } else {
+            self.default_effects()
+        }
+    }
+
+    /// Returns the exact effects of a `mixed_min_max` selection over operands of these types.
+    ///
+    /// The selection orders its operands pairwise like `<`, so the same object-with-string rule
+    /// applies: one such pair makes it a user-code boundary.
+    pub fn min_max_effects(operands: &[PhpType]) -> Effects {
+        let may_call = operands.iter().enumerate().any(|(index, left)| {
+            operands[index + 1..].iter().any(|right| Self::comparison_may_call_to_string(left, right))
+        });
+        if may_call { Effects::all() } else { Self::MixedMinMax.default_effects() }
     }
 
     /// Returns the exact effects of a `prop_get` or `prop_set` on a `packed class` record.

@@ -11,17 +11,31 @@
 //! - The optional `strict` (3rd) argument selects PHP `===` membership; omitted or
 //!   false strictness uses PHP `==` semantics, including boxed array parameters.
 
+use crate::builtins::semantics::{
+    membership_effects, runtime_fn_semantics, BuiltinEffects, BuiltinSemanticInput, BuiltinSemantics,
+};
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
+use crate::ir::RuntimeFnId;
 use crate::types::checker::builtins::arrays::boxed_value_may_hold_array;
 use crate::types::PhpType;
 
 builtin! {
     contract: "in_array",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::InArray,
-    ),
+    semantics: in_array_semantics(),
+}
+
+/// Builds the descriptor whose effects depend on whether an element can call `__toString()`.
+const fn in_array_semantics() -> BuiltinSemantics {
+    let mut semantics = runtime_fn_semantics(RuntimeFnId::InArray);
+    semantics.effects = BuiltinEffects::Shared(effects);
+    semantics
+}
+
+/// Reports a user-code boundary only for operands that can pair an object with a string.
+fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
+    membership_effects(RuntimeFnId::InArray, input)
 }
 
 /// Validates that the second argument is an array and returns `Bool`.

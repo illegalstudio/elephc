@@ -380,6 +380,7 @@ pub(crate) struct LoweringSnapshot {
     integer_local_declarations: HashSet<String>,
     conditional_local_declarations: HashSet<String>,
     numeric_proof_sealed: bool,
+    object_string_selections: Vec<(Span, Vec<ValueId>)>,
     pointer_reference_bindings: usize,
     typed_reference_bindings: usize,
 }
@@ -769,6 +770,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Set on replay only (`numeric_storage::lower_body`); `lower_assign` then records such a seed
     /// as `int`, so the loop reads the counter exactly as after a `$j = 0` seed.
     pub(crate) int_seed_bindings: HashMap<String, HashSet<usize>>,
+    /// Lowered `min()`/`max()` selections whose operand types can pair an object with a string,
+    /// with their operands before any protection (`numeric_storage::lower_body`).
+    pub(crate) object_string_selections: Vec<(Span, Vec<ValueId>)>,
+    /// Call spans of the selections above taken to compare only numbers in this trial.
+    pub(crate) numeric_selection_sites: HashSet<Span>,
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
@@ -981,6 +987,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
+            object_string_selections: Vec::new(),
+            numeric_selection_sites: HashSet::new(),
             pointer_reference_bindings: Vec::new(),
             typed_reference_bindings: Vec::new(),
             call_description: None,
@@ -1068,6 +1076,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             integer_local_declarations: self.integer_local_declarations.clone(),
             conditional_local_declarations: self.conditional_local_declarations.clone(),
             numeric_proof_sealed: self.numeric_proof_sealed,
+            object_string_selections: self.object_string_selections.clone(),
             pointer_reference_bindings: self.pointer_reference_bindings.len(),
             typed_reference_bindings: self.typed_reference_bindings.len(),
         }
@@ -1193,6 +1202,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.integer_local_declarations = snapshot.integer_local_declarations;
         self.conditional_local_declarations = snapshot.conditional_local_declarations;
         self.numeric_proof_sealed = snapshot.numeric_proof_sealed;
+        self.object_string_selections = snapshot.object_string_selections;
     }
 
     /// Returns the canonical PHP source path associated with this lowered body, if known.
@@ -6417,6 +6427,11 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             return None;
         };
         self.data.strings.get(data.as_raw() as usize).cloned()
+    }
+
+    /// Reads the numeric selection sites of the current lowering trial.
+    fn selection_is_numeric(&self, span: Span) -> bool {
+        self.numeric_selection_sites.contains(&span)
     }
 
     /// Records that a forwarded string value owns nothing of its own.

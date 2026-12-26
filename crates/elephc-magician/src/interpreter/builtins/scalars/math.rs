@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Runtime cells remain opaque and ordering stays delegated to
-//!   `RuntimeValueOps::compare`.
+//!   `eval_comparison_condition()`.
 
 use super::super::super::*;
 
@@ -14,6 +14,7 @@ use super::super::super::*;
 pub(in crate::interpreter) fn eval_min_max_selected(
     evaluated_args: &[RuntimeCellHandle],
     op: EvalBinOp,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some((&first, rest)) = evaluated_args.split_first() else {
@@ -21,7 +22,7 @@ pub(in crate::interpreter) fn eval_min_max_selected(
     };
     let mut selected = first;
     for candidate in rest {
-        if eval_comparison_condition(op, *candidate, selected, values)? {
+        if eval_comparison_condition(op, *candidate, selected, context, values)? {
             selected = *candidate;
         }
     }

@@ -133,7 +133,7 @@ fn lower_compare_values(
     } else if matches!(opcode, Op::ICmp) {
         lhs = coerce_to_int(ctx, lhs, left);
         rhs = coerce_to_int(ctx, rhs, right);
-    } else if matches!(opcode, Op::PhpRelCmp) && object_ordering {
+    } else if matches!(opcode, Op::PhpRelCmp | Op::Spaceship) && object_ordering {
         // The shared ordering helper dispatches on runtime tags. A plain object slot and a
         // null slot are not tagged; box them so `__rt_php_compare` sees their runtime kinds
         // instead of rejecting the operands.
@@ -152,11 +152,15 @@ fn lower_compare_values(
         None
     };
     let php_type = if matches!(op, BinOp::Spaceship) { PhpType::Int } else { PhpType::Bool };
-    let local_guards = if matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    // An object compared with a string calls its `__toString()`, for ordering as for equality.
+    let effects = comparison_effects(ctx, opcode, lhs.value, rhs.value);
+    let may_unwind = matches!(opcode, Op::LooseEq | Op::LooseNotEq)
+        || matches!(opcode, Op::PhpRelCmp | Op::Spaceship) && effects.contains(Effects::MAY_THROW);
+    let local_guards = if may_unwind {
         ctx.guard_owned_local_views(&[lhs, rhs], expr.span)
     } else { Vec::new() };
     // Numeric conversion can call a throwing warning handler before operand cleanup.
-    let comparison_pins = if pin_operands && matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    let comparison_pins = if pin_operands && may_unwind {
         pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span)
     } else { Vec::new() };
     let result = ctx.emit_value(
@@ -164,7 +168,7 @@ fn lower_compare_values(
         vec![lhs.value, rhs.value],
         immediate,
         php_type,
-        opcode.default_effects(),
+        effects,
         Some(expr.span),
     );
     unpin_in_flight_owners(ctx, comparison_pins, expr.span);
@@ -180,6 +184,24 @@ fn lower_compare_values(
         release_binary_operand_temporary(ctx, rhs, expr.span);
     }
     result
+}
+
+/// Returns the effects of one comparison opcode over its lowered operands.
+///
+/// Only the loose and ordering opcodes can reach an object paired with a string.
+pub(in crate::ir_lower) fn comparison_effects(
+    ctx: &LoweringContext<'_, '_>,
+    opcode: Op,
+    lhs: ValueId,
+    rhs: ValueId,
+) -> Effects {
+    if !matches!(opcode, Op::LooseEq | Op::LooseNotEq | Op::PhpRelCmp | Op::Spaceship) {
+        return opcode.default_effects();
+    }
+    opcode.comparison_effects(
+        &ctx.builder.value_php_type(lhs),
+        &ctx.builder.value_php_type(rhs),
+    )
 }
 
 /// Returns whether an operand carries a runtime tag that must select PHP's ordering rule.
