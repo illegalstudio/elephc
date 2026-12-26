@@ -26,6 +26,11 @@ pub(in crate::codegen::lower_inst) fn lower_nullsafe_prop_get(
     if !nullable {
         return lower_prop_get(ctx, inst);
     }
+    // `__get` answers a name this scope may not reach; the boxed ladder answers a null receiver
+    // with null in silence, which is the nullsafe short-circuit.
+    if super::known_property_reads::inaccessible_property_routes_to_magic_get(ctx, &class_name, &property) {
+        return lower_mixed_prop_get(ctx, inst, object, &property);
+    }
     let slot = resolve_property_slot_for_class(ctx, &class_name, &property, inst)?;
     let null_label = ctx.next_label("nullsafe_prop_null");
     let done_label = ctx.next_label("nullsafe_prop_done");
@@ -91,7 +96,10 @@ pub(super) fn lower_object_dynamic_prop_get_with_null_guard(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    emit_dynamic_property_on_null_warning(ctx, property_value)?;
+    // `isset()`, `empty()` and `??` are silent on a null receiver; only a value read warns.
+    if property_fetch_mode(inst).uses_magic_get() {
+        emit_dynamic_property_on_null_warning(ctx, property_value)?;
+    }
     // Property reads keep the legacy zero-float miss shape: their null result is never
     // re-tested for null the way a silent `??` element read is.
     super::super::arrays::emit_array_get_null_fallback(ctx, &inst.result_php_type.codegen_repr(), false);

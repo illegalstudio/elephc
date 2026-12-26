@@ -760,6 +760,70 @@ pub fn property_name_shadows_ancestor_private_slot(
         == PropertyNameResolution::Dynamic
 }
 
+/// How a read of an inaccessible declared property is answered by `__get()`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InaccessiblePropertyGetter {
+    /// The PHP type of the read.
+    pub result_type: PhpType,
+    /// Every class the receiver can be at run time answers from `__get()` with that same type, so
+    /// the read is an ordinary virtual call. Otherwise it must be dispatched per runtime class.
+    pub uniform: bool,
+}
+
+/// Returns how `__get()` answers a read of an INACCESSIBLE declared property.
+///
+/// php consults `__get()` before it refuses a private or protected name this scope may not reach,
+/// so the read never touches the slot and must not be typed from it. `None` means the name is not
+/// inaccessible here, or the class has no getter and the read stays an access error.
+///
+/// The receiver's runtime class can be a subclass that answers differently: one that redeclares a
+/// protected name `public` reads its own slot, and an overriding getter can return another type.
+/// The type is `Mixed` whenever such a subclass exists. The checker and the EIR lowering both ask
+/// this function, so they agree on the read's type.
+pub fn inaccessible_property_getter(
+    classes: &HashMap<String, ClassInfo>,
+    class_name: &str,
+    property: &str,
+    scope: Option<&str>,
+) -> Option<InaccessiblePropertyGetter> {
+    let normalized = class_name.trim_start_matches('\\');
+    if !matches!(
+        resolve_property_name(classes, normalized, property, scope),
+        PropertyNameResolution::Inaccessible(_)
+    ) {
+        return None;
+    }
+    let getter_type = |class: &str| {
+        let info = classes.get(class)?;
+        match resolve_property_name(classes, class, property, scope) {
+            PropertyNameResolution::Inaccessible(_) => {}
+            // A subclass does not see its ancestor's private name, so `__get()` answers it there
+            // too, unless the instance can hold a dynamic property of that name.
+            PropertyNameResolution::Dynamic
+                if !info.dynamic_property_hash_is_name_addressable() => {}
+            _ => return None,
+        }
+        // The declaring class holds the refined signature; a flattened copy can predate it.
+        info.method_impl_classes
+            .get("__get")
+            .and_then(|owner| classes.get(owner)?.methods.get("__get"))
+            .or_else(|| info.methods.get("__get"))
+            .map(|getter| &getter.return_type)
+    };
+    let own = getter_type(normalized)?;
+    let uniform = classes
+        .keys()
+        .filter(|candidate| {
+            candidate.as_str() != normalized
+                && class_inherits_from(classes, candidate, normalized)
+        })
+        .all(|candidate| getter_type(candidate) == Some(own));
+    Some(InaccessiblePropertyGetter {
+        result_type: if uniform { own.clone() } else { PhpType::Mixed },
+        uniform,
+    })
+}
+
 /// Returns the scope-selected private slot for a name, when the scope owns one the receiver has.
 fn resolve_scope_private_property_name(
     classes: &HashMap<String, ClassInfo>,

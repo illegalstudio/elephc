@@ -3156,6 +3156,15 @@ fn direct_closure_return_expr_type(
                 });
             match receiver_ty {
                 Some(PhpType::Object(class)) => {
+                    // `__get()` answers a name this scope may not reach, not the slot.
+                    if let Some(getter) = crate::types::inaccessible_property_getter(
+                        ctx.classes,
+                        class.trim_start_matches('\\'),
+                        property,
+                        ctx.current_class.as_deref(),
+                    ) {
+                        return getter.result_type;
+                    }
                     if let Some(info) = ctx.classes.get(class.trim_start_matches('\\')) {
                         if let Some((_, ty)) =
                             info.properties.iter().find(|(name, _)| name == property)

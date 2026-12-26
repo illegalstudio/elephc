@@ -707,6 +707,16 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         // must match that result rather than stamp a raw object payload over the cell.
         return Some(PhpType::Mixed);
     }
+    // An inaccessible slot is never read: `__get()` answers, with its own result type.
+    if let Some(getter) = property_access::inaccessible_property_getter(ctx, normalized, property) {
+        let nullable = instance_callable_object_class_and_nullability(ctx, object)
+            .is_some_and(|(_, nullable)| nullable);
+        return Some(if nullable {
+            PhpType::Mixed
+        } else {
+            normalize_value_php_type(getter.result_type)
+        });
+    }
     // A parent's private slot precedes the child's own slot of the same name in the layout.
     let index = scoped_property_index(ctx, normalized, property)
         .or_else(|| class_info.visible_property_index(property));

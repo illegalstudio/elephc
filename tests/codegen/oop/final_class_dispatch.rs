@@ -14,7 +14,7 @@ use super::*;
 struct DispatchDirectory(crate::support::TestDir);
 
 /// Selects a function's main body without including adjacent functions or runtime data.
-fn function_body<'a>(assembly: &'a str, name: &str) -> &'a str {
+pub(super) fn function_body<'a>(assembly: &'a str, name: &str) -> &'a str {
     let start = format!("{}:\n", elephc::names::function_symbol(name));
     let end = format!("{}:", elephc::names::function_epilogue_symbol(name));
     assembly.split_once(&start).unwrap_or_else(|| panic!("missing {start}"))

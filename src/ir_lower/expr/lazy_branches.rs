@@ -203,7 +203,9 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
             || union_hook_probe_class(ctx, object.value, property).is_some() {
             return lower_initialized_property_value(ctx, object, property, value);
         }
-        if needs_probe {
+        if needs_probe
+            || super::property_access::inaccessible_getter_read_needs_probe(ctx, object.value, property)
+        {
             return lower_property_probe_from_value(ctx, object, property, value);
         }
         // A class with neither a declared slot nor a dynamic hash can never hold the name:

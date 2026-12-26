@@ -606,7 +606,11 @@ fn nullable_pointer_property_type(
     property: &str,
 ) -> Option<PhpType> {
     let class_name = instance_callable_object_class(ctx, object)?;
-    let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
+    let class_name = class_name.trim_start_matches('\\');
+    if property_access::inaccessible_property_getter(ctx, class_name, property).is_some() {
+        return None;
+    }
+    let class_info = ctx.classes.get(class_name)?;
     class_info
         .properties
         .iter()

@@ -1181,6 +1181,10 @@ runs `__unset` for its side effects. Both fire only for properties the class doe
 not declare *or cannot access from the calling scope* — a property the caller can
 see is read, tested, and removed directly, exactly as in PHP.
 
+`__get` follows the same rule. Reading a `private` or `protected` property from a
+scope that cannot access it returns the result of `__get()`, with the getter's type
+rather than the property's. Without a `__get()` the read is an access error.
+
 Contract: `__isset` and `__unset` must be non-static and public, and each takes
 exactly one argument (the property name). `__isset` returns `bool`.
 

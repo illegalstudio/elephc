@@ -115,9 +115,9 @@ pub use result::{check_with_options_and_bounds, check_with_target, check_with_ta
 pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, ThrowAccessInfo, ThrowAccessKind};
 pub use schema::{constructor_owner, visible_class_name};
 pub use schema::{
-    class_declares_private_property, class_inherits_from,
+    class_declares_private_property, class_inherits_from, inaccessible_property_getter,
     property_name_shadows_ancestor_private_slot, resolve_property_name,
-    scope_shares_class_hierarchy, PropertyNameResolution,
+    scope_shares_class_hierarchy, InaccessiblePropertyGetter, PropertyNameResolution,
 };
 pub use schema::{
     AttrArgEntry, AttrArgValue, AttrKey, ClassInfo, EnumCaseInfo, EnumCaseValue, EnumInfo,

@@ -700,6 +700,23 @@ pub(super) fn class_routes_to_magic_get(
     class_info.methods.contains_key(&php_symbol_key("__get"))
 }
 
+/// Returns whether php answers `property` from `__get` because this scope may not reach its slot.
+///
+/// Kept apart from [`class_routes_to_magic_get`]: a subclass can redeclare the name `public`, so
+/// the read must be dispatched on the runtime class instead of calling the static class's getter.
+pub(super) fn inaccessible_property_routes_to_magic_get(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    property: &str,
+) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    class_declares_method(ctx, normalized, "__get")
+        && matches!(
+            resolve_property_name_in_current_scope(ctx, normalized, property),
+            crate::types::PropertyNameResolution::Inaccessible(_)
+        )
+}
+
 /// Returns the receiver class when an undeclared property should route through `__get`.
 pub(super) fn magic_get_receiver_class(
     ctx: &FunctionContext<'_>,
