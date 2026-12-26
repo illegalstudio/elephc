@@ -71,10 +71,14 @@ struct RecursiveClosureBinding {
 }
 
 /// Lowers the top-level statement list as the synthetic `{main}` EIR function.
+///
+/// `method_global_names` holds the globals the lowered class-like methods address. `program` alone
+/// misses the names a trait method takes from the class that uses it.
 pub(crate) fn lower_main(
     program: &Program,
     module: &mut Module,
     check_result: &CheckResult,
+    method_global_names: &std::collections::HashSet<String>,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) {
@@ -85,7 +89,8 @@ pub(crate) fn lower_main(
         PhpType::Void,
     );
     function.flags.is_main = true;
-    let all_global_var_names = collect_global_var_names(program);
+    let mut all_global_var_names = collect_global_var_names(program);
+    all_global_var_names.extend(method_global_names.iter().cloned());
     let mut function_global_names =
         crate::ir_lower::program::collect_function_global_names(program);
     crate::ir_lower::program::close_function_global_names_over_calls(
@@ -147,7 +152,7 @@ pub(crate) fn lower_main(
         None,
         true,
         all_global_var_names,
-        collect_global_write_names(program),
+        module.program_global_write_names.clone(),
         Some(function_global_names),
         module.source_path.clone(),
         None,

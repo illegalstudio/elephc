@@ -180,6 +180,12 @@ A direct read of a name that was never defined emits PHP's `Warning: Undefined
 global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
 removes the binding, and `global $name` creates it with a `null` payload.
 
+A key the compiler can reduce to one constant string counts as a literal key in a
+read or a write, in functions, methods and closures alike
+(`$n = "fl" . "ag"; $GLOBALS[$n] = 1;`). A `$GLOBALS` write ends what the compiler
+knows about local variables, so assign the key variable again before a second
+access. A key inside `isset()` or `unset()` must be a literal.
+
 A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
 program-global symbols are selected by compile-time name. Nested element writes,
 appends, compound assignments and `unset()` through a literal key
