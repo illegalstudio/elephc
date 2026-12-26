@@ -25,6 +25,7 @@ mod print_r_capture;
 mod owned_tostring;
 #[path = "runtime_gc/invoker_stringable_arguments.rs"]
 mod invoker_stringable_arguments;
+mod object_string_comparison;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;

@@ -58,6 +58,7 @@ pub(in crate::interpreter) fn eval_array_sort_replacement(
     name: &str,
     array: RuntimeCellHandle,
     flags: i64,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut entries = match name {
@@ -80,6 +81,7 @@ pub(in crate::interpreter) fn eval_array_sort_replacement(
         eval_array_value_sort_entries_stable(
             &mut entries,
             matches!(name, "arsort" | "rsort"),
+            context,
             values,
         )?;
     }
@@ -241,6 +243,7 @@ pub(in crate::interpreter) fn eval_array_value_sort_entries(
 fn eval_array_value_sort_entries_stable(
     entries: &mut [EvalArraySortEntry],
     descending: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     for pass in 0..entries.len() {
@@ -249,6 +252,7 @@ fn eval_array_value_sort_entries_stable(
             let comparison = eval_array_value_sort_cmp(
                 &entries[index],
                 &entries[index + 1],
+                context,
                 values,
             )?;
             let comparison = if descending { -comparison } else { comparison };
@@ -264,12 +268,15 @@ fn eval_array_value_sort_entries_stable(
 fn eval_array_value_sort_cmp(
     left: &EvalArraySortEntry,
     right: &EvalArraySortEntry,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
     if matches!(left.sort_key, EvalArraySortKey::Object)
         || matches!(right.sort_key, EvalArraySortKey::Object)
     {
-        let result = values.spaceship(left.value, right.value)?;
+        let result = eval_comparison_result(
+            EvalBinOp::Spaceship, left.value, right.value, context, values,
+        )?;
         let comparison = values.raw_value_word(result)? as i64;
         values.release(result)?;
         return Ok(comparison);
@@ -490,7 +497,7 @@ pub(in crate::interpreter) fn eval_array_sort_declared_call(
     let (array, target, flags) =
         eval_array_sort_direct_args(name, args, context, scope, values)?;
 
-    let replacement = eval_array_sort_replacement(name, array, flags, values)?;
+    let replacement = eval_array_sort_replacement(name, array, flags, context, values)?;
     let result = values.bool_value(true)?;
     eval_write_direct_ref_target(&target, replacement, context, values, None)?;
     Ok(result)

@@ -194,7 +194,7 @@ This pass is still intentionally local and conservative. Today it focuses on:
 - local loop path summaries for known `while(false)`, `do...while(false)`, `while(true)` / `for(;;)` break exits, and branch-local loop exits that agree on scalar values
 - array-literal facts for heap-backed locals: a local assigned an all-scalar indexed/associative array literal (up to 64 entries) carries the literal as a fact, `$a[<const>]` reads fold through the same helper as inline literal access, `list(...) = $a` unpacks element facts, and `$b = $a` copies the fact because PHP array assignment is a COW value-semantics snapshot
 - targeted invalidation grounded in the memory model: a statement or expression removes only the locals it can actually write. Known local writes and `unset($var)` stay exact; `unset($a[0])` kills only `$a`; warning-capable array reads invalidate top-level global facts because a handler can modify them, while proven present literal reads and checker-proven buffer reads preserve unrelated facts; a call kills its by-ref argument roots (user function/method signatures come from a program pre-scan, builtin signatures from the registry) plus, at top level only, everything when the callee can write `global` storage (tracked transitively by the callable-effects fixed point). Callback-invoking builtins (`call_user_func`, `usort`, `array_walk`, ...) treat their arguments like an unknown callee's
-- a reference-volatility ledger backing those targeted rules: every reference-exposure point (`$t = &$s` and its lvalue roots, by-ref `foreach` array roots, by-ref closure captures, `global`/`static` declarations, by-ref arguments to user callees, `ptr($x)` address-taking, request superglobals) marks the name so it never carries a fact again
+- a reference-volatility ledger backing those targeted rules: every reference-exposure point (`$t = &$s` and its lvalue roots, by-ref `foreach` array roots, by-ref closure captures, `global`/`static` declarations, by-ref arguments to user callees, `ptr($x)` address-taking, request superglobals) marks the name so it never carries a fact again. Names bound by `global` or addressed by a literal `$GLOBALS` key anywhere in the program are marked before the walk starts, because the body that rewrites them (a `__toString()` a comparison calls, an error handler) may be declared after the reads; when the walk itself folds a computed `$GLOBALS` key into a name it had not marked, it starts again with that name marked. Dead-code elimination records no branch facts about those names either
 - never substituting a constant into a by-ref argument position, which must stay an lvalue
 - re-running constant folding on expressions after substitutions are made
 - propagating into nested bodies conservatively without trying to solve full data-flow across loops or general path-sensitive CFGs
@@ -1119,6 +1119,16 @@ EIR optimizer the same safety distinctions without asking the AST pass to
 reconstruct checker state. A runtime `eval` bridge invalidates closed-world
 subclass expansion in both layers; exact fixed constructions and statically
 bound final/private targets remain eligible for refinement.
+
+### Comparisons that call `__toString()`
+
+Comparing an object with a string runs the object's `__toString()`, so such a comparison is a
+user-code call: it has side effects, may throw and may write globals. `==` and `!=` are modeled
+that way for every non-literal operand. An ordering comparison (`<`, `<=`, `>`, `>=`, `<=>`) is only
+when the checker recorded it in `CheckResult::scalar_guard_arg_sites`, which it does when the operand
+types can pair an object with a string. `switch` and `match` pruning keeps an empty case or a
+repeated label whose comparison is observable, and no guard fact rules out a string label, because a
+truthy object can still convert to `""` or `"0"`.
 
 ### Example
 

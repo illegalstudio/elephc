@@ -415,6 +415,9 @@ fn validate_instruction_effects(
 /// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
 /// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
 /// A string `cast` of an object additionally admits exactly the effects of its `__toString()`.
+/// A loose or ordering comparison, or a min/max selection, additionally admits those same
+/// effects, attached when lowering saw operands that can pair an object with a string; later
+/// passes may narrow the operand types.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
@@ -471,7 +474,11 @@ fn validate_instruction_effects_with_operand(
     let object_string_refinement = inst.op == Op::Cast
         && inst.immediate == Some(Immediate::CastTarget(IrType::Str))
         && operand_type.is_some_and(|ty| inst.effects == Op::string_cast_effects(ty));
+    let object_comparison_refinement =
+        matches!(inst.op, Op::LooseEq | Op::LooseNotEq | Op::PhpRelCmp | Op::Spaceship | Op::MixedMinMax)
+            && inst.effects == Effects::all();
     if !inst.op.allows_effect_refinement()
+        && !object_comparison_refinement
         && !immutable_local_refinement
         && !packed_field_store_refinement
         && !array_operator_refinement
@@ -561,6 +568,26 @@ mod instruction_effect_tests {
         assert!(
             validate_instruction_effects_with_operand(id, &instruction, Some(&PhpType::Bool)).is_err()
         );
+    }
+
+    /// A comparison admits its default effects or a full user-code boundary, and nothing else.
+    #[test]
+    fn comparisons_admit_only_default_or_user_code_effects() {
+        let id = InstId::from_raw(0);
+        for op in [Op::LooseEq, Op::LooseNotEq, Op::PhpRelCmp, Op::Spaceship, Op::MixedMinMax] {
+            let mut instruction = Instruction::new(
+                op, Vec::new(), None, None, IrType::I64, PhpType::Int, Ownership::NonHeap,
+                op.default_effects(), None,
+            );
+            let accepts = |instruction: &Instruction| {
+                validate_instruction_effects_with_operand(id, instruction, Some(&PhpType::Mixed)).is_ok()
+            };
+            assert!(accepts(&instruction), "{op:?}");
+            instruction.effects = Effects::all();
+            assert!(accepts(&instruction), "{op:?}");
+            instruction.effects = Effects::PURE;
+            assert!(!accepts(&instruction), "{op:?}");
+        }
     }
 
     /// Physical initializer writes require allocation effects without weakening ordinary writes.

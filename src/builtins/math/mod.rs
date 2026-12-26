@@ -21,6 +21,7 @@ use crate::errors::CompileError;
 use crate::types::PhpType;
 
 mod min_max_gmp;
+pub(crate) use min_max_gmp::{reduces_stringable_elements, returns_detached_selection};
 
 pub mod __elephc_bcnumber_add;
 pub mod __elephc_bcnumber_ceil;

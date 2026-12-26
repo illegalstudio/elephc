@@ -440,10 +440,45 @@ impl PostTypecheckOptimizer {
         mixed_storage_locals: HashSet<String>,
         buffer_read_sites: HashSet<Span>,
     ) -> Program {
+        let declared = crate::global_decls::collect_global_var_names(&program);
+        // A computed `$GLOBALS` key names nothing until this pass folds it. When folding reveals
+        // a global the first walk did not know, reads of that name may already carry a stale
+        // constant, so the walk starts again from the original program with the name marked.
+        let original = crate::global_decls::find_dynamic_globals_key(&program)
+            .map(|_| (program.clone(), mixed_storage_locals.clone(), buffer_read_sites.clone()));
+        let propagated =
+            self.propagate_marking(program, &declared, mixed_storage_locals, buffer_read_sites);
+        let Some((program, mixed_storage_locals, buffer_read_sites)) = original else {
+            return propagated;
+        };
+        let revealed = crate::global_decls::collect_global_var_names(&propagated);
+        if revealed.is_subset(&declared) {
+            return propagated;
+        }
+        let names = declared.union(&revealed).cloned().collect();
+        self.propagate_marking(program, &names, mixed_storage_locals, buffer_read_sites)
+    }
+
+    /// Runs one propagation walk in which `global_names` never carry a constant.
+    ///
+    /// A `global` binding or a literal `$GLOBALS` key names storage that any callback can
+    /// rewrite: a comparison or conversion runs `__toString()`, a warning runs an error handler.
+    /// The names are marked before the walk, because the code that rewrites one may be declared
+    /// after the statements that read it.
+    fn propagate_marking(
+        &self,
+        program: Program,
+        global_names: &HashSet<String>,
+        mixed_storage_locals: HashSet<String>,
+        buffer_read_sites: HashSet<Span>,
+    ) -> Program {
         reset_reference_volatile();
         // Request superglobals are writable from any scope under `--web`, so they
         // can never carry propagated facts.
         for name in crate::superglobals::SUPERGLOBALS {
+            mark_reference_volatile(name);
+        }
+        for name in global_names {
             mark_reference_volatile(name);
         }
         // Install the callable effect summaries and by-ref signatures so calls to
@@ -525,7 +560,10 @@ impl PostTypecheckOptimizer {
                         with_callable_effect_analysis(&self.callable_effects, || {
                             with_exception_flow_analysis(&self.exception_flow, || {
                                 with_by_ref_signatures(self.by_ref_signatures.clone(), || {
-                                    dce_block(program)
+                                    let globals = crate::global_decls::collect_global_var_names(&program);
+                                    binding_decisions::with_program_global_names(globals, || {
+                                        dce_block(program)
+                                    })
                                 })
                             })
                         })

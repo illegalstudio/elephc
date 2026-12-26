@@ -26,7 +26,7 @@ pub(crate) struct CheckerThrownTypes(ThrownTypes);
 impl CheckerExceptionAnalysis {
     /// Reports the comparison's own throws after a switch label has been evaluated.
     pub(crate) fn switch_comparison_throws(&self, subject: &Expr, pattern: &Expr) -> CheckerThrownTypes {
-        CheckerThrownTypes(if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern) {
+        CheckerThrownTypes(if binary_op_has_dynamic_throw(subject, &BinOp::Eq, pattern, pattern.span) {
             ThrownTypes::unknown()
         } else { ThrownTypes::default() })
     }
@@ -190,6 +190,9 @@ impl CheckerThrownTypes {
             // An assignment expression whose value a declared scalar local checks, or an `int`
             // local's overflowing step (`Checker::bind_declared_scalar_local`).
             Self(self.0.combined(ThrownTypes::exact("TypeError")))
+        } else if matches!(expr.kind, ExprKind::BinaryOp { .. }) && sites.contains(&expr.span) {
+            // An ordering comparison that can call an object's `__toString()`.
+            Self(self.0.combined(ThrownTypes::unknown()))
         } else { self }
     }
 

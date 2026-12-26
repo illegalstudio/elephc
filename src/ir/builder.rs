@@ -327,6 +327,12 @@ impl<'f> Builder<'f> {
         }
     }
 
+    /// Gives an instruction its opcode's default effects after a later proof ruled out more.
+    pub fn reset_default_effects(&mut self, inst: InstId) {
+        let inst = &mut self.func.instructions[inst.as_raw() as usize];
+        inst.effects = inst.op.default_effects();
+    }
+
     /// Neutralizes exception guards for provisional local owners that stayed borrowed.
     ///
     /// Concrete container loads are treated as possible owners until every store has fixed the

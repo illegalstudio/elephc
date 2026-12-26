@@ -444,3 +444,29 @@ fn test_function_effects_keep_declared_int_return_verification() {
     assert_eq!(effects["relay"], Effect::PURE);
     assert!(effects["shadowed"].may_throw);
 }
+
+/// Verifies `==` is always modeled as a user-code call, and an ordering comparison only at a
+/// site where the checker found operands that can pair an object with a string.
+#[test]
+fn test_comparisons_model_to_string_calls() {
+    let site = Span::new(7, 3);
+    let compare = |op: BinOp, span: Span| {
+        expr_effect(&Expr::new(
+            ExprKind::BinaryOp {
+                left: Box::new(Expr::new(ExprKind::Variable("o".to_string()), Span::dummy())),
+                op,
+                right: Box::new(Expr::new(ExprKind::StringLiteral("abc".into()), Span::dummy())),
+            },
+            span,
+        ))
+    };
+    let _sites = install_scalar_guard_arg_sites([site].into_iter().collect());
+    for op in [BinOp::Eq, BinOp::NotEq, BinOp::Lt, BinOp::LtEq, BinOp::Gt, BinOp::GtEq, BinOp::Spaceship] {
+        let effect = compare(op.clone(), site);
+        assert!(effect.may_throw && effect.has_side_effects && effect.writes_globals, "{op:?}");
+    }
+    for op in [BinOp::Lt, BinOp::GtEq, BinOp::Spaceship, BinOp::StrictEq] {
+        let effect = compare(op.clone(), Span::dummy());
+        assert!(!effect.may_throw && !effect.has_side_effects, "{op:?}");
+    }
+}

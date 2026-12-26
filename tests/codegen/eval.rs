@@ -18,6 +18,7 @@ mod buffers;
 mod declaring_class_reflectors;
 mod early_binding;
 mod enum_loose_comparison;
+mod object_string_comparison;
 mod invoker_sharing;
 mod json_enums;
 mod literal_catalog;

@@ -608,6 +608,22 @@ fn test_error_comparison_mixing_string_and_number() {
     );
 }
 
+/// Verifies that ordering an object against a number or another object is still rejected.
+///
+/// Only the string pairing is ordered, through `__toString()`; the object needs no such method
+/// for the program to compile, because PHP then ranks it above the string.
+#[test]
+fn test_error_ordering_object_with_number_or_object() {
+    for comparison in ["$o < 1", "1.5 >= $o", "$o < new N", "$o > [1]"] {
+        expect_error(
+            &format!(
+                "<?php class N {{ function __toString(): string {{ return \"a\"; }} }} $o = new N; echo {comparison};"
+            ),
+            "Comparison operators require numeric or string operands",
+        );
+    }
+}
+
 /// Verifies that `xor` with no right-hand side produces an "Unexpected token" error.
 #[test]
 fn test_error_word_logical_missing_rhs() {

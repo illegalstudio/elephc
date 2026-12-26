@@ -32,14 +32,15 @@ pub(in crate::interpreter) fn eval_builtin_max(
         context,
         scope,
         values,
-        |args, _, _, values| eval_max_result(args, values),
+        |args, context, _, values| eval_max_result(args, context, values),
     )
 }
 
 /// Applies PHP `max()` to already evaluated values.
 pub(in crate::interpreter) fn eval_max_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_min_max_selected(evaluated_args, EvalBinOp::Gt, values)
+    eval_min_max_selected(evaluated_args, EvalBinOp::Gt, context, values)
 }

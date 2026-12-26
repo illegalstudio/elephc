@@ -31,8 +31,10 @@
 //!   beyond 2^53 can compare equal there where PHP compares them exactly. Two STRINGS
 //!   no longer share that deviation: `__rt_str_smart_cmp` classifies each side and
 //!   compares two integer strings as `zend_long`.
-//! - Known deviations: arrays, objects, resources and callables only rank above the
-//!   scalar tags and compare equal to each other.
+//! - An object against a string compares its `__toString()` result, so the helper may run user
+//!   code and throw. Without that method the object ranks above the string on either side.
+//! - Known deviations: arrays, other objects, resources and callables only rank above
+//!   the scalar tags and compare equal to each other.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -42,7 +44,8 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 /// `x0`/`x1`/`x2` and `x3`/`x4`/`x5`, x86_64 `rdi`/`rsi`/`rdx` and
 /// `rcx`/`r8`/`r9` — and the result is `-1`, `0` or `1` in `x0`/`rax`.
 /// `x1`/`rdx` returns 1 when the comparison encountered unordered NaN and 0 otherwise.
-/// String payloads stay borrowed: the helper never releases or persists them.
+/// String payloads stay borrowed: the helper never releases or persists them. The strings
+/// an object conversion creates are released before returning.
 pub fn emit_php_compare(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_php_truthy_x86_64(emitter);
@@ -238,10 +241,53 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
 
     // -- containers, objects, resources and callables --
     emitter.label("__rt_pcmp_nonscalar");
+    // -- an object against a string compares its __toString() result --
+    emitter.instruction("cmp x0, #6");                                          // is the left operand an object?
+    emitter.instruction("b.ne __rt_pcmp_left_not_object");                      // only the right operand can still be one
+    emitter.instruction("cmp x3, #1");                                          // is the right operand a string?
+    emitter.instruction("b.eq __rt_pcmp_left_object");                          // convert the left operand
+    emitter.instruction("b __rt_pcmp_rank");                                    // other pairs use the coarse ranking
+    emitter.label("__rt_pcmp_left_not_object");
+    emitter.instruction("cmp x3, #6");                                          // is the right operand an object?
+    emitter.instruction("b.ne __rt_pcmp_rank");                                 // other pairs use the coarse ranking
+    emitter.instruction("cmp x0, #1");                                          // is the left operand a string?
+    emitter.instruction("b.eq __rt_pcmp_right_object");                         // convert the right operand
+    emitter.label("__rt_pcmp_rank");
     emitter.instruction("orr x11, x9, x10");                                    // is exactly one operand a comparable scalar?
     emitter.instruction("cbz x11, __rt_pcmp_zero");                             // two non-scalars are reported equal (documented limitation)
     emitter.instruction("cbz x9, __rt_pcmp_pos");                               // a non-scalar left operand ranks above a scalar
     emitter.instruction("b __rt_pcmp_neg");                                     // a non-scalar right operand ranks above a scalar
+
+    // -- object versus string: both sides become strings this frame owns --
+    emitter.label("__rt_pcmp_left_object");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // pass the raw left object
+    emitter.instruction("ldp x1, x2, [sp, #32]");                               // pass the borrowed right string
+    emitter.instruction("bl __rt_object_string_operand");                       // x0 = converted flag, x1/x2 = owned string
+    emitter.instruction("cbz x0, __rt_pcmp_pos");                               // an object without __toString() ranks above the string
+    emitter.instruction("stp x1, x2, [sp, #8]");                                // compare the converted string as the left operand
+    emitter.instruction("str x3, [sp, #32]");                                   // compare the owned copy of the right string
+    emitter.instruction("b __rt_pcmp_object_strings");                          // run the shared string ordering
+    emitter.label("__rt_pcmp_right_object");
+    emitter.instruction("ldr x0, [sp, #32]");                                   // pass the raw right object
+    emitter.instruction("ldp x1, x2, [sp, #8]");                                // pass the borrowed left string
+    emitter.instruction("bl __rt_object_string_operand");                       // x0 = converted flag, x1/x2 = owned string
+    emitter.instruction("cbz x0, __rt_pcmp_neg");                               // an object without __toString() ranks above the string
+    emitter.instruction("stp x1, x2, [sp, #32]");                               // compare the converted string as the right operand
+    emitter.instruction("str x3, [sp, #8]");                                    // compare the owned copy of the left string
+    emitter.label("__rt_pcmp_object_strings");
+    emitter.instruction("ldp x1, x2, [sp, #8]");                                // load the left string pointer and length
+    emitter.instruction("ldp x3, x4, [sp, #32]");                               // load the right string pointer and length
+    emitter.instruction("bl __rt_str_smart_cmp");                               // apply PHP's full string-versus-string ordering
+    emitter.instruction("str x0, [sp, #56]");                                   // save the ordering across the release
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the owned left string
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it after the comparison
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the owned right string
+    emitter.instruction("bl __rt_heap_free_safe");                              // release it after the comparison
+    emitter.instruction("ldr x0, [sp, #56]");                                   // reload the ordering
+    emitter.instruction("cmp x0, #0");                                          // normalize the three-way result onto the shared exits
+    emitter.instruction("b.lt __rt_pcmp_neg");                                  // the left string sorts first
+    emitter.instruction("b.gt __rt_pcmp_pos");                                  // the right string sorts first
+    emitter.instruction("b __rt_pcmp_zero");                                    // both strings compare equal
 
     // -- both operands are numbers: promote to double --
     emitter.label("__rt_pcmp_numeric");
@@ -588,12 +634,62 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
 
     // -- containers, objects, resources and callables --
     emitter.label("__rt_pcmp_nonscalar");
+    // -- an object against a string compares its __toString() result --
+    emitter.instruction("cmp rdi, 6");                                          // is the left operand an object?
+    emitter.instruction("jne __rt_pcmp_left_not_object");                       // only the right operand can still be one
+    emitter.instruction("cmp rcx, 1");                                          // is the right operand a string?
+    emitter.instruction("je __rt_pcmp_left_object");                            // convert the left operand
+    emitter.instruction("jmp __rt_pcmp_rank");                                  // other pairs use the coarse ranking
+    emitter.label("__rt_pcmp_left_not_object");
+    emitter.instruction("cmp rcx, 6");                                          // is the right operand an object?
+    emitter.instruction("jne __rt_pcmp_rank");                                  // other pairs use the coarse ranking
+    emitter.instruction("cmp rdi, 1");                                          // is the left operand a string?
+    emitter.instruction("je __rt_pcmp_right_object");                           // convert the right operand
+    emitter.label("__rt_pcmp_rank");
     emitter.instruction("mov rax, r10");                                        // copy the left predicate for the combined tests
     emitter.instruction("or rax, r11");                                         // is exactly one operand a comparable scalar?
     emitter.instruction("jz __rt_pcmp_zero");                                   // two non-scalars are reported equal (documented limitation)
     emitter.instruction("test r10, r10");                                       // is the left operand the non-scalar one?
     emitter.instruction("jz __rt_pcmp_pos");                                    // a non-scalar left operand ranks above a scalar
     emitter.instruction("jmp __rt_pcmp_neg");                                   // a non-scalar right operand ranks above a scalar
+
+    // -- object versus string: both sides become strings this frame owns --
+    emitter.label("__rt_pcmp_left_object");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the raw left object
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // pass the borrowed right string bytes
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // pass the borrowed right string length
+    emitter.instruction("call __rt_object_string_operand");                     // rax = converted flag, rdi/rdx = owned string
+    emitter.instruction("test rax, rax");                                       // did the class convert to a string?
+    emitter.instruction("jz __rt_pcmp_pos");                                    // an object without __toString() ranks above the string
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // compare the converted string as the left operand
+    emitter.instruction("mov QWORD PTR [rbp - 40], rsi");                       // compare the owned copy of the right string
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // store its length beside the bytes
+    emitter.instruction("jmp __rt_pcmp_object_strings");                        // run the shared string ordering
+    emitter.label("__rt_pcmp_right_object");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // pass the raw right object
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the borrowed left string bytes
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // pass the borrowed left string length
+    emitter.instruction("call __rt_object_string_operand");                     // rax = converted flag, rdi/rdx = owned string
+    emitter.instruction("test rax, rax");                                       // did the class convert to a string?
+    emitter.instruction("jz __rt_pcmp_neg");                                    // an object without __toString() ranks above the string
+    emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // compare the converted string as the right operand
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // compare the owned copy of the left string
+    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // store its length beside the bytes
+    emitter.label("__rt_pcmp_object_strings");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // load the left string pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // load the left string length
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // load the right string pointer
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // load the right string length
+    emitter.instruction("call __rt_str_smart_cmp");                             // apply PHP's full string-versus-string ordering
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the ordering across the release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the owned left string
+    emitter.instruction("call __rt_heap_free_safe");                            // release it after the comparison
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the owned right string
+    emitter.instruction("call __rt_heap_free_safe");                            // release it after the comparison
+    emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                         // normalize the three-way result onto the shared exits
+    emitter.instruction("jl __rt_pcmp_neg");                                    // the left string sorts first
+    emitter.instruction("jg __rt_pcmp_pos");                                    // the right string sorts first
+    emitter.instruction("jmp __rt_pcmp_zero");                                  // both strings compare equal
 
     // -- both operands are numbers: promote to double --
     emitter.label("__rt_pcmp_numeric");

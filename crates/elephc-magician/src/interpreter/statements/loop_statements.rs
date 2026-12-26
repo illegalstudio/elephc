@@ -7,6 +7,8 @@
 //! Key details:
 //! - Break/continue control, foreach array/object/iterator traversal, and key materialization are preserved.
 //! - By-value foreach owns its evaluated receiver through every body exit and retires it afterward.
+//! - A `switch` over a variable reads it again for every label, because a label or a `__toString()`
+//!   call can assign it; any other subject is evaluated once and owned until the switch ends.
 
 use super::*;
 
@@ -49,7 +51,26 @@ pub(in crate::interpreter) fn execute_switch_stmt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    let subject = eval_expr(expr, context, scope, values)?;
+    if matches!(expr, EvalExpr::LoadVar(_)) {
+        return execute_switch_cases(expr, None, cases, context, scope, values);
+    }
+    let subject = eval_owned_expr(expr, context, scope, values)?;
+    let result = execute_switch_cases(expr, Some(subject), cases, context, scope, values);
+    retire_statement_owner(result, subject, context, values)
+}
+
+/// Selects the matching case and runs it with fallthrough.
+///
+/// `captured` is the subject the caller evaluated and owns. Without it `expr` is a variable that
+/// is read again after each label has been evaluated.
+fn execute_switch_cases(
+    expr: &EvalExpr,
+    captured: Option<RuntimeCellHandle>,
+    cases: &[EvalSwitchCase],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalControl, EvalStatus> {
     let mut default_index = None;
     let mut matched_index = None;
     for (index, case) in cases.iter().enumerate() {
@@ -59,9 +80,18 @@ pub(in crate::interpreter) fn execute_switch_stmt(
             }
             continue;
         };
-        let condition = eval_expr(condition, context, scope, values)?;
-        let matches = values.compare(EvalBinOp::LooseEq, subject, condition)?;
-        if values.truthy(matches)? {
+        let matches = if let Some(subject) = captured {
+            with_eval_operands(&[condition], context, scope, values, |args, context, _, values| {
+                eval_comparison_result(EvalBinOp::LooseEq, subject, args[0], context, values)
+            })?
+        } else {
+            with_eval_operands(&[condition, expr], context, scope, values, |args, context, _, values| {
+                eval_comparison_result(EvalBinOp::LooseEq, args[1], args[0], context, values)
+            })?
+        };
+        let matched = values.truthy(matches);
+        let released = values.release(matches);
+        if matched.and_then(|matched| released.map(|()| matched))? {
             matched_index = Some(index);
             break;
         }
@@ -80,6 +110,26 @@ pub(in crate::interpreter) fn execute_switch_stmt(
         }
     }
     Ok(EvalControl::None)
+}
+
+/// Releases the value a statement owned through its body, keeping the body's own error first.
+fn retire_statement_owner(
+    result: Result<EvalControl, EvalStatus>,
+    owner: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalControl, EvalStatus> {
+    let released = eval_release_value(context, values, owner);
+    match (result, released) {
+        (Ok(control), Ok(())) => Ok(control),
+        (Err(status), _) => Err(status),
+        (Ok(control), Err(status)) => {
+            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
+                let _ = eval_release_value(context, values, value);
+            }
+            Err(status)
+        }
+    }
 }
 
 /// Executes a PHP `do/while` loop, evaluating the condition after every body run.
@@ -170,17 +220,7 @@ pub(in crate::interpreter) fn execute_foreach_stmt(
         }
         _ => Err(EvalStatus::RuntimeFatal),
     })();
-    let released = eval_release_value(context, values, array);
-    match (result, released) {
-        (Ok(control), Ok(())) => Ok(control),
-        (Err(status), _) => Err(status),
-        (Ok(control), Err(status)) => {
-            if let EvalControl::Return(value) | EvalControl::Throw(value) = control {
-                let _ = eval_release_value(context, values, value);
-            }
-            Err(status)
-        }
-    }
+    retire_statement_owner(result, array, context, values)
 }
 
 /// Executes `foreach` over a PHP array value using insertion-order runtime hooks.

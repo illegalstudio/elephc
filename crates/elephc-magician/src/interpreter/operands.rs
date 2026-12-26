@@ -134,9 +134,10 @@ pub(in crate::interpreter) fn eval_comparison_condition(
     op: EvalBinOp,
     left: RuntimeCellHandle,
     right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let comparison = values.compare(op, left, right)?;
+    let comparison = eval_comparison_result(op, left, right, context, values)?;
     let result = values.truthy(comparison);
     let released = values.release(comparison);
     result.and_then(|result| released.map(|()| result))

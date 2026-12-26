@@ -354,6 +354,11 @@ pub trait BuiltinLoweringContext {
         None
     }
 
+    /// Returns whether the `min()`/`max()` call at `span` was proven to compare only numbers.
+    fn selection_is_numeric(&self, _span: Span) -> bool {
+        false
+    }
+
     /// Marks an already emitted string value as borrowed from the operand it forwards.
     ///
     /// Guards such as `StrNulGuard` return their operand unchanged, so the result must not
@@ -956,6 +961,25 @@ fn path_argument_may_throw(argument: &PathArgument, input: &BuiltinSemanticInput
     input.arg_types.get(argument.index).is_none_or(|ty| {
         matches!(ty.codegen_repr(), PhpType::Str | PhpType::Mixed | PhpType::Union(_))
     })
+}
+
+/// Resolves the effects of a loose membership scan, `in_array()` or `array_search()`.
+///
+/// An object compared with a string runs the object's `__toString()`, so a call whose needle and
+/// elements can form that pair is a user-code boundary: it may throw and write any state. Every
+/// other call, and one with a literal `true` for `$strict`, keeps the target's own summary.
+pub(crate) fn membership_effects(target: RuntimeFnId, input: &BuiltinSemanticInput<'_>) -> Effects {
+    let strict = input.args.get(2).is_some_and(|arg| {
+        matches!(arg.kind, crate::parser::ast::ExprKind::BoolLiteral(true))
+    });
+    let (Some(needle), Some(haystack)) = (input.arg_types.first(), input.arg_types.get(1)) else {
+        return target.effects() | RuntimeFnId::Implode.effects();
+    };
+    if strict || !crate::ir::Op::comparison_may_call_to_string(needle, haystack) {
+        return target.effects();
+    }
+    // The same user-code surface `implode()` has for its own `__toString()` calls.
+    target.effects() | RuntimeFnId::Implode.effects()
 }
 
 /// Resolves a builtin's declared effects and adds weak float-to-int diagnostics.

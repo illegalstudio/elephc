@@ -176,6 +176,7 @@ impl Checker {
                         "Comparison operators require numeric or string operands",
                     ));
                 }
+                self.record_ordering_to_string_site(&lt, &rt, expr.span);
                 Ok(PhpType::Bool)
             }
             BinOp::StrictEq | BinOp::StrictNotEq => {
@@ -216,6 +217,7 @@ impl Checker {
                         "Spaceship operator requires numeric or string operands",
                     ));
                 }
+                self.record_ordering_to_string_site(&lt, &rt, expr.span);
                 Ok(PhpType::Int)
             }
             BinOp::NullCoalesce => {
@@ -227,6 +229,15 @@ impl Checker {
                     Ok(lt)
                 }
             }
+        }
+    }
+
+    /// Records an ordering comparison that can call an object's `__toString()`, so the AST
+    /// optimizer and the exception summaries keep it observable. It shares the runtime-guard
+    /// sites: lowering acts only on boxed or array values there, and a comparison yields neither.
+    fn record_ordering_to_string_site(&mut self, lt: &PhpType, rt: &PhpType, span: Span) {
+        if crate::ir::Op::comparison_may_call_to_string(lt, rt) {
+            self.record_scalar_guard_arg_site(span);
         }
     }
 
@@ -1751,14 +1762,32 @@ fn is_numeric_operand_type(checker: &Checker, ty: &PhpType) -> bool {
 }
 
 /// Returns `true` when an ordering comparison (`<`, `<=`, `>`, `>=`, `<=>`) of `lt` and `rt`
-/// takes the string leg: two strings, or a string beside a `mixed` value, whose run-time
-/// kind `__rt_php_compare` resolves as it does for `mixed` beside a number. A string beside a
-/// concrete number stays a type error.
+/// takes the string leg: two strings, a string beside a `mixed` value, whose run-time
+/// kind `__rt_php_compare` resolves as it does for `mixed` beside a number, or an object beside
+/// something that may be a string, which PHP orders by the object's `__toString()`. A string
+/// beside a concrete number stays a type error.
 fn orders_as_strings(lt: &PhpType, rt: &PhpType) -> bool {
     matches!(
         (lt, rt),
         (PhpType::Str, PhpType::Str) | (PhpType::Str, PhpType::Mixed) | (PhpType::Mixed, PhpType::Str)
-    )
+    ) || orders_object_with_string(lt, rt)
+        || orders_object_with_string(rt, lt)
+}
+
+/// Returns `true` when `object` may hold an object, `string` may hold a string, and neither can
+/// hold anything but objects, strings, `null` or a `mixed` value.
+fn orders_object_with_string(object: &PhpType, string: &PhpType) -> bool {
+    let members = |ty: &PhpType| match ty {
+        PhpType::Union(members) => members.clone(),
+        single => vec![single.clone()],
+    };
+    let (object, string) = (members(object), members(string));
+    let orderable = |ty: &PhpType| {
+        matches!(ty, PhpType::Object(_) | PhpType::Str | PhpType::Mixed | PhpType::Void)
+    };
+    object.iter().chain(&string).all(orderable)
+        && object.iter().any(|ty| matches!(ty, PhpType::Object(_)))
+        && string.iter().any(|ty| matches!(ty, PhpType::Str | PhpType::Mixed))
 }
 
 /// Returns `true` if `ty` is a valid operand type for arithmetic operators (`+ - * / % **`).

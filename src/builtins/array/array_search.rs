@@ -12,16 +12,30 @@
 //!   works positionally and as a named argument, and is honoured by `lower_array_search`.
 //! - `strict` does not change the result type: PHP still returns the found key or `false`.
 
+use crate::builtins::semantics::{
+    membership_effects, runtime_fn_semantics, BuiltinEffects, BuiltinSemanticInput, BuiltinSemantics,
+};
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
+use crate::ir::RuntimeFnId;
 use crate::types::PhpType;
 
 builtin! {
     contract: "array_search",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArraySearch,
-    ),
+    semantics: array_search_semantics(),
+}
+
+/// Builds the descriptor whose effects depend on whether an element can call `__toString()`.
+const fn array_search_semantics() -> BuiltinSemantics {
+    let mut semantics = runtime_fn_semantics(RuntimeFnId::ArraySearch);
+    semantics.effects = BuiltinEffects::Shared(effects);
+    semantics
+}
+
+/// Reports a user-code boundary only for operands that can pair an object with a string.
+fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
+    membership_effects(RuntimeFnId::ArraySearch, input)
 }
 
 /// Validates haystack is an array and returns the key-or-false union type.

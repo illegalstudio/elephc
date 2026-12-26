@@ -291,7 +291,7 @@ fn eval_dynamic_array_sort_call(
     let Some(target) = array.ref_target.as_ref() else {
         return Ok(None);
     };
-    let replacement = eval_array_sort_replacement(name, array.value, flags, values)?;
+    let replacement = eval_array_sort_replacement(name, array.value, flags, context, values)?;
     let result = values.bool_value(true)?;
     eval_write_direct_ref_target(target, replacement, context, values, None)?;
     Ok(Some(result))

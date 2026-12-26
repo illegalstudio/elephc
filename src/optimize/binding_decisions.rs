@@ -46,6 +46,9 @@ thread_local! {
     static ACTIVE_BINDING_DECISION_SPANS: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Local names the checker compiled as boxed `mixed` storage, for one optimizer run.
     static ACTIVE_MIXED_STORAGE_LOCALS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Names that some body binds with `global` or addresses through a literal `$GLOBALS` key,
+    /// active while dead-code elimination runs.
+    static ACTIVE_PROGRAM_GLOBAL_NAMES: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     /// Store sites that box a local on one path of a branch (`CheckResult::branch_boxed_store_sites`).
     static ACTIVE_BRANCH_BOXED_STORE_SITES: RefCell<HashSet<Span>> = RefCell::new(HashSet::new());
     /// Property reads whose receiver is a nullable object union (`CheckResult::nullable_property_read_sites`).
@@ -187,6 +190,26 @@ pub(crate) fn branch_boxed_store_sites() -> Option<HashSet<Span>> {
         let sites = slot.borrow();
         (!sites.is_empty()).then(|| sites.clone())
     })
+}
+
+/// Installs `names` as the active program-global names for the duration of `f`.
+pub(crate) fn with_program_global_names<R>(names: HashSet<String>, f: impl FnOnce() -> R) -> R {
+    ACTIVE_PROGRAM_GLOBAL_NAMES.with(|slot| {
+        let previous = slot.replace(names);
+        let result = f();
+        slot.replace(previous);
+        result
+    })
+}
+
+/// Returns whether another body can rewrite `name` through program-global storage.
+pub(crate) fn is_program_global_name(name: &str) -> bool {
+    ACTIVE_PROGRAM_GLOBAL_NAMES.with(|slot| slot.borrow().contains(name))
+}
+
+/// Returns the active program-global names.
+pub(crate) fn program_global_names() -> Vec<String> {
+    ACTIVE_PROGRAM_GLOBAL_NAMES.with(|slot| slot.borrow().iter().cloned().collect())
 }
 
 /// Installs `sites` as the active nullable property-read sites for the duration of `f`.
