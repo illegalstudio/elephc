@@ -260,6 +260,12 @@ pub(super) fn instance_method_sort_callback_target(
             owner, callback.name
         )));
     };
+    if callback_method_is_open(ctx, callback)? {
+        return Err(CodegenIrError::unsupported(format!(
+            "{} '{}' selected by the receiver's runtime class",
+            owner, callback.name
+        )));
+    }
     let visible_arg_types = visible_arg_types.ok_or_else(|| {
         CodegenIrError::unsupported(format!(
             "{} '{}' with dynamic callback argument shape",

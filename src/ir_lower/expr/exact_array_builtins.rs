@@ -367,7 +367,7 @@ fn splice_hash(
 }
 
 /// Returns the value expression of a positional or named argument.
-fn argument_value(arg: &Expr) -> &Expr {
+pub(super) fn argument_value(arg: &Expr) -> &Expr {
     match &arg.kind {
         ExprKind::NamedArg { value, .. } => value,
         _ => arg,
@@ -375,7 +375,7 @@ fn argument_value(arg: &Expr) -> &Expr {
 }
 
 /// Evaluates `source` into a fresh local recorded in `temps` and returns a read of it.
-fn bind_temp(
+pub(super) fn bind_temp(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
     temps: &mut Vec<(String, PhpType)>,
@@ -389,13 +389,13 @@ fn bind_temp(
 }
 
 /// Stores `source` in the local `name`, in the storage its type `ty` declares.
-fn assign_local(ctx: &mut LoweringContext<'_, '_>, name: &str, ty: PhpType, source: &Expr) {
+pub(super) fn assign_local(ctx: &mut LoweringContext<'_, '_>, name: &str, ty: PhpType, source: &Expr) {
     let value = lower_expr(ctx, source);
     store_value_into_temp(ctx, name, ty, value, source.span);
 }
 
 /// Releases a generated local once its value is no longer read.
-fn release_slot(ctx: &mut LoweringContext<'_, '_>, name: &str, ty: PhpType, span: Span) {
+pub(super) fn release_slot(ctx: &mut LoweringContext<'_, '_>, name: &str, ty: PhpType, span: Span) {
     let slot = ctx.declare_local(name, ty);
     ctx.emit_void(
         Op::ReleaseLocalSlot,
@@ -408,17 +408,17 @@ fn release_slot(ctx: &mut LoweringContext<'_, '_>, name: &str, ty: PhpType, span
 
 /// Builds a builtin call at `span`. The span is an argument's, never a call's, so no checker
 /// result type is filed under it and the result type comes from the operands.
-fn call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
+pub(super) fn call(name: &str, args: Vec<Expr>, span: Span) -> Expr {
     Expr::new(ExprKind::FunctionCall { name: Name::from(name), args }, span)
 }
 
 /// Builds a cast of `value` to `target` at `span`.
-fn cast(target: CastType, value: Expr, span: Span) -> Expr {
+pub(super) fn cast(target: CastType, value: Expr, span: Span) -> Expr {
     Expr::new(ExprKind::Cast { target, expr: Box::new(value) }, span)
 }
 
 /// Builds a binary operation at `span`.
-fn binary(op: BinOp, left: Expr, right: Expr, span: Span) -> Expr {
+pub(super) fn binary(op: BinOp, left: Expr, right: Expr, span: Span) -> Expr {
     Expr::new(ExprKind::BinaryOp { left: Box::new(left), op, right: Box::new(right) }, span)
 }
 

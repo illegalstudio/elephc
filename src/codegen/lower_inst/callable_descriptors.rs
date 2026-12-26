@@ -290,6 +290,8 @@ fn emit_called_class_static_method_descriptor(
 }
 
 /// Emits a runtime descriptor for receiver-bound `object::method` first-class callables.
+///
+/// The receiver's runtime class selects the method when the callable is created, as PHP does.
 pub(super) fn emit_instance_method_first_class_callable(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -315,73 +317,9 @@ pub(super) fn emit_instance_method_first_class_callable(
         )));
     };
     let normalized_class = class_name.trim_start_matches('\\').to_string();
-    let method_key = php_symbol_key(method_name);
-    let class_info = ctx
-        .module
-        .class_infos
-        .get(normalized_class.as_str())
-        .ok_or_else(|| {
-            CodegenIrError::unsupported(format!(
-                "instance first-class callable '{}' with unknown receiver class '{}'",
-                target, normalized_class
-            ))
-        })?;
-    let sig = class_info
-        .methods
-        .get(&method_key)
-        .ok_or_else(|| {
-            CodegenIrError::unsupported(format!(
-                "instance first-class callable '{}' with unknown method",
-                target
-            ))
-        })?
-        .clone();
-    let impl_class = class_info
-        .method_impl_classes
-        .get(&method_key)
-        .cloned()
-        .unwrap_or_else(|| normalized_class.clone());
-    // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
-    // Start needs its dedicated argument array; state predicates need a hidden state operand.
-    let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
-        .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
-        return Err(CodegenIrError::unsupported(format!(
-            "instance first-class callable '{}' without emitted method body",
-            target
-        )));
-    }
-    let receiver_ty = PhpType::Object(normalized_class.clone());
-    let captures = vec![("receiver".to_string(), receiver_ty.clone(), false)];
-    let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig)?;
-    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
-        ctx.module, &impl_class, &method_key, false,
-    );
-    let invoker_label = emit_runtime_callable_invoker_in_class(
-        ctx, &sig, &captures, owns_string_return, true, Some(&impl_class),
-    );
-    let declared_name = format!(
-        "{}::{}",
-        impl_class,
-        super::callables::declared_method_name(ctx, &impl_class, &normalized_class, &method_key, method_name),
-    );
-    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
-        ctx.data,
-        &entry_label,
-        Some(&declared_name),
-        callable_descriptor::CALLABLE_DESC_KIND_FIRST_CLASS,
-        Some(&sig),
-        &captures,
-        &[],
-        callable_descriptor::CallableDescriptorInvocation::method(
-            callable_descriptor::CallableDescriptorShape::InstanceMethod,
-            Some(normalized_class),
-            method_name,
-        ),
-        Some(&invoker_label),
-    );
-    emit_runtime_descriptor_with_receiver_capture(ctx, &descriptor_label, receiver, &receiver_ty)?;
+    super::callables::receiver_targets::emit_receiver_method_descriptor(
+        ctx, receiver, &normalized_class, method_name,
+    )?;
     // `$o->m(...)` is a Closure in PHP and consumes an object handle. The acquire
     // sits here rather than inside the shared descriptor helper because that helper
     // also builds the internal adapter for calling an `__invoke`-able object, and

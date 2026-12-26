@@ -826,6 +826,40 @@ fn promote_tagged_reference_local_argument(
     ctx.promote_local_tagged_ref_storage(name, param_ty);
 }
 
+/// Gives locals passed to a method callable the storage its by-reference parameters require.
+///
+/// The descriptor of the selected method can adapt a boxed local to its own parameter, but not a
+/// raw one such as an `array<int>` bound to `array &$a`. An override's by-reference parameters
+/// match the static method's, so the static signature decides, as in a direct method call.
+pub(super) fn prepare_descriptor_reference_locals(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+) {
+    let regular = crate::types::call_args::regular_param_count(sig);
+    for (position, arg) in args.iter().enumerate() {
+        let (index, place) = match &arg.kind {
+            // A spread supplies an unknown number of parameters.
+            ExprKind::Spread(_) => return,
+            ExprKind::NamedArg { name, value } => {
+                let Some(index) = crate::types::call_args::named_param_index(sig, regular, name)
+                else {
+                    continue;
+                };
+                (index, value.as_ref())
+            }
+            _ => (position, arg),
+        };
+        if index >= regular || !matches!(place.kind, ExprKind::Variable(_)) {
+            continue;
+        }
+        if lower_by_ref_array_arg_with_signature(ctx, sig, index, place).is_none() {
+            promote_boxed_reference_local_argument(ctx, sig, index, place);
+            promote_tagged_reference_local_argument(ctx, sig, index, place);
+        }
+    }
+}
+
 /// Applies the selected constructor's storage contract after dynamic class dispatch.
 fn constructor_argument_owns_mixed_reference(ctx: &LoweringContext<'_, '_>, index: usize) -> bool {
     let Some((class, method)) = ctx.call_description.as_deref().and_then(|name| name.rsplit_once("::")) else {

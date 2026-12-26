@@ -535,6 +535,31 @@ where
     Ok(())
 }
 
+/// Calls a descriptor-backed array callback runtime for a `[$object, 'method']` callback,
+/// resolving the method from the receiver's runtime class and releasing the resolved descriptor.
+pub(super) fn lower_callable_array_callback_runtime<F>(
+    ctx: &mut FunctionContext<'_>,
+    callback: ValueId,
+    visible_arg_types: Vec<PhpType>,
+    return_ty: PhpType,
+    owner: &str,
+    mut emit_call: F,
+) -> Result<()>
+where
+    F: FnMut(&mut FunctionContext<'_>, &str, usize) -> Result<()>,
+{
+    let wrapper_label = emit_descriptor_callback_wrapper(ctx, visible_arg_types, return_ty);
+    super::super::super::callables::emit_runtime_callable_array_descriptor_value(
+        ctx, callback, owner,
+    )?;
+    let descriptor_reg = abi::int_result_reg(ctx.emitter);
+    let env_bytes = reserve_descriptor_callback_env_from_reg(ctx, descriptor_reg);
+    emit_call(ctx, &wrapper_label, env_bytes)?;
+    release_descriptor_callback_env_preserving_result(ctx);
+    abi::emit_release_temporary_stack(ctx.emitter, env_bytes);
+    Ok(())
+}
+
 /// Dispatches a runtime string callback name to a descriptor-backed array callback runtime.
 pub(super) fn lower_runtime_string_descriptor_callback<F>(
     ctx: &mut FunctionContext<'_>,

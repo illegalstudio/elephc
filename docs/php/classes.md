@@ -889,7 +889,7 @@ Rules:
 - `new readonly class { ... }` is supported.
 
 ## Override rules
-An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. As in PHP, an instance method may append trailing optional parameters:
+An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. A variadic parameter may be renamed, and its element type may only widen (`int ...$ids` may become `int|string ...$keys`, not `string ...$keys`). As in PHP, an instance method may append trailing optional parameters:
 
 ```php
 <?php

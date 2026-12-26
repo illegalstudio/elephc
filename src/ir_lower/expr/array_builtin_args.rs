@@ -524,6 +524,9 @@ fn lower_planned_builtin_call_args(
     }
     let argument_lowering = crate::builtins::registry::lookup(&canonical)
         .map(|def| def.spec.semantics.argument_lowering)
+        // `composed_array_builtins` lowered every exact-`array` local before this point.
+        .filter(|lowering| !matches!(lowering,
+            crate::builtins::semantics::BuiltinArgumentLowering::ExactArrayLocal(_)))
         .unwrap_or(crate::builtins::semantics::BuiltinArgumentLowering::Standard);
     // `proc_open()` boxes every operand for its prelude helper, which applies php-src's
     // strict or coercive conversions itself: binding a `string|false` cwd to the contract's

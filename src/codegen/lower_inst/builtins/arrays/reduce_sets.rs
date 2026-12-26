@@ -97,6 +97,27 @@ pub(crate) fn lower_array_walk(ctx: &mut FunctionContext<'_>, inst: &Instruction
             store_true_builtin_result(ctx, inst)?;
             return Ok(());
         }
+        _ if callable_array_method_is_open(ctx, callback, "array_walk callback")? => {
+            lower_callable_array_callback_runtime(
+                ctx,
+                callback,
+                visible,
+                PhpType::Void,
+                "array_walk",
+                |ctx, wrapper_label, env_bytes| {
+                    let callback_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+                    let array_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 1);
+                    let env_arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 2);
+                    abi::emit_symbol_address(ctx.emitter, callback_arg_reg, wrapper_label);
+                    ctx.load_value_to_reg(array, array_arg_reg)?;
+                    load_static_callback_env_arg(ctx, env_arg_reg, env_bytes);
+                    abi::emit_call_label(ctx.emitter, walk_helper);
+                    Ok(())
+                },
+            )?;
+            store_true_builtin_result(ctx, inst)?;
+            return Ok(());
+        }
         _ => {}
     }
     let callback_binding = static_sort_callback_binding(
@@ -139,6 +160,9 @@ fn array_walk_passes_key(ctx: &FunctionContext<'_>, callback: ValueId) -> Result
     let Some(callback) = recovered else {
         return Ok(true);
     };
+    if super::callback_method_is_open(ctx, &callback)? {
+        return Ok(true);
+    }
     if let Some(callee) = ctx.callable_function_by_name(&callback.name) {
         return Ok(
             callee.params.iter().any(|param| param.variadic)

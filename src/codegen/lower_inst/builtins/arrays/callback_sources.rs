@@ -23,6 +23,47 @@ pub(super) enum StaticCallbackOperandKind {
     FirstClassCallable,
 }
 
+/// Returns whether a recovered callback is a bound method whose body the receiver's runtime class
+/// selects, so only the descriptor created for it names the code to run.
+pub(super) fn callback_method_is_open(
+    ctx: &FunctionContext<'_>,
+    callback: &StaticCallbackName,
+) -> Result<bool> {
+    let (Some(("object", method)), Some(receiver)) =
+        (callback.name.rsplit_once("::"), callback.receiver)
+    else {
+        return Ok(false);
+    };
+    let PhpType::Object(class_name) = ctx.value_php_type(receiver)?.codegen_repr() else {
+        return Ok(false);
+    };
+    Ok(crate::codegen::lower_inst::callables::receiver_targets::receiver_method_is_open(
+        ctx,
+        class_name.trim_start_matches('\\'),
+        &php_symbol_key(method),
+    ))
+}
+
+/// Returns whether a callback is a `[$object, 'method']` literal whose method body the
+/// receiver's runtime class selects.
+pub(super) fn callable_array_method_is_open(
+    ctx: &FunctionContext<'_>,
+    callback: ValueId,
+    owner: &str,
+) -> Result<bool> {
+    let is_callable_array = matches!(
+        ctx.value_php_type(callback)?.codegen_repr(),
+        PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Mixed | PhpType::Str)
+    );
+    if !is_callable_array {
+        return Ok(false);
+    }
+    match static_callable_array_callback_name(ctx, callback, owner)? {
+        Some(callback) => callback_method_is_open(ctx, &callback),
+        None => Ok(false),
+    }
+}
+
 /// Returns a static callback name from a string literal or `foo(...)` descriptor instruction.
 pub(super) fn static_callback_name_operand(
     ctx: &FunctionContext<'_>,
@@ -87,7 +128,8 @@ pub(super) fn static_callback_source_instruction<'a>(
 
 /// Returns whether a callback operand can use the static callback binding path.
 pub(super) fn static_callback_operand_is_recoverable(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
-    static_callback_source_instruction(ctx, value, "static callback probe").is_ok()
+    static_callback_name_operand(ctx, value, "static callback probe")
+        .is_ok_and(|callback| !callback_method_is_open(ctx, &callback).unwrap_or(true))
 }
 
 /// Returns true when a callback operand is a dynamic callable local, such as a parameter.

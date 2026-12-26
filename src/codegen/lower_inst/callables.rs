@@ -42,6 +42,7 @@ use super::{
 use crate::codegen::{CodegenIrError, Result};
 
 mod instance_expr;
+pub(super) mod receiver_targets;
 pub(super) mod results;
 mod scope;
 mod scope_probe;

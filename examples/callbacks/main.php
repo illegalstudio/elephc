@@ -479,3 +479,26 @@ function describe_length(string $label, int $count): string {
 }
 
 echo "coerced arguments: " . describe_length(7, "3") . "\n";
+
+// `$object->method(...)` binds the method of the object's runtime class, not of its declared type.
+interface ValueFormatter {
+    public function format(string $value): string;
+}
+
+class Plain implements ValueFormatter {
+    public function format(string $value): string {
+        return $value;
+    }
+}
+
+class Bracketed extends Plain {
+    public function format(string $value): string {
+        return "[" . $value . "]";
+    }
+}
+
+function format_all(ValueFormatter $formatter): string {
+    return implode(" ", array_map($formatter->format(...), ["a", "b"]));
+}
+
+echo "bound methods: " . format_all(new Plain()) . ", " . format_all(new Bracketed()) . "\n";

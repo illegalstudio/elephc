@@ -450,7 +450,7 @@ pub(super) fn class_is_same_or_subclass(
 }
 
 /// Returns whether a class's emitted `__toString` can reach the optional elephc-phar bridge.
-fn phar_archive_helper_class(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+pub(super) fn phar_archive_helper_class(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
     let key = class_name.trim_start_matches('\\').to_ascii_lowercase();
     matches!(key.as_str(), "phar" | "phardata" | "pharfileinfo")
         || class_is_same_or_subclass(ctx, class_name, "Phar")

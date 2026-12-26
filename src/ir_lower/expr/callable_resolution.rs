@@ -537,6 +537,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                composed_array_builtins::lower_composed_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
             if let Some(sig) = sig.as_ref() {
                 // A callable reaching `array_unshift` binds its property receiver at argument
                 // position, exactly like the direct call.
@@ -759,6 +764,9 @@ pub(super) fn resolve_instance_method_callable(
     direct_call: bool,
 ) -> Option<StaticCallableBinding> {
     let class_name = instance_callable_object_class(ctx, object)?;
+    let class_name = super::scoped_values::private_callable_scope(ctx, &class_name, &method)
+        .filter(|_| !direct_call)
+        .unwrap_or(class_name);
     let method_key = php_symbol_key(&method);
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
@@ -767,6 +775,36 @@ pub(super) fn resolve_instance_method_callable(
         signature,
         direct_call,
     })
+}
+
+/// Returns whether a bound method callable may run an override of the method its receiver's
+/// static type names, in which case only the created descriptor knows the invoked signature.
+pub(super) fn instance_callable_dispatches_on_runtime_class(
+    ctx: &LoweringContext<'_, '_>,
+    target: &StaticCallableBinding,
+) -> bool {
+    let StaticCallableBinding::InstanceMethod { object, method, direct_call: false, .. } = target
+    else {
+        return false;
+    };
+    instance_callable_object_class(ctx, object)
+        .is_some_and(|class_name| receiver_method_is_open(ctx, &class_name, method))
+}
+
+/// Returns whether the runtime class of an object typed `class_name` can select a body for
+/// `method`, called from the current scope, other than the one `class_name` names.
+pub(super) fn receiver_method_is_open(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method: &str,
+) -> bool {
+    crate::types::receiver_methods::runtime_class_selects_method(
+        ctx.classes,
+        ctx.interfaces,
+        class_name,
+        &php_symbol_key(method),
+        ctx.current_class.as_deref(),
+    )
 }
 
 /// Returns a static callable only when it can be lowered without descriptor state.
