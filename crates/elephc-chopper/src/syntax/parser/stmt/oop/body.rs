@@ -80,11 +80,7 @@ pub(in crate::syntax::parser::stmt) fn parse_interface_decl(
         &Token::RBrace,
         "Expected '}' at end of interface",
     )?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(span, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::InterfaceDecl {
@@ -120,11 +116,7 @@ pub(in crate::syntax::parser::stmt) fn parse_trait_decl(
     let (trait_uses, properties, methods, constants, _cases) =
         parse_class_like_body(tokens, pos, "trait", false)?;
     expect_token(tokens, pos, &Token::RBrace, "Expected '}' at end of trait")?;
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    let span = Span::with_end_from(span, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::TraitDecl {
@@ -528,6 +520,8 @@ fn parse_optional_property_type(
             | Some(Token::False)
             | Some(Token::True)
             | Some(Token::Null)
+            | Some(Token::Self_)
+            | Some(Token::Parent)
     ) || crate::syntax::parser::relative_name_starts_at(tokens, *pos)
         // A `(` only starts a property type as a DNF intersection group such as `(A&B)|D`.
         // Other parenthesized forms stay on the ordinary class-body error path, which keeps
@@ -960,11 +954,11 @@ fn parse_class_like_method(
     } else {
         promoted_assignments.into_iter().chain(body).collect()
     };
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(method_start, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    // The declaration starts at its modifiers, where the parameter lines are looked up.
+    if let Some(lines) = super::super::params::param_lines(span) {
+        super::super::params::record_param_lines(method_start, lines);
+    }
+    let span = Span::with_end_from(method_start, tokens[*pos - 1].1.span);
     Ok((
         ClassMethod {
             type_params,
@@ -1427,6 +1421,7 @@ fn parse_property_hooks(
 
     let mut hooks = PropertyHooks::none();
     let mut accessors: Vec<ClassMethod> = Vec::new();
+    let mut writes_backing_slot = false;
     while *pos < tokens.len() && !matches!(tokens[*pos].0, Token::RBrace | Token::Eof) {
         let hook_attributes = crate::syntax::parser::parse_attribute_lists(tokens, pos)?;
         let mut hook_is_final = false;
@@ -1525,7 +1520,12 @@ fn parse_property_hooks(
                 *pos += 1;
                 let expr = parse_expr(tokens, pos)?;
                 expect_semicolon(tokens, pos)?;
-                if is_get {
+                // The short `set` form always writes the backing value, even one it never reaches.
+                writes_backing_slot |= !is_get;
+                if matches!(expr.kind, ExprKind::Throw(_)) {
+                    // `=> throw ...` leaves the hook before it returns or stores anything.
+                    Some(vec![Stmt::new(StmtKind::ExprStmt(expr), hook_span)])
+                } else if is_get {
                     Some(vec![Stmt::new(StmtKind::Return(Some(expr)), hook_span)])
                 } else {
                     Some(vec![Stmt::new(
@@ -1595,6 +1595,7 @@ fn parse_property_hooks(
                 return Err(CompileError::runtime_unsupported(hook_span, "Duplicate set property hook"));
             }
             hooks.set = true;
+            hooks.set_type = set_param_type.clone();
             if let Some(body) = body {
                 accessors.push(ClassMethod {
                     type_params: Vec::new(),
@@ -1639,7 +1640,7 @@ fn parse_property_hooks(
     if !validation_only() {
         // `uses_backing_slot` only feeds `is_virtual()`, a compiler-only check below. Walking
         // every hook body under TOKEN_PARSE would build no parser decision, so skip it.
-        hooks.uses_backing_slot = accessors.iter().any(|method| {
+        hooks.uses_backing_slot = writes_backing_slot || accessors.iter().any(|method| {
             super::property_hook_storage::body_uses_backing_slot(&method.body, prop_name)
         });
     }

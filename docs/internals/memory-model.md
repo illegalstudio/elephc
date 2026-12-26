@@ -1935,7 +1935,7 @@ Unlike arrays, objects are not resizable. The number of properties is fixed by t
 ## Generator coroutine layout
 
 `Generator` objects are heap-allocated object-kind blocks that reuse the
-248-byte Fiber payload. The first word is the built-in Generator class id, so
+256-byte Fiber payload. The first word is the built-in Generator class id, so
 ordinary `instanceof Generator` and `Iterator` checks still work. Offsets
 `8..176` retain the Fiber state, native stack ownership, saved stack pointer,
 callable/wrapper, caller, transfer and exception state, and seven boxed
@@ -1949,9 +1949,10 @@ Offset  Size  Field
 200      8    return_value boxed Mixed pointer
 208      8    auto_key_counter
 216      8    delegated_iter pointer used by `yield from`
-224      8    unused reserved word
+224      8    forced-close marker
 232      8    saved magic-setter guard head
 240      8    saved deep-release GC suppression
+248      8    line of the last switch away, for ReflectionGenerator and ReflectionFiber
 ```
 
 The constructor boxes the generator's parameters and closure captures into the
@@ -2057,7 +2058,7 @@ and heap counters described above.
 | `_mbstring_ini_native_active` | Native mbstring INI-state activation marker |
 | `_unser_temporaries` | Temporary-value cleanup state for unserialization |
 | `_elephc_eval_ob_release_fn` | Eval output-handler retirement callback, including owned Throwable output |
-| `_php_backtrace_next_line` | Source line for the next native backtrace frame |
+| `_php_backtrace_next_line` | Source site for the next native backtrace frame: the line, and above bit 32 the number of its file (`Module::source_files`; zero is the entry script) |
 | `_gc_pending_throw` | Pending exception escaping cycle-collector cleanup |
 | `_hash_write_guard_top` | Active hash-mutation cleanup guard chain |
 | `_gc_runs`, `_gc_collected` | Productive collection count and cumulative collected nodes |
@@ -2239,6 +2240,7 @@ read the same uniform heap header, including on the iOS targets.
 | Eval bridge hook slots | `_elephc_eval_ob_handler_fn`, `_elephc_eval_dynamic_object_destruct_fn`, `_elephc_eval_closure_bind_fn`, `_elephc_eval_wrap_callback_fn`, `_elephc_eval_object_gc_child_fn`, `_elephc_eval_object_release_fn`, `_elephc_eval_array_reference_retire_fn`, `_elephc_eval_object_clone_fn` = 8 bytes each | Late-bound Magician callbacks for eval-managed handlers, closures, callbacks, objects, references, and cloning |
 | Heap | 128 MB (configurable) | Fatal error: "heap memory exhausted" |
 | Heap and GC metadata | `_heap_off`, `_heap_free_list`, `_heap_debug_enabled`, `_heap_max`, and each `_gc_*` flag, counter, pointer, or timer = 8 bytes each; `_heap_small_bins` = 2048 bytes; `_heap_bin_marks` = heap size / 16 + 2 bytes | Fixed-size allocator, cycle-collector, destructor, pin, and timing bookkeeping |
+| Throwable frames | `_throwable_frames` = 8 bytes per object handle, `_throwable_frames_live` = 8 bytes | Owned `getTrace()` array of each throwable, indexed by PHP object handle, and how many there are; untouched pages of a program that never names `getTrace()` are never backed by memory |
 | Weak-reference identity index | `_obj_weak_reference_index` = `(heap_size / 16 + 2) * 8` bytes, or 64 MiB plus 16 bytes for the default 128 MiB heap | One non-owning wrapper pointer per heap granule; it neither keeps keys alive nor acts as a collector root |
 | Buffer descriptors | `_buffer_registry` = 196656 bytes (4097 descriptors × 48 bytes), `_buffer_registry_free` = 8 bytes, `_buffer_registry_next` = 8 bytes | Up to 4096 live buffers; freed descriptors are recycled with a new generation, while exhaustion aborts with `Fatal error: buffer registry exhausted` (an invalid requested size aborts earlier with `Fatal error: buffer_new() length is negative or exceeds the maximum buffer size`) |
 | Exception and user-handler state | `_exc_handler_top`, `_exc_call_frame_top`, `_exc_value`, `_magic_set_guard_head`, and every `_php_error_handler_*` / `_php_exception_handler_*` slot = 8 bytes each | Active exception state and current user handlers; nested handler registrations use heap-backed linked stacks |

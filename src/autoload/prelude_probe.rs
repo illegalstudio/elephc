@@ -7,7 +7,7 @@
 //!
 //! Key details:
 //! - Each prelude (PDO, mysqli, tz, image, hash, tokenizer, curl, xml, fileinfo, var_export,
-//!   web environment, web request, random, bcmath, gmp, proc, listIdentifiers, preg_grep,
+//!   web environment, web request, random, Reflection, bcmath, gmp, proc, listIdentifiers, preg_grep,
 //!   OPcache/INI, version, and core's WeakMap/WeakReference) is injected only when the program
 //!   uses its surface, and that decision has to be taken before name resolution so a
 //!   namespaced caller resolves to the injected declarations. The Composer/SPL autoload pass runs
@@ -88,6 +88,8 @@ pub struct AutoloadedPreludes {
     pub groups: HashSet<&'static str>,
     /// The per-function facts the OPcache/INI and version preludes decide on.
     pub functions: AutoloadedFunctions,
+    /// What the closure asks of the reflectors, whose prelude is fitted to its use.
+    pub reflection: Option<crate::reflection_prelude::Demand>,
 }
 
 /// What the autoload closure says about the functions the OPcache/INI and version preludes
@@ -215,6 +217,7 @@ pub fn autoloaded_preludes(
                 .map(|(group, _)| *group)
                 .collect(),
             functions: AutoloadedFunctions::scan(&closure),
+            reflection: Some(crate::reflection_prelude::Demand::scan(&closure)),
         }
     });
     // Usage detectors may parse literal eval fragments, so their identities are discarded too.

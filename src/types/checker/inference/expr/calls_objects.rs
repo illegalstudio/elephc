@@ -180,7 +180,9 @@ impl Checker {
                 self.constants
                     .get(name.as_str())
                     .cloned()
-                    .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
+                    .or_else(|| {
+                        (self.eval_barrier_active || crate::reflection_prelude::active()).then_some(PhpType::Mixed)
+                    })
                     .ok_or_else(|| {
                         CompileError::new(expr.span, &format!("Undefined constant: {}", name))
                     })
@@ -379,7 +381,8 @@ impl Checker {
                     // get_class() answers for it, and refuses an implicit string or array
                     // callable the way PHP does. A declared `callable` keeps the value it was
                     // given, so the same runtime lookup answers for it.
-                    PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
+                    // A `mixed` value reports its own type in the runtime `TypeError`.
+                    PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable | PhpType::Mixed => true,
                     // PHP allows `$value::class` through a nullable object type; a null value
                     // raises the same runtime error `get_class(null)` does, which the lowering
                     // already reaches. A union with any other non-object member stays refused.
@@ -484,12 +487,13 @@ impl Checker {
                     ExprKind::ArrayLiteral(_)
                     | ExprKind::ArrayLiteralAssoc(_)
                     | ExprKind::ArrayLiteralMixed(_) => true,
-                    ExprKind::FunctionCall { .. } | ExprKind::Variable(_) => {
+                    // Method calls, closure calls and property reads lower like any other operand.
+                    _ => {
                         matches!(inner_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+                            || inner_ty.is_php_array()
                             || self
                                 .type_accepts(&PhpType::Object("Generator".to_string()), &inner_ty)
                     }
-                    _ => false,
                 };
                 if !supported {
                     return Err(CompileError::new(

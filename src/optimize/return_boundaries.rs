@@ -174,7 +174,7 @@ fn parameter_type(hint: Option<&TypeExpr>) -> PhpType {
     match hint {
         Some(TypeExpr::Int) => PhpType::Int,
         Some(TypeExpr::Float) => PhpType::Float,
-        Some(TypeExpr::Bool) => PhpType::Bool,
+        Some(TypeExpr::Bool | TypeExpr::True) => PhpType::Bool,
         Some(TypeExpr::False) => PhpType::False,
         Some(TypeExpr::Str) => PhpType::Str,
         // A scalar keyword spelled as a name (`Named("string")`) is the same declaration.

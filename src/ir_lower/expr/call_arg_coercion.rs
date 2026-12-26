@@ -1041,6 +1041,41 @@ fn defer_union_object_param_check(
     Some(pin_evaluated_call_argument(ctx, boxed, arg.span))
 }
 
+/// Converts an argument an engine method accepts for a scalar parameter of another type.
+///
+/// Null is deprecated and becomes the type's empty value; a scalar given for a `Class|string`
+/// parameter becomes a string.
+fn convert_engine_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    param_ty: &PhpType,
+    value: LoweredValue,
+    arg: &Expr,
+) -> Option<LoweredValue> {
+    let crate::types::ThrowAccessKind::EngineConversion { deprecation } = &ctx.throw_access_site(arg.span)?.kind else {
+        return None;
+    };
+    let Some(message) = deprecation.clone() else {
+        if !matches!(param_ty, PhpType::Union(_)) {
+            return None;
+        }
+        let text = crate::ir_lower::expr::coerce_to_string(ctx, value, arg);
+        return Some(ctx.box_value_as_mixed(text, param_ty.clone(), Some(arg.span)));
+    };
+    super::constants::emit_constant_deprecation(ctx, &message, arg.span);
+    let kind = match param_ty {
+        PhpType::Int => ExprKind::IntLiteral(0),
+        PhpType::Bool => ExprKind::BoolLiteral(false),
+        PhpType::Float => ExprKind::FloatLiteral(0.0),
+        _ => ExprKind::StringLiteral(String::new()),
+    };
+    let value = lower_expr(ctx, &Expr::new(kind, arg.span));
+    Some(if matches!(param_ty, PhpType::Union(_)) {
+        ctx.box_value_as_mixed(value, param_ty.clone(), Some(arg.span))
+    } else {
+        value
+    })
+}
+
 /// Coerces a positional argument to storage owned explicitly by EIR when required.
 ///
 /// Integer-to-float conversion selects the callee's floating-point ABI class. Mixed-to-string
@@ -1057,6 +1092,14 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
     let Some((_, param_ty)) = sig.params.get(index) else {
         return value;
     };
+    if let Some(converted) = convert_engine_argument(ctx, param_ty, value, arg) {
+        return converted;
+    }
+    // The run-time check of an engine method's argument reads a boxed value.
+    let engine = value.ir_type == IrType::TaggedScalar
+        && ctx.scalar_guard_arg_sites.contains(&arg.span)
+        && ctx.call_description.as_deref().and_then(crate::reflection_prelude::engine_method).is_some();
+    let value = if engine { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span)) } else { value };
     // A `mixed` or `object|null` source is checked from a rooted copy first; the re-reading
     // guard below keeps the `Class|false` / `Class|null` unions it already covered.
     let by_reference = sig.ref_params.get(index).copied().unwrap_or(false);
@@ -1174,7 +1217,8 @@ fn guard_runtime_object_param(
     arg: &Expr,
 ) -> Option<LoweredValue> {
     let (_, param_ty) = sig.params.get(index)?;
-    let boundary = runtime_object_param_boundary(ctx, param_ty, value.value, arg)?;
+    let boundary = runtime_object_param_boundary(ctx, sig, index, value.value, arg)?;
+    let value = box_checked_object(ctx, value, arg.span);
     // The re-reading guard tests `instanceof`, which a closure passes for a bare `object`
     // parameter; this one keeps closures out of that raw object storage.
     let bare_object = matches!(param_ty, PhpType::Object(class)
@@ -1237,7 +1281,7 @@ fn param_error_text(
 ) -> (String, String) {
     let param_name = &sig.params[index].0;
     let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-    let source = ctx.source_path().unwrap_or("unknown").to_string();
+    let source = ctx.source_path_at(span);
     let prefix = format!(
         "{callable}(): Argument #{} (${param_name}) must be of type {}, ",
         index + 1,
@@ -1336,7 +1380,7 @@ fn emit_reference_object_param_guard(
         Some(ReferenceParamCheck::Object(declared, boundary)) => (declared, boundary),
         Some(ReferenceParamCheck::Entry(declared)) => {
             let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-            let source = ctx.source_path().unwrap_or("unknown").to_string();
+            let source = ctx.source_path_at(span);
             crate::ir_lower::expr::guard_reference_argument_value(
                 ctx, &callable, index + 1, &sig.params[index].0, local, &declared,
                 &format!(", called in {source} on line {}", span.line),
@@ -1523,13 +1567,11 @@ pub(super) fn record_object_param_source(
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         return value;
     }
-    let Some((_, param_ty)) = sig.params.get(index) else {
-        return value;
-    };
-    if runtime_object_param_boundary(ctx, param_ty, value, source).is_some()
+    if runtime_object_param_boundary(ctx, sig, index, value, source).is_some()
         && defer_object_param_check(ctx, sig, index, source.span)
     {
         let lowered = lowered_value_from_id(ctx, value);
+        let lowered = box_checked_object(ctx, lowered, source.span);
         return pin_evaluated_call_argument(ctx, lowered, source.span).value;
     }
     let lowered = lowered_value_from_id(ctx, value);
@@ -1537,14 +1579,33 @@ pub(super) fn record_object_param_source(
         .map_or(value, |deferred| deferred.value)
 }
 
-/// Returns the runtime class or array check a `mixed` or `object|null` argument needs at
-/// `param_ty`.
+/// Returns the runtime class or array check a `mixed`, `object|null` or wider-class argument
+/// needs at parameter `index`.
 fn runtime_object_param_boundary(
-    ctx: &LoweringContext<'_, '_>, param_ty: &PhpType, value: crate::ir::ValueId, arg: &Expr,
+    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, value: crate::ir::ValueId, arg: &Expr,
 ) -> Option<crate::types::object_boundary::ObjectBoundary> {
+    let (_, param_ty) = sig.params.get(index)?;
+    let declared = sig.declared_params.get(index).copied().unwrap_or(false);
     let source_ty = argument_static_type(ctx, arg)
         .unwrap_or_else(|| ctx.builder.value_php_type(value));
-    crate::types::object_boundary::runtime_param_boundary(param_ty, &source_ty)
+    crate::types::object_boundary::runtime_param_boundary(param_ty, &source_ty).or_else(|| {
+        if !declared {
+            return None;
+        }
+        crate::types::object_boundary::downcast_param_boundary(param_ty, &source_ty, |child, ancestor| {
+            crate::types::class_inherits_from(ctx.classes, child, ancestor)
+                || ctx.type_is_or_implements_interface(child, ancestor)
+        })
+    })
+}
+
+/// Boxes a raw object argument whose class is checked at run time, so the check can read it as
+/// it reads a `mixed` argument.
+fn box_checked_object(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> LoweredValue {
+    if ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed {
+        return value;
+    }
+    coerce_value_for_temp(ctx, value, &PhpType::Mixed, span)
 }
 
 /// Returns the checker-facing type of one argument expression when lowering still knows it.
@@ -1707,7 +1768,7 @@ pub(super) fn unbox_hash_param_storage(
 
 /// Extracts a statically checked callable whose merge storage became a Mixed cell.
 /// The backend retains the descriptor, so the extracted EIR value must own that lease.
-pub(super) fn unbox_callable_param_storage(
+pub(crate) fn unbox_callable_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
@@ -1913,7 +1974,7 @@ fn emit_object_param_check(
         .call_description
         .as_deref()
         .unwrap_or("call");
-    let source = ctx.source_path().unwrap_or("unknown");
+    let source = ctx.source_path_at(arg.span);
     let prefix = format!(
         "{}(): Argument #{} (${}) must be of type {}, ",
         callable,
@@ -2132,7 +2193,7 @@ fn guard_union_argument(
     );
     let suffix = format!(
         " given, called in {} on line {}",
-        ctx.source_path().unwrap_or("unknown"),
+        ctx.source_path_at(arg.span),
         arg.span.line
     );
     // The message names the value's runtime type, not a statically guessed union member.
@@ -2191,7 +2252,7 @@ fn declared_scalar_from_type_expr(annotation: &crate::parser::ast::TypeExpr) -> 
         TypeExpr::Int => PhpType::Int,
         TypeExpr::Float => PhpType::Float,
         TypeExpr::Str => PhpType::Str,
-        TypeExpr::Bool => PhpType::Bool,
+        TypeExpr::Bool | TypeExpr::True => PhpType::Bool,
         TypeExpr::False => PhpType::False,
         TypeExpr::Void => PhpType::Void,
         TypeExpr::Nullable(inner) => {

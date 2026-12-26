@@ -346,6 +346,9 @@ fn dynamic_new_scalar_guard_is_planned(
 
 /// Returns true when `class_name` is a builtin `Reflection*` owner class or extends one.
 fn class_has_reflection_owner_ancestor(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     [
         "ReflectionClass",
         "ReflectionObject",

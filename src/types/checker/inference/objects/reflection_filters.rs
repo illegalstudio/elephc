@@ -156,6 +156,9 @@ impl Checker {
         args: &[Expr],
         span: Span,
     ) -> Result<(), CompileError> {
+        if crate::reflection_prelude::active() {
+            return Ok(());
+        }
         if method_key != "getattributes" || args.is_empty() {
             return Ok(());
         }

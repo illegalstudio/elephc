@@ -700,6 +700,29 @@ use super::*;
         assert_ne!(unlimited, limited, "a different runtime ceiling must not reuse a cached object");
     }
 
+    /// Verifies a runtime whose traces hide arguments is never shared with one whose traces show them.
+    #[test]
+    fn runtime_cache_key_covers_exception_ignore_args() {
+        let key = |value: &str| {
+            crate::codegen_support::set_ini_overrides(vec![(
+                "zend.exception_ignore_args".to_string(),
+                value.to_string(),
+            )]);
+            let key = runtime_cache_key_with_build_identity(
+                128 * 1024 * 1024,
+                Target::detect_host(),
+                80_500,
+                RuntimeFeatures::none(),
+                false,
+                b"same-emitter",
+            );
+            crate::codegen_support::set_ini_overrides(Vec::new());
+            key
+        };
+        assert_ne!(key("0"), key("1"));
+        assert_eq!(key("1"), key("On"));
+    }
+
     /// Spawns this test binary filtered to `test_name` with `probe_var` set, so the probe body
     /// can point the cache at its own root, and asserts the child passed.
     fn run_isolated_cache_probe(test_name: &str, probe_var: &str) {

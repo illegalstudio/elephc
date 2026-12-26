@@ -278,10 +278,15 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
     ctx: &mut FunctionContext<'_>,
     slot: &PropertySlot,
 ) {
-    let message = format!(
-        "Typed property {}::${} must not be accessed before initialization",
-        slot.class_name, slot.property
-    );
+    // A reflector whose constructor never ran has empty private slots, which PHP reports its way.
+    let message = if ctx.module.reflection_prelude
+        && slot.property.starts_with("__")
+        && slot.class_name.starts_with("Reflection")
+    {
+        "Internal error: Failed to retrieve the reflection object".to_string()
+    } else {
+        format!("Typed property {}::${} must not be accessed before initialization", slot.class_name, slot.property)
+    };
     let fatal_message = format!("Fatal error: {}\n", message);
     let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
     emit_uninitialized_typed_property_uncaught_fatal_if_no_handler(

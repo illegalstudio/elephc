@@ -20,6 +20,7 @@ use crate::types::PhpType;
 
 use super::super::super::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
+use crate::codegen_support::data_section::DataWord;
 
 /// Returns whether the sodium prelude's hidden helpers are present in this module.
 fn sodium_surface_is_linked(ctx: &FunctionContext<'_>) -> bool {
@@ -253,4 +254,74 @@ fn insert_string_array_hash_value(ctx: &mut FunctionContext<'_>, key: &str) {
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_set");
+}
+
+/// Lowers the reference-set identity of an array element selected by position.
+pub(super) fn lower_array_reference_id(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let array = super::expect_operand(inst, 0)?;
+    let position = super::expect_operand(inst, 1)?;
+    let target = ctx.emitter.target;
+    // The second load may clobber the first argument register, so the position waits on the stack.
+    ctx.load_value_to_result(position)?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.load_value_to_result(array)?;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), abi::int_result_reg(ctx.emitter));
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_call_label(ctx.emitter, "__rt_array_reference_id");
+    Ok(())
+}
+
+/// Lowers the read of one fact of a boxed callable value into an owned Mixed cell.
+pub(super) fn lower_closure_part(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let callable = super::expect_operand(inst, 0)?;
+    let selector = super::expect_operand(inst, 1)?;
+    let target = ctx.emitter.target;
+    ctx.load_value_to_result(selector)?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.load_value_to_result(callable)?;
+    // The helper takes the cell where the unboxing helper does: in the result register.
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_call_label(ctx.emitter, "__rt_closure_part");
+    Ok(())
+}
+
+/// Lowers the move of an exception to another line and trace.
+pub(super) fn lower_place_throwable(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let target = ctx.emitter.target;
+    let result = abi::int_result_reg(ctx.emitter);
+    for index in 0..4 {
+        let ty = ctx.load_value_to_result(super::expect_operand(inst, index)?)?;
+        // The runtime consumes the boxes of the text and of the frame.
+        if index >= 2 {
+            crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &ty);
+        }
+        abi::emit_push_reg(ctx.emitter, result);
+    }
+    for index in (0..4).rev() {
+        abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, index));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_place");
+    Ok(())
+}
+
+/// Lowers the read of one fact of a boxed coroutine into an owned Mixed cell.
+pub(super) fn lower_coroutine_part(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let coroutine = super::expect_operand(inst, 0)?;
+    let selector = super::expect_operand(inst, 1)?;
+    let target = ctx.emitter.target;
+    let mut rows = Vec::new();
+    for (wrapper, name) in crate::codegen::block_emit::generator_wrappers(ctx.module)? {
+        let (label, length) = ctx.data.add_string(name.as_bytes());
+        rows.extend([DataWord::Symbol(wrapper), DataWord::Symbol(label), DataWord::U64(length as u64)]);
+    }
+    rows.push(DataWord::U64(0));
+    let table = ctx.data.add_words(rows);
+    ctx.load_value_to_result(selector)?;
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.load_value_to_result(coroutine)?;
+    // The helper takes the cell where the unboxing helper does: in the result register.
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 2), &table);
+    abi::emit_call_label(ctx.emitter, "__rt_coroutine_part");
+    Ok(())
 }

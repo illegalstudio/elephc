@@ -107,3 +107,35 @@ mod readonly_store_box_review;
 
 #[path = "oop/magic_cached_properties.rs"]
 mod magic_cached_properties;
+
+/// Compiles a reflection-dump fixture and removes PHP's absolute `@@` source lines.
+///
+/// The fixture runs from a fresh temp directory, so its absolute path is not a stable
+/// expectation. The migrated php-src corpus asserts the same line through an EXPECTF `%s`
+/// wildcard; these older unit fixtures keep their exact shape without it.
+pub(super) fn compile_reflection_dump(source: &str) -> String {
+    let output = compile_and_run(source);
+    let ends_with_newline = output.ends_with('\n');
+    let mut result = output
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("@@ "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if ends_with_newline {
+        result.push('\n');
+    }
+    result
+}
+
+#[path = "oop/reflection_argument_checks.rs"]
+mod reflection_argument_checks;
+#[path = "oop/reflection_builtin_invocation.rs"]
+mod reflection_builtin_invocation;
+#[path = "oop/reflection_declarations.rs"]
+mod reflection_declarations;
+#[path = "oop/throwable_traces.rs"]
+mod throwable_traces;
+#[path = "oop/reflection_live_state.rs"]
+mod reflection_live_state;
+#[path = "oop/runtime_class_dispatch.rs"]
+mod runtime_class_dispatch;

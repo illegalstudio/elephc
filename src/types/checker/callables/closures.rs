@@ -51,7 +51,9 @@ impl Checker {
         contextual_param_types: &[PhpType],
     ) -> Result<ClosureSignatureContext, CompileError> {
         for cap in captures {
-            if !env.contains_key(cap) {
+            // A reflecting program keeps PHP's behaviour: the capture reads null, with a warning
+            // unless it is taken by reference.
+            if !env.contains_key(cap) && !crate::reflection_prelude::active() {
                 return Err(CompileError::new(
                     span,
                     &format!("Undefined variable in use(): ${}", cap),
@@ -60,6 +62,9 @@ impl Checker {
         }
 
         let mut closure_env = env.clone();
+        for cap in captures {
+            closure_env.entry(cap.clone()).or_insert(PhpType::Mixed);
+        }
         let mut param_types = Vec::new();
         let mut param_type_exprs = Vec::new();
         let mut defaults = Vec::new();

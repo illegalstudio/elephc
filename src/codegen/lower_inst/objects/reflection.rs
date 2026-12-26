@@ -37,6 +37,8 @@ use super::super::super::context::FunctionContext;
 
 mod owner_dispatch;
 mod class_builders;
+mod dynamic_names;
+mod class_to_string;
 mod owner_emission;
 mod class_metadata;
 mod callable_metadata;
@@ -59,6 +61,7 @@ mod constant_resolved;
 mod constant_arithmetic;
 mod constant_arrays;
 mod operand_extract;
+mod extension_metadata;
 mod string_attrs_emit;
 mod member_properties_emit;
 mod collection_emit;
@@ -70,6 +73,8 @@ mod type_object_emit;
 mod flags_offsets;
 
 use owner_emission::*;
+use dynamic_names::*;
+use class_to_string::*;
 pub(in crate::codegen) use class_builders::emit_pending_reflection_class_builders;
 use class_metadata::*;
 use callable_metadata::*;
@@ -85,9 +90,11 @@ use default_members::*;
 use parameter_defaults::*;
 use object_defaults::*;
 use default_export::*;
+pub(crate) use default_export::reflection_default_text;
 use names_constants::*;
 use constant_arrays::*;
 use operand_extract::*;
+use extension_metadata::*;
 use string_attrs_emit::*;
 use member_properties_emit::*;
 use collection_emit::*;
@@ -128,6 +135,7 @@ struct ReflectionOwnerMetadata {
     backing_value: Option<ReflectionConstantValue>,
     is_enum_case: bool,
     parameter_members: Vec<ReflectionParameterMember>,
+    static_variables: Vec<ReflectionDefaultPropertyMember>,
     type_metadata: Option<ReflectionParameterTypeMetadata>,
     property_default_value: Option<ReflectionParameterDefaultValue>,
     required_parameter_count: i64,
@@ -145,6 +153,7 @@ struct ReflectionOwnerMetadata {
     is_enum: bool,
     is_readonly: bool,
     is_anonymous: bool,
+    is_closure: bool,
     is_instantiable: bool,
     is_cloneable: bool,
     is_iterable: bool,
@@ -157,6 +166,34 @@ struct ReflectionOwnerMetadata {
     /// emits its own declaring function, which does not terminate. The dump is a string, so it
     /// does not recurse: it is rendered from the real member and carried across (#1080).
     rendered_to_string: Option<String>,
+    /// Raw `/** ... */` doc comment for this declaration, when the source carried one.
+    doc_comment: Option<String>,
+    /// Compile-time extension metadata for `ReflectionExtension`.
+    extension: Option<ReflectionExtensionMetadata>,
+    /// Compile-time metadata for `ReflectionZendExtension`.
+    zend_extension: Option<ReflectionZendExtensionMetadata>,
+    /// PHP extension name backing an internal function or method.
+    extension_name: Option<String>,
+}
+
+/// Compile-time metadata behind one `ReflectionZendExtension` object.
+#[derive(Clone)]
+struct ReflectionZendExtensionMetadata {
+    author: String,
+    copyright: String,
+    url: String,
+    version: String,
+}
+
+/// Compile-time metadata behind one `ReflectionExtension` object.
+#[derive(Clone)]
+struct ReflectionExtensionMetadata {
+    version: String,
+    class_names: Vec<String>,
+    function_names: Vec<String>,
+    dependencies: Vec<(String, String)>,
+    is_persistent: bool,
+    is_temporary: bool,
 }
 
 /// Compile-time metadata for one class/interface/trait/enum constant reflector.

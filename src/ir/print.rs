@@ -198,6 +198,9 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
         Immediate::Data(id) => {
             let _ = write!(out, " data[{}]", id.as_raw());
         }
+        Immediate::FixedClass(id) => {
+            let _ = write!(out, " fixed_class[{}]", id.as_raw());
+        }
         Immediate::LocalSlot(id) => {
             let _ = write!(out, " slot[{}]", id.as_raw());
         }

@@ -172,7 +172,7 @@ fn callable_argument_is_stringable(ctx: &LoweringContext<'_, '_>, actual: &PhpTy
 /// PHP evaluates the argument list before it validates an internal function's arity or types,
 /// so `$f(side_effect(), ...)` runs the side effect even when the call is rejected. A value that
 /// terminates the block (`throw`, `exit`) stops the remaining arguments, matching PHP.
-fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
+pub(super) fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
     for arg in args {
         if ctx.builder.insertion_block_is_terminated() {
             return;
@@ -186,7 +186,7 @@ fn lower_callable_guard_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Exp
 ///
 /// php-src distinguishes a fixed arity (`expects exactly N arguments`) from a range
 /// (`expects at least N arguments` / `expects at most N arguments`).
-fn callable_arity_message(function_name: &str, required: usize, maximum: usize, given: usize) -> String {
+pub(super) fn callable_arity_message(function_name: &str, required: usize, maximum: usize, given: usize) -> String {
     let (bound, relation) = if required == maximum {
         (required, "exactly")
     } else if given < required {
@@ -204,7 +204,7 @@ fn callable_arity_message(function_name: &str, required: usize, maximum: usize, 
 /// PHP names the call site instead: `Too few arguments to function f(), 0 passed in <file> on
 /// line <n> and exactly 1 expected`. `at least` replaces `exactly` when a required parameter is
 /// followed by optional ones.
-fn callable_user_function_arity_message(
+pub(super) fn callable_user_function_arity_message(
     ctx: &LoweringContext<'_, '_>,
     function_name: &str,
     sig: &FunctionSig,
@@ -217,7 +217,7 @@ fn callable_user_function_arity_message(
     format!(
         "Too few arguments to function {}(), {given} passed in {} on line {} and {bound} {required} expected",
         function_name.trim_start_matches('\\'),
-        ctx.source_path().unwrap_or("unknown"),
+        ctx.source_path_at(span),
         span.line,
     )
 }
@@ -748,6 +748,11 @@ pub(super) fn resolve_static_method_callable(
     method: String,
 ) -> Option<StaticCallableBinding> {
     static_method_implementation_signature(ctx, &receiver, &method)?;
+    if static_receiver_class_name(ctx, &receiver)
+        .is_some_and(|class| super::bodyless_callables::magic_call_answers(ctx, &class, &method, true))
+    {
+        return None;
+    }
     Some(StaticCallableBinding::StaticMethod { receiver, method })
 }
 
@@ -760,6 +765,17 @@ pub(super) fn resolve_instance_method_callable(
 ) -> Option<StaticCallableBinding> {
     let class_name = instance_callable_object_class(ctx, object)?;
     let method_key = php_symbol_key(&method);
+    // Such a callable is a closure around the call, with a closure's own calling convention.
+    if super::bodyless_callables::wrapped_method_params(ctx, &class_name, &method_key).is_some() {
+        return None;
+    }
+    // A callable made through an interface is selected at run time.
+    if !direct_call && !ctx.classes.contains_key(&class_name) {
+        return None;
+    }
+    if !direct_call && super::bodyless_callables::magic_call_answers(ctx, &class_name, &method_key, false) {
+        return None;
+    }
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),

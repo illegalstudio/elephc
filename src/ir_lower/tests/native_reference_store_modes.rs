@@ -163,9 +163,8 @@ fn verify_native_static_reference_store_modes(target: &str) {
                 $class = new ReflectionClass(NativeStaticModeSource::class); \
                 $class->setStaticPropertyValue('value', $original); }}",
             if strict { "declare(strict_types=1);" } else { "" });
-        let mut module = super::lower_source_at_for_target(
-            &source, std::path::Path::new("main.php"), std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap(),
+        let mut module = super::lower_source_with_checker_reflection(
+            &source, crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let function = module.functions.iter().find(|function| function.name == "nativeStaticModeStore").unwrap();
         for (op, expected) in [(Op::StoreStaticProperty, strict), (Op::StoreReflectionStaticProperty, false)] {

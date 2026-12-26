@@ -12,12 +12,13 @@
 //!    foreach iterator fast path.
 //!
 //! Key details:
-//!  - A `Generator` object reuses the Fiber 248-byte layout plus the
+//!  - A `Generator` object reuses the Fiber 256-byte layout plus the
 //!    generator-specific fields defined in `coro`; the helpers drive the
 //!    coroutine through `__rt_fiber_*` primitives.
 
 pub(crate) mod coro;
 pub(crate) mod frame;
+pub(crate) mod reflection;
 
 use crate::codegen_support::emit::Emitter;
 
@@ -25,9 +26,10 @@ use crate::codegen_support::emit::Emitter;
 ///
 /// Emits the fiber-backed `yield` suspension primitive (`__rt_gen_suspend`,
 /// which falls through into its `__rt_gen_suspend_delegated` entry point)
-/// followed by the `Generator` method accessors. Both are target-aware
+/// followed by the `Generator` method accessors and the reflection reader. All are target-aware
 /// internally.
 pub(crate) fn emit_generator_runtime(emitter: &mut Emitter) {
     coro::emit_gen_suspend(emitter);
     coro::emit_gen_accessors(emitter);
+    reflection::emit_coroutine_part(emitter);
 }

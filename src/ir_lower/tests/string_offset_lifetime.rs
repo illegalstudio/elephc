@@ -261,9 +261,8 @@ offsetNestedUpdateKey("\x07aaaaaaaZ");
 offsetBoundaries("\x07aaaaaaaZ");
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = super::lower_source_at_for_target(
-            source, std::path::Path::new("main.php"), std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap(),
+        let module = super::lower_source_with_checker_reflection(
+            source, crate::codegen::platform::Target::parse(target).unwrap(),
         );
         let mut reads = 0;
         let mut store_reads = 0;

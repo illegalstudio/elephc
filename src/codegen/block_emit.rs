@@ -699,6 +699,18 @@ fn emit_generator_function(
     Ok(())
 }
 
+/// Returns the entry wrapper symbol and compiled name of every generator the module emits.
+pub(in crate::codegen) fn generator_wrappers(module: &Module) -> Result<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    for function in module.functions.iter().chain(&module.closures).filter(|function| function.flags.is_generator) {
+        out.push((format!("{}__gencb", user_function_entry_symbol(function)), function.display_name().to_string()));
+    }
+    for function in module.class_methods.iter().filter(|function| function.flags.is_generator) {
+        out.push((format!("{}__gencb", class_method_entry_symbol(function)?), function.name.clone()));
+    }
+    Ok(out)
+}
+
 /// Returns the codegen representations of every value a generator's caller
 /// forwards into the coroutine in argument registers: the visible parameters
 /// plus any closure-capture parameters (closure captures are lowered as direct

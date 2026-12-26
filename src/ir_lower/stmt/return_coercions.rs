@@ -47,7 +47,7 @@ pub(super) fn coerce_to_return_type(
     let source_ty = ctx.builder.value_php_type(value.value);
     if matches!(return_ty, PhpType::Object(_) | PhpType::Callable)
         && value.ir_type == IrType::Heap(IrHeapKind::Mixed)
-        && matches!(source_ty, PhpType::Union(members) if members.iter().all(|member|
+        && matches!(&source_ty, PhpType::Union(members) if members.iter().all(|member|
             matches!(member, PhpType::Void | PhpType::Never)
                 || matches!((&return_ty, member),
                     (PhpType::Object(_), PhpType::Object(_)) | (PhpType::Callable, PhpType::Callable))))
@@ -64,6 +64,14 @@ pub(super) fn coerce_to_return_type(
             crate::ir_lower::ownership::release_if_owned(ctx, value, span);
         }
         return unboxed;
+    }
+    // A boxed value returned as `Closure`/`callable` leaves its cell: a callable result is the
+    // descriptor itself, which the integer conversion below would read as a number.
+    if return_ty == PhpType::Callable
+        && value.ir_type == IrType::Heap(IrHeapKind::Mixed)
+        && source_ty.codegen_repr() == PhpType::Mixed
+    {
+        return crate::ir_lower::expr::unbox_callable_param_storage(ctx, value, span);
     }
     match ctx.return_type {
         IrType::I64 => {

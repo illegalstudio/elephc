@@ -421,6 +421,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // at once across every test process on this machine.
     let _cpu_token = super::machine_slots::acquire();
     elephc::codegen::set_null_repr(null_repr);
+    elephc::docblock::reset_raw_doc_comments();
     let frontend_phase = fixture_phase_timing("frontend");
     elephc::codegen::set_compile_profile(php_version, false);
     let synthetic_main = dir.join("test.php");
@@ -557,6 +558,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let resolved = elephc::password_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::proc_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    // Detected on the program alone, as `pipeline::compile` does: the reflectors name extensions.
+    let resolved = elephc::pgsql_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::reflection_prelude::inject_if_used(resolved, None, &mut prelude_inventory);
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::curl_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::xml_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
@@ -580,7 +584,6 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         tidy_clean_output,
         &mut prelude_inventory,
     );
-    let resolved = elephc::pgsql_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::zip_prelude::inject_if_used(resolved, false, false, &mut prelude_inventory);
     let resolved = elephc::sysv_prelude::inject_if_used(resolved, &mut prelude_inventory);
     let resolved = elephc::fileinfo_prelude::inject_if_used_for_version(
@@ -632,6 +635,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
         .expect("testing prelude post-autoload injection failed");
     let resolved = elephc::object_cast_prelude::inject_if_used(resolved, &mut prelude_inventory)
         .expect("object-cast prelude injection failed");
+    let resolved = elephc::magic_callable_prelude::inject_if_used(resolved)
+        .expect("magic-callable prelude injection failed");
     // Mirrors `pipeline::compile`: `func_num_args`/`func_get_args`/`func_get_arg` are
     // desugared into a hidden variadic parameter plus plain PHP after autoloading and
     // before the optimizer, so the checker and the backend only ever see ordinary PHP.

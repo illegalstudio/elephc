@@ -35,7 +35,7 @@ pub(super) fn from_shared(ty: Type) -> TypeExpr {
     match ty {
         Type::Atom(name) => match name.as_str() {
             "int" => TypeExpr::Int, "float" => TypeExpr::Float, "string" => TypeExpr::Str,
-            "bool" => TypeExpr::Bool, "false" => TypeExpr::False, "null" => TypeExpr::Void,
+            "bool" => TypeExpr::Bool, "false" => TypeExpr::False, "true" => TypeExpr::True, "null" => TypeExpr::Void,
             "ptr" => TypeExpr::Ptr(None), "never" => TypeExpr::Never, "iterable" => TypeExpr::Iterable,
             _ if name.starts_with('\\') => TypeExpr::Named(Name::from_parts(
                 crate::names::NameKind::FullyQualified,

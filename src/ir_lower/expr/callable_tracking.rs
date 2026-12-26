@@ -285,6 +285,13 @@ pub(super) fn static_method_callback_is_callable(
         return Some(false);
     };
     let method_key = php_symbol_key(method);
+    // `__callStatic()` answers for a name with no static method the caller can access, unless it is
+    // an instance method: the runtime lookup knows which.
+    if class_info.static_methods.contains_key("__callstatic")
+        && class_info.static_method_visibilities.get(&method_key) != Some(&Visibility::Public)
+    {
+        return None;
+    }
     if !class_info.static_methods.contains_key(&method_key) {
         // A subclass does not list the calling class's private static methods, but the calling
         // scope still reaches them through the subclass name (`is_callable(['Child', 'p'])`

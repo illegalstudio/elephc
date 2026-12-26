@@ -65,9 +65,13 @@ pub(super) fn emit_static_closure_descriptor(
         Some(&signature),
         &captures,
         &captures,
-        callable_descriptor::CallableDescriptorInvocation::new(
-            callable_descriptor::CallableDescriptorShape::Closure,
-        ),
+        callable_descriptor::CallableDescriptorInvocation {
+            // Two closures on one line share their PHP name; reflection needs the compiled one.
+            aux_name: ctx.module.reflection_prelude.then(|| closure.name.clone()),
+            ..callable_descriptor::CallableDescriptorInvocation::new(
+                callable_descriptor::CallableDescriptorShape::Closure,
+            )
+        },
         Some(&invoker_label),
     )
 }

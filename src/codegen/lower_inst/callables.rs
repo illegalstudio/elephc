@@ -42,12 +42,14 @@ use super::{
 use crate::codegen::{CodegenIrError, Result};
 
 mod instance_expr;
+mod magic;
 pub(super) mod results;
 mod scope;
 mod scope_probe;
 mod selector_tables;
 mod shared_selector;
 use scope::{factory_method_visible, inherits_lexical_private_static};
+pub(in crate::codegen) use magic::emit_refused_is_callable;
 pub(in crate::codegen) use scope_probe::emit_scope_is_callable_probe;
 pub(in crate::codegen) use shared_selector::{emit_pending_callable_selectors, SharedCallableSelectorKey};
 use shared_selector::SelectorPolicy;
@@ -408,7 +410,7 @@ fn lower_mixed_callable_descriptor_invoke(
     if cases.is_empty() {
         emit_undefined_runtime_string_call_fatal(ctx);
     } else {
-        emit_string_name_descriptor_cases_loop(ctx, inst, arg_mixed, &cases, op_name)?;
+        emit_string_name_descriptor_cases_loop(ctx, inst, callable, arg_mixed, &cases, op_name)?;
     }
     abi::emit_jump(ctx.emitter, &done_label);
 
@@ -683,6 +685,12 @@ fn emit_inline_mixed_callable_descriptor_value(
     let done_label = ctx.next_label("mixed_callable_value_done");
     // Only an owned result can carry a freshly built adapter descriptor back to the caller.
     let eval_fallback_slot = if retain_existing_descriptor { eval_callback_context(ctx) } else { None };
+    // `__call()` answers with a new closure, which only an owned result can carry. An `Error` on
+    // failure is `$f(...)`; `Closure::fromCallable()` raises a TypeError.
+    let magic = retain_existing_descriptor && magic::available(ctx);
+    let open = !matches!(invalid_type_error, Some(CallableConversionError::Type(_)));
+    let string_miss_label = (magic && eval_fallback_slot.is_none())
+        .then(|| ctx.next_label("mixed_callable_value_string_miss"));
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -754,7 +762,7 @@ fn emit_inline_mixed_callable_descriptor_value(
         string_type_error,
         candidate_names.as_deref(),
         arity,
-        eval_fallback_slot.map(|_| fatal_label.as_str()),
+        string_miss_label.as_deref().or(eval_fallback_slot.map(|_| fatal_label.as_str())),
         matches!(eval_fallback_slot, Some(EvalCallbackContext::Slot(_))),
         scoped,
         (retain_existing_descriptor && !fresh_closure)
@@ -764,6 +772,18 @@ fn emit_inline_mixed_callable_descriptor_value(
         emit_fresh_closure_from_persistent_descriptor(ctx);
     }
     abi::emit_jump(ctx.emitter, &done_label);
+
+    if let Some(label) = &string_miss_label {
+        ctx.emitter.label(label);
+        magic::emit_descriptor_or_continue(ctx, callable, open, &done_label)?;
+        if ctx.declared_callable_candidates.is_some() {
+            emit_unlinked_declared_callable_builtin_error_from_mixed(ctx, callable)?;
+        }
+        match string_type_error {
+            Some(error) => emit_callable_conversion_error(ctx, error),
+            None => emit_undefined_runtime_string_call_fatal(ctx),
+        }
+    }
 
     if let Some(array_label) = &array_label {
         ctx.emitter.label(array_label);
@@ -797,6 +817,7 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&static_label);
+        emit_object_receiver_as_class_name(ctx, static_cases.is_empty());
         for case in &static_cases {
             let next_label = ctx.next_label("mixed_callable_value_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -806,6 +827,9 @@ fn emit_inline_mixed_callable_descriptor_value(
             emit_descriptor_address_with_origin(ctx, &case.case.descriptor_label, origin);
             abi::emit_jump(ctx.emitter, &static_selected_label);
             ctx.emitter.label(&next_label);
+        }
+        if magic {
+            magic::emit_descriptor_or_continue(ctx, callable, open, &selected_label)?;
         }
         if let Some(message) = invalid_type_error {
             emit_callable_conversion_error(ctx, message);
@@ -865,6 +889,9 @@ fn emit_inline_mixed_callable_descriptor_value(
     }
 
     ctx.emitter.label(&fatal_label);
+    if magic && eval_fallback_slot.is_some() {
+        magic::emit_descriptor_or_continue(ctx, callable, open, &done_label)?;
+    }
     if let Some(slot) = eval_fallback_slot {
         if fresh_closure {
             // An eval closure, invokable object or function name becomes an owned adapter
@@ -1051,7 +1078,7 @@ fn lower_runtime_string_descriptor_invoke(
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(callable, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
-    emit_string_name_descriptor_cases_loop(ctx, inst, arg_mixed, &cases, op_name)
+    emit_string_name_descriptor_cases_loop(ctx, inst, callable, arg_mixed, &cases, op_name)
 }
 
 /// Emits the per-candidate string function-name dispatch loop.
@@ -1059,12 +1086,13 @@ fn lower_runtime_string_descriptor_invoke(
 /// Assumes the callable's `(ptr, len)` are already pushed onto the temporary stack
 /// (pointer at `[sp]`, length at `[sp + 8]`) and `cases` is non-empty. Each case
 /// compares the pushed name against a candidate function and, on a match, invokes
-/// that function's descriptor with `arg_mixed`; a miss is a fatal "undefined
-/// function" call. The 16-byte name spill is released before returning. Shared by
+/// that function's descriptor with `arg_mixed`; a miss asks `__callStatic()` about the
+/// original `callable` and is otherwise a fatal "undefined function" call. The 16-byte name spill is released before returning. Shared by
 /// the concrete-string and boxed-Mixed string-callable descriptor paths.
 fn emit_string_name_descriptor_cases_loop(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    callable: ValueId,
     arg_mixed: ValueId,
     cases: &[callable_dispatch::RuntimeCallableCase],
     op_name: &str,
@@ -1095,6 +1123,7 @@ fn emit_string_name_descriptor_cases_loop(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    magic::emit_invocation_or_continue(ctx, inst, callable, arg_mixed, op_name, &done_label)?;
     emit_undefined_runtime_string_call_fatal(ctx);
 
     ctx.emitter.label(&done_label);
@@ -1949,6 +1978,7 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         abi::emit_jump(ctx.emitter, &instance_ready);
         ctx.emitter.label(&next_label);
     }
+    emit_object_receiver_as_class_name(ctx, static_cases.is_empty());
     for case in static_cases {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -1960,6 +1990,13 @@ fn emit_mixed_callable_array_descriptor_dispatch(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    if magic::available(ctx) {
+        let refused = ctx.next_label("callable_array_refused");
+        magic::emit_descriptor_or_branch(ctx, callable, true, &refused)?;
+        abi::emit_reg_move(ctx.emitter, abi::nested_call_reg(ctx.emitter), abi::int_result_reg(ctx.emitter));
+        abi::emit_jump(ctx.emitter, &instance_ready);
+        ctx.emitter.label(&refused);
+    }
     if super::builtins::has_eval_context(ctx) {
         super::builtins::lower_eval_callable_call_array(ctx, inst, callable, arg_mixed)?;
         abi::emit_jump(ctx.emitter, &done_label);
@@ -2012,6 +2049,7 @@ fn lower_runtime_string_callable_array_descriptor_invoke(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    magic::emit_invocation_or_continue(ctx, inst, callable, arg_mixed, op_name, &done_label)?;
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&selected_label);
@@ -2083,6 +2121,7 @@ pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    magic::emit_descriptor_or_continue(ctx, callable, true, &done_label)?;
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
@@ -2117,6 +2156,7 @@ fn emit_mixed_callable_array_descriptor_value(
         abi::emit_jump(ctx.emitter, &done_label);
         ctx.emitter.label(&next_label);
     }
+    emit_object_receiver_as_class_name(ctx, static_cases.is_empty());
     for case in &static_cases {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -2131,6 +2171,7 @@ fn emit_mixed_callable_array_descriptor_value(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    magic::emit_descriptor_or_continue(ctx, callable, true, &done_label)?;
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
@@ -2170,6 +2211,7 @@ fn emit_string_callable_array_descriptor_value(
     abi::emit_jump(ctx.emitter, &miss_label);
 
     ctx.emitter.label(&miss_label);
+    magic::emit_descriptor_or_continue(ctx, callable, true, &done_label)?;
     emit_runtime_callable_array_no_match_abort(ctx);
 
     ctx.emitter.label(&done_label);
@@ -2801,6 +2843,38 @@ fn emit_branch_if_runtime_array_instance_mismatch(
         target.method_name.as_bytes(),
         next_label,
     );
+}
+
+/// Replaces a saved object receiver by its class name, for `[$object, 'staticMethod']`.
+///
+/// The instance selectors ran before, so the object itself is no longer needed.
+fn emit_object_receiver_as_class_name(ctx: &mut FunctionContext<'_>, no_static_case: bool) {
+    if no_static_case {
+        return;
+    }
+    let done = ctx.next_label("callable_array_receiver_named");
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, &done);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    let table = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, ptr_reg, MIXED_RECEIVER_PAYLOAD_OFFSET);
+    abi::emit_load_from_address(ctx.emitter, ptr_reg, ptr_reg, 0);
+    abi::emit_symbol_address(ctx.emitter, table, "_class_identity_name_entries");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("add {table}, {table}, {ptr_reg}, lsl #4")); // address the runtime class's name row
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("shl {ptr_reg}, 4"));              // class-name rows are 16 bytes
+            ctx.emitter.instruction(&format!("add {table}, {ptr_reg}"));        // address the runtime class's name row
+        }
+    }
+    abi::emit_load_from_address(ctx.emitter, ptr_reg, table, 0);
+    abi::emit_load_from_address(ctx.emitter, len_reg, table, 8);
+    abi::emit_store_to_sp(ctx.emitter, ptr_reg, MIXED_RECEIVER_PAYLOAD_OFFSET);
+    abi::emit_store_to_sp(ctx.emitter, len_reg, MIXED_RECEIVER_PAYLOAD_OFFSET + 8);
+    abi::emit_load_int_immediate(ctx.emitter, ptr_reg, MIXED_TAG_STRING as i64);
+    abi::emit_store_to_sp(ctx.emitter, ptr_reg, MIXED_RECEIVER_TAG_OFFSET);
+    ctx.emitter.label(&done);
 }
 
 /// Branches unless saved mixed slots match a public static-method callable case.

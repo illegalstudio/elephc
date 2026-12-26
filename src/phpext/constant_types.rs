@@ -13,7 +13,7 @@ use crate::{parser::ast::TypeExpr, types::PhpType};
 /// Resolves the supported constant type atoms through the shared PHP value contract.
 pub(super) fn declared_type(ty: &TypeExpr) -> Result<PhpType, String> {
     Ok(match ty {
-        TypeExpr::Int => PhpType::Int, TypeExpr::Float => PhpType::Float, TypeExpr::Bool => PhpType::Bool,
+        TypeExpr::Int => PhpType::Int, TypeExpr::Float => PhpType::Float, TypeExpr::Bool | TypeExpr::True => PhpType::Bool,
         TypeExpr::False => PhpType::False, TypeExpr::Str => PhpType::Str,
         TypeExpr::Named(name) if name.as_str().eq_ignore_ascii_case("mixed") => PhpType::Mixed,
         TypeExpr::Named(name) if name.as_str().eq_ignore_ascii_case("null") => PhpType::Void,

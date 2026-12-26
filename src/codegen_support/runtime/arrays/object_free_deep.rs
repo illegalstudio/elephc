@@ -15,6 +15,23 @@ use crate::codegen_support::abi;
 use crate::codegen_support::RuntimeFeatures;
 
 
+/// Releases the trace frames of a dying exception; other objects have none.
+///
+/// The object pointer sits in the first slot of the cleanup frame. Every register is clobbered.
+fn emit_frames_drop(emitter: &mut Emitter) {
+    let live = abi::secondary_scratch_reg(emitter);
+    let done = "__rt_object_free_deep_no_frames";
+    abi::emit_load_symbol_to_reg(emitter, live, "_throwable_frames_live", 0);
+    abi::emit_branch_if_zero_wide(emitter, live, done);
+    let object = abi::int_arg_reg_name(emitter.target, 0);
+    match emitter.target.arch {
+        Arch::AArch64 => emitter.instruction(&format!("ldr {object}, [sp]")),   // reload the object being released
+        Arch::X86_64 => emitter.instruction(&format!("mov {object}, QWORD PTR [rbp - 8]")), // reload the object being released
+    }
+    super::deep_cleanup::invoke(emitter, "__rt_throwable_frames_drop", object);
+    emitter.label(done);
+}
+
 /// Emits the `__rt_object_free_deep` runtime helper for ARM64.
 /// Frees an object instance and recursively releases all heap-backed property payloads
 /// (strings, arrays, objects, Mixed cells) via class-level gc descriptors, then returns
@@ -129,6 +146,7 @@ pub fn emit_object_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     // -- a Throwable owns the trace cell referenced from its creation-line word --
     emitter.instruction("ldr x0, [sp]");                                        // pass the object to the trace release
     emitter.instruction("bl __rt_throwable_release_trace");                     // retire the cell; other classes have no metadata word
+    emit_frames_drop(emitter);
     emitter.instruction("ldr x0, [sp]");                                        // restore the object pointer for the class-specific cleanup
 
     // -- Fiber special case: release the per-fiber stack before the standard struct free path --
@@ -446,6 +464,7 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFe
 
     // -- a Throwable owns the trace cell referenced from its creation-line word --
     emitter.instruction("call __rt_throwable_release_trace");                   // retire the cell; other classes have no metadata word
+    emit_frames_drop(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the object pointer for the class-specific cleanup
 
     // -- Fiber special case: release the per-fiber stack before the standard struct free path --

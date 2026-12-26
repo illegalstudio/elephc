@@ -172,10 +172,8 @@ pub(super) fn parse_method_params(
                     if let (Some(declared), Some(ExprKind::Null)) =
                         (type_ann.as_ref(), default.as_ref().map(|default| &default.kind))
                     {
-                        // An intersection rejects null too; it is only never widened.
                         if !validation_only() && !crate::syntax::parser::runtime_fragment()
-                            && (declared.implicitly_nullable().is_some()
-                                || matches!(declared, TypeExpr::Intersection(_)))
+                            && declared.implicitly_nullable().is_some()
                         {
                             return Err(CompileError::new(
                                 param_span,

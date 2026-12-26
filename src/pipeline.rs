@@ -189,6 +189,9 @@ fn compile_inner(config: CliConfig, entry: EntryKind<'_>) -> PipelineResult {
 
 /// Runs compiler passes with the output kind's host-callback profile installed.
 fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult {
+    // A compilation may reuse this thread's source identities; drop any docblock text retained
+    // for a previous entry before the new file is lexed.
+    crate::docblock::reset_raw_doc_comments();
     // A direct pipeline caller may hand us a config whose project `[ini]` table was merged
     // without the CLI helper. Reapply the floor, quantity parse, and arena sizing here so the
     // emitted `_heap_limit` always reflects the final merged list. Main's earlier application
@@ -761,6 +764,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         with_crates.contains("random") || autoloaded("random"),
         &mut prelude_inventory,
     );
+    let ast = crate::reflection_prelude::inject_if_used(ast, autoloaded_preludes.reflection.as_ref(), &mut prelude_inventory);
     timings.record_since("hash-prelude", phase_started);
 
     // Inject the testing runtime (`Elephc\Testing\TestCase`, `Runner`, the PHPUnit alias)
@@ -1127,6 +1131,16 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
         }
     };
     timings.record_since("object-cast-prelude", phase_started);
+
+    crate::progress::phase("magic-callable-prelude");
+    let phase_started = Instant::now();
+    let ast = match crate::magic_callable_prelude::inject_if_used(ast) {
+        Ok(injected) => injected,
+        Err(e) => {
+            return Err(PipelineFailure::compile(e));
+        }
+    };
+    timings.record_since("magic-callable-prelude", phase_started);
 
     // A namespaced `--web` program gets its catch-all here, its namespaces flattened and
     // its autoloaded classes in: the injection could not wrap it across namespace blocks.

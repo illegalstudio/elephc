@@ -16,10 +16,10 @@ pub(super) fn builtin_reflection_named_type() -> FlattenedClass {
     FlattenedClass {
         name: "ReflectionNamedType".to_string(),
         span: dummy(),
-        extends: None,
+        extends: Some("ReflectionType".to_string()),
         implements: Vec::new(),
         is_abstract: false,
-        is_final: true,
+        is_final: false,
         is_readonly_class: false,
         properties: vec![
             builtin_property("__name", Visibility::Private, Some(TypeExpr::Str), empty_string()),
@@ -56,10 +56,10 @@ pub(super) fn builtin_reflection_union_type() -> FlattenedClass {
     FlattenedClass {
         name: "ReflectionUnionType".to_string(),
         span: dummy(),
-        extends: None,
+        extends: Some("ReflectionType".to_string()),
         implements: Vec::new(),
         is_abstract: false,
-        is_final: true,
+        is_final: false,
         is_readonly_class: false,
         properties: vec![
             builtin_property(
@@ -90,6 +90,9 @@ pub(super) fn builtin_reflection_union_type() -> FlattenedClass {
                 object_array_type("ReflectionNamedType"),
             ),
             builtin_reflection_composite_type_string_method("__toString", "|", true),
+            // `getName()` is a checker-dispatch shim until `getType()`/`getReturnType()`
+            // narrowing proves the concrete type class at the call site. PHP itself has no
+            // `ReflectionUnionType::getName()`; see docs/php/reflection.md.
             builtin_reflection_composite_type_string_method("getName", "|", true),
             builtin_reflection_class_bool_method("allowsNull", "__allows_null"),
             builtin_reflection_class_bool_method("isBuiltin", "__is_builtin"),
@@ -106,10 +109,10 @@ pub(super) fn builtin_reflection_intersection_type() -> FlattenedClass {
     FlattenedClass {
         name: "ReflectionIntersectionType".to_string(),
         span: dummy(),
-        extends: None,
+        extends: Some("ReflectionType".to_string()),
         implements: Vec::new(),
         is_abstract: false,
-        is_final: true,
+        is_final: false,
         is_readonly_class: false,
         properties: vec![
             builtin_property(

@@ -23,6 +23,7 @@ use super::prefix_complex::{
     parse_match_expr, parse_named_expr, parse_new_object,
 };
 use super::pratt::parse_expr_bp;
+use super::reference_literals::{bind_referenced_places, is_local_element, is_property_place};
 use super::{parse_args, parse_expr};
 
 /// Parses a prefix (unary or primary) PHP expression and returns the resulting AST node.
@@ -763,6 +764,7 @@ fn parse_array_literal_with_terminator(
     // Non-empty when an explicit key must stay ordered with a spread or with a bare entry whose
     // implicit key depends on the selected PHP profile (negative integer keys before PHP 8.3).
     let mut mixed_elems: Vec<ArrayEntry> = Vec::new();
+    let mut places: Vec<(String, Expr)> = Vec::new();
     let keep_implicit_keys = crate::syntax::parser::runtime_fragment();
     let mut is_assoc = false;
     let mut first = true;
@@ -829,7 +831,7 @@ fn parse_array_literal_with_terminator(
         }
         let reference_span = take_reference_marker(tokens, pos);
         let expr = parse_expr(tokens, pos)?;
-        let expr = wrap_reference_element(reference_span, expr)?;
+        let expr = wrap_reference_element(reference_span, expr, &mut places)?;
         if *pos < tokens.len() && tokens[*pos].0 == Token::DoubleArrow {
             if !is_assoc {
                 promote_indexed_array_items_to_assoc(&mut elems, &mut assoc_elems, &mut mixed_elems);
@@ -838,7 +840,7 @@ fn parse_array_literal_with_terminator(
             *pos += 1;
             let reference_span = take_reference_marker(tokens, pos);
             let value = parse_expr(tokens, pos)?;
-            let value = wrap_reference_element(reference_span, value)?;
+            let value = wrap_reference_element(reference_span, value, &mut places)?;
             auto_key_overflowed |= explicit_integer_array_key(&expr) == Some(i64::MAX);
             auto_key_unknown |= explicit_key_may_hide_auto_index(&expr);
             update_next_auto_key_from_explicit_key(
@@ -901,13 +903,14 @@ fn parse_array_literal_with_terminator(
         ));
     }
     *pos += 1;
-    if !mixed_elems.is_empty() {
-        Ok(Expr::new(ExprKind::ArrayLiteralMixed(mixed_elems), span))
+    let literal = if !mixed_elems.is_empty() {
+        ExprKind::ArrayLiteralMixed(mixed_elems)
     } else if is_assoc {
-        Ok(Expr::new(ExprKind::ArrayLiteralAssoc(assoc_elems), span))
+        ExprKind::ArrayLiteralAssoc(assoc_elems)
     } else {
-        Ok(Expr::new(ExprKind::ArrayLiteral(elems), span))
-    }
+        ExprKind::ArrayLiteral(elems)
+    };
+    Ok(bind_referenced_places(Expr::new(literal, span), places))
 }
 
 /// Parses a written runtime array entry without allocating a key or losing its reference mode.
@@ -946,13 +949,30 @@ fn take_reference_marker(tokens: &[SpannedToken], pos: &mut usize) -> Option<Spa
 
 /// Wraps a parsed element in `ExprKind::Reference` when the `&` marker preceded it.
 ///
-/// Only a variable is materialized today: lowering makes the new hash entry a managed reference
-/// cell and rebinds that local to it, which cannot express an arbitrary lvalue without a
-/// dedicated storage-replacement primitive.
-fn wrap_reference_element(span: Option<Span>, expr: Expr) -> Result<Expr, CompileError> {
+/// Lowering makes the new hash entry a managed reference cell and rebinds a local to it. An
+/// element of a local's array is therefore first aliased by a compiler local, recorded in
+/// `places` for [`bind_referenced_places`].
+fn wrap_reference_element(
+    span: Option<Span>,
+    expr: Expr,
+    places: &mut Vec<(String, Expr)>,
+) -> Result<Expr, CompileError> {
     let Some(marker) = span else {
         return Ok(expr);
     };
+    if is_local_element(&expr) || (validation_only() && is_property_place(&expr)) {
+        let reference = marker.merge(expr.span);
+        if validation_only() {
+            return Ok(Expr::new(ExprKind::Reference(Box::new(expr)), reference));
+        }
+        let name = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_reflit_{}_{}_{}",
+            places.len(), expr.span.line, expr.span.col,
+        ));
+        let alias = Expr::new(ExprKind::Variable(name.clone()), expr.span);
+        places.push((name, expr));
+        return Ok(Expr::new(ExprKind::Reference(Box::new(alias)), reference));
+    }
     let ExprKind::Variable(name) = &expr.kind else {
         return Err(CompileError::new(
             expr.span,

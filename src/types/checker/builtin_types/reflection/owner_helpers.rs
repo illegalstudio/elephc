@@ -39,6 +39,56 @@ pub(super) fn builtin_reflection_owner_constructor_method(
     }
 }
 
+/// Builds an internal reflection method shell with explicit visibility, parameters and return.
+pub(super) fn builtin_reflection_native_method(
+    method_name: &str,
+    visibility: Visibility,
+    params: Vec<(&str, Option<TypeExpr>, Option<Expr>, bool)>,
+    return_type: Option<TypeExpr>,
+) -> ClassMethod {
+    let dummy_span = crate::span::Span::dummy();
+    let body = match return_type.as_ref() {
+        Some(TypeExpr::Void) | None => Vec::new(),
+        Some(TypeExpr::Bool) => vec![Stmt::new(
+            StmtKind::Return(Some(false_bool().expect("bool literal"))),
+            dummy_span,
+        )],
+        Some(TypeExpr::Named(name)) if name.as_str() == "object" => vec![Stmt::new(
+            StmtKind::Return(Some(Expr::new(
+                ExprKind::NewDynamic {
+                    name_expr: Box::new(string_lit("stdClass", dummy_span)),
+                    args: Vec::new(),
+                },
+                dummy_span,
+            ))),
+            dummy_span,
+        )],
+        Some(_) => vec![Stmt::new(StmtKind::Return(null_expr()), dummy_span)],
+    };
+    ClassMethod {
+        type_params: Vec::new(),
+        name: method_name.to_string(),
+        visibility,
+        is_static: false,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: params
+            .into_iter()
+            .map(|(name, ty, default, by_ref)| (name.to_string(), ty, default, by_ref))
+            .collect(),
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type,
+        by_ref_return: false,
+        body,
+        span: dummy_span,
+        attributes: Vec::new(),
+    }
+}
+
 /// Returns a public `getAttributes()` method over the private `__attrs` property.
 ///
 /// PHP's signature is `getAttributes(?string $name = null, int $flags = 0)`, and the `$name`

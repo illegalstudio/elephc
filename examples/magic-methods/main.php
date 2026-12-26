@@ -73,3 +73,9 @@ echo "implode: " . implode(", ", $mixed) . "\n";
 echo "interp:  {$mixed[2]}\n";
 echo "concat:  " . $mixed[2] . "\n";
 echo "cast:    " . (string) $mixed[2] . "\n";
+
+// A callable of a method the class does not declare reaches __call() or __callStatic().
+$names = array_map([$user, "displayName"], ["short", "long"]);
+echo "callable: " . implode(", ", $names) . "\n";
+$create = User::create(...);
+echo "static:   " . $create("grace") . "\n";

@@ -1,6 +1,6 @@
 //! Purpose:
 //! Fiber-backed generator coroutine runtime. A PHP `Generator` is a coroutine
-//! object that reuses the Fiber 248-byte layout (so it can reuse
+//! object that reuses the Fiber 256-byte layout (so it can reuse
 //! `__rt_fiber_switch`/`suspend`/`resume`/`throw`/`start`) plus a small block of
 //! generator-specific fields in the otherwise-unused reserved region. This file
 //! owns those field offsets and the `yield` suspension primitive
@@ -381,8 +381,9 @@ fn emit_gen_valid_arm64(emitter: &mut Emitter) {
     arm64_acc_epilogue1(emitter);
 }
 
-/// `__rt_gen_next(gen)` — lazily start, or resume a suspended generator with a
-/// null sent value, advancing it to the next yield.
+/// `__rt_gen_next(gen)` — lazily start, then resume the suspended generator with a
+/// null sent value, advancing it to the next yield. As in PHP, `next()` on a generator
+/// that never ran leaves its first yield behind.
 fn emit_gen_next_arm64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_next ---");
@@ -394,7 +395,7 @@ fn emit_gen_next_arm64(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
     emitter.instruction("bl __rt_fiber_start");                                 // run the body up to its first yield
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
-    emitter.instruction("b __rt_gen_next_done");                                // first start already advanced to a yield
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the state: the first yield is now left behind
     emitter.label("__rt_gen_next_resume");
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
     emitter.instruction("b.ne __rt_gen_next_done");                             // terminated generators are a no-op
@@ -590,7 +591,7 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the starter
     emitter.instruction("call __rt_fiber_start");                               // run the body up to its first yield
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
-    emitter.instruction("jmp __rt_gen_next_done");                              // first start already advanced to a yield
+    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the state: the first yield is now left behind
     emitter.label("__rt_gen_next_resume");
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
     emitter.instruction("jne __rt_gen_next_done");                              // terminated generators are a no-op

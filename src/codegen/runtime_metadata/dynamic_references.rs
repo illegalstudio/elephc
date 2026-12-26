@@ -54,6 +54,12 @@ pub(in crate::codegen) fn referenced_dynamic_object_new_class_names(module: &Mod
         .chain(module.runtime_callable_invokers.iter())
     {
         for inst in &function.instructions {
+            if let (Op::DynamicObjectNewWithoutConstructorMixed, Some(Immediate::FixedClass(class))) =
+                (inst.op, &inst.immediate)
+            {
+                names.extend(module.data.class_names.get(class.as_raw() as usize).cloned());
+                continue;
+            }
             if matches!(
                 inst.op,
                 Op::DynamicObjectNewMixed | Op::DynamicObjectNewWithoutConstructorMixed

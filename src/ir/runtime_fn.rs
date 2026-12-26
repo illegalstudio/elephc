@@ -1568,6 +1568,11 @@ impl RuntimeFnId {
             // parameter is not: a dynamic call counts the matching bytes of its two strings.
             RuntimeFnId::SimilarText => truncate_callable_params(sig, 2),
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
+            // These build a packed list of strings or of boxes, which the invoker boxes as an array.
+            RuntimeFnId::Explode | RuntimeFnId::StrSplit => sig.return_type = PhpType::Array(Box::new(PhpType::Str)),
+            RuntimeFnId::ArrayValues => sig.return_type = PhpType::Array(Box::new(PhpType::Mixed)),
+            // `range()` builds a packed integer list, not the contract's boxed array.
+            RuntimeFnId::Range => sig.return_type = PhpType::Array(Box::new(PhpType::Int)),
             // The contract's `?array` converts to a bare array; the helper boxes null or an array.
             RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
             // The `Throwable|string|null` description reaches the helper boxed, which tells the

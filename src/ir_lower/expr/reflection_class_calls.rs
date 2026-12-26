@@ -276,20 +276,7 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor(
         }
     }
     let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
-    let pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
-    let result = ctx.emit_value(
-        Op::DynamicObjectNewWithoutConstructorMixed,
-        vec![class_name.value],
-        None,
-        PhpType::Mixed,
-        Op::DynamicObjectNewWithoutConstructorMixed.default_effects(),
-        Some(expr.span),
-    );
-    unpin_in_flight_owners(ctx, pins, expr.span);
-    if ctx.value_is_owning_temporary(class_name) {
-        crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
-    }
-    result
+    allocate_without_constructor(ctx, class_name, expr)
 }
 
 /// Returns whether `class_name` is one of the contract's internal-final classes.
@@ -308,6 +295,9 @@ pub(super) fn lower_reflection_class_static_property_value_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
     match php_symbol_key(method).as_str() {
         "getstaticproperties" => {
@@ -323,6 +313,96 @@ pub(super) fn lower_reflection_class_static_property_value_call(
     }
 }
 
+/// Lowers `ReflectionClass::getConstant()` for statically-known class/name pairs.
+pub(super) fn lower_reflection_class_get_constant_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    object_expr: Option<&Expr>,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
+    if php_symbol_key(method) != "getconstant" {
+        return None;
+    }
+    let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
+    let args = reflection_class_new_instance_args(args);
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    let ExprKind::StringLiteral(constant_name) = &arg.kind else {
+        return None;
+    };
+    if let Some(value) = reflection_class_constant_value_for_name(ctx, &class_name, constant_name) {
+        return Some(lower_expr(ctx, &value));
+    }
+    if reflection_class_has_constant_name(ctx, &class_name, constant_name) {
+        // Enum cases and interface constants are materialized by the generic metadata path.
+        return None;
+    }
+    emit_reflection_get_constant_deprecation(ctx, expr);
+    Some(lower_bool_literal(ctx, false, expr))
+}
+
+/// Returns whether a class-like exposes a constant or enum case with this name.
+fn reflection_class_has_constant_name(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    constant_name: &str,
+) -> bool {
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let Some(info) = ctx.classes.get(current) else {
+            break;
+        };
+        if info.constants.contains_key(constant_name)
+            || info.constant_order.iter().any(|name| name == constant_name)
+        {
+            return true;
+        }
+        for interface_name in &info.interfaces {
+            if ctx
+                .interfaces
+                .get(interface_name.trim_start_matches('\\'))
+                .is_some_and(|interface| {
+                    interface.constants.contains_key(constant_name)
+                        || interface.constant_order.iter().any(|name| name == constant_name)
+                })
+            {
+                return true;
+            }
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    ctx.enums.get(class_name.trim_start_matches('\\')).is_some_and(|info| {
+        info.cases.iter().any(|case| case.name == constant_name)
+    })
+}
+
+/// Emits php's deprecation for a missing `ReflectionClass::getConstant()` name.
+fn emit_reflection_get_constant_deprecation(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) {
+    let message = "ReflectionClass::getConstant() for a non-existent constant is deprecated, use ReflectionClass::hasConstant() to check if the constant exists";
+    let operation = crate::ir::CoreBuiltinOp::BuiltinDeprecated;
+    let message = lower_string_literal(ctx, message, expr);
+    let level = lower_int_literal(ctx, 16_384, expr);
+    let source_path = ctx.source_path().unwrap_or("unknown").to_string();
+    let file = lower_string_literal(ctx, &source_path, expr);
+    let line = lower_int_literal(ctx, i64::from(expr.span.line), expr);
+    ctx.emit_value(
+        Op::CoreBuiltin,
+        vec![message.value, level.value, file.value, line.value],
+        Some(Immediate::I64(operation.as_i64())),
+        PhpType::Bool,
+        operation.effects(),
+        Some(expr.span),
+    );
+}
+
 /// Lowers statically-known filtered ReflectionClass member-list calls.
 pub(super) fn lower_reflection_class_member_list_call(
     ctx: &mut LoweringContext<'_, '_>,
@@ -331,8 +411,31 @@ pub(super) fn lower_reflection_class_member_list_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let class_name = reflection_class_reflected_class(ctx, object_expr?)?;
-    let (member_class, items): (&str, Vec<Expr>) = match php_symbol_key(method).as_str() {
+    let method_key = php_symbol_key(method);
+    if method_key == "getconstants" {
+        let Some(filter) = reflection_class_get_constants_filter_arg(ctx, args)? else {
+            // The unfiltered path uses the richer generic metadata (interface and inherited
+            // ordering, typed values); the special path only owns modifier filtering.
+            return None;
+        };
+        let entries = reflection_class_constant_names_for_filter(ctx, &class_name, Some(filter))?
+            .into_iter()
+            .filter_map(|name| {
+                let value = reflection_class_constant_value_for_name(ctx, &class_name, &name)?;
+                Some((
+                    Expr::new(ExprKind::StringLiteral(name), expr.span),
+                    value,
+                ))
+            })
+            .collect::<Vec<_>>();
+        let array = Expr::new(ExprKind::ArrayLiteralAssoc(entries), expr.span);
+        return Some(lower_expr(ctx, &array));
+    }
+    let (member_class, items): (&str, Vec<Expr>) = match method_key.as_str() {
         "getproperties" => {
             let filter = reflection_class_get_properties_filter_arg(ctx, args)?;
             (
@@ -344,6 +447,25 @@ pub(super) fn lower_reflection_class_member_list_call(
                             "ReflectionProperty",
                             &class_name,
                             &property,
+                            expr.span,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        }
+        "getreflectionconstants" => {
+            let Some(filter) = reflection_class_get_constants_filter_arg(ctx, args)? else {
+                return None;
+            };
+            (
+                "ReflectionClassConstant",
+                reflection_class_constant_names_for_filter(ctx, &class_name, Some(filter))?
+                    .into_iter()
+                    .map(|constant| {
+                        reflection_member_constructor_expr(
+                            "ReflectionClassConstant",
+                            &class_name,
+                            &constant,
                             expr.span,
                         )
                     })
@@ -435,9 +557,42 @@ pub(super) fn lower_reflection_function_invoke_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
     let function_name = reflection_function_reflected_target(ctx, object_expr)?;
+    if method_key == "getextension" {
+        let extension = elephc_builtin_contract::lookup(function_name.trim_start_matches('\\'))
+            .map(|contract| contract.module.php_name());
+        if matches!(extension, Some("standard" | "reflection" | "ctype")) {
+            let new_extension = Expr::new(
+                ExprKind::NewObject {
+                    class_name: Name::unqualified("ReflectionExtension"),
+                    args: vec![Expr::new(
+                        ExprKind::StringLiteral(extension.unwrap_or_default().to_string()),
+                        expr.span,
+                    )],
+                },
+                expr.span,
+            );
+            return Some(lower_expr(ctx, &new_extension));
+        }
+        return Some(lower_null(ctx, expr));
+    }
+    if method_key == "getextensionname" {
+        if let Some(contract) = elephc_builtin_contract::lookup(function_name.trim_start_matches('\\')) {
+            let extension = match contract.module.php_name() {
+                "core" => "Core",
+                "reflection" => "Reflection",
+                "spl" => "SPL",
+                other => other,
+            };
+            return Some(lower_string_literal(ctx, extension, expr));
+        }
+        return Some(lower_bool_literal(ctx, false, expr));
+    }
     let Some(forwarded_args) = (match method_key.as_str() {
         "invoke" => Some(reflection_function_invoke_args(args)),
         "invokeargs" => reflection_function_invoke_args_array(ctx, args),

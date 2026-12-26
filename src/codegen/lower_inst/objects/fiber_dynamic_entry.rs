@@ -320,6 +320,23 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     Ok(())
 }
 
+/// Allocates the one class named by the instruction, skipping the by-name candidate ladder.
+fn lower_fixed_object_new_without_constructor(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    result: crate::ir::ValueId,
+) -> Result<()> {
+    let class_name = class_name_immediate(ctx, inst)?.to_string();
+    let class_info = ctx.module.class_infos.get(&class_name).ok_or_else(|| {
+        CodegenIrError::invalid_module(format!("constructorless allocation of unknown class {class_name}"))
+    })?;
+    let candidate = dynamic_new_without_constructor_candidate(ctx, &class_name, class_info, inst)?
+        .ok_or_else(|| {
+            CodegenIrError::unsupported(format!("constructorless allocation of {class_name}"))
+        })?;
+    emit_dynamic_new_without_constructor_mixed_candidate(ctx, &candidate, result)
+}
+
 /// Lowers dynamic allocation that intentionally skips PHP constructor dispatch.
 pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_without_constructor_mixed(
     ctx: &mut FunctionContext<'_>,
@@ -336,6 +353,9 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_without_construct
             "dynamic_object_new_without_constructor_mixed missing result value",
         )
     })?;
+    if matches!(inst.immediate, Some(Immediate::FixedClass(_))) {
+        return lower_fixed_object_new_without_constructor(ctx, inst, result);
+    }
     let done_label = ctx.next_label("dynamic_new_no_ctor_mixed_done");
     let non_string_label = ctx.next_label("dynamic_new_no_ctor_mixed_non_string");
     if !emit_generic_dynamic_new_class_string(ctx, class_name_value, &non_string_label)? {

@@ -833,6 +833,7 @@ impl Printer {
             TypeExpr::Float => self.push("float"),
             TypeExpr::Bool => self.push("bool"),
             TypeExpr::False => self.push("false"),
+            TypeExpr::True => self.push("true"),
             TypeExpr::Str => self.push("string"),
             TypeExpr::Void => self.push("void"),
             TypeExpr::Never => self.push("never"),
@@ -1375,11 +1376,8 @@ fn value_word(token: &Token, metadata: &crate::syntax::lexer::TokenMetadata) -> 
         Token::Namespace => Some("namespace".to_string()),
         Token::True | Token::False | Token::Null => token.word_spelling(metadata).map(str::to_string),
         _ => {
-            let canonical = token.canonical_word_spelling()?;
-            let is_constant = canonical
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_');
-            is_constant.then(|| token.word_spelling(metadata).unwrap_or(canonical).to_string())
+            let canonical = token.constant_name()?;
+            Some(token.word_spelling(metadata).unwrap_or(canonical).to_string())
         }
     }
 }

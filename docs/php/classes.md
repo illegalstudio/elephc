@@ -495,6 +495,26 @@ $n->value = "  Ada  ";
 echo $n->value; // Ada
 ```
 
+A hook that overrides an inherited one can call the parent's with `parent::$prop::get()` and `parent::$prop::set($value)`. When the parent property has no such hook, they read and write the stored value:
+
+```php
+<?php
+class Name {
+    public string $value = "";
+}
+
+class LoudName extends Name {
+    public string $value {
+        get => strtoupper(parent::$value::get());
+        set { parent::$value::set(trim($value)); }
+    }
+}
+
+$n = new LoudName();
+$n->value = "  Ada  ";
+echo $n->value; // ADA
+```
+
 Rules:
 
 - A virtual property with a `get` hook but no `set` hook is read-only. Writing it is a compile-time error. A backed getter-only property retains its implicit write operation.
@@ -1303,6 +1323,24 @@ echo User::orderBy("name");        // orderBy(name)      → __callStatic
 Contract: `__callStatic` must be declared `public static` and takes exactly two
 arguments — the method name (`string`) and the argument list (`array`).
 
+### Callables of intercepted methods
+
+`__call` and `__callStatic` also answer callables: `$object->anything(...)`,
+`User::anything(...)`, `[$object, $name]`, `[User::class, $name]` and `"User::$name"`,
+whether they are called, passed to a function or given to `Closure::fromCallable()`.
+`is_callable()` accepts them too. A private or protected method the caller cannot reach is
+intercepted in the same way.
+
+```php
+$where = User::where(...);
+echo $where("active", "1");                          // where(active, 1)
+echo (new ReflectionFunction($where))->getName();    // where
+```
+
+Reflection reports such a closure as an internal method of the class that declares the
+magic method: it has the name that was asked for, the magic method's attributes, and one
+`mixed ...$arguments` parameter for the `(...)` form (none for `Closure::fromCallable()`).
+
 ## Object cloning (`clone`)
 
 `clone $object` creates a shallow copy of a user object or `stdClass` instance:
@@ -1516,89 +1554,8 @@ foreach (class_get_attributes('Greeter') as $attr) {
 // Version: [1.0][1]
 ```
 
-User subclasses of the supported Reflection owner classes use ordinary object allocation, so their property defaults, reference cells, dynamic properties, and constructors remain active. A custom constructor must call `parent::__construct()` as its first action and pass the built-in constructor's leading parameters unchanged and in order. Elephc rejects other constructor shapes because it cannot prove that the metadata populated before the user constructor matches the arguments eventually forwarded to PHP's Reflection owner.
-
-The public `name` and `class` metadata properties are populated in both AOT and eval-created Reflection objects. As in PHP, assigning directly to one raises `ReflectionException`; compound writes and `unset()` retain their distinct behavior and are not treated as language-level `readonly` operations. Compiled code can bind references to the public metadata mirrors of eval-created reflectors; these object-owned cells preserve the private reflection metadata. Binding a reference to a native Reflection property from inside eval remains unsupported.
-
-Reflection is also available for class members:
-
-```php
-<?php
-class Controller {
-    #[Route("/home", "GET")]
-    public function index() {}
-
-    #[Column("id")]
-    public int $id = 0;
-}
-
-$class = new ReflectionClass(Controller::class);
-echo $class->getAttributes()[0]->getName();
-
-$method = new ReflectionMethod('Controller', 'index');
-echo $method->getAttributes()[0]->getArguments()[0]; // /home
-
-$property = new ReflectionProperty('Controller', 'id');
-echo $property->getAttributes()[0]->getName(); // Column
-```
-
-Every `getAttributes()` above takes PHP's optional filter, `getAttributes(?string $name = null, int $flags = 0)`. Passing a class name keeps only the attributes of exactly that class, and a name nothing matches gives an empty array:
-
-```php
-<?php
-#[Attribute] class Route { public function __construct(public string $path = "/") {} }
-#[Attribute] class Deprecated {}
-
-#[Route("/home")]
-#[Deprecated]
-class Controller {}
-
-$class = new ReflectionClass(Controller::class);
-echo count($class->getAttributes()), "\n";                 // 2
-echo count($class->getAttributes(Route::class)), "\n";     // 1
-echo count($class->getAttributes("Nope")), "\n";           // 0
-echo $class->getAttributes(Route::class)[0]->newInstance()->path, "\n"; // /home
-```
-
-The filter compares class names the way PHP does — folding ASCII case, without resolving a leading separator — so `getAttributes("markerone")` finds `#[MarkerOne]` and `getAttributes("\MarkerOne")` finds nothing.
-
-`$flags` follows PHP's rules. `0`, the default, filters by exact class name. Any value other than `0` and `ReflectionAttribute::IS_INSTANCEOF` raises PHP's `ValueError`, whatever `$name` holds, naming the class that declares the method (`ReflectionFunctionAbstract` for `ReflectionFunction` and `ReflectionMethod`, `ReflectionClassConstant` for enum cases):
-
-```
-ValueError: ReflectionClass::getAttributes(): Argument #2 ($flags) must be a valid attribute filter flag
-```
-
-`ReflectionAttribute::IS_INSTANCEOF` widens the filter to subclasses and implemented interfaces, and deciding that needs a subclass test on a class name the compiled program only has as a runtime string. No AOT builtin answers one: `is_subclass_of()` reports `false` for a string first argument, and `class_parents()`, `class_implements()` and `class_exists()` reject a non-literal name. Rather than quietly returning a subset of PHP's answer, elephc refuses it. A call that provably asks for it (the flag folds to `IS_INSTANCEOF` and `$name` is a string literal, a `::class` fetch, or a concatenation) is a compile error in every spelling where the argument list is visible: positional, named (`flags: 2`), a literal or static associative spread, and a call on a `mixed` receiver that can only dispatch to a Reflection owner:
-
-```
-error: ReflectionClass::getAttributes(): the $flags argument is not supported yet: ReflectionAttribute::IS_INSTANCEOF needs a subclass test on a class name known only at runtime, and AOT mode has no name-keyed class hierarchy query
-```
-
-Every other spelling compiles and the method checks the flag when it runs: a flag held in a variable, a spread of a runtime array, a first-class callable (`$r->getAttributes(...)`), `call_user_func_array([$r, 'getAttributes'], $args)`, and a dynamic method name (`$r->$m(...)`). A runtime `0` filters by name, a null `$name` filters nothing and ignores the flag as PHP does, an invalid flag raises the `ValueError` above, and `IS_INSTANCEOF` next to a name throws:
-
-```
-PHP Fatal error: Uncaught ReflectionException: ReflectionAttribute::IS_INSTANCEOF is not supported yet: it needs a subclass test on a class name known only at runtime, and AOT mode has no name-keyed class hierarchy query
-```
-
-A literal `null` flag is refused at compile time: PHP coerces it to `0` behind a deprecation notice, which the call does not model, so pass `0` (or `false`) or omit the argument.
-
-`ReflectionAttribute` is a final synthetic built-in class with `getName(): string`, `getArguments(): array`, and `newInstance(): mixed` methods. It is populated internally by `class_get_attributes()` and the supported Reflection lookups and cannot be constructed or populated directly from user code; its metadata slots are private. `getArguments()` returns the same `array<int|string, mixed>` shape as `class_attribute_args()`. `newInstance()` constructs the attribute class on demand when the attribute class exists in the program and the captured positional or named arguments are supported literals:
-
-```php
-<?php
-class Route {
-    public function __construct(string $path) {
-        echo $path;
-    }
-}
-
-#[Route("/lazy")]
-class Controller {}
-
-$attr = (new ReflectionClass('Controller'))->getAttributes()[0];
-$instance = $attr->newInstance(); // constructor runs here
-echo ($instance instanceof Route) ? "yes" : "no";
-```
+`getAttributes()` is available on every reflector: see [Reflection](reflection.md) for the whole
+API, its filters, and the difference between `getArguments()` and `newInstance()`.
 
 | Function | Signature | Description |
 |---|---|---|
@@ -1606,316 +1563,10 @@ echo ($instance instanceof Route) ? "yes" : "no";
 | `class_attribute_args()` | `class_attribute_args($class_name, $attribute_name): array` | Return the supported literal positional/named arguments for the first matching class attribute |
 | `class_get_attributes()` | `class_get_attributes($class_name): array` | Return `ReflectionAttribute` objects for the class attributes |
 
-| Reflection method | Supported constructor | Description |
-|---|---|---|
-| `ReflectionObject::*` inherited class metadata and construction methods | `new ReflectionObject($object)` | Use the same reflected class metadata as `ReflectionClass`; construction helpers use the object's runtime class id, straight-line receivers built from statically typed objects normalize named constructor arguments, and `hasProperty()` / `getProperty()` / `getProperties()` include public dynamic properties from the reflected instance |
-| `ReflectionClass::getName()` | `new ReflectionClass($class_name)` | Return the resolved class-like name |
-| `ReflectionClass::getShortName()` | `new ReflectionClass($class_name)` | Return the class-like name after the final namespace separator |
-| `ReflectionClass::getNamespaceName()` | `new ReflectionClass($class_name)` | Return the namespace portion of the reflected class-like name |
-| `ReflectionClass::inNamespace()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is namespaced |
-| `ReflectionClass::isFinal()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is final |
-| `ReflectionClass::isAbstract()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is abstract |
-| `ReflectionClass::isInterface()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is an interface |
-| `ReflectionClass::isTrait()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is a trait |
-| `ReflectionClass::isEnum()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is an enum |
-| `ReflectionClass::isReadOnly()` | `new ReflectionClass($class_name)` | Return whether the reflected class is a `readonly class` |
-| `ReflectionClass::isAnonymous()` | `new ReflectionClass($class_name_or_object)` | Return whether the reflected class is an anonymous class |
-| `ReflectionClass::isInstantiable()` | `new ReflectionClass($class_name)` | Return whether the reflected symbol is a concrete class with no constructor or a public constructor |
-| `ReflectionClass::isCloneable()` | `new ReflectionClass($class_name)` | Return whether the reflected symbol is a concrete cloneable class with no `__clone()` or a public `__clone()` |
-| `ReflectionClass::isIterable()` / `isIterateable()` | `new ReflectionClass($class_name)` | Return whether the reflected symbol is a concrete `Iterator` or `IteratorAggregate` class |
-| `ReflectionClass::isInternal()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol is compiler-injected builtin metadata |
-| `ReflectionClass::isUserDefined()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol comes from user source |
-| `ReflectionClass::getModifiers()` | `new ReflectionClass($class_name)` | Return PHP's `ReflectionClass::IS_*` modifier bitmask for final, explicit abstract, and readonly class-like metadata |
-| `ReflectionClass::hasMethod()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol has the named method; method lookup is case-insensitive |
-| `ReflectionClass::hasProperty()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol has the named property; property lookup is case-sensitive |
-| `ReflectionClass::hasConstant()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol has the named class constant or enum case; lookup is case-sensitive |
-| `ReflectionClass::getConstant()` | `new ReflectionClass($class_name)` | Return the reflected constant value, enum case object, or `false` when no such constant is visible |
-| `ReflectionClass::getConstants()` | `new ReflectionClass($class_name)` | Return an associative array of visible constant values keyed by constant or enum-case name |
-| `ReflectionClass::getDefaultProperties()` | `new ReflectionClass($class_name)` | Return an associative array of supported materialized instance/static property defaults keyed by property name; deferred native property errors remain catchable inside eval instead of silently omitting the invalid slot |
-| `ReflectionClass::getStaticProperties()` | `new ReflectionClass($class_name)` | Return an associative array of supported materialized static property values keyed by property name |
-| `ReflectionClass::getStaticPropertyValue()` | `new ReflectionClass($class_name)` | Return a supported static property value, return the explicit default when the property is missing, or throw `ReflectionException` for supported missing-property lookups without a default |
-| `ReflectionClass::setStaticPropertyValue()` | `new ReflectionClass($class_name)` | Write a supported static property value |
-| `ReflectionClass::getReflectionConstant()` | `new ReflectionClass($class_name)` | Return a `ReflectionClassConstant` object for the named visible constant or enum case, or `false` when no such constant is visible |
-| `ReflectionClass::getReflectionConstants()` | `new ReflectionClass($class_name)` | Return indexed `ReflectionClassConstant` objects for visible class constants and enum cases |
-| `ReflectionClass::implementsInterface()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol implements, extends, or is the requested interface; interface lookup is case-insensitive and invalid names throw `ReflectionException` |
-| `ReflectionClass::isSubclassOf()` | `new ReflectionClass($class_name)` | Return whether the reflected class-like symbol extends the requested class or implements/extends the requested interface; self is excluded, trait/enum targets return `false`, and missing names throw `ReflectionException` |
-| `ReflectionClass::isInstance()` | `new ReflectionClass($class_name)` | Return whether an object is an instance of the reflected class-like symbol, including parent-class, interface, and enum-case relations; trait targets return `false` |
-| `ReflectionClass::getInterfaceNames()` | `new ReflectionClass($class_name)` | Return implemented interface names for classes or parent interface names for interfaces |
-| `ReflectionClass::getInterfaces()` | `new ReflectionClass($class_name)` | Return implemented or parent interfaces as name-keyed `ReflectionClass` objects |
-| `ReflectionClass::getTraitNames()` | `new ReflectionClass($class_name)` | Return trait names used directly by classes or traits |
-| `ReflectionClass::getTraits()` | `new ReflectionClass($class_name)` | Return directly used traits as name-keyed `ReflectionClass` objects |
-| `ReflectionClass::getTraitAliases()` | `new ReflectionClass($class_name)` | Return direct trait method aliases as an alias-name to `Trait::method` map |
-| `ReflectionClass::getMethods()` | `new ReflectionClass($class_name)` | Return `ReflectionMethod` objects for methods visible through the reflected class-like metadata. Interface lists preserve declaration order, including interleaved static methods, followed by inherited methods in parent order |
-| `ReflectionClass::getConstructor()` | `new ReflectionClass($class_name)` | Return the reflected constructor as a `ReflectionMethod`, or `null` when no constructor is visible |
-| `ReflectionClass::getParentClass()` | `new ReflectionClass($class_name)` | Return the reflected parent class as a `ReflectionClass`, or `false` when the reflected class-like symbol has no parent class |
-| `ReflectionClass::getProperties()` | `new ReflectionClass($class_name)` | Return `ReflectionProperty` objects for properties visible through the reflected class-like metadata |
-| `ReflectionClass::newInstance()` | `new ReflectionClass($class_name)` | Construct an instance of the reflected class with forwarded constructor arguments |
-| `ReflectionClass::newInstanceArgs()` | `new ReflectionClass($class_name)` | Construct an instance of the reflected class from an argument array |
-| `ReflectionClass::newInstanceWithoutConstructor()` | `new ReflectionClass($class_name)` | Allocate an instance of the reflected class without running `__construct()` |
-| `ReflectionClass::getAttributes()` | `new ReflectionClass($class_name)` | Return `ReflectionAttribute` objects for class attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionObject::*` inherited class metadata methods | `new ReflectionObject($object)` | Return the same reflected class metadata as `ReflectionClass`, with the reflected class taken from the object's runtime class id |
-| `ReflectionEnum::getAttributes()` | `new ReflectionEnum($enum_name)` | Return `ReflectionAttribute` objects for the enum's own attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionEnum::isBacked()` / `getBackingType()` | `new ReflectionEnum($enum_name)` | Return whether the reflected enum is backed and expose `int`/`string` backing metadata as `ReflectionNamedType` |
-| `ReflectionEnum::hasCase()` / `getCase()` / `getCases()` | Eval-backed `new ReflectionEnum($enum_name)` | Return enum-case presence and `ReflectionEnumUnitCase` / `ReflectionEnumBackedCase` objects for eval-declared enum cases |
-| `ReflectionFunction::getName()` | `new ReflectionFunction($function_name)` | Return the canonical user or supported callable-builtin function name |
-| `ReflectionFunction::getShortName()` / `getNamespaceName()` / `inNamespace()` | `new ReflectionFunction($function_name)` | Return namespace-aware name metadata for the reflected user or supported callable-builtin function |
-| `ReflectionFunction::isInternal()` / `isUserDefined()` | `new ReflectionFunction($function_name)` | Return origin predicates for supported reflected functions |
-| `ReflectionFunction::isClosure()` / `isDeprecated()` / `returnsReference()` / `isGenerator()` | `new ReflectionFunction($function_name)` | Return retained function predicates; AOT reflection reports `false` for closures, derives `returnsReference()` from the function's declared return-by-reference flag, uses `#[Deprecated]` metadata, and reports generator functions from lowered generator flags |
-| `ReflectionFunction::hasTentativeReturnType()` / `getTentativeReturnType()` / `isDisabled()` | `new ReflectionFunction($function_name)` | Return PHP-compatible defaults for supported functions: no tentative return type and not disabled |
-| `ReflectionFunction::getAttributes()` | `new ReflectionFunction($function_name)` | Return `ReflectionAttribute` objects for function attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionFunction::getParameters()` | `new ReflectionFunction($function_name)` | Return `ReflectionParameter` objects for the reflected function parameters |
-| `ReflectionFunction::getNumberOfParameters()` | `new ReflectionFunction($function_name)` | Return the total number of reflected function parameters |
-| `ReflectionFunction::getNumberOfRequiredParameters()` | `new ReflectionFunction($function_name)` | Return the number of required reflected function parameters |
-| `ReflectionFunction::hasReturnType()` / `getReturnType()` | `new ReflectionFunction($function_name)` | Return retained declared named, nullable, union, `void`, or `never` return type metadata as `ReflectionNamedType`, `ReflectionUnionType`, or `null` when no supported return type is declared |
-| `ReflectionFunction::isVariadic()` | `new ReflectionFunction($function_name)` | Return whether the reflected function declares a variadic parameter |
-| `ReflectionFunction::getClosureUsedVariables()` | `new ReflectionFunction($function_name)` | Return an empty array for supported non-closure function reflectors |
-| `ReflectionFunction::invoke()` / `invokeArgs()` | `new ReflectionFunction($function_name)` | Invoke eval-declared reflected functions with forwarded named/default/variadic arguments; inline/tracked generated/AOT functions with declared or inferred/untyped parameter contracts and supported callable builtins are also lowered |
-| `ReflectionMethod::getName()` | `new ReflectionMethod($class_name, $method_name)` or deprecated `new ReflectionMethod("ClassName::method")` | Return the reflected method name, as DECLARED: lookup is case-insensitive, so `new ReflectionMethod(Box::class, "mAtCh")` finds a method written `Match` and reports `Match`, not the lookup text. Every path agrees — the constructor, `ReflectionClass::getMethod()`/`getMethods()`, `getPrototype()`, a parameter's `getDeclaringFunction()`, `get_class_methods()`, and the same reflection inside `eval()` |
-| `ReflectionMethod::getShortName()` / `getNamespaceName()` / `inNamespace()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return PHP method-name metadata; methods report an empty namespace and `false` for `inNamespace()` |
-| `ReflectionMethod::isInternal()` / `isUserDefined()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return origin predicates for supported reflected methods |
-| `ReflectionMethod::isClosure()` / `isDeprecated()` / `returnsReference()` / `isGenerator()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return retained method predicates; AOT reflection reports `false` for closures, derives `returnsReference()` from the method's declared return-by-reference flag for class, interface, and trait methods (reflected on the trait itself or on a class that uses it) and from a property's `&get` hook declaration, uses `#[Deprecated]` metadata, and reports generator methods from lowered generator flags |
-| `ReflectionMethod::hasTentativeReturnType()` / `getTentativeReturnType()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return PHP-compatible defaults for supported user methods: no tentative return type |
-| `ReflectionMethod::hasPrototype()` / `getPrototype()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return retained parent/interface prototype metadata for supported reflected method overrides and interface implementations |
-| `ReflectionMethod::getDeclaringClass()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Return a `ReflectionClass` object for the class-like symbol that declares the reflected method |
-| `ReflectionMethod::getAttributes()` | `new ReflectionMethod($class_name, $method_name)` | Return `ReflectionAttribute` objects for method attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionMethod::isStatic()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is static |
-| `ReflectionMethod::isPublic()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is public |
-| `ReflectionMethod::isProtected()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is protected |
-| `ReflectionMethod::isPrivate()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is private |
-| `ReflectionMethod::isFinal()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is final |
-| `ReflectionMethod::isAbstract()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is abstract |
-| `ReflectionMethod::isConstructor()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getConstructor()` | Return whether the reflected method is the constructor |
-| `ReflectionMethod::isDestructor()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method is the destructor |
-| `ReflectionMethod::getModifiers()` | `new ReflectionMethod($class_name, $method_name)` | Return PHP's `ReflectionMethod::IS_*` visibility/static/finality/abstract bitmask |
-| `ReflectionMethod::setAccessible()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Accepted as a PHP-compatible no-op for eval-backed and generated/AOT method reflection |
-| `ReflectionMethod::invoke()` / `invokeArgs()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethod()` / `getMethods()` / `getConstructor()` | Invoke eval-declared reflected methods with PHP visibility-bypassing reflection semantics and forwarded named arguments; inline/tracked generated/AOT methods with declared or inferred/untyped parameter contracts are also lowered |
-| `ReflectionMethod::getParameters()` | `new ReflectionMethod($class_name, $method_name)` | Return `ReflectionParameter` objects for the reflected method parameters |
-| `ReflectionMethod::getNumberOfParameters()` | `new ReflectionMethod($class_name, $method_name)` | Return the total number of reflected method parameters |
-| `ReflectionMethod::getNumberOfRequiredParameters()` | `new ReflectionMethod($class_name, $method_name)` | Return the number of required reflected method parameters |
-| `ReflectionMethod::hasReturnType()` / `getReturnType()` | `new ReflectionMethod($class_name, $method_name)` | Return retained declared named, nullable, union, `void`, or `never` return type metadata as `ReflectionNamedType`, `ReflectionUnionType`, or `null` when no supported return type is declared |
-| `ReflectionMethod::isVariadic()` | `new ReflectionMethod($class_name, $method_name)` | Return whether the reflected method declares a variadic parameter |
-| `ReflectionParameter::getName()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return the parameter name without `$` |
-| `ReflectionParameter::getPosition()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return the zero-based parameter position |
-| `ReflectionParameter::isOptional()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return whether the parameter has a default value or is variadic |
-| `ReflectionParameter::isVariadic()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return whether the parameter is variadic |
-| `ReflectionParameter::isPassedByReference()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return whether the parameter is passed by reference |
-| `ReflectionParameter::canBePassedByValue()` | Same construction forms as `ReflectionParameter::isPassedByReference()` | Return whether the parameter is not by-reference |
-| `ReflectionParameter::isPromoted()` | Same construction forms as `ReflectionParameter::isPassedByReference()` | Return whether the parameter came from constructor property promotion |
-| `ReflectionParameter::hasType()` | `new ReflectionParameter("function", "name" or 0)`, `new ReflectionParameter([ClassLike::class, "method"], "name" or 0)`, `new ReflectionParameter([$object_expr, "method"], "name" or 0)` with a statically known object type, or `ReflectionMethod::getParameters()` | Return whether the parameter has a declared type |
-| `ReflectionParameter::getType()` | Same as `ReflectionParameter::hasType()` | Return a `ReflectionNamedType` for simple named parameter types, a `ReflectionUnionType` for multi-member union parameter types, a `ReflectionIntersectionType` for intersection parameter types, or `null` when no type is declared or the declared type needs a broader Reflection type object |
-| `ReflectionParameter::getClass()` | Same as `ReflectionParameter::hasType()` | Return a `ReflectionClass` object for nullable or non-nullable named object parameter types, or `null` for builtin, union, intersection, or untyped parameters |
-| `ReflectionParameter::allowsNull()` | Same as `ReflectionParameter::hasType()` | Return PHP nullability for retained parameter type/default metadata |
-| `ReflectionParameter::isArray()` / `isCallable()` | Same as `ReflectionParameter::hasType()` | Return PHP's legacy named-type predicates for nullable or non-nullable `array` / `callable` parameter declarations; union declarations report `false` |
-| `ReflectionParameter::getAttributes()` | Same construction forms as `ReflectionParameter::hasType()` | Return `ReflectionAttribute` objects for function and method parameter attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionParameter::getDeclaringClass()` | Same construction forms as `ReflectionParameter::hasType()` | Return a `ReflectionClass` object for method parameters, or `null` for function parameters |
-| `ReflectionParameter::getDeclaringFunction()` | Same construction forms as `ReflectionParameter::hasType()` | Return a `ReflectionMethod` object for method parameters or a `ReflectionFunction` object for function parameters |
-| `ReflectionParameter::isDefaultValueAvailable()` | Same construction forms as `ReflectionParameter::isOptional()` | Return whether a reflected parameter has a materialized default value |
-| `ReflectionParameter::getDefaultValue()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return supported scalar/null, class-constant, array literal, and object default values with up to eight supported scalar/null constructor parameters (positional or named), including resolved constant expressions and omitted constructor defaults, or throw `ReflectionException` when no default is available |
-| `ReflectionParameter::isDefaultValueConstant()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return whether the retained default came from a named constant |
-| `ReflectionParameter::getDefaultValueConstantName()` | Same construction forms as `ReflectionParameter::isDefaultValueAvailable()` | Return the retained constant name when the default is constant-backed, `null` otherwise |
-| `ReflectionNamedType::getName()` / `allowsNull()` / `isBuiltin()` / `__toString()` | `ReflectionParameter::getType()` | Return and stringify simple parameter type metadata |
-| `ReflectionUnionType::getTypes()` / `allowsNull()` / `__toString()` | `ReflectionParameter::getType()` | Return non-null union members as `ReflectionNamedType` objects, report whether `null` was part of the union, and stringify retained union metadata. Members print in PHP's order, not the declared one — class names first (in declared order), then `static`, `callable`, `object`, `array`, `iterable`, `string`, `int`, `float`, `bool`, `false`, `true`, `null` — so `int\|string` renders as `string\|int`, matching what `ReflectionMethod::__toString()` prints for the same signature |
-| `ReflectionIntersectionType::getTypes()` / `allowsNull()` / `__toString()` | `ReflectionParameter::getType()` | Return intersection members as `ReflectionNamedType` objects, report `false` for nullability, and stringify retained intersection metadata |
-| `ReflectionProperty::getName()` | `new ReflectionProperty($class_name, $property_name)` | Return the reflected property name |
-| `ReflectionProperty::getDeclaringClass()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return a `ReflectionClass` object for the class-like symbol that declares the reflected property |
-| `ReflectionProperty::getAttributes()` | `new ReflectionProperty($class_name, $property_name)` | Return `ReflectionAttribute` objects for property attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionProperty::isStatic()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is static |
-| `ReflectionProperty::isPublic()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is public |
-| `ReflectionProperty::isProtected()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is protected |
-| `ReflectionProperty::isPrivate()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is private |
-| `ReflectionProperty::isFinal()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is final |
-| `ReflectionProperty::isAbstract()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is abstract |
-| `ReflectionProperty::isReadOnly()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property is readonly |
-| `ReflectionProperty::isPromoted()` | `new ReflectionProperty($class_name, $property_name)` | Return whether the reflected property came from constructor property promotion |
-| `ReflectionProperty::isProtectedSet()` | `new ReflectionProperty($class_name, $property_name)` | Return whether asymmetric write visibility is `protected(set)` |
-| `ReflectionProperty::isPrivateSet()` | `new ReflectionProperty($class_name, $property_name)` | Return whether asymmetric write visibility is `private(set)` |
-| `ReflectionProperty::getModifiers()` | `new ReflectionProperty($class_name, $property_name)` | Return PHP's `ReflectionProperty::IS_*` visibility/static/finality/abstract/readonly/virtual/set-visibility bitmask |
-| `ReflectionProperty::isDefault()` | `new ReflectionProperty($class_name, $property_name)`, `new ReflectionProperty($object, $property_name)`, or `ReflectionClass::getProperty()` / `getProperties()` | Return whether the reflected property is declared/default rather than dynamic |
-| `ReflectionProperty::isDynamic()` | Same as `ReflectionProperty::isDefault()` | Return `false` for supported declared properties and `true` for public dynamic object properties materialized from an object argument |
-| `ReflectionProperty::isLazy()` | Same as `ReflectionProperty::isDefault()` plus an object argument | Return `false` for supported declared and dynamic properties because elephc does not implement lazy properties |
-| `ReflectionProperty::skipLazyInitialization()` | Same as `ReflectionProperty::isLazy()` | Accepted as a no-op for supported non-static, non-virtual declared properties |
-| `ReflectionProperty::__toString()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Format retained generated/eval property metadata as a PHP-style `Property [ ... ]` descriptor |
-| `ReflectionMethod::__toString()` | `new ReflectionMethod($class_name, $method_name)` or `ReflectionClass::getMethods()` | Format the method as PHP's `Method [ ... ] { ... }` dump, with its modifiers, overwritten method, prototype, parameters and return type |
-| `ReflectionFunction::__toString()` | `new ReflectionFunction($function_name)` | Format the function as PHP's `Function [ ... ] { ... }` dump |
-| `ReflectionParameter::__toString()` | Same construction forms as `ReflectionParameter::hasType()` | Format the parameter as PHP's `Parameter #0 [ <required> int $a ]` line |
-| `ReflectionProperty::hasHooks()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return whether the reflected property has retained get/set hook metadata |
-| `ReflectionProperty::getHooks()` | Same as `ReflectionProperty::hasHooks()` | Return a string-keyed map of retained concrete generated/AOT property hook `ReflectionMethod` objects |
-| `ReflectionProperty::hasHook(PropertyHookType $type)` | Same as `ReflectionProperty::hasHooks()` plus `PropertyHookType::Get` / `PropertyHookType::Set` | Return whether the reflected property exposes the requested get/set hook |
-| `ReflectionProperty::getHook(PropertyHookType $type)` | Same as `ReflectionProperty::hasHook()` | Return the requested hook `ReflectionMethod`, or `null` when that hook is not present |
-| `ReflectionProperty::hasType()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Return whether the reflected property has a retained declared type |
-| `ReflectionProperty::getType()` | Same as `ReflectionProperty::hasType()` | Return a `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType` for supported property types, or `null` when no type is declared |
-| `ReflectionProperty::getSettableType()` | Same as `ReflectionProperty::hasType()` | Return the retained settable property type as a `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType`, or `null` when no type is declared; for the supported property surface this currently matches `getType()` |
-| `ReflectionProperty::hasDefaultValue()` | Same as `ReflectionProperty::hasType()` | Return whether the reflected property has a default, including deferred defaults; untyped concrete properties without an explicit initializer report PHP's implicit `null` default |
-| `ReflectionProperty::getDefaultValue()` | Same as `ReflectionProperty::hasDefaultValue()` | Materialize the selected property's supported default, raising its deferred `Error` if necessary, or return `null` when no default is available |
-| `ReflectionProperty::isInitialized()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` for supported known properties; runtime-held static reflectors use the materialized declaring-class snapshot | Return whether a supported instance/static property slot is initialized without reading the property value |
-| `ReflectionProperty::getValue()` | `ReflectionProperty` for instance properties with an explicit object argument, inline `new ReflectionProperty($class_name, $property_name)` / `ReflectionClass::getProperty()` for known static properties, or runtime-held static reflectors backed by the declaring-class snapshot | Read supported instance/static property storage; positional and named arguments are normalized |
-| `ReflectionProperty::setValue()` | Instance reflectors with an explicit object/value argument, or inline/tracked known static property reflectors | Write supported instance/static property storage |
-| `ReflectionProperty::setAccessible()` | `new ReflectionProperty($class_name, $property_name)` or `ReflectionClass::getProperty()` / `getProperties()` | Accepted as a PHP-compatible no-op for eval-backed and generated/AOT property reflection |
-| `ReflectionClassConstant::getName()` | `new ReflectionClassConstant($class_name, $constant_name)` or `ReflectionClass::getReflectionConstant()` / `getReflectionConstants()` | Return the reflected class constant or enum-case name |
-| `ReflectionClassConstant::getAttributes()` | Same as `ReflectionClassConstant::getName()` | Return `ReflectionAttribute` objects for class-constant or enum-case attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionClassConstant::getDeclaringClass()` | Same as `ReflectionClassConstant::getName()` | Return a `ReflectionClass` object for the class-like symbol that declares the reflected constant or enum case |
-| `ReflectionClassConstant::getValue()` | Same as `ReflectionClassConstant::getName()` | Return the reflected class-constant value, or the enum-case object for reflected enum cases |
-| `ReflectionClassConstant::isEnumCase()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected constant entry is an enum case |
-| `ReflectionClassConstant::isPublic()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class constant or enum case is public |
-| `ReflectionClassConstant::isProtected()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class constant is protected; enum cases report `false` |
-| `ReflectionClassConstant::isPrivate()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class constant is private; enum cases report `false` |
-| `ReflectionClassConstant::isFinal()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class/interface/trait/enum constant is final; enum cases report `false` |
-| `ReflectionClassConstant::isDeprecated()` | Same as `ReflectionClassConstant::getName()` | Return PHP's current non-deprecated default for retained class-constant metadata |
-| `ReflectionClassConstant::hasType()` | Same as `ReflectionClassConstant::getName()` | Return whether the reflected class constant has a declared PHP 8.3 type |
-| `ReflectionClassConstant::getType()` | Same as `ReflectionClassConstant::getName()` | Return a retained `ReflectionNamedType`, `ReflectionUnionType`, or `ReflectionIntersectionType`, or `null` for an untyped constant |
-| `ReflectionClassConstant::getModifiers()` | Same as `ReflectionClassConstant::getName()` | Return PHP's `ReflectionClassConstant::IS_*` visibility/finality bitmask |
-| `ReflectionEnumUnitCase::getName()` / `ReflectionEnumBackedCase::getName()` | `new ReflectionEnumUnitCase($enum_name, $case_name)` or `new ReflectionEnumBackedCase($enum_name, $case_name)` | Return the reflected enum-case name |
-| `ReflectionEnumUnitCase::getValue()` / `ReflectionEnumBackedCase::getValue()` | Same as enum-case `getName()` | Return the reflected enum-case object |
-| `ReflectionEnumBackedCase::getBackingValue()` | `new ReflectionEnumBackedCase($enum_name, $case_name)` | Return the scalar backing value for the reflected backed enum case |
-| `ReflectionEnumUnitCase::getAttributes()` / `ReflectionEnumBackedCase::getAttributes()` | Same as enum-case `getName()` | Return `ReflectionAttribute` objects for enum-case attributes, optionally filtered to one attribute class by `$name` |
-| `ReflectionEnumUnitCase::getDeclaringClass()` / `ReflectionEnumBackedCase::getDeclaringClass()` | Same as enum-case `getName()` | Return a `ReflectionEnum` object for the enum that declares the reflected case |
-| `ReflectionEnumUnitCase::getEnum()` / `ReflectionEnumBackedCase::getEnum()` | Same as enum-case `getName()` | Return a `ReflectionEnum` object for the enum that declares the reflected case |
-| `ReflectionEnumUnitCase::isDeprecated()` / `ReflectionEnumBackedCase::isDeprecated()` | Same as enum-case `getName()` | Return PHP's current non-deprecated default for retained enum-case metadata |
-| `ReflectionEnumUnitCase::hasType()` / `ReflectionEnumBackedCase::hasType()` | Same as enum-case `getName()` | Return `false` because enum cases expose no class-constant type metadata |
-| `ReflectionEnumUnitCase::getType()` / `ReflectionEnumBackedCase::getType()` | Same as enum-case `getName()` | Return `null` for enum-case type metadata |
-| `ReflectionAttribute::newInstance()` | Internal only | Instantiate the attribute class from captured literal positional/named args |
-
-Functions and their parameters can also be reflected. `ReflectionFunction` reads
-a named function's signature, and `getParameters()` returns one
-`ReflectionParameter` per declared parameter, in order:
-
-```php
-<?php
-class Mailer {}
-
-function send(string $to, Mailer $mailer, int $retries = 3, ?string $subject = null): void {}
-
-$fn = new ReflectionFunction('send');
-echo $fn->getNumberOfParameters();         // 4
-echo $fn->getNumberOfRequiredParameters(); // 2
-
-foreach ($fn->getParameters() as $param) {
-    echo $param->getName();                // to, mailer, retries, subject
-    echo $param->getPosition();            // 0, 1, 2, 3
-    echo $param->isOptional() ? "?" : "!"; // retries and subject are optional
-
-    if ($param->hasType()) {
-        $type = $param->getType();         // ReflectionNamedType
-        echo $type->getName();             // string, Mailer, int, string
-        echo $type->isBuiltin() ? "b" : "c";
-        echo $type->allowsNull() ? "n" : "-"; // subject (?string) allows null
-    }
-}
-```
-
-A parameter with no type hint reports `hasType()` as `false`, and `getType()`
-returns `null`. A nullable hint such as `?string` reports `getName()` as
-`string` with `allowsNull()` true. Class-typed parameters report the bare class
-name with `isBuiltin()` false.
-
-| Reflection method | Returns | Description |
-|---|---|---|
-| `ReflectionFunction::getName()` | `string` | The reflected function's name |
-| `ReflectionFunction::getShortName()` | `string` | The name without its namespace prefix |
-| `ReflectionFunction::getNumberOfParameters()` | `int` | Total declared parameters |
-| `ReflectionFunction::getNumberOfRequiredParameters()` | `int` | Parameters without a default and before the first optional |
-| `ReflectionFunction::getParameters()` | `ReflectionParameter[]` | One object per declared parameter, in order |
-| `ReflectionParameter::getName()` | `string` | The parameter name (without `$`) |
-| `ReflectionParameter::getPosition()` | `int` | Zero-based parameter index |
-| `ReflectionParameter::isOptional()` | `bool` | True for a parameter with a default or variadic, and any after it |
-| `ReflectionParameter::isVariadic()` | `bool` | True for the `...$rest` parameter |
-| `ReflectionParameter::isPassedByReference()` | `bool` | True for by-reference parameters |
-| `ReflectionParameter::canBePassedByValue()` | `bool` | False for by-reference parameters |
-| `ReflectionParameter::isPromoted()` | `bool` | True for constructor-promoted parameters |
-| `ReflectionParameter::hasType()` | `bool` | True when the parameter declares a type |
-| `ReflectionParameter::getType()` | `?ReflectionNamedType\|ReflectionUnionType\|ReflectionIntersectionType` | The declared type, or `null` when untyped |
-| `ReflectionParameter::allowsNull()` | `bool` | PHP nullability for the retained parameter metadata |
-| `ReflectionParameter::isArray()` / `isCallable()` | `bool` | Legacy named-type predicates for direct `array` / `callable` hints |
-| `ReflectionParameter::getAttributes()` | `ReflectionAttribute[]` | The reflected function or method parameter's attributes |
-| `ReflectionParameter::isDefaultValueAvailable()` | `bool` | True when a supported default value is available |
-| `ReflectionParameter::getDefaultValue()` | `mixed` | The scalar, null, class-constant, array literal, or zero-argument object default value, or throws when unavailable |
-| `ReflectionParameter::isDefaultValueConstant()` | `bool` | True when the retained default came from a named constant |
-| `ReflectionParameter::getDefaultValueConstantName()` | `?string` | The constant name for constant-backed defaults, or `null` |
-| `ReflectionNamedType::getName()` | `string` | The type name (`int`, `string`, a class name, …) |
-| `ReflectionNamedType::isBuiltin()` | `bool` | True for builtin types, false for class types |
-| `ReflectionNamedType::allowsNull()` | `bool` | True when the declared type is nullable |
-| `ReflectionUnionType::getTypes()` | `ReflectionNamedType[]` | The non-null named members of a supported union |
-| `ReflectionUnionType::allowsNull()` | `bool` | True when the union includes `null` |
-| `ReflectionIntersectionType::getTypes()` | `ReflectionNamedType[]` | The named members of a supported intersection |
-| `ReflectionIntersectionType::allowsNull()` | `bool` | Always false for supported intersections |
-
-Builtin Reflection objects expose PHP's public `name` and `class` mirrors through property access,
-array casts, `get_object_vars()`, `var_dump()`, `print_r()`, and `var_export()` while keeping
-compiler-only private backing slots hidden. User subclasses of supported Reflection owners retain
-their ordinary property defaults, reference-property storage, dynamic-property capacity, and user
-constructors while receiving the same compile-time Reflection metadata as the builtin owner. As in
-PHP, `unset()` and compound writes mutate only the public mirror, while plain
-direct assignment raises `ReflectionException`; private metadata getters remain unchanged.
-
-Limitations today:
-- All arguments to `class_attribute_names()`, `class_attribute_args()`, `class_get_attributes()`, and `new ReflectionClass/Function/Method/Property/Parameter(...)` must be compile-time class/member/function strings or literal parameter selectors. `ClassName::class` is accepted for supported class-name arguments, and normal named-argument / static associative-spread normalization runs before the literal-string check. `ReflectionClass` can resolve statically known classes, enums, interfaces, traits, and statically typed object expressions, including anonymous-class objects; class-attribute materialization is currently backed by class/enum metadata. Dynamic class, method, property, function, parameter, or attribute names require a runtime name->id lookup table that is not yet implemented.
-- Attribute arguments materialized by reflection today include: string, int, float, bool, null, negation (`-N`) of a numeric literal, `ClassName::class` strings, arrays (positional and associative, nested, with heterogeneous element types), **named arguments**, and **symbolic references** - a global constant (`#[A(SOME_CONST)]`), a class/interface constant (`#[A(C::BAR)]`), or an enum case (`#[A(E::Case)]`). `ReflectionClass`/`ReflectionMethod`/`ReflectionProperty::getAttributes()` -> `getArguments()` returns named arguments under their string keys and positional arguments under their integer keys, matching PHP. A constant reference resolves to its value and an enum-case reference resolves to the case object (so reading its `->value`/`->name` works just like PHP), and `newInstance()` constructs the attribute with those arguments.
-- A symbolic reference that elephc cannot resolve is treated as unsupported metadata: the attribute still parses and compiles and `class_attribute_names()` still lists it, but its arguments are not reflectable through `getAttributes()`/`class_get_attributes()`/`class_attribute_args()`.
-- The flat `class_attribute_args()` helper materializes supported literal and array values directly, but symbolic references are resolved through `ReflectionClass::getAttributes()->getArguments()` / `ReflectionAttribute::newInstance()` instead.
-- When several attributes share a name on the same class, `class_attribute_args()` returns the args of the first match; `class_get_attributes()` does expose every occurrence as a separate `ReflectionAttribute` in source order.
-- `ReflectionClass` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `getAttributes()`, `isFinal()`, `isAbstract()`, `isInterface()`, `isTrait()`, `isEnum()`, `isReadOnly()`, `isAnonymous()`, `isInstantiable()`, `isCloneable()`, `isIterable()`, `isIterateable()`, `isInternal()`, `isUserDefined()`, `getModifiers()`, `hasMethod()`, `hasProperty()`, `hasConstant()`, `getConstant()`, `getConstants()`, `getDefaultProperties()`, `getReflectionConstant()`, `getReflectionConstants()`, `implementsInterface()`, `isSubclassOf()`, `isInstance()`, `getInterfaceNames()`, `getInterfaces()`, `getTraitNames()`, `getTraits()`, `getTraitAliases()`, `getMethods()`, `getConstructor()`, `getParentClass()`, `getProperties()`, `newInstance()`, `newInstanceArgs()`, and `newInstanceWithoutConstructor()`. Its constructor accepts class-name strings and object arguments; object arguments reflect the runtime class of eval-created or generated/AOT objects. It also exposes PHP-compatible `ReflectionClass::IS_IMPLICIT_ABSTRACT`, `ReflectionClass::IS_FINAL`, `ReflectionClass::IS_EXPLICIT_ABSTRACT`, and `ReflectionClass::IS_READONLY` constants. `ReflectionClass::implementsInterface()` returns the metadata predicate for known interface names and throws PHP-compatible `ReflectionException` messages when the argument is missing or names a non-interface class-like symbol. `ReflectionClass::isSubclassOf()` returns the metadata predicate for known class/interface targets, excludes the reflected symbol itself, returns `false` for trait and enum targets, and throws PHP-compatible `ReflectionException` messages for missing names. `ReflectionClass::isInstance()` checks the provided object against the reflected class/interface/enum metadata and returns `false` for trait targets. `ReflectionClass::getDefaultProperties()` returns supported materialized property defaults, including static and instance properties, omits typed properties without an initializer, and reports implicit `null` for untyped concrete properties without an explicit initializer. `ReflectionClass::newInstance()` constructs eval-declared and bridge-supported generated/AOT reflected classes with public constructors and forwards positional, named, unpacked, and defaulted constructor arguments through eval's call binding. `ReflectionClass::newInstanceArgs()` constructs those reflected classes from indexed or string-keyed argument arrays, including arrays built at eval runtime; string keys become named constructor arguments. When the receiver is an inline `new ReflectionClass(Known::class)` expression, named arguments, static string-keyed unpacking, and constructor defaults are normalized through the reflected constructor signature. `ReflectionClass::newInstanceWithoutConstructor()` allocates concrete non-enum reflected classes with supported property defaults while skipping `__construct()`; specialized internal classes with runtime-owned storage still require dedicated support. Dynamic unpacking and named-argument forwarding from a `ReflectionClass` object held only in runtime storage still require richer runtime constructor binding. `ReflectionFunction` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `getClosureUsedVariables()`, `invoke()`, `invokeArgs()`, `isDisabled()`, and `__toString()` for statically known user functions and supported first-class-callable builtins. AOT invocation supports reflected user functions with declared or inferred/untyped parameter contracts, plus supported callable builtins. Inside eval fragments, registered generated/AOT free-function defaults are reflected through `ReflectionParameter` metadata. `ReflectionMethod` construction accepts class-name strings and object arguments; object arguments resolve to the runtime class before method lookup. `ReflectionMethod` supports `getName()`, `getShortName()`, `getNamespaceName()`, `inNamespace()`, `isInternal()`, `isUserDefined()`, `isClosure()`, `isDeprecated()`, `returnsReference()`, `isGenerator()`, `hasPrototype()`, `getPrototype()`, `getDeclaringClass()`, `getAttributes()`, `getParameters()`, `getNumberOfParameters()`, `getNumberOfRequiredParameters()`, `hasReturnType()`, `getReturnType()`, `isVariadic()`, `hasTentativeReturnType()`, `getTentativeReturnType()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isConstructor()`, `isDestructor()`, `getModifiers()`, and `__toString()`. It also exposes PHP-compatible `ReflectionMethod::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, and `IS_ABSTRACT` constants. `ReflectionParameter` supports direct construction for statically known user function names or supported callable-builtin names (`"function"`), class/interface/trait method arrays (`[ClassLike::class, "method"]`), and statically typed object-expression method arrays (`[$object_expr, "method"]`) outside eval; those object expressions are still evaluated before reflection metadata is materialized. Inside eval fragments it can also resolve object-method arrays from evaluated runtime objects, including inline `new` expressions. It also supports `getName()`, `getPosition()`, `isOptional()`, `isVariadic()`, `isPassedByReference()`, `canBePassedByValue()`, `isPromoted()`, `hasType()`, `getType()` for simple named, union, and intersection parameter types, `allowsNull()`, `isArray()`, `isCallable()`, `getAttributes()` for function and method parameter attributes, `getDeclaringClass()`, `getDeclaringFunction()`, `isDefaultValueAvailable()`, `getDefaultValue()`, `isDefaultValueConstant()`, `getDefaultValueConstantName()` for supported scalar/null/global-constant/class-constant/default-array metadata, and `__toString()` and object defaults with up to eight supported scalar/null constructor arguments from literals or constants, including omitted constructor defaults. `ReflectionNamedType` supports `getName()`, `allowsNull()`, and `isBuiltin()`. `ReflectionUnionType` and `ReflectionIntersectionType` support `getTypes()` and `allowsNull()`. `ReflectionProperty` supports `getName()`, `getDeclaringClass()`, `getAttributes()`, `isStatic()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isAbstract()`, `isReadOnly()`, `isPromoted()`, `isProtectedSet()`, `isPrivateSet()`, `getModifiers()`, `isDefault()`, `isDynamic()`, `isLazy()`, `skipLazyInitialization()`, `__toString()`, `hasHooks()`, `getHooks()`, `hasHook()`, `getHook()`, `hasType()`, `getType()`, `getSettableType()`, `hasDefaultValue()`, `getDefaultValue()` for supported property defaults, and `isInitialized()` for supported known property slots. It also exposes PHP-compatible `ReflectionProperty::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, `IS_STATIC`, `IS_FINAL`, `IS_ABSTRACT`, `IS_READONLY`, `IS_VIRTUAL`, `IS_PROTECTED_SET`, and `IS_PRIVATE_SET` constants. `ReflectionClassConstant` supports `getName()`, `getValue()`, `getAttributes()`, `getDeclaringClass()`, `isEnumCase()`, `isPublic()`, `isProtected()`, `isPrivate()`, `isFinal()`, `isDeprecated()`, `hasType()`, `getType()` for retained named, nullable, union, and intersection declarations, and `getModifiers()`. It also exposes PHP-compatible `ReflectionClassConstant::IS_PUBLIC`, `IS_PROTECTED`, `IS_PRIVATE`, and `IS_FINAL` constants. `ReflectionEnumUnitCase` and `ReflectionEnumBackedCase` support `getName()`, `getValue()`, `getAttributes()`, and `getDeclaringClass()`, and `ReflectionEnumBackedCase` also supports `getBackingValue()`. The enum-case reflectors expose the untyped `hasType()` / `getType()` defaults. Broader APIs such as object parameter defaults beyond that limited literal constructor-argument slice, broader internal-function metadata beyond supported first-class-callable builtin signatures, and runtime-only/dynamically typed object-expression `new ReflectionParameter(...)` construction outside eval fragments are not yet available. `ReflectionClassConstant::getValue()` returns the reflected class-constant value, or the enum-case object when the reflected constant is an enum case. An explicit `mixed` class-constant hint is retained as a declared type.
-- `getDeclaringClass()` (methods, properties, class constants, enum cases, parameters) and `ReflectionParameter::getClass()` build a new, complete `ReflectionClass` on every call, as PHP does: two calls return distinct objects, and the returned reflector lists its own methods, properties and constants. This holds for reflectors created in compiled code and inside `eval()` fragments alike. As in PHP, the declaring class of an enum member (a case, a constant or a method) and the class of an enum-typed parameter are reflected as a `ReflectionEnum`; the enum-case getters are typed `ReflectionEnum`, so `isBacked()` and `getBackingType()` can be called on their result directly. A `ReflectionClass` built inside `eval()` and used from compiled code answers `getMethod()`, `getProperty()`, `getDefaultProperties()` and typed iteration over `getMethods()`, `getProperties()` and `getParameters()` like one built in compiled code.
-- `ReflectionObject` supports the inherited class-metadata methods for object arguments and materializes the same metadata through a `ReflectionObject` instance.
-- `ReflectionEnum` additionally supports backing metadata (`isBacked()`, `getBackingType()`); inside eval fragments it also supports enum-case lookup (`hasCase()`, `getCase()`, `getCases()`). Enum-case reflectors expose `getEnum()`.
-- `ReflectionNamedType`, `ReflectionUnionType`, and `ReflectionIntersectionType` also support `__toString()` for retained named, nullable, union, and intersection metadata.
-- The `__toString()` dumps omit PHP's `@@ <file> <line> - <line>` header line. Compiled method headers distinguish `overwrites`, `inherits` and `prototype`, and include the `deprecated` marker and registered module name for internal callables. Internal methods with tentative return types use `Tentative return`. Float defaults use 14 significant digits, scalar string values escape control and non-ASCII bytes, and `iterable` prints as `Traversable|array`. Eval-created reflectors retain their dump for casts both inside and after the eval fragment. Eval shares scalar and union formatting and the empty-body rule; its prototype and internal-origin metadata remain incomplete (#1117). Defaults containing operators outside the source-export subset use their resolved scalar, array or constructor-argument values without running the constructor. Named constructor arguments retain their written names and order in dumps while binding to the declared parameter slots for `getDefaultValue()`. Object defaults retain their written arguments, named arguments and literal array keys; strings exported from the AST preserve raw PHP bytes with the appropriate quote escapes. Evaluated array defaults compact list keys and apply last-wins, while null or fractional keys preserve the written array. String keys compare by PHP bytes across escape spellings, and constant references retained in the AST keep their names. Global and scoped array-valued constants can be printed in defaults, including constructor arguments, even when their value is unavailable to the existing default-value metadata APIs. Array-valued constants declared on the reflected class remain unsupported by its class metadata. Source spellings still differ when an internal constant is folded before reflection (for example `PHP_INT_MIN`, or an unqualified constant inside a namespace where PHP prints `N\\PHP_INT_MAX`), and a global class written `\\Foo::VALUE` prints without its leading backslash:
-
-```php
-<?php
-interface Shape { public function area(): float; }
-
-abstract class Base implements Shape {
-    abstract public function area(): float;
-    public function mixup(int|string $v, int &$out = 0, ...$rest): void {}
-    public function none() {}
-}
-
-echo (new ReflectionMethod('Base', 'area'));
-// Method [ <user, prototype Shape> abstract public method area ] {
-//
-//   - Parameters [0] {
-//   }
-//   - Return [ float ]
-// }
-
-echo (new ReflectionMethod('Base', 'none'));
-// Method [ <user> public method none ] {
-// }
-
-echo (new ReflectionMethod('Base', 'mixup'))->getParameters()[0];
-// Parameter #0 [ <required> string|int $v ]
-```
-
-- A union type prints in PHP's order, not the declared one. PHP renders a union from its type mask, which is fixed: class names first in the order they were written, then `static`, `callable`, `object`, `array`, `iterable`, `string`, `int`, `float`, `bool`, `false`, `true`, `null`. So `int|string` comes back as `string|int` while `int|float` stays put, measured on 8.5.10.
-- For object parameter defaults, that limited constructor-argument slice accepts supported scalar/null literals and class constants; omitted constructor defaults are expanded when they stay within the same subset.
-- `ReflectionProperty::hasHooks()`, `getHooks()`, `hasHook(PropertyHookType $type)`, and `getHook(PropertyHookType $type)` expose retained concrete generated/AOT property get/set hooks as string-keyed or single `ReflectionMethod` objects. `PropertyHookType::Get`, `PropertyHookType::Set`, `cases()`, `from()`, and `tryFrom()` are available for those hook APIs. `ReflectionProperty::getValue()` and `setValue()` are supported for instance-property reflectors with explicit positional or named object/value arguments, including private/protected properties, reflector objects held in variables, and entries returned from `ReflectionClass::getProperties()`. `ReflectionProperty::isInitialized()` is supported for inline or straight-line tracked instance/static property reflectors and checks the typed-property initialization sentinel without reading the value, including private/protected slots and initialized `null` values. Static-property value access is supported for inline `new ReflectionProperty(Known::class, "property")` receivers, inline `ReflectionClass::getProperty("property")` receivers, `ReflectionClass::getProperties()[N]` and `ReflectionClass::getProperties(<static modifier filter>)[N]` receivers with a known numeric index, and straight-line locals assigned from those forms with omitted/ignored object arguments, including private/protected static properties. Runtime-held static `ReflectionProperty` objects can read `getValue()` and `isInitialized()` from the materialized declaring-class static-property snapshot. Live refresh after reflector construction and dynamic static `setValue()` still require richer runtime metadata.
-- `ReflectionFunction::invoke()` and `invokeArgs()` are supported for inline or straight-line tracked generated/AOT reflectors with declared or inferred/untyped parameter contracts, and for supported callable-builtin reflectors. The lowered path supports function-name case-insensitivity, defaults, named arguments, inline static `invokeArgs()` argument arrays, and straight-line locals assigned from literal argument arrays; untyped parameters are forwarded through the boxed `Mixed` ABI used by EIR. Inside eval fragments, runtime-held generated/AOT function reflectors can also invoke registered generated functions through the native bridge with parameter names, supported defaults, named arguments, indexed or string-keyed runtime argument arrays, and reflected default metadata for supported parameter defaults. Runtime-only generated/AOT function invocation outside eval still requires richer runtime/typechecker support.
-- `ReflectionMethod::invoke()` and `invokeArgs()` are supported for inline or straight-line tracked generated/AOT reflectors with declared or inferred/untyped parameter contracts. The lowered path supports instance and static methods, constructors returned by `ReflectionClass::getConstructor()`, method-name case-insensitivity, defaults, named arguments, inline static `invokeArgs()` argument arrays, and straight-line locals assigned from literal argument arrays; untyped parameters are forwarded through the boxed `Mixed` ABI used by EIR. Runtime-only or non-literal argument arrays still require richer runtime/typechecker support.
-- `ReflectionClass::getMethods()` and `getProperties()` modifier filters are supported for materialized member lists, including runtime-held `ReflectionClass` objects. Inline or straight-line tracked `ReflectionClass(Known::class)` receivers with known integer or `ReflectionMethod::IS_*` / `ReflectionProperty::IS_*` filters can also be statically narrowed before materialization.
-- `ReflectionClass::getStaticProperties()`, `getStaticPropertyValue()`, and `setStaticPropertyValue()` expose current static-property values for eval-declared classes. For generated/AOT classes, these methods are lowered to live static-property storage, including private/protected static properties, when the receiver is an inline `new ReflectionClass(Known::class)` expression, or a straight-line local assigned from one; single-property get/set calls additionally require a literal property name. Runtime-held generated/AOT `ReflectionClass` objects also carry a materialized static-property map captured when the reflector is constructed; it includes initialized public/protected/private static properties, preserves initialized `null` values, omits uninitialized typed static properties, and lets `getStaticProperties()` plus map-backed `getStaticPropertyValue()` keep working after the reflector is passed through runtime storage. Missing literal properties can return the explicit default argument on both the tracked live path and the materialized-map path; the tracked live path also throws a catchable `ReflectionException` when no default is provided. The same tracked receiver metadata lets `newInstance()` and `newInstanceArgs()` normalize named constructor arguments through the reflected constructor signature, including straight-line locals assigned from literal argument arrays. Fully dynamic class/property lookup, live refresh after reflector construction, and dynamic `setStaticPropertyValue()` still require richer runtime metadata.
-
-- `ReflectionObject` construction helpers normalize named constructor arguments through the reflected constructor signature for straight-line receivers built from statically typed objects.
-
-`ReflectionParameter::canBePassedByValue()`, `allowsNull()`, `isArray()`,
-`isCallable()`, and `getClass()` are supported for retained parameter metadata.
-`isArray()` / `isCallable()` follow PHP's legacy behavior: nullable or
-non-nullable direct `array` / `callable` declarations report `true`, while
-union declarations report `false`. `getClass()` follows PHP's legacy behavior
-for nullable or non-nullable named object types and reports `null` for builtin,
-union, intersection, or untyped parameters.
-
-`ReflectionProperty::isDefault()` is also supported for materialized declared
-and dynamic properties. Declared properties report `true`; supported dynamic
-properties materialized with `new ReflectionProperty($object, $property_name)`
-report `false`.
-
-`ReflectionProperty::isDynamic()` reports `false` for supported declared
-properties and `true` for public dynamic object properties materialized with
-`new ReflectionProperty($object, $property_name)`.
-
-`ReflectionProperty::isLazy()` reports `false`, and
-`skipLazyInitialization()` is accepted as a no-op for supported non-lazy
-declared properties.
+These three elephc functions take a class name known at compile time, a string literal or
+`ClassName::class`. When several attributes share a name, `class_attribute_args()` answers for the
+first one, and it leaves out an argument that refers to a constant or an enum case; the reflector
+returned by `class_get_attributes()` evaluates it.
 
 ### Class constants
 

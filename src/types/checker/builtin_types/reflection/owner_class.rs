@@ -53,8 +53,15 @@ pub(super) fn builtin_reflection_owner_class(
         ));
     }
     if reflection_owner_has_doc_comment_method(name) {
-        methods.push(builtin_reflection_constant_false_union_method(
+        properties.push(builtin_property(
+            "__doc_comment",
+            Visibility::Private,
+            Some(TypeExpr::Str),
+            empty_string(),
+        ));
+        methods.push(builtin_reflection_string_or_false_getter(
             "getDocComment",
+            "__doc_comment",
         ));
     }
     if reflection_owner_has_extension_methods(name) {
@@ -93,6 +100,15 @@ pub(super) fn builtin_reflection_owner_class(
             "__declaring_class",
             declaring_class,
         ));
+    }
+    if name == "ReflectionProperty" {
+        properties.push(builtin_property(
+            "__string",
+            Visibility::Private,
+            Some(TypeExpr::Str),
+            empty_string(),
+        ));
+        methods.push(builtin_reflection_class_string_method("__toString", "__string"));
     }
     if matches!(
         name,
@@ -209,7 +225,10 @@ pub(super) fn builtin_reflection_owner_class(
             "__has_return_type",
         ));
         methods.push(builtin_reflection_declared_type_getter());
-        methods.push(builtin_reflection_constant_false_bool_method("isClosure"));
+        methods.push(builtin_reflection_class_bool_method(
+            "isClosure",
+            "__is_closure",
+        ));
         methods.push(builtin_reflection_class_bool_method(
             "isDeprecated",
             "__is_deprecated",
@@ -272,6 +291,7 @@ pub(super) fn builtin_reflection_owner_class(
     }
     if name == "ReflectionProperty" {
         methods.push(builtin_reflection_set_accessible_method());
+        methods.push(builtin_reflection_property_get_mangled_name_method());
     }
     properties.push(builtin_property(
         "__attrs",
@@ -289,10 +309,10 @@ pub(super) fn builtin_reflection_owner_class(
     FlattenedClass {
         name: name.to_string(),
         span: dummy(),
-        extends: None,
-        implements: Vec::new(),
+        extends: reflection_owner_parent_class(name).map(str::to_string),
+        implements: vec!["Stringable".to_string(), "Reflector".to_string()],
         is_abstract: false,
-        is_final: true,
+        is_final: reflection_owner_is_final(name),
         is_readonly_class: false,
         properties,
         methods,
@@ -302,6 +322,29 @@ pub(super) fn builtin_reflection_owner_class(
         trait_aliases: Vec::new(),
     }
 }
+
+/// Returns PHP's parent class for a builtin reflection owner.
+pub(super) fn reflection_owner_parent_class(name: &str) -> Option<&'static str> {
+    match name {
+        "ReflectionFunction" | "ReflectionMethod" => Some("ReflectionFunctionAbstract"),
+        "ReflectionNamedType" | "ReflectionUnionType" | "ReflectionIntersectionType" => {
+            Some("ReflectionType")
+        }
+        "ReflectionObject" | "ReflectionEnum" => Some("ReflectionClass"),
+        "ReflectionEnumUnitCase" => Some("ReflectionClassConstant"),
+        "ReflectionEnumBackedCase" => Some("ReflectionEnumUnitCase"),
+        _ => None,
+    }
+}
+
+/// Returns whether php-src marks this builtin reflection owner `final`.
+pub(super) fn reflection_owner_is_final(name: &str) -> bool {
+    matches!(
+        name,
+        "ReflectionGenerator" | "ReflectionFiber" | "ReflectionReference"
+    )
+}
+
 
 /// Returns true when PHP exposes `getDocComment()` on this synthetic reflection owner.
 pub(super) fn reflection_owner_has_doc_comment_method(class_name: &str) -> bool {
@@ -359,4 +402,71 @@ pub(super) fn reflection_owner_constants(class_name: &str) -> Vec<ClassConst> {
         ];
     }
     Vec::new()
+}
+
+/// Builds `ReflectionProperty::getMangledName()` from visibility and declaring class.
+pub(super) fn builtin_reflection_property_get_mangled_name_method() -> ClassMethod {
+    let span = crate::span::Span::dummy();
+    let this = || Expr::new(ExprKind::This, span);
+    let name = || method_call_expr(this(), "getName", Vec::new(), span);
+    let declaring = || {
+        method_call_expr(
+            method_call_expr(this(), "getDeclaringClass", Vec::new(), span),
+            "getName",
+            Vec::new(),
+            span,
+        )
+    };
+    let private_name = binary_expr(
+        binary_expr(
+            Expr::new(ExprKind::StringLiteral("\0".to_string()), span),
+            BinOp::Concat,
+            declaring(),
+            span,
+        ),
+        BinOp::Concat,
+        binary_expr(
+            Expr::new(ExprKind::StringLiteral("\0".to_string()), span),
+            BinOp::Concat,
+            name(),
+            span,
+        ),
+        span,
+    );
+    let protected_name = binary_expr(
+        Expr::new(ExprKind::StringLiteral("\0*\0".to_string()), span),
+        BinOp::Concat,
+        name(),
+        span,
+    );
+    ClassMethod {
+        type_params: Vec::new(),
+        name: "getMangledName".to_string(),
+        visibility: Visibility::Public,
+        is_static: false,
+        is_abstract: false,
+        is_final: false,
+        has_body: true,
+        params: Vec::new(),
+        param_attributes: Vec::new(),
+        variadic: None,
+        variadic_by_ref: false,
+        variadic_type: None,
+        return_type: Some(TypeExpr::Str),
+        by_ref_return: false,
+        body: vec![Stmt::new(
+            StmtKind::If {
+                condition: method_call_expr(this(), "isPrivate", Vec::new(), span),
+                then_body: vec![Stmt::new(StmtKind::Return(Some(private_name)), span)],
+                elseif_clauses: vec![(
+                    method_call_expr(this(), "isProtected", Vec::new(), span),
+                    vec![Stmt::new(StmtKind::Return(Some(protected_name)), span)],
+                )],
+                else_body: Some(vec![Stmt::new(StmtKind::Return(Some(name())), span)]),
+            },
+            span,
+        )],
+        span,
+        attributes: Vec::new(),
+    }
 }

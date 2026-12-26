@@ -221,6 +221,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_throw_positional_after_named(emitter);
     callables::emit_closure_bind(emitter);
     callables::emit_callable_closure_copy(emitter);
+    callables::emit_closure_part(emitter);
     callables::emit_callable_closure_from_owned(emitter);
 
     // System runtime functions
@@ -307,6 +308,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter, features.eval_bridge);
     exceptions::emit_throwable_trace(emitter);
+    exceptions::emit_throwable_frames(emitter);
     exceptions::emit_memory_fatal_report(emitter);
     exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);

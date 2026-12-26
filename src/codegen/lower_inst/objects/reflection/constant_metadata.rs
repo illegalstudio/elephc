@@ -21,7 +21,7 @@ pub(super) fn reflection_class_constant_metadata(
         return Ok(empty_reflection_metadata());
     };
     let reflected_class =
-        const_string_or_class_operand(ctx, class_operand, "ReflectionClassConstant")?;
+        const_string_or_object_class(ctx, class_operand, "ReflectionClassConstant")?;
     let constant_name =
         const_required_string_operand(ctx, constant_operand, "ReflectionClassConstant")?;
     if let Some((enum_name, case)) =
@@ -29,6 +29,15 @@ pub(super) fn reflection_class_constant_metadata(
     {
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!(
+                    "constant:{}::{}",
+                    php_symbol_key(enum_name),
+                    php_symbol_key(&constant_name)
+                ))
+                .cloned(),
             reflected_name: Some(constant_name.clone()),
             attr_names: case.attribute_names.clone(),
             attr_args: case.attribute_args.clone(),
@@ -55,6 +64,7 @@ pub(super) fn reflection_class_constant_metadata(
             backing_value: None,
             is_enum_case: true,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: None,
             property_default_value: None,
             required_parameter_count: 0,
@@ -69,6 +79,10 @@ pub(super) fn reflection_class_constant_metadata(
             is_enum: false,
             is_readonly: false,
             is_anonymous: false,
+            is_closure: false,
+            extension: None,
+            zend_extension: None,
+            extension_name: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
@@ -85,7 +99,7 @@ pub(super) fn reflection_class_constant_metadata(
     }
     Ok(
         reflection_class_constant_lookup(ctx, &reflected_class, &constant_name)?
-            .map(|metadata| reflection_class_constant_owner_metadata(constant_name, metadata))
+            .map(|metadata| reflection_class_constant_owner_metadata(ctx, constant_name, metadata))
             .unwrap_or_else(empty_reflection_metadata),
     )
 }
@@ -102,12 +116,21 @@ pub(super) fn reflection_enum_case_metadata(
     let Some(case_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_enum = const_string_or_class_operand(ctx, enum_operand, class_name)?;
+    let reflected_enum = const_string_or_object_class(ctx, enum_operand, class_name)?;
     let case_name = const_required_string_operand(ctx, case_operand, class_name)?;
     Ok(
         resolve_reflection_enum_case(ctx, &reflected_enum, &case_name)
             .map(|(enum_name, case)| ReflectionOwnerMetadata {
                 rendered_to_string: None,
+                doc_comment: ctx
+                    .module
+                    .doc_comments
+                    .get(&format!(
+                        "constant:{}::{}",
+                        php_symbol_key(enum_name),
+                        php_symbol_key(&case_name)
+                    ))
+                    .cloned(),
                 reflected_name: Some(case_name.clone()),
                 attr_names: case.attribute_names.clone(),
                 attr_args: case.attribute_args.clone(),
@@ -134,6 +157,7 @@ pub(super) fn reflection_enum_case_metadata(
                 backing_value: reflection_enum_case_backing_value(case),
                 is_enum_case: true,
                 parameter_members: Vec::new(),
+                static_variables: Vec::new(),
                 type_metadata: None,
                 property_default_value: None,
                 required_parameter_count: 0,
@@ -148,6 +172,10 @@ pub(super) fn reflection_enum_case_metadata(
                 is_enum: false,
                 is_readonly: false,
                 is_anonymous: false,
+                is_closure: false,
+                extension: None,
+                zend_extension: None,
+                extension_name: None,
                 is_instantiable: false,
                 is_cloneable: false,
                 is_iterable: false,
@@ -167,6 +195,7 @@ pub(super) fn reflection_enum_case_metadata(
 
 /// Builds owner metadata for one resolved class/interface/trait/enum constant reflector.
 pub(super) fn reflection_class_constant_owner_metadata(
+    ctx: &FunctionContext<'_>,
     reflected_name: String,
     metadata: ReflectionClassConstantMetadata,
 ) -> ReflectionOwnerMetadata {
@@ -176,6 +205,15 @@ pub(super) fn reflection_class_constant_owner_metadata(
         reflection_member_flags(false, &metadata.visibility, is_final, false, false, false);
     ReflectionOwnerMetadata {
         rendered_to_string: None,
+        doc_comment: ctx
+            .module
+            .doc_comments
+            .get(&format!(
+                "constant:{}::{}",
+                php_symbol_key(&metadata.declaring_class_name),
+                php_symbol_key(&reflected_name)
+            ))
+            .cloned(),
         reflected_name: Some(reflected_name),
         attr_names: metadata.attr_names,
         attr_args: metadata.attr_args,
@@ -199,6 +237,7 @@ pub(super) fn reflection_class_constant_owner_metadata(
         backing_value: None,
         is_enum_case: false,
         parameter_members: Vec::new(),
+        static_variables: Vec::new(),
         type_metadata: metadata.type_metadata,
         property_default_value: None,
         required_parameter_count: 0,
@@ -213,6 +252,10 @@ pub(super) fn reflection_class_constant_owner_metadata(
         is_enum: false,
         is_readonly: false,
         is_anonymous: false,
+        is_closure: false,
+        extension: None,
+        zend_extension: None,
+        extension_name: None,
         is_instantiable: false,
         is_cloneable: false,
         is_iterable: false,

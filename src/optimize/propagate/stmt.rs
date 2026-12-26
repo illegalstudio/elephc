@@ -263,7 +263,11 @@ pub(crate) fn propagate_block(body: Vec<Stmt>, mut env: ConstantEnv) -> (Vec<Stm
 /// Returns the rewritten statement and the constant environment after the statement.
 pub(crate) fn propagate_stmt(stmt: Stmt, env: ConstantEnv) -> (Stmt, ConstantEnv) {
     let profile = stmt.profile();
-    crate::source::with_parse_mode(profile, || propagate_stmt_in_source_mode(stmt, env))
+    let attributes = stmt.attributes.clone();
+    let (mut stmt, env) =
+        crate::source::with_parse_mode(profile, || propagate_stmt_in_source_mode(stmt, env));
+    stmt.attributes = attributes;
+    (stmt, env)
 }
 
 /// Propagates one statement while reconstructed nodes inherit its physical source mode.

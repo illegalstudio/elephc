@@ -1,6 +1,6 @@
 //! Purpose:
-//! Exercises Random, BcMath, GMP, proc_open(), DateTimeZone::listIdentifiers, preg_grep, and
-//! the per-function OPcache/INI and version preludes when only Composer-autoloaded files use
+//! Exercises Random, BcMath, GMP, proc_open(), DateTimeZone::listIdentifiers, preg_grep,
+//! Reflection, and the per-function OPcache/INI and version preludes when only Composer-autoloaded files use
 //! those surfaces.
 //!
 //! Called from:
@@ -438,4 +438,120 @@ echo (new App\Runner())->run(), "\n";
     let output = run_binary_with_args(&dir.join("main"), dir, &[]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "hi\n0\n");
+}
+
+/// Reflectors named only by an autoloaded class compile, those without a checker fallback included,
+/// and keep what that class calls through them.
+#[test]
+fn test_autoload_reflection_prelude() {
+    let project = AutoloadPreludeProject(make_cli_test_dir("elephc_autoload_reflection_prelude"));
+    let dir = &project.0;
+    write_composer_class(
+        dir,
+        "Probe.php",
+        r#"<?php
+namespace App;
+use ReflectionFiber;
+use ReflectionGenerator;
+use ReflectionReference;
+final class Probe {
+    private $secret = 'before';
+    public static function numbers(int $from) { yield $from; yield $from + 1; }
+    public static function report(): void {
+        $values = [1, 2];
+        $alias = &$values[0];
+        var_dump(ReflectionReference::fromArrayElement($values, 0) !== null);
+        var_dump(ReflectionReference::fromArrayElement($values, 1));
+        $generator = self::numbers(3);
+        $generator->current();
+        $reflector = new ReflectionGenerator($generator);
+        echo $reflector->getFunction()->getName(), ' ', $reflector->getExecutingLine(), "\n";
+        $fiber = new \Fiber(function (): void { \Fiber::suspend(1); });
+        $fiber->start();
+        echo get_class((new ReflectionFiber($fiber))->getFiber()), "\n";
+        $probe = new self();
+        $property = new \ReflectionProperty($probe, 'secret');
+        $property->setValue($probe, 42);
+        var_dump($probe->secret);
+        echo (new \ReflectionFunction('strrev'))->invoke('abc'), "\n";
+        try { (new \ReflectionClass(self::class))->getMethod('none'); }
+        catch (\ReflectionException $e) { echo $e->getMessage(), "\n"; }
+    }
+}
+"#,
+    );
+    fs::write(
+        dir.join("main.php"),
+        r#"<?php
+App\Probe::report();
+"#,
+    )
+    .unwrap();
+    let compiled = compile_autoload_project(dir, &[]);
+    assert!(
+        compiled.status.success(),
+        "autoloaded Reflection compilation failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r#"bool(true)
+NULL
+numbers 8
+Fiber
+int(42)
+cba
+Method App\Probe::none() does not exist
+"#
+    );
+}
+
+/// The parts an autoloaded class needs survive when the entry file asks less of the reflectors.
+#[test]
+fn test_autoload_reflection_shared_with_the_entry_file() {
+    let project = AutoloadPreludeProject(make_cli_test_dir("elephc_autoload_reflection_shared_with_the_entry_file"));
+    let dir = &project.0;
+    write_composer_class(
+        dir,
+        "Probe.php",
+        r#"<?php
+namespace App;
+final class Probe {
+    public $value = 1;
+    public static function numbers() { yield 1; }
+    public static function set(self $probe): void { (new \ReflectionProperty(self::class, 'value'))->setValue($probe, 'text'); }
+    public static function line(\Generator $generator): int { return (new \ReflectionGenerator($generator))->getExecutingLine(); }
+}
+"#,
+    );
+    fs::write(
+        dir.join("main.php"),
+        r#"<?php
+$probe = new App\Probe();
+App\Probe::set($probe);
+var_dump($probe->value);
+echo (new ReflectionClass($probe))->getShortName(), "\n";
+$generator = App\Probe::numbers();
+$generator->current();
+echo App\Probe::line($generator), "\n";
+"#,
+    )
+    .unwrap();
+    let compiled = compile_autoload_project(dir, &[]);
+    assert!(
+        compiled.status.success(),
+        "autoloaded Reflection compilation failed: {}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let output = run_binary_with_args(&dir.join("main"), dir, &[]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        r#"string(4) "text"
+Probe
+5
+"#
+    );
 }

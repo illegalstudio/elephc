@@ -1374,20 +1374,13 @@ StaticStringOwner::$text = "";
 /// The write goes through `ReflectionProperty::setValue()` because a direct `Class::$prop = <mixed>`
 /// assignment into a declared OBJECT static property is refused by the type checker: Mixed is only
 /// statically compatible with the scalar targets that have boxed cast funnels. Reflection is the
-/// PHP-visible route that reaches this lowering with a boxed source, and the reflector is built
-/// inline at each write because a static-property `setValue()` requires an inline known slot.
+/// PHP-visible route that reaches this lowering with a boxed source; its writes share the one
+/// setter generated for the class.
 ///
-/// That route is also why the run cannot assert `HEAP DEBUG: leak summary: clean`: the inline
-/// reflectors leave Reflection allocations of their own live at exit, unrelated to the store under
-/// test, which would swamp the one-cell-per-write signal. The emitted store sequence carries the
-/// evidence instead. Only this lowering emits a `prop_store_mixed_value_done` label, and no other
-/// write in the fixture reaches it, so each occurrence marks one static Mixed-to-object store and
-/// the needles around it are local to the changed code: `__rt_mixed_unbox` feeding the store just
-/// above the label, the independent object `__rt_incref` right at it, then `__rt_decref_mixed`
-/// retiring the adopted cell. Deleting the release deletes that last call and fails the test.
+/// One leaked box per write would show up in the heap report.
 #[test]
 fn test_static_object_property_releases_adopted_mixed_box() {
-    let (out, assembly) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+    let out = compile_and_run_with_heap_debug(r#"<?php
 class StaticAnimal {
     public string $name = "animal";
 }
@@ -1408,46 +1401,7 @@ echo StaticPen::$pet->name, "|", $i;
 "#);
     assert!(out.success, "stdout: {} stderr: {}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "dog|40", "{}", out.stderr);
-
-    let lines: Vec<&str> = assembly.lines().collect();
-    let stores: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| {
-            line.contains("prop_store_mixed_value_done") && line.trim_end().ends_with(':')
-        })
-        .map(|(index, _)| index)
-        .collect();
-    assert!(
-        stores.len() >= 2,
-        "expected one Mixed-to-object static store per write, found {}\n{assembly}",
-        stores.len()
-    );
-    for store in stores {
-        assert!(
-            lines[store.saturating_sub(16)..store]
-                .iter()
-                .any(|line| line.contains("__rt_mixed_unbox")),
-            "static object store at line {store} is not fed by a Mixed unbox\n{assembly}"
-        );
-        let tail = &lines[store + 1..(store + 25).min(lines.len())];
-        let retain = tail
-            .iter()
-            .position(|line| line.contains("__rt_incref"))
-            .unwrap_or_else(|| {
-                panic!("static object store at line {store} never retains the object\n{assembly}")
-            });
-        let release = tail
-            .iter()
-            .position(|line| line.contains("__rt_decref_mixed"))
-            .unwrap_or_else(|| {
-                panic!("static object store at line {store} never releases the adopted Mixed box\n{assembly}")
-            });
-        assert!(
-            retain < release,
-            "static object store at line {store} releases the adopted Mixed box before retaining the object\n{assembly}"
-        );
-    }
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Tests calling a class static method with a string parameter and concatenating the result.

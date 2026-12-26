@@ -19,7 +19,7 @@ pub(super) fn emit(e: &mut Emitter) {
     // -- select the parent's actual ownership representation --
     op(e, "ldr w9, [x0, #-16]", "mov r8d, DWORD PTR [rax - 16]", "bound in-payload edge accesses by the current allocation capacity");
     op(e, "ldrb w10, [x0, #-8]", "movzx r9d, BYTE PTR [rax - 8]", "dispatch using the current physical layout, including reused addresses");
-    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference")] {
+    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (6, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference")] {
         op(e, &format!("cmp x10, #{kind}"), &format!("cmp r9, {kind}"), "recognize this graph representation before validating its logical slot");
         abi::emit_branch_if_equal_wide(e, &format!("__rt_gc_proof_edge_{label}"));
     }

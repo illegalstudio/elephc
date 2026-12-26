@@ -10,6 +10,7 @@
 //!   source order and emitting high-level EIR operations.
 //! - EIR is the only production backend; unsupported lowering must fail explicitly.
 
+mod anonymous_class_names;
 mod array_pointer_scan;
 mod boxed_array_appends;
 mod builtin_datetime;
@@ -50,6 +51,7 @@ pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
 mod property_default_errors;
 mod reflection_deprecations;
+pub(crate) mod reflection_metadata;
 mod reflection;
 mod stmt;
 mod scoped_writes;

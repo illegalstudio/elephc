@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
-use crate::parser::ast::{ClassMethod, ExprKind, Visibility};
+use crate::parser::ast::{ClassMethod, ExprKind, TypeExpr, Visibility};
 use crate::types::{ClassInfo, EnumCaseInfo, EnumCaseValue, EnumInfo, FunctionSig, PhpType};
 
 use super::super::Checker;
@@ -597,8 +597,13 @@ pub(crate) fn insert_enum_metadata(
             static_methods.insert(
                 method_name.to_string(),
                 FunctionSig {
+                    // PHP declares `string|int` whatever the enum backs onto, and reads the
+                    // argument as the backing type; only the declared hint is the union.
                     params: vec![("value".to_string(), backing_ty.clone())],
-                    param_type_exprs: vec![None],
+                    param_type_exprs: vec![Some(TypeExpr::Union(vec![
+                        TypeExpr::Int,
+                        TypeExpr::Str,
+                    ]))],
                     param_attributes: Vec::new(),
                     defaults: vec![None],
                     return_type: if method_name == "from" {
@@ -807,6 +812,11 @@ pub(crate) fn insert_enum_metadata(
             properties,
             property_offsets,
             property_declaring_classes,
+            property_spans: HashMap::new(),
+            constant_spans: user_constants
+                .iter()
+                .map(|constant| (constant.name.clone(), constant.span))
+                .collect(),
             defaults,
             deferred_property_default_error: None,
             property_visibilities,

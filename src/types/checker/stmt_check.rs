@@ -235,6 +235,11 @@ impl Checker {
                     // flow-insensitive return-coverage pass does not apply a narrowing that
                     // only holds further down the body to this return. See
                     // `Checker::flow_typed_returns`.
+                    // A reference element of an array can rebind the local to a value of another
+                    // type, so what the local was assigned does not describe what it returns.
+                    let rebindable = !self.current_return_is_declared && matches!(&e.kind, ExprKind::Variable(name)
+                        if self.reference_element_locals.contains(name));
+                    let returned = if rebindable { PhpType::Mixed } else { returned };
                     self.flow_typed_returns.insert(
                         stmt as *const Stmt as usize,
                         (stmt.span, returned),

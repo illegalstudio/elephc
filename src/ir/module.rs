@@ -107,6 +107,17 @@ pub struct Module {
     /// thread-local while codegen may run on another thread. Kept per module so parallel
     /// compilations never share identities.
     pub source_paths: std::collections::HashMap<u32, String>,
+    /// The distinct files of `source_paths`, the entry script first: what a run-time site number
+    /// (see [`Module::packed_site`]) indexes.
+    pub source_files: Vec<String>,
+    /// The position in `source_files` of each source identity; the entry script's are left out.
+    source_file_ids: std::collections::HashMap<u32, u32>,
+    /// Raw doc-comment text keyed by `class:<name>`, `method:<class>::<method>`,
+    /// `property:<class>::<name>`, `constant:<class>::<name>` or `function:<name>`.
+    ///
+    /// The front end recovers comments from physical source text and lowering copies the
+    /// entries here while spans and paths are still local to the compile thread.
+    pub doc_comments: HashMap<String, String>,
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
@@ -131,6 +142,9 @@ pub struct Module {
     /// identity (`@<unix seconds> <label>`). `None` when the probe is not linked.
     pub apm_rules: Option<String>,
     pub functions: Vec<Function>,
+    /// Whether reflectors are the prelude's PHP classes; codegen may run on another thread than
+    /// the front end, so the choice travels with the module.
+    pub reflection_prelude: bool,
     pub class_methods: Vec<Function>,
     pub closures: Vec<Function>,
     /// Entry remapping for explicit-scope binds whose source closure is selected at runtime.
@@ -154,6 +168,8 @@ pub struct Module {
     pub declared_interface_names: Vec<String>,
     pub declared_trait_names: Vec<String>,
     pub declared_trait_source_lines: HashMap<String, u32>,
+    /// Full declaration span of each user trait, for reflection file/line metadata.
+    pub declared_trait_spans: HashMap<String, crate::span::Span>,
     pub declared_trait_uses: HashMap<String, Vec<String>>,
     pub declared_trait_method_names: HashMap<String, Vec<String>>,
     /// Class methods imported from traits, including aliases, before lexical provenance is lost.
@@ -254,6 +270,9 @@ impl Module {
             target,
             source_path: None,
             source_paths: HashMap::new(),
+            source_files: Vec::new(),
+            source_file_ids: HashMap::new(),
+            doc_comments: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
             program_global_write_names: HashSet::new(),
@@ -261,6 +280,7 @@ impl Module {
             apm_collector: None,
             apm_rules: None,
             functions: Vec::new(),
+            reflection_prelude: false,
             class_methods: Vec::new(),
             closures: Vec::new(),
             closure_scope_variants: Vec::new(),
@@ -280,6 +300,7 @@ impl Module {
             declared_interface_names: Vec::new(),
             declared_trait_names: Vec::new(),
             declared_trait_source_lines: HashMap::new(),
+            declared_trait_spans: HashMap::new(),
             declared_trait_uses: HashMap::new(),
             declared_trait_method_names: HashMap::new(),
             imported_trait_method_names: HashMap::new(),
@@ -370,11 +391,14 @@ impl Module {
     /// hydration: the checker's AST walk (every spelling of `unserialize`, including a string
     /// literal or first-class callable handed to `array_map` or `call_user_func`, the session
     /// decoder, PDO and mysqli object fetches; not `eval()`) or a lowered direct call of the runtime
-    /// unserializer.
+    /// unserializer. The reflection prelude decodes its own metadata, which holds no object.
     pub(crate) fn can_hydrate_objects(&self) -> bool {
         self.checker_hydrates_objects
             || self
                 .function_bodies()
+                .filter(|function| {
+                    !(self.reflection_prelude && function.name.starts_with("__elephc_refl_"))
+                })
                 .flat_map(|function| function.instructions.iter())
                 .any(|inst| {
                     matches!(
@@ -388,6 +412,34 @@ impl Module {
                         ))
                     )
                 })
+    }
+
+    /// Installs the physical file of each source identity and numbers the distinct files.
+    pub(crate) fn set_source_paths(&mut self, paths: std::collections::HashMap<u32, String>) {
+        let entry = self.source_path.clone().or_else(|| paths.get(&0).cloned());
+        let included: std::collections::BTreeSet<_> =
+            paths.values().filter(|path| Some(*path) != entry.as_ref()).cloned().collect();
+        self.source_files = std::iter::once(entry.unwrap_or_else(|| "Unknown".to_string())).chain(included).collect();
+        self.source_file_ids = paths
+            .iter()
+            .filter_map(|(id, path)| {
+                let file = self.source_files.iter().skip(1).position(|file| file == path)?;
+                Some((*id, file as u32 + 1))
+            })
+            .collect();
+        self.source_paths = paths;
+    }
+
+    /// Returns the number of the file `span` lies in: its position in `source_files`.
+    pub(crate) fn source_file_id(&self, span: crate::span::Span) -> i64 {
+        self.source_file_ids.get(&span.source_id()).copied().map_or(0, i64::from)
+    }
+
+    /// Returns `span`'s line in the low half and its file's number in the high half: how
+    /// generated code records where a call was made. In a program without includes this is the
+    /// plain line.
+    pub(crate) fn packed_site(&self, span: crate::span::Span) -> i64 {
+        self.source_file_id(span) << 32 | i64::from(span.line)
     }
 
     /// Returns whether any emitted EIR body can request a PHP Core backtrace.
@@ -424,6 +476,7 @@ impl Module {
                                 crate::ir::CoreBuiltinOp::from_i64(selector),
                                 Some(
                                     crate::ir::CoreBuiltinOp::DebugBacktrace
+                                        | crate::ir::CoreBuiltinOp::CoroutineBacktrace
                                         | crate::ir::CoreBuiltinOp::DebugPrintBacktrace
                                         | crate::ir::CoreBuiltinOp::DiagnosticCallerLine
                                 )

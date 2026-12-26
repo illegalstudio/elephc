@@ -86,11 +86,13 @@ pub enum NameKind {
     FullyQualified,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 /// PHP name with resolution context stored alongside its text parts.
 ///
 /// `parts` holds the raw identifier segments (e.g., `["Namespace", "Foo"]`).
 /// `text` holds the canonical backslash-joined form used for lookup and symbol emission.
+/// The two differ only in case, and only for a class name in a type (`with_written_case()`);
+/// equality and hashing read `text`.
 pub struct Name {
     pub kind: NameKind,
     pub parts: Vec<String>,
@@ -208,6 +210,21 @@ impl Name {
         self.text.clone()
     }
 
+    /// Keeps the case a class name was written in, which reflection reports, beside its canonical
+    /// form. A spelling that names something else is ignored.
+    pub fn with_written_case(mut self, written: &str) -> Self {
+        let written = written.trim_start_matches('\\');
+        if written != self.text && written.eq_ignore_ascii_case(&self.text) {
+            self.parts = written.split('\\').map(str::to_string).collect();
+        }
+        self
+    }
+
+    /// Returns the name in the case it was written in.
+    pub fn written(&self) -> String {
+        self.parts.join("\\")
+    }
+
     /// Returns a borrowed slice of the canonical text representation.
     pub fn as_str(&self) -> &str {
         &self.text
@@ -239,6 +256,26 @@ impl Name {
     /// For `FullyQualified` names this is the short name without any namespace prefix.
     pub fn last_segment(&self) -> Option<&str> {
         self.parts.last().map(String::as_str)
+    }
+}
+
+impl PartialEq for Name {
+    /// Compares two names by canonical text, whatever case each was written in.
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.text == other.text
+            && self.function_fallback == other.function_fallback
+    }
+}
+
+impl Eq for Name {}
+
+impl std::hash::Hash for Name {
+    /// Hashes what equality compares.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        self.text.hash(state);
+        self.function_fallback.hash(state);
     }
 }
 
@@ -622,6 +659,17 @@ mod mangle_tests {
         for text in ["_", "a_b", "_u", "_x5F_", "_xg0_", "a-b", "__", "_N"] {
             assert_eq!(demangle_fqn(text), None, "{text:?}");
         }
+    }
+
+    /// Verifies a written case is kept for display only, and only when it spells the same name.
+    #[test]
+    fn written_case_does_not_change_identity() {
+        let name = Name::from("App\\Mailer");
+        let written = name.clone().with_written_case("\\APP\\mailer");
+        assert_eq!(written, name);
+        assert_eq!(written.as_str(), "App\\Mailer");
+        assert_eq!(written.written(), "APP\\mailer");
+        assert_eq!(name.with_written_case("Other").written(), "App\\Mailer");
     }
 
     /// Verifies `split_symbol_fragments()` recovers the joined fragments in both separator

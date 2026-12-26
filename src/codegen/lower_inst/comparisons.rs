@@ -113,6 +113,17 @@ pub(super) fn lower_strict_eq(
             return store_if_result(ctx, inst);
         }
     }
+    // A loop can store null in the slot of a local that held an object when the comparison was
+    // typed (`while ($node !== null) { $node = $node->next(); }`).
+    for (object, object_ty, other_ty) in [(lhs, &lhs_ty, &rhs_ty), (rhs, &rhs_ty, &lhs_ty)] {
+        if matches!(object_ty, PhpType::Object(_)) && matches!(other_ty, PhpType::Void | PhpType::Never) {
+            super::predicates::emit_is_null_result(ctx, object)?;
+            if !is_equal {
+                super::builtins::emit_int_result_zero_bool(ctx);
+            }
+            return store_if_result(ctx, inst);
+        }
+    }
     let lhs_nullable_pointer = crate::types::is_nullable_pointer_type(&ctx.raw_value_php_type(lhs)?);
     let rhs_nullable_pointer = crate::types::is_nullable_pointer_type(&ctx.raw_value_php_type(rhs)?);
     let other_ty = if lhs_nullable_pointer { &rhs_ty } else { &lhs_ty };

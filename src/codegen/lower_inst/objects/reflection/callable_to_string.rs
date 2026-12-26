@@ -44,6 +44,7 @@ pub(super) fn reflection_method_to_string(
     returns_reference: bool,
     parameters: &[ReflectionParameterMember],
     return_type: Option<&ReflectionParameterTypeMetadata>,
+    source: Option<(&str, u32, u32)>,
 ) -> String {
     let mut parts = Vec::new();
     if flags.is_abstract {
@@ -83,9 +84,24 @@ pub(super) fn reflection_method_to_string(
         reflection_dump_text(name)
     };
     let header = format!("Method [ {} {} {} ]", origin, parts.join(" "), display_name);
-    let tentative_return = is_internal && declaring_class_name.is_some_and(|class|
-        elephc_builtin_contract::reflection_methods::has_tentative_return(class, name));
-    reflection_callable_body(&header, parameters, return_type, tentative_return)
+    // The shared callable surface is displayed on `ReflectionFunctionAbstract`, but php's
+    // tentative-return table is keyed by the concrete class (Function or Method).
+    let tentative_owner = if declaring_class_name == Some("ReflectionFunctionAbstract") {
+        if elephc_builtin_contract::reflection_methods::has_tentative_return("ReflectionMethod", name) {
+            Some("ReflectionMethod")
+        } else if elephc_builtin_contract::reflection_methods::has_tentative_return("ReflectionFunction", name) {
+            Some("ReflectionFunction")
+        } else {
+            None
+        }
+    } else {
+        declaring_class_name
+    };
+    let tentative_return = is_internal
+        && tentative_owner.is_some_and(|class| {
+            elephc_builtin_contract::reflection_methods::has_tentative_return(class, name)
+        });
+    reflection_callable_body(&header, parameters, return_type, tentative_return, source)
 }
 
 /// Renders ReflectionFunction::__toString() for one reflected function.
@@ -96,6 +112,7 @@ pub(super) fn reflection_function_to_string(
     returns_reference: bool,
     parameters: &[ReflectionParameterMember],
     return_type: Option<&ReflectionParameterTypeMetadata>,
+    source: Option<(&str, u32, u32)>,
 ) -> String {
     let normalized_name = name.trim_start_matches(char::from(92));
     let display_name = if returns_reference {
@@ -109,7 +126,7 @@ pub(super) fn reflection_function_to_string(
         reflection_origin_label(is_internal, is_deprecated, module),
         display_name
     );
-    reflection_callable_body(&header, parameters, return_type, false)
+    reflection_callable_body(&header, parameters, return_type, false, source)
 }
 
 /// Returns PHP's callable origin label, including the owning module when it is known.
@@ -136,6 +153,7 @@ fn reflection_callable_body(
     parameters: &[ReflectionParameterMember],
     return_type: Option<&ReflectionParameterTypeMetadata>,
     tentative_return: bool,
+    source: Option<(&str, u32, u32)>,
 ) -> String {
     // A scope that calls `func_get_args()` carries a synthesized `mixed ...$__elephc_func_args`
     // so it can read surplus positional arguments. It is an ABI slot, not a PHP parameter, and
@@ -147,10 +165,16 @@ fn reflection_callable_body(
         .iter()
         .filter(|parameter| !is_generated_local_name(&parameter.name))
         .collect();
-    if parameters.is_empty() && return_type.is_none() {
-        return format!("{header} {{\n}}\n");
+    let mut rendered = format!("{header} {{\n");
+    if let Some((file, start_line, end_line)) = source {
+        // php prints the declaration extent after the header; internal callables have none.
+        rendered.push_str(&format!("  @@ {file} {start_line} - {end_line}\n"));
     }
-    let mut rendered = format!("{header} {{\n\n  - Parameters [{}] {{\n", parameters.len());
+    if parameters.is_empty() && return_type.is_none() {
+        rendered.push_str("}\n");
+        return rendered;
+    }
+    rendered.push_str(&format!("\n  - Parameters [{}] {{\n", parameters.len()));
     for (visible_position, parameter) in parameters.into_iter().enumerate() {
         rendered.push_str("    ");
         rendered.push_str(&reflection_parameter_to_string_at_position(
@@ -248,6 +272,8 @@ fn reflection_parameter_default_to_string(parameter: &ReflectionParameterMember)
             parameter.default_value.as_ref(),
             Some(ReflectionParameterDefaultValue::Null)
         )
+        // Arginfo that marks the default unavailable keeps its `<default>` spelling.
+        && parameter.default_value_export.as_deref() != Some("<default>")
     {
         return Some("null".to_string());
     }
@@ -257,11 +283,15 @@ fn reflection_parameter_default_to_string(parameter: &ReflectionParameterMember)
     if let Some(constant_name) = parameter.default_value_constant_name.as_ref() {
         return Some(reflection_dump_text(constant_name));
     }
-    parameter.default_value.as_ref().and_then(|value| match value {
-        ReflectionParameterDefaultValue::DeferredError(_)
-        | ReflectionParameterDefaultValue::EirHelper(_) => None,
-        _ => Some(reflection_dump_default_value(value)),
-    })
+    if let Some(value) = parameter.default_value.as_ref() {
+        match value {
+            ReflectionParameterDefaultValue::DeferredError(_)
+            | ReflectionParameterDefaultValue::EirHelper(_) => {}
+            _ => return Some(reflection_dump_default_value(value)),
+        }
+    }
+    // Internal arginfo can mark a parameter optional without exposing a value.
+    (parameter.is_optional && !parameter.is_variadic).then(|| "<default>".to_string())
 }
 
 /// Renders one default value, including the array and object forms PHP prints in a dump.
@@ -364,14 +394,20 @@ pub(super) fn reflection_listed_method_to_string(
                 let key = super::php_symbol_key(&member.name);
                 let flags = super::reflection_method_member_flags(info, &key)?;
                 (!flags.is_private).then(||
-                    super::reflection_method_declaring_class_name(info, parent, &key)).flatten()
+                    super::reflection_method_declaring_class_name(ctx, info, parent, &key)).flatten()
             })
     } else { None };
     let mut prototype = member.prototype_member.as_deref();
     while let Some(parent) = prototype.and_then(|member| member.prototype_member.as_deref()) {
         prototype = Some(parent);
     }
-    reflection_method_to_string(
+    let source_metadata = member.declaring_class_name.as_deref().map(|declaring| {
+        super::reflection_method_source_metadata(ctx, declaring, &member.name)
+    });
+    let source = source_metadata.as_ref().and_then(|(file, start, end, _)| {
+        file.as_deref().map(|file| (file, start.unwrap_or(0), end.unwrap_or(0)))
+    });
+    let rendered = reflection_method_to_string(
         &member.name,
         member.declaring_class_name.as_deref(),
         member.flags,
@@ -386,17 +422,28 @@ pub(super) fn reflection_listed_method_to_string(
         member.returns_reference,
         &member.parameters,
         member.type_metadata.as_ref(),
-    )
+        source,
+    );
+    match member.declaring_class_name.as_deref().and_then(|declaring| {
+        ctx.module.doc_comments.get(&format!(
+            "method:{}::{}",
+            super::php_symbol_key(declaring),
+            super::php_symbol_key(&member.name)
+        ))
+    }) {
+        Some(doc) => format!("{doc}\n{rendered}"),
+        None => rendered,
+    }
 }
 
 /// Internal deprecation precedes the module suffix in both callable headers.
 #[test]
 fn test_reflection_dump_internal_deprecated_headers() {
-    let function = reflection_function_to_string("xml_set_object", true, true, false, &[], None);
+    let function = reflection_function_to_string("xml_set_object", true, true, false, &[], None, None);
     assert!(function.starts_with("Function [ <internal, deprecated:xml> function xml_set_object ]"));
     let method = reflection_method_to_string(
         "__wakeup", Some("DateTime"), ReflectionMemberFlags::default(),
-        Some("DateTimeInterface"), None, None, true, true, false, &[], None,
+        Some("DateTimeInterface"), None, None, true, true, false, &[], None, None,
     );
     assert!(method.starts_with("Method [ <internal, deprecated:date, prototype DateTimeInterface>"));
     assert_eq!(reflection_origin_label(false, true, None), "user, deprecated");

@@ -410,3 +410,18 @@ fn test_try_tail_reachability_tracks_catch_fallthrough_without_finally() {
     assert_eq!(reachability.finally_tail_path, None);
     assert!(!reachability.can_sink_into_finally);
 }
+
+/// Rebuilding a declaration must not lose the attributes written on it, which reflection reads.
+#[test]
+fn test_control_passes_keep_declaration_attributes() {
+    let tokens = crate::lexer::tokenize("<?php #[A] class C {} #[B] function f() { return 1; } #[D] enum E { case X; }")
+        .expect("fixture should tokenize");
+    let program = crate::parser::parse(&tokens).expect("fixture should parse");
+    let written: Vec<_> = program.iter().map(|stmt| stmt.attributes.clone()).collect();
+    assert!(written.iter().all(|groups| groups.len() == 1));
+    let program = propagate_constants(program);
+    let program = prune_constant_control_flow(program);
+    let program = eliminate_dead_code(program);
+    let kept: Vec<_> = program.iter().map(|stmt| stmt.attributes.clone()).collect();
+    assert_eq!(kept, written);
+}

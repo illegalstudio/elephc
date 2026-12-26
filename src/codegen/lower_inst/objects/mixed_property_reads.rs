@@ -432,7 +432,10 @@ pub(super) fn magic_property_arm(
     let has_isset = class_info.methods.contains_key(&php_symbol_key("__isset"));
     let get = if has_get {
         let target = resolve_method_call_target(ctx, class_name, "__get", 2)?;
-        (magic_result_boxes_cleanly(&target.return_ty) && !target.ref_params.first().copied().unwrap_or(false))
+        // A `__get` that returns nothing, such as one that only throws, still runs and reads as null.
+        let boxes = magic_result_boxes_cleanly(&target.return_ty)
+            || !target.by_ref_return && target.return_ty.codegen_repr() == PhpType::Void;
+        (boxes && !target.ref_params.first().copied().unwrap_or(false))
             .then_some(target)
     } else {
         None

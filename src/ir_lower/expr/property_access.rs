@@ -59,7 +59,7 @@ pub(super) fn is_opaque_property_object(ctx: &LoweringContext<'_, '_>, ty: &PhpT
 }
 
 /// Uses the existing Mixed property ladders for bare-object and interface storage.
-fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
+pub(crate) fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
     let ty = ctx.builder.value_php_type(object.value);
     if is_opaque_property_object(ctx, &ty) { ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span)) }
     else { object }
@@ -927,7 +927,8 @@ fn property_result_type(
         // An interface has no properties, so a read the checker accepted on one went through a
         // narrowing (`if ($answer instanceof Shape)`). Codegen dispatches it on the runtime
         // class, which hands back a boxed result, as for an untyped receiver.
-        if ctx.interfaces.contains_key(normalized) {
+        // A bare `object` names no class at all.
+        if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
             return PhpType::Mixed;
         }
         return fallback_expr_type(expr);
@@ -1655,7 +1656,9 @@ pub(super) fn dynamic_property_get_result_type(
         return property_get_result_type(ctx, object, name, Op::DynamicPropGet, expr);
     }
     let object_ty = ctx.builder.value_php_type(object);
-    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        || is_opaque_property_object(ctx, &object_ty)
+    {
         return PhpType::Mixed;
     }
     let Some((class_name, nullable)) = singular_object_class(&object_ty) else {

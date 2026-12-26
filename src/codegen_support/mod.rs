@@ -49,7 +49,8 @@ mod wrappers;
 
 pub(crate) use arrays::emit_array_value_type_stamp;
 pub(crate) use compilation_context::{
-    compile_is_web_sapi, compile_php_version, compile_target, html_errors_enabled,
+    compile_is_web_sapi, compile_php_version, compile_target, exception_ignore_args,
+    html_errors_enabled,
     linked_extensions, linked_stream_readers, loaded_extension_names, memory_limit_bytes,
     open_basedir_roots, opcache_api_restricted, opcache_manifest_len, CORE_LOADED_EXTENSIONS,
 };
