@@ -139,6 +139,8 @@ mod string_offset_owners;
 mod array_access_types;
 mod ternary_cast;
 mod missing_string;
+/// Copies builtin string views before their owned operands are released.
+mod string_view_results;
 pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 

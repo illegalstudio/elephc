@@ -3435,6 +3435,26 @@ impl RuntimeFnId {
         )
     }
 
+    /// Returns whether a string result can be a pointer into one of the string operands.
+    ///
+    /// Such a view has a base pointer of its own, so nothing can release the operand through it.
+    /// Call lowering copies the view before it retires an owned operand; see
+    /// `ir_lower::expr::string_view_results`. Builtins that always write their result into
+    /// separate storage must be declared `Independent` or `Fresh` instead of being listed here.
+    pub const fn string_result_may_view_operand(self) -> bool {
+        matches!(
+            self,
+            RuntimeFnId::Substr
+                | RuntimeFnId::Trim
+                | RuntimeFnId::Ltrim
+                | RuntimeFnId::Rtrim
+                | RuntimeFnId::Chop
+                | RuntimeFnId::Basename
+                | RuntimeFnId::Dirname
+                | RuntimeFnId::Pathinfo
+        )
+    }
+
     /// Returns the ownership and argument-aliasing contract for this operation.
     pub const fn result_ownership(
         self,
@@ -4056,6 +4076,12 @@ impl RuntimeFnId {
                 // but scratch-backed results still need ordinary string persistence.
                 | RuntimeFnId::StrReplace
                 | RuntimeFnId::StrIreplace
+                // Both build the result in a concat reservation of their own, even when nothing
+                // is replaced or wrapped. The default bucket leaked every owned operand.
+                | RuntimeFnId::SubstrReplace
+                | RuntimeFnId::Wordwrap
+                // The canonical path is copied from libc into its own heap block, then boxed.
+                | RuntimeFnId::Realpath
                 // Repetition uses separate concat storage and cannot alias its subject.
                 | RuntimeFnId::StrRepeat
                 // The stepped or shuffled copy is written into its own concat reservation.
@@ -4995,6 +5021,9 @@ mod tests {
         for target in [
             RuntimeFnId::StrRepeat,
             RuntimeFnId::StrReplace,
+            RuntimeFnId::SubstrReplace,
+            RuntimeFnId::Wordwrap,
+            RuntimeFnId::Realpath,
             RuntimeFnId::Fread,
             RuntimeFnId::Sprintf,
             RuntimeFnId::Vsprintf,

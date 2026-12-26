@@ -504,11 +504,6 @@ fn lower_guarded_property_array_access(
 
     ctx.builder.position_at_end(missing);
     crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
-    crate::ir_lower::ownership::release_marked_normalized_cast_copies(
-        ctx,
-        index_value,
-        Some(index.span),
-    );
     release_owning_receiver_temporary(ctx, object_value, expr.span);
     let null = lower_boxed_null(ctx, expr);
     store_value_into_temp(ctx, &result, PhpType::Mixed, null, expr.span);
@@ -850,16 +845,12 @@ fn lower_array_access_from_values_with_receiver_pins(
         let normalized_copy = ctx.builder.value_defining_instruction(index_value.value)
             .is_some_and(|producer| producer.op == Op::StrPersist
                 && producer.immediate == Some(Immediate::Bool(true)));
-        if release_string_key && !normalized_copy {
-            // Indexed, hash and native reads never retain the key. Ternaries and calls can own
-            // ordinary string keys independently of the normalized-cast copies below.
+        if release_string_key || normalized_copy {
+            // Indexed, hash and native reads never retain the key. Ternaries, calls and
+            // normalized `(string)` casts can own it, and a string key is not a coerced
+            // Mixed/array source, so the call above leaves such an owner alive.
             crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         }
-        // A string key is not a coerced Mixed/array source, so the call above
-        // leaves a normalized `(string)` copy alive after `hash_get_silent`.
-        crate::ir_lower::ownership::release_marked_normalized_cast_copies(
-            ctx, index_value, Some(index.span),
-        );
     }
     // Array access consumes an owning receiver produced by an earlier read,
     // call, or one-shot temp. Preserve borrowed string/callable payloads before

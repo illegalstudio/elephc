@@ -52,9 +52,9 @@ invokeOwnedStringCast('kept');
     }
 }
 
-/// A borrowed trim view still retires its normalized cast through an alias-capable user call.
+/// A trim view is copied and its normalized cast retired before a user call can return it.
 #[test]
-fn alias_calls_retire_normalized_string_cast_views_on_all_targets() {
+fn views_retire_normalized_string_casts_before_user_calls_on_all_targets() {
     use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
     let source = r#"<?php
 function wrapNormalizedCast(string $text): string { return '<' . $text . '>'; }
@@ -83,9 +83,75 @@ callNormalizedCast($argc + 5);
             inst.op == Op::StrPersist && inst.immediate == Some(Immediate::Bool(true))
                 && trim.operands.contains(&inst.result.unwrap())
         }).expect("normalized cast owner borrowed by trim").result.unwrap();
-        assert!(function.instructions.iter().any(|inst| {
-            inst.op == Op::ReleaseUnlessAliases && inst.operands == [copy, call.result.unwrap()]
-        }), "{target}: the user call must settle the normalized cast's owner");
+        assert_view_is_detached(function, trim, copy, target);
+        let view = trim.result.unwrap();
+        assert!(!call.operands.contains(&view), "{target}: the call must receive the detached copy");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// Requires `call`'s result to be copied before its owned operand is released, exactly once.
+fn assert_view_is_detached(
+    function: &crate::ir::Function,
+    call: &crate::ir::Instruction,
+    operand: crate::ir::ValueId,
+    context: &str,
+) {
+    use crate::ir::Op;
+    let view = call.result.unwrap();
+    let index = |found: &dyn Fn(&crate::ir::Instruction) -> bool| {
+        function.instructions.iter().position(|inst| found(inst))
+    };
+    let read = index(&|inst| inst.result == Some(view)).unwrap();
+    let copy = index(&|inst| inst.op == Op::StrPersist && inst.operands == [view])
+        .unwrap_or_else(|| panic!("{context}: the view must be copied"));
+    let releases: Vec<usize> = function.instructions.iter().enumerate()
+        .filter(|(_, inst)| {
+            matches!(inst.op, Op::Release | Op::ReleaseUnlessAliases)
+                && inst.operands.first() == Some(&operand)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(releases.len(), 1, "{context}: the source must be released exactly once");
+    assert!(read < copy && copy < releases[0], "{context}: the copy must precede the release");
+}
+
+/// View-returning builtins copy their result before releasing a string a call returned.
+#[test]
+fn views_of_returned_strings_release_their_source_on_all_targets() {
+    use crate::ir::{Immediate, Op, RuntimeCallTarget};
+    let source = r#"<?php
+class ViewSource { public function text(int $k): string { return " a/" . $k . " "; } }
+function returnedViews(ViewSource $source, int $k): void {
+    echo trim($source->text($k)), ltrim($source->text($k)), rtrim($source->text($k)), chop($source->text($k));
+    echo basename($source->text($k)), dirname($source->text($k)), substr($source->text($k), 1);
+    echo pathinfo($source->text($k), PATHINFO_BASENAME);
+}
+function borrowedView(string $text): int { return ord(trim($text)); }
+returnedViews(new ViewSource(), $argc);
+echo borrowedView("ab");
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_for(source, target);
+        let views = |name: &str| {
+            let function = module.functions.iter().find(|function| function.name == name).unwrap();
+            let calls: Vec<_> = function.instructions.iter().filter(|inst| {
+                matches!(&inst.immediate, Some(Immediate::RuntimeCall(
+                    RuntimeCallTarget::Function(id) | RuntimeCallTarget::ProfiledFunction { target: id, .. },
+                )) if id.string_result_may_view_operand())
+            }).collect();
+            (function, calls)
+        };
+        let (function, calls) = views("returnedViews");
+        assert_eq!(calls.len(), 8, "{target}");
+        for call in calls {
+            assert_view_is_detached(function, call, call.operands[0], target);
+        }
+        let (function, calls) = views("borrowedView");
+        assert_eq!(calls.len(), 1, "{target}");
+        assert!(!function.instructions.iter().any(|inst| {
+            inst.op == Op::StrPersist && inst.operands == [calls[0].result.unwrap()]
+        }), "{target}: a view of a parameter needs no copy");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }

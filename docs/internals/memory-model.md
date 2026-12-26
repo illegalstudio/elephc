@@ -440,6 +440,14 @@ Generator switches replace the active value with their guarded-stack floor and
 restore the main value on return. Reaching the floor raises the compiler's
 maximum-call-stack fatal instead of falling through to a raw guard-page fault.
 
+`trim()`, `ltrim()`, `rtrim()`, `chop()`, `substr()`, `basename()`, `dirname()` and the
+single-component form of `pathinfo()` return a view: a pointer into their subject rather than a
+new string. A view of a local, property or literal is used as it is. When the call owns one of
+its string operands, such as the result of `trim($object->text())`, EIR lowering copies the view
+with `StrPersist` and then releases the operands right after the call. The view's own pointer is
+not a block base, so nothing could release the source through it later. The affected runtime
+targets are listed in `RuntimeFnId::string_result_may_view_operand()`.
+
 String offset reads return a borrowed one-byte view into their receiver. If the receiver is an
 owned temporary, EIR lowering acquires the selected byte before releasing the receiver, so a
 property, array element, or call result can be indexed without leaving a dangling view.

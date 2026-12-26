@@ -721,45 +721,8 @@ fn emit_builtin_call_value_with_target(
                 value: lowered.value,
                 ir_type: ctx.builder.value_type(lowered.value),
             };
-            // Substring and trim calls can return interior views into their source string. When source-order
-            // evaluation transferred a pinned temporary into the final call operand, letting
-            // that pin flow through the result would either leak its base allocation forever
-            // or free an interior pointer. Persist the view before retiring the base owner so
-            // the result has an ordinary independent string lifetime.
-            let stabilizes_evaluation_pin = matches!(
-                def.spec.semantics.lowering,
-                crate::builtins::semantics::BuiltinLowering::Runtime(
-                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
-                        | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
-                        | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
-                        | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                            target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
-                                | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
-                                | crate::ir::RuntimeFnId::Chop,
-                            ..
-                        },
-                ),
-            ) && matches!(
-                def.spec.semantics.result_ownership,
-                crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments,
-            ) && ctx.builder.value_php_type(raw_call.value).codegen_repr() == PhpType::Str
-                && operands.first().is_some_and(|operand| {
-                    value_is_call_argument_evaluation_pin(ctx, *operand)
-                        || ctx.borrowed_string_call_operands.contains(operand)
-                        || ctx.value_is_owning_mixed_string_cast(*operand)
-                });
-            let call = if stabilizes_evaluation_pin {
-                ctx.emit_owned_value(
-                    Op::StrPersist,
-                    vec![raw_call.value],
-                    None,
-                    PhpType::Str,
-                    Op::StrPersist.default_effects(),
-                    Some(span),
-                )
-            } else {
-                raw_call
-            };
+            let (call, detached_view) =
+                super::string_view_results::detach_from_owned_operands(ctx, def, raw_call, &operands, span);
             // A lowering hook that ends in a min/max selection returns a detached copy of the
             // winner, whatever the builtin's static contract says about its other forms.
             let detached_copy = ctx.builder.value_defining_op(call.value) == Some(Op::MixedMinMax);
@@ -774,7 +737,7 @@ fn emit_builtin_call_value_with_target(
             ) {
                 ctx.builder.set_value_ownership(call.value, Ownership::Owned);
             }
-            let return_alias = if stabilizes_evaluation_pin || detached_copy {
+            let return_alias = if detached_view || detached_copy {
                 ReturnArgAlias::None
             } else {
                 match def.spec.semantics.result_ownership {

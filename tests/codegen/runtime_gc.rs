@@ -305,6 +305,8 @@ mod resource_inventory;
 mod class_param_return;
 #[path = "runtime_gc/string_param_return.rs"]
 mod string_param_return;
+#[path = "runtime_gc/string_view_sources.rs"]
+mod string_view_sources;
 #[path = "runtime_gc/reflection_attribute_filter.rs"]
 mod reflection_attribute_filter;
 #[path = "runtime_gc/tagged_scalar_boxing.rs"]

@@ -15,8 +15,8 @@
 //!   as an owning temporary, so even a function call took `keep(dirname($path))`'s result as an
 //!   owner handed through. The view's pointer is the base of `$path`'s block, so releasing it
 //!   freed `$path`. A view is now a caller temporary only when its source is.
-//! - An owned source still flows through the result: `keep(trim((string) $mixed))` keeps the
-//!   cast copy's lifetime with the returned string, and the heap stays clean.
+//! - The view of an owned source is copied and the source released before the outer call:
+//!   `keep(trim((string) $mixed))` passes that copy, and the heap stays clean.
 
 use crate::support::compile_and_run_with_heap_debug;
 
@@ -108,8 +108,8 @@ foreach (['ab/cd.bin', 'ef/gh.bin'] as $key) {
     );
 }
 
-/// Verifies a view of an OWNED source still hands that source's lifetime through the result:
-/// the `(string)` cast copy under `trim()` is released with the returned string, not leaked.
+/// Verifies a view of an OWNED source reaches the outer call as a copy of its own:
+/// the `(string)` cast copy under `trim()` is released after the view is copied, not leaked.
 /// This shape passed before the fix too; it pins that the view rule did not stop at the view.
 #[test]
 fn test_a_view_of_an_owned_cast_copy_still_flows_through_the_result() {
