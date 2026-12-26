@@ -24,6 +24,7 @@ fn spilled_element_address_operands_preserve_the_array_base_on_every_target() {
             let asm = generate_user_asm_from_ir_with_options(
                 &module, false, false, Instrumentation::Off, false, false, false,
                 Emit::Executable, &Default::default(), false, false, WebIsolation::Worker,
+                true, // emit_source_markers
             ).unwrap_or_else(|error| panic!("{name}: {error:?}"));
             if target.arch == Arch::AArch64 {
                 let (prefix, _) = asm

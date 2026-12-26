@@ -1596,6 +1596,8 @@ echo implode(",", $kept);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "a0,aa10,aaa20,a30");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Regression test: __rt_cstr/__rt_cstr2 must not overflow the fixed 4096-byte BSS
 /// scratch buffers (_cstr_buf/_cstr_buf2) when the input string is longer than 4095
 /// bytes — the overflow used to corrupt adjacent BSS globals and destabilize the
