@@ -188,6 +188,19 @@ impl Instruction {
             )
     }
 
+    /// Returns whether this is the untyped runtime call lowered for a `$receiver[$key]` read of an
+    /// `ArrayAccess` object or a boxed value.
+    ///
+    /// Its operands are the receiver, the key and the warn-on-missing flag. A subscript write has
+    /// as many operands but no result, and every other untyped runtime call takes fewer.
+    /// A string it returns is caller-owned, or static bytes that a validated release ignores.
+    pub fn is_runtime_subscript_read(&self) -> bool {
+        self.op == Op::RuntimeCall
+            && self.immediate.is_none()
+            && self.operands.len() == 3
+            && self.result.is_some()
+    }
+
     /// Returns whether ordinary string cleanup must skip this producer.
     ///
     /// Scratch values and borrowed views do not carry an owned string reference here. Producers
@@ -226,6 +239,8 @@ impl Instruction {
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
                 ),
+                // `offsetGet()` hands back an owned string, exactly like a direct method call.
+                None => self.is_runtime_subscript_read(),
                 _ => false,
             };
             // Class-name lookups return static metadata or an owned eval string, never

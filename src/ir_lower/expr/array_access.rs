@@ -805,14 +805,15 @@ fn lower_array_access_from_values_with_receiver_pins(
         index_value.value = claim_owned_string_operand(ctx, index_value.value, index.span);
     }
     let is_string_key = (matches!(op, Op::HashGet | Op::HashGetSilent
-        | Op::ArrayGetMixedKey | Op::ArrayGetMixedKeySilent) || native_method.is_some())
+        | Op::ArrayGetMixedKey | Op::ArrayGetMixedKeySilent | Op::RuntimeCall) || native_method.is_some())
         && ctx.builder.value_php_type(index_value.value).codegen_repr() == PhpType::Str;
     let owns_string_key = is_string_key && ctx.value_is_owning_temporary(index_value);
     // A later foreach can make this local read own a detached string copy. Cleanup is
     // provisional until final storage is known; unwind pins still require an independent owner.
     let release_string_key = is_string_key && ctx.value_needs_release_after_use(index_value);
-    let key_pins = if owns_string_key || native_method.is_some() {
-        // A native getter can throw before the existing key cleanup, including on a null path.
+    let key_pins = if owns_string_key || (op == Op::RuntimeCall && index_owner.is_none()) {
+        // A native getter or a user `offsetGet()` can throw before the existing key cleanup,
+        // including on a null path.
         super::pin_in_flight_owners(ctx, &[index_value.value], index.span)
     } else { Vec::new() };
     let result = if let Some(method) = native_method {
@@ -851,8 +852,8 @@ fn lower_array_access_from_values_with_receiver_pins(
             .is_some_and(|producer| producer.op == Op::StrPersist
                 && producer.immediate == Some(Immediate::Bool(true)));
         if release_string_key && !normalized_copy {
-            // Indexed, hash and native reads never retain the key. Ternaries and calls can own
-            // ordinary string keys independently of the normalized-cast copies below.
+            // Indexed, hash, native and `offsetGet()` reads never retain the key. Ternaries and
+            // calls can own ordinary string keys independently of the normalized-cast copies below.
             crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         }
         // A string key is not a coerced Mixed/array source, so the call above
@@ -1141,7 +1142,15 @@ pub(super) fn array_access_runtime_call_result_type(
     expr: &Expr,
 ) -> PhpType {
     let array_ty = ctx.builder.value_php_type(array);
-    if let Some((class_name, _)) = singular_object_class(&array_ty) {
+    if let Some((class_name, nullable)) = singular_object_class(&array_ty) {
+        // A nullable receiver stays boxed, so the backend dispatches through the `ArrayAccess`
+        // interface slot, whose result is always an owned Mixed cell whatever the class declares.
+        if nullable
+            && !crate::types::builtin_classes::has_native_dimensions(class_name, ctx.classes)
+            && object_name_supports_dimensions_for_ir(ctx, class_name)
+        {
+            return PhpType::Mixed;
+        }
         return array_access_offset_get_return_type(ctx, class_name)
             .unwrap_or_else(|| fallback_expr_type(expr));
     }

@@ -48,6 +48,7 @@ mod alias_call_string_owners;
 mod method_receiver_owners;
 mod property_foreach_owners;
 mod property_unset_owners;
+mod array_access_owners;
 mod native_property_read_leases;
 mod runtime_property_setters;
 mod indexed_property_protocols;
