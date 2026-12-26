@@ -165,7 +165,7 @@ pub(super) fn try_lower_array_access_runtime_call(
                 return Ok(Some(()));
             }
             let concrete_method =
-                if method_name == "append" && is_spl_doubly_linked_list_family(&class_name) {
+                if method_name == "append" && is_spl_doubly_linked_list_family(ctx, &class_name) {
                     "push"
                 } else {
                     method_name
@@ -198,8 +198,28 @@ pub(super) fn try_lower_array_access_runtime_call(
 }
 
 /// Returns true when a concrete class uses the SPL doubly-linked-list append helper.
-pub(super) fn is_spl_doubly_linked_list_family(class_name: &str) -> bool {
-    matches!(class_name, "SplDoublyLinkedList" | "SplStack" | "SplQueue")
+pub(super) fn is_spl_doubly_linked_list_family(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    if matches!(normalized, "SplDoublyLinkedList" | "SplStack" | "SplQueue") {
+        return true;
+    }
+    // Subclasses inherit the append-as-push behaviour too.
+    let mut current = ctx
+        .module
+        .class_infos
+        .get(normalized)
+        .and_then(|info| info.parent.as_deref());
+    while let Some(name) = current {
+        if matches!(name, "SplDoublyLinkedList" | "SplStack" | "SplQueue") {
+            return true;
+        }
+        current = ctx
+            .module
+            .class_infos
+            .get(name)
+            .and_then(|info| info.parent.as_deref());
+    }
+    false
 }
 
 /// Selects the ArrayAccess runtime dispatch strategy for a receiver type.
