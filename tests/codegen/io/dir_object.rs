@@ -394,6 +394,62 @@ dir(): Argument #2 ($context) must be of type resource or null, Closure given
 "#);
 }
 
+/// A resource `$context` binds only when it is a stream context: a file, a directory or a closed
+/// handle throws php-src's `TypeError` at the call line. `STDIN` and a local copy of it reach
+/// `dir()` as unboxed resources, the others boxed (`fopen()` answers `resource|false`), and a
+/// direct `stream_context_create()` binds unboxed. A context made in `eval()` binds like a
+/// compiled one (compiled code cannot yet refuse an eval-made file handle, #3234).
+#[test]
+fn test_dir_object_refuses_a_resource_that_is_not_a_stream_context() {
+    let out = compile_and_run(r#"<?php
+mkdir("dx");
+try {
+    dir("dx", STDIN);
+} catch (TypeError $e) {
+    echo "stdin: ", $e->getMessage(), " @", $e->getLine(), "\n";
+}
+$in = STDIN;
+try {
+    dir("dx", $in);
+} catch (TypeError $e) {
+    echo "local stdin: ", $e->getMessage(), "\n";
+}
+$file = fopen("php://memory", "r");
+try {
+    dir("dx", $file);
+} catch (TypeError $e) {
+    echo $e->getMessage(), " @", $e->getLine(), "\n";
+}
+$directory = opendir(".");
+foreach ([$file, $directory, stream_context_create(), eval("return stream_context_create();"), null] as $i => $context) {
+    try {
+        $opened = dir("dx", $context);
+        echo $i, " ", get_class($opened), "\n";
+    } catch (TypeError $e) {
+        echo $i, " ", $e->getMessage(), " @", $e->getLine(), "\n";
+    }
+}
+fclose($file);
+try {
+    dir("dx", $file);
+} catch (TypeError $e) {
+    echo "closed: ", $e->getMessage(), "\n";
+}
+var_dump(dir("dx", stream_context_create()) instanceof Directory);
+"#);
+    assert_eq!(out, r#"stdin: dir(): supplied resource is not a valid Stream-Context resource @4
+local stdin: dir(): supplied resource is not a valid Stream-Context resource
+dir(): supplied resource is not a valid Stream-Context resource @16
+0 dir(): supplied resource is not a valid Stream-Context resource @23
+1 dir(): supplied resource is not a valid Stream-Context resource @23
+2 Directory
+3 Directory
+4 Directory
+closed: dir(): supplied resource is not a valid Stream-Context resource
+bool(true)
+"#);
+}
+
 /// A `?int` context stays unboxed at the call (a tagged scalar): its null binds and its integer
 /// throws the context TypeError, as in PHP. An elephc `?ptr` context binds its null and, being
 /// seen as its integer address like by every `mixed`-taking builtin, is refused as an `int`.
