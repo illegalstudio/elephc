@@ -112,3 +112,33 @@ echo $object->value;
 }
 
 supported_target_cases!(native_property_argument_handoff, verify_native_property_argument_handoff);
+
+/// A local bound by reference to a callee that can return a generator moves to a managed cell
+/// before the call, while a local passed to any other callee keeps its frame slot.
+fn verify_generator_reference_arguments_promote_locals(target: &str) {
+    let source = "<?php interface Lines { function read(string &$text): iterable; } \
+        function generated(string &$text, float &$ratio, int &$count, array &$items) { yield $text; } \
+        function forwarded(string &$text) { $ratio = 1.5; $count = 1; $items = [1]; \
+            return generated($text, $ratio, $count, $items); } \
+        function plain(string &$text): string { return $text; } \
+        function callsGenerator() { $text = 'a'; $ratio = 1.5; $count = 1; $items = [1]; \
+            return generated($text, $ratio, $count, $items); } \
+        function callsInterface(Lines $lines) { $text = 'a'; return $lines->read($text); } \
+        function callsPlain() { $text = 'a'; $items = [1]; array_pop($items); return plain($text); } \
+        function callsForwarder() { $text = 'a'; return forwarded($text); }";
+    let module = super::lower_source_at_for_target(
+        source, std::path::Path::new("main.php"), std::path::Path::new("."),
+        crate::codegen::platform::Target::parse(target).unwrap(),
+    );
+    for (name, expected) in [("callsGenerator", 4), ("callsInterface", 1), ("callsForwarder", 1), ("callsPlain", 0)] {
+        let function = module.functions.iter().find(|function| function.name == name).unwrap();
+        let promoted = function.instructions.iter()
+            .filter(|inst| inst.op == Op::PromoteLocalRefCell).count();
+        assert_eq!(promoted, expected, "{target}: {name} promotes only locals a generator can keep");
+    }
+}
+
+supported_target_cases!(
+    generator_reference_arguments_promote_locals,
+    verify_generator_reference_arguments_promote_locals
+);

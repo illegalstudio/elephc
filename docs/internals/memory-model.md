@@ -1966,7 +1966,10 @@ any active delegated iterator through the same refcounted runtime paths used
 elsewhere; Fiber cleanup also returns the coroutine stack mapping to the OS.
 
 A by-reference parameter crosses `start_args` as the retained address of its cell,
-whatever type the cell holds. In programs that can reflect a generator, each
+whatever type the cell holds. The generator outlives the call, so the caller moves
+a plain local into a managed reference cell before passing it by reference to a
+callee that is a generator or whose return type admits one (`Generator`,
+`Iterator`, `Traversable`, `iterable`). In programs that can reflect a generator, each
 generator also has a `__genframe` wrapper: before the body starts, it passes the
 same slots to a function that answers its own backtrace entry, which is how
 `ReflectionGenerator` reads the receiver and arguments of an unstarted generator.

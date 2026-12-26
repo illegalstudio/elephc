@@ -355,7 +355,7 @@ fn lower_signature_argument(
     guard_boxed_object_reference_argument(ctx, sig, index, place_arg);
     promote_boxed_reference_local_argument(ctx, sig, index, place_arg);
     promote_tagged_reference_local_argument(ctx, sig, index, place_arg);
-    promote_reference_return_local_argument(ctx, sig, index, place_arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, place_arg);
     // A property by-reference rewrite stages `$temp = <place>` as the argument so the read
     // happens at this argument's source position. Execute that assignment now, then pass the
     // hidden local's storage exactly like an ordinary variable argument.
@@ -881,25 +881,47 @@ pub(super) fn lower_tracked_callable_array_param(
     Some(lower_callable_array_value(ctx, &target, arg))
 }
 
-/// Gives an escaping by-reference return a managed owner for a caller local.
+/// Gives a caller local a managed owner when the callee can keep the reference past the call.
 ///
-/// A reference-returning callee can hand a by-reference parameter's address back to the caller.
-/// A raw caller frame address has no `__rt_reference_cell_owner`, so promote the local before the
-/// call and pass a fresh `LoadRefCell` marker that resolves to the managed cell pointer. Array
-/// normalization runs first so the cell stores the final parameter-compatible representation.
-fn promote_reference_return_local_argument(
+/// A reference-returning callee can hand a by-reference parameter's address back to the caller,
+/// and a generator keeps the binding until it is destroyed. The callee need not be the generator
+/// itself: an interface method can be implemented by one, and a function can forward its own
+/// parameter to one and return it, so the return type decides. A raw caller frame address has no
+/// `__rt_reference_cell_owner`, so promote the local before the call and pass a fresh
+/// `LoadRefCell` marker that resolves to the managed cell pointer. Array normalization runs first
+/// so the cell stores the final parameter-compatible representation.
+fn promote_escaping_reference_local_argument(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     index: usize,
     arg: &Expr,
 ) {
-    if !sig.by_ref_return || !sig.ref_params.get(index).copied().unwrap_or(false) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
         return;
     }
     let ExprKind::Variable(name) = &arg.kind else {
         return;
     };
-    ctx.promote_local_ref_cell(name, Some(arg.span));
+    // Storage this frame does not own (a global or static local) already outlives the generator.
+    let returns_generator = sig.is_generator || return_type_admits_generator(&sig.return_type);
+    if sig.by_ref_return || (returns_generator && ctx.local_can_own_reference_cell(name)) {
+        ctx.promote_local_ref_cell(name, Some(arg.span));
+    }
+}
+
+/// Returns whether a value of the declared or inferred return type `ty` can be a `Generator`.
+///
+/// `mixed` is left out: mutating builtins such as `array_pop()` return it too, and promoting
+/// their receiver would move every such array into a heap cell.
+fn return_type_admits_generator(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Iterable => true,
+        PhpType::Object(class) => ["Generator", "Iterator", "Traversable"]
+            .iter()
+            .any(|name| class.trim_start_matches('\\').eq_ignore_ascii_case(name)),
+        PhpType::Union(members) => members.iter().any(return_type_admits_generator),
+        _ => false,
+    }
 }
 
 /// Protects a reference snapshot once while retaining its original addressable load operand.
@@ -2882,7 +2904,7 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
         let local = ctx.load_local(name, Some(arg.span));
         let boxed = ctx.box_value_as_mixed(local, param_ty.clone(), Some(arg.span));
         ctx.store_call_argument_local(name, boxed, param_ty.clone(), Some(arg.span));
-        promote_reference_return_local_argument(ctx, sig, index, arg);
+        promote_escaping_reference_local_argument(ctx, sig, index, arg);
         return Some(ctx.load_local(name, Some(arg.span)).value);
     }
     // Only a written array type is a layout contract; a plain `array` hint keeps the paths below.
@@ -2907,7 +2929,7 @@ pub(super) fn lower_by_ref_array_arg_with_signature(
         Some(arg.span),
     );
     ctx.store_call_normalized_local(name, converted, array_ty, Some(arg.span));
-    promote_reference_return_local_argument(ctx, sig, index, arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, arg);
     Some(ctx.load_local(name, Some(arg.span)).value)
 }
 
@@ -2965,7 +2987,7 @@ fn convert_packed_local_for_reference(
         );
         ctx.store_mutated_local(name, boxed, storage_ty, Some(arg.span));
     }
-    promote_reference_return_local_argument(ctx, sig, index, arg);
+    promote_escaping_reference_local_argument(ctx, sig, index, arg);
     ctx.load_local(name, Some(arg.span)).value
 }
 
