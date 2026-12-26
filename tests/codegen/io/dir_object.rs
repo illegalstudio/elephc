@@ -138,6 +138,52 @@ var_dump(dir("refusing://x"));
     assert_eq!(out.stderr, "");
 }
 
+/// A refused `ReflectionClass::newInstance()` (of `Directory`, or of a class with a private
+/// constructor) keeps each argument alive while the later ones run, as php-src binds the whole
+/// list first; a later argument that throws still releases the earlier ones.
+#[test]
+fn test_dir_object_reflection_refusal_keeps_arguments_alive() {
+    let out = compile_and_run(r#"<?php
+class Tracked {
+    public function __construct(public string $name) {}
+    public function __destruct() {
+        global $destroyed;
+        $destroyed[] = $this->name;
+    }
+}
+class Hidden {
+    private function __construct($first, $second) {}
+}
+$destroyed = [];
+function alive(string $name): int {
+    global $destroyed;
+    echo $name, in_array($name, $destroyed, true) ? " was destroyed" : " is alive", "\n";
+    return 1;
+}
+function boom(): int {
+    throw new RuntimeException("boom");
+}
+$directory = new ReflectionClass("Directory");
+$hidden = new ReflectionClass("Hidden");
+try {
+    $directory->newInstance(new Tracked("one"), alive("one"));
+} catch (ReflectionException $e) {
+    echo "refused\n";
+}
+try {
+    $hidden->newInstance(new Tracked("two"), alive("two"));
+} catch (ReflectionException $e) {
+    echo "refused\n";
+}
+try {
+    $directory->newInstance(new Tracked("three"), boom());
+} catch (RuntimeException $e) {
+    echo $e->getMessage(), "\n";
+}
+"#);
+    assert_eq!(out, "one is alive\nrefused\ntwo is alive\nrefused\nboom\n");
+}
+
 /// `new Directory` and a dynamic `new` (`\Directory` and any case included) throw before any
 /// argument is evaluated. `ReflectionClass::newInstance*()` evaluates its arguments first, and
 /// with any throws php-src's `ReflectionException` over the construction `Error`. An object made

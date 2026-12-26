@@ -16,13 +16,33 @@ use super::*;
 /// ran. The direct lowering would otherwise return from its visibility guard without reaching
 /// `lower_args_with_signature`; this walks the discarded list instead. A value that terminates
 /// the block (`throw`, `exit`) stops the remaining arguments, exactly like PHP.
+///
+/// Every argument stays alive until the last one ran, as php-src binds the whole list before the
+/// call fails: an owned value is pinned for the unwinder while the later arguments run, so a
+/// destructor cannot fire between two of them. The values are then released in source order
+/// through their pins, which keeps the later ones published if an earlier destructor throws.
 fn evaluate_discarded_reflection_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) {
+    let mut pins = Vec::new();
+    let mut unpinned = Vec::new();
     for arg in args {
         if ctx.builder.insertion_block_is_terminated() {
             return;
         }
         let value = lower_expr(ctx, arg);
-        release_discarded_branch_value(ctx, value, arg.span);
+        let pinned = pin_in_flight_owners(ctx, &[value.value], arg.span);
+        if pinned.is_empty() {
+            unpinned.push((value, arg.span));
+        }
+        pins.extend(pinned.into_iter().map(|pin| (pin, arg.span)));
+    }
+    if ctx.builder.insertion_block_is_terminated() {
+        return;
+    }
+    for (pin, span) in pins {
+        release_pinned_in_flight_owners(ctx, vec![pin], span);
+    }
+    for (value, span) in unpinned {
+        release_discarded_branch_value(ctx, value, span);
     }
 }
 
