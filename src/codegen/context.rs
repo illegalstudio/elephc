@@ -83,6 +83,8 @@ pub(crate) struct FunctionContext<'a> {
     /// The effective runtime-name candidates a shared callable selector was requested with.
     /// Its helper has no EIR provenance of its own, so the requesting site's set is replayed here.
     pub(super) shared_selector_candidates: Option<Vec<String>>,
+    /// The class a shared callable selector resolves `__callStatic()` for: the requesting site's.
+    pub(super) shared_selector_scope: Option<String>,
     /// Set while emitting a shared callable selector body (or the argument normalizer), whose
     /// boxed-callable conversions must expand inline instead of calling a shared selector.
     pub(super) inline_callable_selectors: bool,
@@ -261,6 +263,7 @@ impl<'a> FunctionContext<'a> {
             callable_reachability,
             declared_callable_candidates: None,
             shared_selector_candidates: None,
+            shared_selector_scope: None,
             inline_callable_selectors: false,
             raw_reference_call_results: function.instructions.iter()
                 .filter(|inst| inst.op == Op::AdoptRefCellPtr)
@@ -423,6 +426,11 @@ impl<'a> FunctionContext<'a> {
             .ok_or_else(|| CodegenIrError::missing_entry("block", block.as_raw()))
     }
 
+    /// Returns the instruction currently being lowered, when one is active.
+    pub(crate) fn current_instruction_id(&self) -> Option<crate::ir::InstId> {
+        self.current_inst
+    }
+
     /// Returns a module function by PHP name using the shared declaration index.
     pub(super) fn function_by_name(&self, name: &str) -> Option<&'a Function> {
         self.shared.module_callable_index(self.module).function(self.module, name)
@@ -550,6 +558,15 @@ impl<'a> FunctionContext<'a> {
             .locals
             .iter()
             .find(|local| local.name.as_deref() == Some(name))
+            .map(|local| local.id)
+    }
+
+    /// Returns the last slot declared for a name after `after`.
+    pub(super) fn last_local_slot_by_name(&self, name: &str, after: LocalSlotId) -> Option<LocalSlotId> {
+        self.function
+            .locals
+            .iter()
+            .rfind(|local| local.name.as_deref() == Some(name) && local.id.as_raw() > after.as_raw())
             .map(|local| local.id)
     }
 
@@ -1621,7 +1638,8 @@ impl<'a> FunctionContext<'a> {
         if !same_storage {
             return Ok(());
         }
-        let symbol = crate::names::static_local_symbol(&self.function.name, &name);
+        let (function, variable) = crate::ir_lower::reflection_metadata::static_storage_owner(&self.function.name, &name);
+        let symbol = crate::names::static_local_symbol(function, variable);
         self.load_value_to_result(value)?;
         abi::emit_store_result_to_symbol(self.emitter, &symbol, &slot_ty, false);
         Ok(())

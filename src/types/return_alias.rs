@@ -372,7 +372,7 @@ fn summarize_with_callees<'a>(
         return ReturnArgAlias::Unknown;
     }
     // A scalar or void result is never refcounted storage, whatever the body returns.
-    if matches!(return_type, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Bool | TypeExpr::Void)) {
+    if matches!(return_type, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Bool | TypeExpr::True | TypeExpr::Void)) {
         return ReturnArgAlias::None;
     }
     // A variadic is deliberately absent: it collects its arguments into a fresh array, whose

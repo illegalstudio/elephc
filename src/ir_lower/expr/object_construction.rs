@@ -9,6 +9,43 @@
 
 use super::*;
 
+/// Returns whether any class-like, extern or packed class has this name.
+fn is_known_class(ctx: &LoweringContext<'_, '_>, class: &str) -> bool {
+    let class = class.trim_start_matches('\\');
+    ctx.classes.contains_key(class) || ctx.interfaces.contains_key(class) || ctx.extern_classes.contains_key(class)
+        || ctx.packed_classes.contains_key(class)
+}
+
+/// Lowers a call an engine method refuses: its arguments run, then the recorded exception is thrown.
+///
+/// An owned `receiver` lives until the refusal, as the arguments do. `constructs` names the class
+/// of a `new` expression. The exception is itself built at this
+/// span, so constructing its class is never the refused call.
+pub(super) fn lower_refused_engine_call(
+    ctx: &mut LoweringContext<'_, '_>,
+    constructs: Option<&str>,
+    receiver: Option<LoweredValue>,
+    args: &[Expr],
+    expr: &Expr,
+    result: PhpType,
+) -> Option<LoweredValue> {
+    let crate::types::ThrowAccessKind::EngineCall { exception, message } = &ctx.throw_access_site(expr.span)?.kind else {
+        return None;
+    };
+    if constructs.is_some_and(|class| class.trim_start_matches('\\') == *exception) {
+        return None;
+    }
+    let (exception, message) = (*exception, message.clone());
+    // The arguments stay published: unwinding from the refusal releases them, never the next one.
+    begin_call_argument_evaluation(ctx);
+    if let Some(receiver) = receiver {
+        root_evaluated_call_argument(ctx, receiver, expr.span);
+    }
+    lower_late_bound_arguments(ctx, args, expr.span);
+    finish_call_argument_evaluation(ctx, &mut []);
+    Some(crate::ir_lower::stmt::lower_throw_access_exception_expr_as(ctx, exception, &message, expr.span, result))
+}
+
 /// Lowers fixed-class object construction.
 pub(super) fn lower_new_object(
     ctx: &mut LoweringContext<'_, '_>,
@@ -17,6 +54,13 @@ pub(super) fn lower_new_object(
     expr: &Expr,
 ) -> LoweredValue {
     let object_type = PhpType::Object(class_name.as_str().to_string());
+    if crate::reflection_prelude::active() && !is_known_class(ctx, class_name.as_str()) {
+        let message = format!("Class \"{}\" not found", class_name.as_str().trim_start_matches('\\'));
+        return crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, expr.span, PhpType::Mixed);
+    }
+    if let Some(refused) = lower_refused_engine_call(ctx, Some(class_name.as_str()), None, args, expr, object_type.clone()) {
+        return refused;
+    }
     let constructor_throw_site = ctx.throw_access_site(expr.span).cloned();
     if let Some(info) = constructor_throw_site {
         if let crate::types::ThrowAccessKind::PrivateConstructor {
@@ -102,6 +146,7 @@ pub(super) fn lower_new_object(
         &php_type,
         expr.span,
     );
+    let handle = reserve_object_handle(ctx, args, expr.span);
     let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
     ctx.call_argument_evaluation_scopes
@@ -128,7 +173,7 @@ pub(super) fn lower_new_object(
     // Publish AFTER argument evaluation: a nested construction executed by an argument
     // (possibly from an included weak file) must not leave its own strictness behind for
     // this constructor to read.
-    if is_mt19937_class(ctx, class_name.as_str()) {
+    if reads_call_strictness(ctx, class_name.as_str()) {
         publish_call_strictness(ctx, expr.span);
     }
     let roots = root_user_call_operands(
@@ -141,6 +186,7 @@ pub(super) fn lower_new_object(
     );
     ctx.invalidate_callable_ref_argument_locals(sig.as_ref(), &operands);
     let data = ctx.intern_class_name(class_name.as_str());
+    return_object_handle(ctx, handle, expr.span);
     let object = ctx.emit_value(
         Op::ObjectNew,
         operands.clone(),
@@ -168,17 +214,75 @@ pub(super) fn lower_new_object(
     if let Some(rewrite) = ref_place_rewrite {
         super::ref_place_args::finish_ref_place_rewrite(ctx, rewrite, expr.span);
     }
-    take_prepublished_call_result(ctx, result_staging, object, expr.span)
+    let object = take_prepublished_call_result(ctx, result_staging, object, expr.span);
+    finish_object_handle(ctx, handle, expr.span);
+    object
 }
 
-/// Returns whether a resolved class name is `Random\Engine\Mt19937` or inherits from it.
+/// Returns whether evaluating a constructor argument visibly takes an object number.
+///
+/// Calls are left out: most return scalars, and a reservation costs an allocation.
+fn creates_object(arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::NewObject { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::NewDynamicObject { .. }
+        | ExprKind::NewScopedObject { .. }
+        | ExprKind::Closure { .. }
+        | ExprKind::FirstClassCallable(_)
+        | ExprKind::Clone(_) => true,
+        ExprKind::NamedArg { value, .. } => creates_object(value),
+        _ => false,
+    }
+}
+
+/// Numbers the object of a `new` before its arguments run, when one of them takes a number itself.
+///
+/// An empty object holds the number. It is a published call operand, so an argument that throws
+/// releases it and the number returns to the pool. It carries no source position, which tells it
+/// from a `new stdClass` of the program.
+pub(super) fn reserve_object_handle(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], span: Span) -> Option<LocalSlotId> {
+    if !args.iter().any(creates_object) {
+        return None;
+    }
+    let ty = PhpType::Object("stdClass".to_string());
+    let data = ctx.intern_class_name("stdClass");
+    let effects = Op::ObjectNew.default_effects();
+    let holder = ctx.emit_value(Op::ObjectNew, Vec::new(), Some(Immediate::Data(data)), ty.clone(), effects, None);
+    let name = ctx.declare_owned_hidden_temp(ty.clone());
+    ctx.store_local(&name, holder, ty, None);
+    let slot = ctx.local_slots[&name];
+    super::call_operand_owners::register_owned_call_operand(ctx, slot, span);
+    Some(slot)
+}
+
+/// Gives a reserved number to the allocation that follows immediately.
+///
+/// The record of the emptied slot stays below those of the arguments: records retire in reverse
+/// order, so `finish_object_handle` removes it once the arguments are gone.
+pub(super) fn return_object_handle(ctx: &mut LoweringContext<'_, '_>, holder: Option<LocalSlotId>, span: Span) {
+    if let Some(slot) = holder {
+        let effects = Op::ReleaseLocalSlot.default_effects();
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)), effects, Some(span));
+    }
+}
+
+/// Removes the cleanup record of a reserved number, after the records of the arguments.
+pub(super) fn finish_object_handle(ctx: &mut LoweringContext<'_, '_>, holder: Option<LocalSlotId>, span: Span) {
+    if let Some(slot) = holder {
+        super::call_operand_owners::unregister_owned_call_operand(ctx, slot, span);
+    }
+}
+
+/// Returns whether a resolved class name is `Random\Engine\Mt19937`, a reflector, or inherits
+/// from one.
 ///
 /// A subclass keeps the injected constructor, so constructing it must publish the call
-/// site's strictness exactly like a direct `Mt19937` construction.
-fn is_mt19937_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+/// site's strictness exactly like a direct construction.
+fn reads_call_strictness(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
     let mut current = Some(class_name.trim_start_matches('\\').to_string());
     while let Some(name) = current {
-        if php_symbol_key(&name) == "random\\engine\\mt19937" {
+        if php_symbol_key(&name) == "random\\engine\\mt19937" || crate::reflection_prelude::is_engine_class(&name) {
             return true;
         }
         current = ctx.classes.get(&name).and_then(|info| info.parent.clone());
@@ -189,9 +293,9 @@ fn is_mt19937_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
 /// Publishes the constructing file's `strict_types` state for the next constructor call.
 ///
 /// A prelude constructor cannot read the call site's source profile from PHP, so every site
-/// that may construct `Random\Engine\Mt19937` stores it in the runtime slot the injected
-/// `__elephc_call_strict_types()` builtin reads. Fixed construction publishes for that class
-/// and its subclasses; dynamic construction publishes unconditionally because the class is
+/// that may construct `Random\Engine\Mt19937` or a reflector stores it in the runtime slot the injected
+/// `__elephc_call_strict_types()` builtin reads. Fixed construction publishes for those classes
+/// and their subclasses; dynamic construction publishes unconditionally because the class is
 /// only known at run time.
 pub(super) fn publish_call_strictness(ctx: &mut LoweringContext<'_, '_>, span: Span) {
     publish_call_strictness_value(ctx, span, crate::source::current_strict_types());
@@ -240,7 +344,7 @@ pub(super) fn publish_static_constructor_call_strictness(
     else {
         return;
     };
-    if is_mt19937_class(ctx, &class_name) {
+    if reads_call_strictness(ctx, &class_name) {
         let reflected = ctx.reflected_invoke_call_span == Some(span);
         let strict = !reflected && crate::source::current_strict_types();
         publish_call_strictness_value(ctx, span, strict);
@@ -301,6 +405,9 @@ pub(super) fn lower_reflection_class_constructor_operands(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
 ) -> Option<Vec<ValueId>> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let reflected_arg = reflection_class_constructor_class_arg(ctx, args)?;
     let class_name = instance_callable_object_class(ctx, &reflected_arg)?;
     let lowered = lower_expr(ctx, &reflected_arg);
@@ -330,6 +437,9 @@ pub(super) fn lower_reflection_method_constructor_operands(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
 ) -> Option<Vec<ValueId>> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let (class_arg, method_arg) = reflection_method_constructor_regular_args(ctx, args)?;
     Some(vec![
         lower_expr(ctx, &class_arg).value,
@@ -383,6 +493,9 @@ pub(super) fn lower_reflection_parameter_constructor_operands(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
 ) -> Option<Vec<ValueId>> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let arg_exprs = reflection_parameter_constructor_arg_exprs(ctx, args)?;
     Some(
         arg_exprs
@@ -605,6 +718,7 @@ pub(super) fn lower_new_dynamic_generic(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    let handle = reserve_object_handle(ctx, args, expr.span);
     let mut operands = vec![name_value.value];
     let uses_runtime_arg_container =
         args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args);
@@ -635,6 +749,7 @@ pub(super) fn lower_new_dynamic_generic(
     // Arguments are fully evaluated above; a nested construction cannot overwrite the
     // published strictness before this constructor runs.
     publish_call_strictness(ctx, expr.span);
+    return_object_handle(ctx, handle, expr.span);
     let result = ctx.emit_value(
         Op::DynamicObjectNewMixed,
         operands,
@@ -659,7 +774,9 @@ pub(super) fn lower_new_dynamic_generic(
             &ReturnArgAlias::None, None, &roots, expr.span);
         retire_call_argument_intermediates(ctx, &intermediates);
     }
-    take_prepublished_call_result(ctx, result_staging, result, expr.span)
+    let result = take_prepublished_call_result(ctx, result_staging, result, expr.span);
+    finish_object_handle(ctx, handle, expr.span);
+    result
 }
 
 /// Lowers dynamic object construction.
@@ -678,22 +795,52 @@ pub(super) fn lower_new_dynamic_object(
     ) {
         return value;
     }
+    let handle = reserve_object_handle(ctx, args, expr.span);
+    let arguments = lower_late_bound_arguments(ctx, args, expr.span);
     let mut operands = vec![class_name.value];
-    operands.extend(lower_args(ctx, args));
+    operands.extend(arguments.values.iter().copied());
     ctx.record_late_bound_constructor_bindings(
         Some(required_parent.as_str()), args, &operands[1..],
     );
     publish_call_strictness(ctx, expr.span);
+    return_object_handle(ctx, handle, expr.span);
     let name = format!("{}|{}", fallback_class.as_str(), required_parent.as_str());
     let data = ctx.intern_class_name(&name);
-    ctx.emit_value(
+    let object = ctx.emit_value(
         Op::DynamicObjectNew,
         operands,
         Some(Immediate::Data(data)),
         PhpType::Object(fallback_class.as_str().to_string()),
         Op::DynamicObjectNew.default_effects(),
         Some(expr.span),
-    )
+    );
+    arguments.retire(ctx, expr.span);
+    finish_object_handle(ctx, handle, expr.span);
+    object
+}
+
+/// Arguments of a constructor selected at run time, with the owners that release them.
+pub(super) struct LateBoundArguments {
+    pub(super) values: Vec<ValueId>,
+    intermediates: Vec<super::call_operand_owners::CallArgumentIntermediate>,
+    roots: Vec<(usize, LocalSlotId)>,
+}
+
+/// Evaluates such arguments so that a throw, in one of them or in the constructor, releases them.
+pub(super) fn lower_late_bound_arguments(ctx: &mut LoweringContext<'_, '_>, args: &[Expr], span: Span) -> LateBoundArguments {
+    begin_call_argument_evaluation(ctx);
+    let mut values = lower_args(ctx, args);
+    let intermediates = finish_call_argument_evaluation(ctx, &mut values);
+    let roots = root_user_call_operands(ctx, &mut values, None, &ReturnArgAlias::None, &PhpType::Mixed, span);
+    LateBoundArguments { values, intermediates, roots }
+}
+
+impl LateBoundArguments {
+    /// Releases the arguments once the constructor has returned.
+    pub(super) fn retire(self, ctx: &mut LoweringContext<'_, '_>, span: Span) {
+        release_owned_call_arg_temporaries_with_roots(ctx, &self.values, None, &ReturnArgAlias::None, None, &self.roots, span);
+        retire_call_argument_intermediates(ctx, &self.intermediates);
+    }
 }
 
 /// Reuses fixed-class argument binding for late-bound constructors with hidden collectors.

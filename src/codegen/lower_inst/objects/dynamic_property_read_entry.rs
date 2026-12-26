@@ -169,6 +169,23 @@ pub(super) fn emit_property_warning_location(ctx: &mut FunctionContext<'_>, line
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file", 0);
     abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
+    if line >= crate::span::SYNTHETIC_LINE_BASE {
+        // A compiler-written body (`ReflectionProperty::setValue()`) reports the line that called it.
+        let live = [
+            abi::int_result_reg(ctx.emitter),
+            abi::secondary_scratch_reg(ctx.emitter),
+            abi::tertiary_scratch_reg(ctx.emitter),
+        ];
+        for reg in live {
+            abi::emit_push_reg(ctx.emitter, reg);
+        }
+        crate::codegen::lower_inst::core_builtins::lower_diagnostic_caller_line(ctx);
+        abi::emit_store_reg_to_symbol(ctx.emitter, live[0], "_php_diagnostic_line", 0);
+        for reg in live.into_iter().rev() {
+            abi::emit_pop_reg(ctx.emitter, reg);
+        }
+        return;
+    }
     crate::codegen::shared_literal_property_write::emit_source_line(ctx, scratch, line);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
 }

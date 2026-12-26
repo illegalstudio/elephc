@@ -115,11 +115,95 @@ pub(super) fn reflection_class_property_names_for_filter(
                 (!name.starts_with("__elephc_")
                     || !crate::uri_prelude::is_internal_uri_class(class_name))
                     && contract.is_none_or(|class| !class.property_is_hidden(name))
+                    && !reflection_property_is_parent_private(class_info, class_name, name)
                     && reflection_property_matches_filter(class_info, name, filter)
             })
             .cloned()
             .collect(),
     )
+}
+
+/// Returns whether `name` is a private property that `class_name` only carries for its parent.
+///
+/// PHP keeps the storage slot in the child but does not list the property there.
+fn reflection_property_is_parent_private(
+    class_info: &crate::types::ClassInfo,
+    class_name: &str,
+    name: &str,
+) -> bool {
+    let (visibilities, declaring) = if class_info.property_visibilities.contains_key(name) {
+        (&class_info.property_visibilities, &class_info.property_declaring_classes)
+    } else {
+        (
+            &class_info.static_property_visibilities,
+            &class_info.static_property_declaring_classes,
+        )
+    };
+    visibilities.get(name) == Some(&Visibility::Private)
+        && declaring.get(name).is_some_and(|owner| {
+            php_symbol_key(owner) != php_symbol_key(class_name.trim_start_matches('\\'))
+        })
+}
+
+/// Returns `ReflectionClass::getConstants()`/`getReflectionConstants()` names after filtering.
+pub(super) fn reflection_class_constant_names_for_filter(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    filter: Option<i64>,
+) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let info = ctx.classes.get(current)?;
+        for name in &info.constant_order {
+            if seen.insert(name.clone()) && reflection_constant_matches_filter(info, name, filter) {
+                names.push(name.clone());
+            }
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    Some(names)
+}
+
+/// Returns one class constant's value expression, searching inherited declarations.
+pub(super) fn reflection_class_constant_value_for_name(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    constant_name: &str,
+) -> Option<Expr> {
+    let mut current = class_name.trim_start_matches('\\');
+    for _ in 0..=ctx.classes.len() {
+        let info = ctx.classes.get(current)?;
+        if let Some(value) = info.constants.get(constant_name) {
+            return Some(value.clone());
+        }
+        let Some(parent) = info.parent.as_deref() else {
+            break;
+        };
+        current = parent.trim_start_matches('\\');
+    }
+    None
+}
+
+/// Returns whether a class constant's visibility matches a modifier filter.
+fn reflection_constant_matches_filter(
+    class_info: &crate::types::ClassInfo,
+    name: &str,
+    filter: Option<i64>,
+) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    let modifiers = match class_info.constant_visibilities.get(name) {
+        Some(crate::parser::ast::Visibility::Public) | None => 1,
+        Some(crate::parser::ast::Visibility::Protected) => 2,
+        Some(crate::parser::ast::Visibility::Private) => 4,
+    };
+    modifiers & filter != 0
 }
 
 /// Returns `ReflectionClass::getMethods()` names after applying a known filter.
@@ -213,6 +297,14 @@ pub(super) fn reflection_class_get_properties_filter_arg(
     args: &[Expr],
 ) -> Option<Option<i64>> {
     reflection_class_member_filter_arg(ctx, args, "ReflectionProperty")
+}
+
+/// Returns the optional `ReflectionClass::getConstants()` modifier filter.
+pub(super) fn reflection_class_get_constants_filter_arg(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Option<Option<i64>> {
+    reflection_class_member_filter_arg(ctx, args, "ReflectionClassConstant")
 }
 
 /// Returns the optional `ReflectionClass::getMethods()` modifier filter.

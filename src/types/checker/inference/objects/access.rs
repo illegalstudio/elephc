@@ -384,6 +384,10 @@ impl Checker {
             {
                 return Ok(PhpType::Mixed);
             }
+            // A hooked class has no dynamic storage either; the read warns when it runs.
+            if crate::reflection_prelude::active() && !self.enums.contains_key(class_name.trim_start_matches('\\')) {
+                return Ok(PhpType::Mixed);
+            }
             return Err(CompileError::new(
                 expr.span,
                 &format!("Undefined property: {}::{}", class_name, property),
@@ -637,6 +641,10 @@ impl Checker {
     /// Returns `PhpType::Object(current_class)` for valid contexts.
     pub(crate) fn infer_this_type(&mut self, expr: &Expr) -> Result<PhpType, CompileError> {
         if self.current_method_is_static {
+            // The engine throws when the expression runs, and so does its lowering.
+            if crate::reflection_prelude::active() {
+                return Ok(PhpType::Mixed);
+            }
             return Err(CompileError::new(
                 expr.span,
                 "Cannot use $this inside a static method",
@@ -649,6 +657,9 @@ impl Checker {
             // `$this` when it is later bound to an object via `Closure::bind` /
             // `bindTo`. The bound class is unknown here, so `$this` is a
             // runtime-dispatched receiver (`Mixed`).
+            Ok(PhpType::Mixed)
+        } else if crate::reflection_prelude::active() {
+            // As in a static method, the expression throws when it runs.
             Ok(PhpType::Mixed)
         } else {
             Err(CompileError::new(

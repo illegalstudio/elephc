@@ -404,6 +404,10 @@ fn parse_expr_bp_inner(
                     *pos += 1; // consume '('
                     let dynamic_args = crate::syntax::parser::expr::parse_args(tokens, pos, span)?;
                     let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
+                    if let Some(call) = parent_hook_call(&lhs, &member, &dynamic_args, span) {
+                        lhs = call;
+                        continue;
+                    }
                     reject_named_args_in_dynamic_call(&dynamic_args, span)?;
                     let mut call_args =
                         vec![Expr::new(ExprKind::ArrayLiteral(vec![lhs, member]), span)];
@@ -1164,6 +1168,35 @@ pub(super) enum AssignmentOperator {
     Assign,
     Compound(BinOp),
     NullCoalesce,
+}
+
+/// Builds the call `parent::$property::get()` or `parent::$property::set($value)` stands for in a
+/// property hook: the parent's own hook method. The checker falls back to the plain property when
+/// the parent declares no such hook.
+fn parent_hook_call(target: &Expr, member: &Expr, args: &[Expr], span: Span) -> Option<Expr> {
+    let ExprKind::StaticPropertyAccess {
+        receiver: crate::syntax::parser::ast::StaticReceiver::Parent,
+        property,
+    } = &target.kind
+    else {
+        return None;
+    };
+    let ExprKind::StringLiteral(hook) = &member.kind else {
+        return None;
+    };
+    let method = match hook.to_ascii_lowercase().as_str() {
+        "get" => crate::syntax::names::property_hook_get_method(property),
+        "set" => crate::syntax::names::property_hook_set_method(property),
+        _ => return None,
+    };
+    Some(Expr::new(
+        ExprKind::StaticMethodCall {
+            receiver: crate::syntax::parser::ast::StaticReceiver::Parent,
+            method,
+            args: args.to_vec(),
+        },
+        span,
+    ))
 }
 
 /// Rejects named arguments in a dynamic call (`$obj->$m(...)`, `$cls::$m(...)`, `C::$m(...)`).

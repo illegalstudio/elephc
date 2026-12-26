@@ -59,6 +59,7 @@ Physical source (.php or .lfc)
   -> dom-html-autoload-prelude discover DOM usage in newly autoloaded classes
   -> testing-autoload-prelude discover testing runtime use in newly autoloaded classes
   -> object-cast-prelude inject stdClass declarations when object casts need them
+  -> magic-callable-prelude inject the callable fallback when a class declares __call or __callStatic
   -> apm-prelude        inject transaction boundaries for --apm-transaction and Messenger
   -> func-args          desugar func_num_args/get_args/get_arg to a hidden variadic
   -> (assertions)       apply zend.assertions to direct assert() calls
@@ -114,8 +115,8 @@ Physical source (.php or .lfc)
   [tidy](../php/tidy.md), [Zip](../php/zip.md), [PostgreSQL](../php/pgsql.md),
   fileinfo, [FTP](../php/ftp.md), [readline](../php/readline.md), `pack()`, libc locale queries, `preg_grep()`,
   the [DOM HTML subset](../php/dom-html.md),
-  object-cast `stdClass`, and the PHP version/SAPI surface are injected only
-  when referenced. The web runtime
+  object-cast `stdClass`, the `__call()`/`__callStatic()` callable fallback, and the PHP
+  version/SAPI surface are injected only when referenced. The web runtime
   prelude is injected
   with `--web`, and namespace/`use` rules rewrite references to fully-qualified
   names. After autoload insertion, DOM usage is checked again so newly loaded

@@ -225,6 +225,22 @@ pub(crate) fn lower_source_at_for_target(
         .unwrap_or_else(|error| panic!("EIR lowering failed for {display}: {error:?}"))
 }
 
+thread_local! {
+    /// Whether this thread lowers fixtures with the reflection model `eval` programs keep.
+    static CHECKER_REFLECTION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Lowers like `lower_source_at_for_target`, with the checker-injected Reflection classes.
+///
+/// A program that reaches `eval` keeps those classes instead of the prelude's, so their static
+/// binding and their dedicated opcodes still need coverage.
+pub(crate) fn lower_source_with_checker_reflection(source: &str, target: Target) -> crate::ir::Module {
+    CHECKER_REFLECTION.set(true);
+    let module = lower_source_at_for_target(source, Path::new("main.php"), Path::new("."), target);
+    CHECKER_REFLECTION.set(false);
+    module
+}
+
 /// Runs the same frontend and lowering but hands back the lowering `Result`.
 ///
 /// Refusal tests need the error rather than a panic: `lower_program` reports a shape EIR
@@ -313,6 +329,12 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::sodium_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::password_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = if CHECKER_REFLECTION.get() {
+        crate::reflection_prelude::set_active(false);
+        ast
+    } else {
+        crate::reflection_prelude::inject_if_used(ast, None, &mut prelude_inventory)
+    };
     let ast = crate::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::curl_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // The curl prelude's OpenBaseDir guard reads ini_get; the ini surface ships with the

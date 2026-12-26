@@ -7,7 +7,7 @@
 //! - `crate::codegen::frame`, which must publish the readers that render those frames.
 //!
 //! Key details:
-//! - `getTraceAsString()` and `__toString()` return the recorded trace, so it is program output:
+//! - `getTrace()`, `getTraceAsString()` and `__toString()` return the recorded trace, so it is program output:
 //!   it must not depend on `--ir-opt` or on whether the program contains a `throw`.
 //! - Only a program that can read a trace pays for it. One that throws but never converts a
 //!   Throwable to a string keeps inlining its guards; there the trace reaches nothing but the
@@ -46,6 +46,17 @@ impl Module {
             }
         }
         converts_unknown && holds_throwable
+    }
+}
+
+impl Module {
+    /// Returns whether the module names `getTrace()`, so exceptions must keep their frames as
+    /// arrays and not only as text.
+    pub(crate) fn reads_throwable_frames(&self) -> bool {
+        self.function_bodies()
+            .filter(|function| !is_builtin_body(function))
+            .flat_map(|function| &function.instructions)
+            .any(|inst| names_method(self, inst, &["gettrace"]))
     }
 }
 
@@ -93,6 +104,11 @@ enum Conversion {
 /// (`$e->__toString(...)`), and so does the bare method name an array callable holds
 /// (`[$e, 'getTraceAsString']`). A string that only looks like one merely keeps more frames.
 fn calls_trace_method(module: &Module, inst: &Instruction) -> bool {
+    names_method(module, inst, &["gettraceasstring", "__tostring", "gettrace"])
+}
+
+/// Returns whether an instruction calls, or names for a later call, one of `methods` (lowercase).
+fn names_method(module: &Module, inst: &Instruction, methods: &[&str]) -> bool {
     let Some(Immediate::Data(id) | Immediate::ProfiledData { data: id, .. }) = inst.immediate else {
         return false;
     };
@@ -102,7 +118,7 @@ fn calls_trace_method(module: &Module, inst: &Instruction) -> bool {
             | Op::CallableValueNew | Op::CallableArrayNew | Op::ConstStr
     ) && module.data.strings.get(id.as_raw() as usize).is_some_and(|name| {
         let method = name.rsplit_once("::").map_or(name.as_str(), |(_, method)| method);
-        matches!(php_symbol_key(method).as_str(), "gettraceasstring" | "__tostring")
+        methods.contains(&php_symbol_key(method).as_str())
     })
 }
 

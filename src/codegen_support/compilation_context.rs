@@ -581,6 +581,13 @@ pub(crate) fn html_errors_enabled() -> bool {
         .is_some_and(|(_, value)| ini_truthy(value))
 }
 
+/// Reports whether exception traces leave out argument values (`zend.exception_ignore_args`).
+pub(crate) fn exception_ignore_args() -> bool {
+    ini_overrides().iter().rev()
+        .find(|(name, _)| name.eq_ignore_ascii_case("zend.exception_ignore_args"))
+        .is_some_and(|(_, value)| ini_truthy(value))
+}
+
 /// Returns the compiled binary's nonempty `open_basedir` roots, unparsed.
 ///
 /// PHP applies the last `open_basedir` directive, and the message it prints repeats the value

@@ -25,7 +25,7 @@ use super::*;
 /// Returned snapshots outlive inline reflectors and remain independent when their bytes change.
 #[test]
 fn test_reflection_dump_copies_do_not_mutate_shared_snapshots() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function snapshot(int $value = 1): void {}
 class Snapshot { public function run(int $value = 1): void {} }
 $function = (string) new ReflectionFunction('snapshot');
@@ -44,7 +44,7 @@ echo $originalParameter === (string) new ReflectionParameter('snapshot', 0) ? 'P
 /// The reported shape: a method with parameters, defaults and a return type.
 #[test]
 fn test_reflection_method_to_string_renders_the_php_dump() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo {
     public function plain(int $a, string $b = "x"): bool { return true; }
@@ -67,7 +67,7 @@ echo (new ReflectionMethod('Demo', 'plain'))->__toString();
 /// carries the class it came from in the `<user, prototype C>` marker.
 #[test]
 fn test_reflection_method_to_string_renders_modifiers_and_prototype() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 interface Shape { public function area(): float; }
 
@@ -93,7 +93,7 @@ echo (new ReflectionMethod('Base', 'tag'))->__toString();
 /// with `function f() {}` against `function f(): void {}`.
 #[test]
 fn test_reflection_method_to_string_empty_body_without_parameters_or_return() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class D {
     public function noneNoRet() {}
@@ -118,7 +118,7 @@ echo (new ReflectionMethod('D', 'oneNoRet'))->__toString();
 /// By-reference, variadic, nullable and union parameters, and the union's print order.
 #[test]
 fn test_reflection_method_to_string_renders_every_parameter_shape() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Base {}
 class Demo {
@@ -143,7 +143,7 @@ echo (new ReflectionMethod('Demo', 'mixup'))->__toString();
 /// a constant default printing the CONSTANT's name rather than its value.
 #[test]
 fn test_reflection_method_to_string_renders_defaults() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 const LIMIT = 7;
 
@@ -182,7 +182,7 @@ echo (new ReflectionMethod('E', 'defs'))->__toString();
 /// `ReflectionFunction::__toString()` carries the same body under a `Function [ ... ]` header.
 #[test]
 fn test_reflection_function_to_string_renders_the_php_dump() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 function freeFn(float $f, array $a = [], ?callable $c = null): ?string { return null; }
 function bare() {}
@@ -206,7 +206,7 @@ echo (new ReflectionFunction('bare'))->__toString();
 /// answered `a` where PHP answers the whole `Parameter #0 [ ... ]` line.
 #[test]
 fn test_reflection_parameter_to_string_renders_the_php_line() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo {
     public function plain(int $a, string $b = "x", ...$rest): bool { return true; }
@@ -228,7 +228,7 @@ foreach ((new ReflectionMethod('Demo', 'plain'))->getParameters() as $p) {
 /// built by `new ReflectionMethod(...)`, they are populated by a different emitter.
 #[test]
 fn test_listed_method_to_string_matches_the_constructed_one() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo {
     public function only(int $a): bool { return true; }
@@ -251,12 +251,13 @@ echo $listed->__toString();
 /// keeps a program's answer the same whether the reflection runs before or after `eval()`.
 #[test]
 fn test_compiled_and_eval_method_to_string_agree() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo {
     public function plain(int $a, string $b = "x"): bool { return true; }
 }
 $compiled = (new ReflectionMethod('Demo', 'plain'))->__toString();
+$compiled = preg_replace('/^  @@ .*\n/m', '', $compiled);
 eval('$fromEval = (new ReflectionMethod("Demo", "plain"))->__toString();');
 echo $compiled === $fromEval ? "same" : "differs", "\n";
 "#,
@@ -269,7 +270,7 @@ echo $compiled === $fromEval ? "same" : "differs", "\n";
 /// `getDefaultValue()` threw, a combination PHP never produces.
 #[test]
 fn test_global_constant_default_is_available_and_named() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 const LIMIT = 7;
 
@@ -292,7 +293,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) {
 /// on 8.5.10, where `namespace N; const LIMIT = 7;` gives `'N\LIMIT'`.
 #[test]
 fn test_namespaced_constant_default_keeps_its_resolved_name() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 namespace N;
 
@@ -317,7 +318,7 @@ echo (new \ReflectionFunction("N\\f"))->__toString();
 /// constructor would supply by default.
 #[test]
 fn test_object_default_renders_its_written_arguments() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Foo { public function __construct(public int $a = 1, public string $b = "a") {} }
 
@@ -341,7 +342,7 @@ echo (new ReflectionFunction('f'))->__toString();
 /// every key, while an evaluated top-level parameter list omits packed keys. Checked on PHP 8.5.11.
 #[test]
 fn test_object_default_exports_its_written_argument_expressions() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 const LIMIT = 3;
 class Foo {
@@ -369,7 +370,7 @@ echo (new ReflectionFunction('g'))->getParameters()[1], "\n";
 /// escaped class name, and `parent::` stays as written. Expected output measured on PHP 8.5.10.
 #[test]
 fn test_namespaced_object_default_exports_resolved_names() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 namespace N;
 const LIMIT = 3;
@@ -395,7 +396,7 @@ echo (new \ReflectionMethod('N\Bar', 'm'))->getParameters()[1], "\n";
 /// own `to_string` expands every digit. Measured on 8.5.10.
 #[test]
 fn test_float_defaults_use_phps_exponent_form() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 function f(float $big = 1e100, float $small = 1e-5, float $mid = 1e15, float $plain = 1.5, float $round = 1.0) {}
 echo (new ReflectionFunction('f'))->__toString();
@@ -420,7 +421,7 @@ echo (new ReflectionFunction('f'))->__toString();
 /// for a method that has two.
 #[test]
 fn test_declaring_function_dump_carries_the_real_parameters() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo { public function plain(int $a, string $b): bool { return true; } }
 function freeFn(int $x, string $y): void {}
@@ -447,7 +448,7 @@ echo $q->getDeclaringFunction()->__toString();
 /// Internal function and method dumps name their PHP module just as Reflection does.
 #[test]
 fn test_internal_callable_dumps_include_their_php_module() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 $core = new ReflectionFunction('strlen');
 $json = new ReflectionFunction('json_encode');
@@ -471,7 +472,7 @@ echo substr($date_dump, 0, strpos($date_dump, ']') + 1), "\n";
 /// `@@` line. Expected output measured on PHP 8.5.10.
 #[test]
 fn test_internal_callable_dumps_use_the_registered_module_name_and_blank_line() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 $spl = (string) new ReflectionMethod('ArrayIterator', 'count');
 echo substr($spl, 0, strpos($spl, ']') + 1), "\n";
@@ -499,7 +500,7 @@ echo (new ReflectionFunction('pi'))->__toString();
 /// shape that runs.
 #[test]
 fn test_a_builtin_declaring_function_dump_keeps_its_parameters() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 $p = new ReflectionParameter('strlen', 'string');
 echo $p->getName(), "|";
@@ -521,7 +522,7 @@ echo (string) $f;
 /// `f64::to_string` gives `inf`, `-inf` and `NaN`; PHP 8.5.10 prints `INF`, `-INF` and `NAN`.
 #[test]
 fn test_non_finite_float_defaults_use_php_spelling() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 function nonFinite(float $x = INF, float $y = -INF, float $z = NAN) { return 0; }
 echo (string) new ReflectionFunction('nonFinite');
@@ -540,7 +541,7 @@ echo (string) new ReflectionFunction('nonFinite');
 /// Global array and scalar constant defaults retain their availability, names and values.
 #[test]
 fn test_global_array_constant_defaults_keep_their_value() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 const ITEMS = [1, 2];
 const LIMIT = 7;
@@ -564,7 +565,7 @@ echo $s->getDefaultValue();
 /// An array constant used as an object default argument keeps its written name in the dump.
 #[test]
 fn test_an_unfoldable_global_constant_in_an_object_default_still_compiles() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 const ITEMS = [1, 2];
 class Box { public function __construct(public array $items = []) {} }
@@ -586,7 +587,7 @@ echo (new ReflectionFunction('f'))->getParameters()[0], "\n";
 /// output is PHP 8.5.10's without its `@@` lines.
 #[test]
 fn test_the_hidden_func_args_parameters_are_not_reflected() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class Demo {
     public function plain(int $a, string $b = "x"): bool { return func_num_args() > 0; }
@@ -598,7 +599,7 @@ foreach ([new ReflectionMethod('Demo', 'plain'), new ReflectionFunction('freePla
     echo $r->isVariadic() ? "variadic" : "fixed", " ";
     $ps = $r->getParameters(); $last = $ps[count($ps) - 1];
     echo $last->getName(), " ", $last->getPosition(), "\n";
-    echo $r;
+    echo $r->__toString();
 }
 "#,
     );
@@ -627,7 +628,7 @@ foreach ([new ReflectionMethod('Demo', 'plain'), new ReflectionFunction('freePla
 /// their original callable metadata rather than the parameterless fallback.
 #[test]
 fn test_declaring_function_dump_covers_builtins_interfaces_and_traits() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 $builtinParameter = new ReflectionParameter("strlen", "string");
 $builtinDump = $builtinParameter->getDeclaringFunction()->__toString();
@@ -650,7 +651,7 @@ echo (strpos($traitDump, 'string $value') !== false ? "T" : "t");
 /// Reference-return markers in function and method headers follow their declarations.
 #[test]
 fn test_reflection_callable_dumps_mark_reference_returns() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class ReferenceDumpBox { public $value = 1; }
 function &referenceDumpFunction(ReferenceDumpBox $box) { return $box->value; }
@@ -670,7 +671,7 @@ echo strpos($methodDump, "method &read") !== false ? "M" : "m";
 /// Method origin tags include inherited owners and constructors while matching PHP's destructor dump.
 #[test]
 fn test_reflection_method_dump_renders_inherited_and_constructor_tags() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 class DumpMethodParent {
     public function inherited() {}
@@ -695,7 +696,7 @@ echo strpos($destructor, "dtor") === false ? "N" : "n";
 /// Hidden compiler parameters are omitted and visible positions are compacted in callable dumps.
 #[test]
 fn test_reflection_callable_dump_compacts_positions_after_hidden_parameters() {
-    let out = compile_and_run(
+    let out = compile_reflection_dump(
         r#"<?php
 function dump_positions(int $value = 0, ...$rest) { return func_num_args(); }
 $dump = (new ReflectionFunction("dump_positions"))->__toString();

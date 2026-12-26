@@ -697,6 +697,58 @@ fn frame_reader_label(entry_label: &str) -> String {
     format!("{entry_label}__bt_reader")
 }
 
+/// When a function's activation shows up in PHP backtraces.
+#[derive(PartialEq)]
+enum FrameVisibility {
+    /// Source functions, whoever calls them.
+    Always,
+    /// Functions of the engine: PHP implements one in terms of another in C, without a frame,
+    /// so only a call written in source shows.
+    FromSource,
+    /// Prelude helpers, which have no PHP counterpart.
+    Never,
+}
+
+/// Classifies the current function's activation for PHP backtraces.
+fn frame_visibility(ctx: &FunctionContext<'_>) -> FrameVisibility {
+    let name = ctx.function.name.trim_start_matches('\\');
+    let Some((class, _)) = name.rsplit_once("::") else {
+        // The closure over `__call()` stands for the undeclared method, which PHP calls directly.
+        // A helper that stands for a PHP function publishes that name in `source_name`.
+        let public = ctx.function.source_name.as_deref().is_some_and(|name| !name.starts_with("__elephc_"));
+        let helper = (name.starts_with("__elephc_") && !public)
+            || ctx.function.display_name.as_deref().is_some_and(|name| name.starts_with("{closure:__elephc_"));
+        return if helper { FrameVisibility::Never } else { FrameVisibility::Always };
+    };
+    if ctx.module.class_infos.get(class).is_some_and(|info| info.is_internal) {
+        FrameVisibility::FromSource
+    } else {
+        FrameVisibility::Always
+    }
+}
+
+/// Clears the frame reader stored at `reader_offset` when the caller's line, the low half of the
+/// site in the first scratch register, belongs to compiler-generated code.
+fn emit_hide_frame_called_from_prelude(ctx: &mut FunctionContext<'_>, reader_offset: usize) {
+    // Incoming arguments may still be in their registers, and the site already holds the first
+    // scratch register, so take one no calling convention passes arguments in.
+    let (limit, compare) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x11", "cmp w10, w11"),
+        Arch::X86_64 => ("r11", "cmp r10d, r11d"),
+    };
+    let visible = ctx.next_label("frame_called_from_source");
+    abi::emit_load_int_immediate(ctx.emitter, limit, i64::from(crate::span::SYNTHETIC_LINE_BASE));
+    ctx.emitter.instruction(compare);                                           // does the caller's line lie past every source line?
+    let below = match ctx.emitter.target.arch {
+        Arch::AArch64 => "b.lo",
+        Arch::X86_64 => "jb",
+    };
+    ctx.emitter.instruction(&format!("{below} {visible}"));                     // a call written in source keeps its frame
+    abi::emit_load_int_immediate(ctx.emitter, limit, 0);
+    abi::store_at_offset(ctx.emitter, limit, reader_offset);
+    ctx.emitter.label(&visible);
+}
+
 /// Publishes one cleanup and/or backtrace activation for a PHP frame.
 fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &str) {
     let Some(offset) = ctx.exception_activation_offset else {
@@ -723,7 +775,7 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     abi::store_at_offset(ctx.emitter, frame_pointer, offset - 16);
     // Main carries source coordinates for generated diagnostics but is not a PHP-visible
     // backtrace frame, so its reader stays null.
-    if ctx.backtrace_activation && !ctx.is_main {
+    if ctx.backtrace_activation && !ctx.is_main && frame_visibility(ctx) != FrameVisibility::Never {
         // The reader is a local label inside the body: a GOT entry would resolve to its section's
         // start on AArch64, i.e. to the function itself.
         abi::emit_local_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
@@ -738,6 +790,9 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
         abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_php_backtrace_next_line", 0);
     }
     abi::store_at_offset(ctx.emitter, scratch, offset - 32);
+    if ctx.backtrace_activation && !ctx.is_main && frame_visibility(ctx) == FrameVisibility::FromSource {
+        emit_hide_frame_called_from_prelude(ctx, offset - 24);
+    }
     if ctx.exception_cleanup_activation
         && (ctx.module.required_runtime_features.fiber || ctx.module.required_runtime_features.generator)
     {

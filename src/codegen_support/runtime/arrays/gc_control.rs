@@ -254,7 +254,7 @@ fn emit_gc_roots_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_gc_status_roots_kind_high");
     emitter.instruction(&format!("cmp x14, #{REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells also participate in cycle collection
     emitter.instruction("b.eq __rt_gc_status_roots_count");                     // include this live cell candidate
-    emitter.instruction("cmp x14, #5");                                         // kind 5 is the last collector-managed shape
+    emitter.instruction("cmp x14, #6");                                         // kind 6 is the last collector-managed shape
     emitter.instruction("b.hi __rt_gc_status_roots_next");                      // ignore other heap kinds
     emitter.label("__rt_gc_status_roots_count");
     emitter.instruction("add x0, x0, #1");                                      // include this live collector candidate
@@ -297,7 +297,7 @@ fn emit_gc_roots_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_gc_status_roots_kind_high");
     emitter.instruction(&format!("cmp rcx, {REFERENCE_CELL_HEAP_KIND}"));       // owned reference cells also participate in cycle collection
     emitter.instruction("je __rt_gc_status_roots_count");                       // include this live cell candidate
-    emitter.instruction("cmp rcx, 5");                                          // kind 5 is the last collector-managed shape
+    emitter.instruction("cmp rcx, 6");                                          // kind 6 is the last collector-managed shape
     emitter.instruction("ja __rt_gc_status_roots_next");                        // ignore other heap kinds
     emitter.label("__rt_gc_status_roots_count");
     emitter.instruction("add rax, 1");                                          // include this live collector candidate

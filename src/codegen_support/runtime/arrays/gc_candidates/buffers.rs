@@ -82,7 +82,7 @@ fn emit_append(e: &mut Emitter, name: &str, vector: &str, bit: u32, header: bool
     op(e, &format!("b.eq {prefix}_kind"), &format!("je {prefix}_kind"), "accept reference cells as graph identities");
     op(e, "cmp x10, #2", "cmp r11d, 2", "exclude raw storage and strings from graph discovery");
     op(e, &format!("b.lo {done}"), &format!("jb {done}"), "return when the allocation cannot own graph edges");
-    op(e, "cmp x10, #5", "cmp r11d, 5", "bound ordinary graph kinds by the Mixed wrapper kind");
+    op(e, "cmp x10, #6", "cmp r11d, 6", "bound ordinary graph kinds by the native Throwable kind");
     op(e, &format!("b.hi {done}"), &format!("ja {done}"), "exclude non-container allocation kinds");
     op(e, "cmp x10, #2", "cmp r11d, 2", "check whether array element typing needs additional filtering");
     op(e, &format!("b.ne {prefix}_kind"), &format!("jne {prefix}_kind"), "accept non-array graph containers directly");

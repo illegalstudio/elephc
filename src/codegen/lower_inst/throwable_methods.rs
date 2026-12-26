@@ -151,7 +151,7 @@ pub(super) fn lower_throwable_standard_method_loaded(
         "getfile" => lower_throwable_get_file(ctx, object_reg),
         "gettraceasstring" => lower_throwable_get_trace_as_string(ctx, object_reg),
         "getline" => lower_throwable_get_line(ctx, object_reg),
-        "gettrace" => lower_throwable_empty_trace_array(ctx),
+        "gettrace" => lower_throwable_get_trace(ctx, object_reg),
         "getprevious" => lower_throwable_get_previous(ctx, object_reg, inst),
         _ => Err(CodegenIrError::unsupported(format!(
             "Throwable intrinsic method {}",
@@ -221,24 +221,10 @@ pub(super) fn lower_throwable_get_line(ctx: &mut FunctionContext<'_>, object_reg
     Ok(PhpType::Int)
 }
 
-/// Materializes the synthetic empty indexed array used by `Throwable::getTrace()`.
-pub(super) fn lower_throwable_empty_trace_array(ctx: &mut FunctionContext<'_>) -> Result<PhpType> {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
-        }
-        Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    crate::codegen::emit_array_value_type_stamp(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        &PhpType::Mixed,
-    );
+/// Loads an owner of the frames `Throwable::getTrace()` returns.
+fn lower_throwable_get_trace(ctx: &mut FunctionContext<'_>, object_reg: &str) -> Result<PhpType> {
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), object_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_frames_get");
     Ok(PhpType::Array(Box::new(PhpType::Mixed)))
 }
 

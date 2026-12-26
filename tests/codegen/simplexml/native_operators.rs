@@ -307,3 +307,28 @@ echo $xml->asXML(), '|';
 "#);
     assert_eq!(out, "<?xml version=\"1.0\"?>\n<r><f>5</f><missing/><g/></r>\n|");
 }
+
+/// A builtin reading an operator's boxed result releases the box, whatever helper computed it.
+#[test]
+fn test_simplexml_operator_results_are_released_by_builtin_calls() {
+    if skip_without_xml_native("test_simplexml_operator_results_are_released_by_builtin_calls") { return; }
+    let source = r#"<?php
+function slice(mixed $a, mixed $b): string {
+    return substr('zabcdef', 1, $a - $b) . strval($a * $b) . abs($b - $a) . chr($a + 62);
+}
+$xml = simplexml_load_string('<r><n>4</n></r>');
+echo $xml->n + 1, '|', slice(3, 1), '|';
+$method = new ReflectionMethod('DOMDocument', 'loadXML');
+$document = new DOMDocument();
+echo (int)$method->invoke($document, '<q/>'), $document->documentElement->nodeName, '|';
+echo (new ReflectionObject($xml))->getName();
+"#;
+    let run = || {
+        let output = compile_and_run_with_heap_debug(source);
+        assert!(output.success, "stdout={} stderr={}", output.stdout, output.stderr);
+        assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+        output.stdout
+    };
+    assert_eq!(run(), "5|ab32A|1q|SimpleXMLElement");
+    assert_eq!(without_ir_opt(run), "5|ab32A|1q|SimpleXMLElement");
+}

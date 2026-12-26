@@ -318,9 +318,23 @@ impl Checker {
                     self.register_bound_callable_param_sig(owner, sig)?;
                     return Ok(());
                 }
-                self.require_compatible_arg_type(expected, actual, arg.span, context)
+                let bound = self.require_compatible_arg_type(expected, actual, arg.span, context);
+                if bound.is_err() && self.downcast_checked_at_run_time(expected, actual) {
+                    self.record_scalar_guard_arg_site(arg.span);
+                    return Ok(());
+                }
+                bound
             }
         }
+    }
+
+    /// Returns whether an argument of a wider class may still be an instance of the declared
+    /// one, which PHP decides at the call and EIR lowering checks there.
+    pub(crate) fn downcast_checked_at_run_time(&self, expected: &PhpType, actual: &PhpType) -> bool {
+        crate::types::object_boundary::downcast_param_boundary(expected, actual, |child, ancestor| {
+            self.object_is_a(child, ancestor)
+        })
+        .is_some()
     }
 
     /// Returns whether a by-reference property argument addresses an UNTYPED declaration.

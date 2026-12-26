@@ -13,6 +13,7 @@ use super::*;
 pub(super) fn empty_reflection_metadata() -> ReflectionOwnerMetadata {
     ReflectionOwnerMetadata {
         rendered_to_string: None,
+        doc_comment: None,
         reflected_name: None,
         attr_names: Vec::new(),
         attr_args: Vec::new(),
@@ -36,6 +37,7 @@ pub(super) fn empty_reflection_metadata() -> ReflectionOwnerMetadata {
         backing_value: None,
         is_enum_case: false,
         parameter_members: Vec::new(),
+        static_variables: Vec::new(),
         type_metadata: None,
         property_default_value: None,
         required_parameter_count: 0,
@@ -50,6 +52,10 @@ pub(super) fn empty_reflection_metadata() -> ReflectionOwnerMetadata {
         is_enum: false,
         is_readonly: false,
         is_anonymous: false,
+        is_closure: false,
+        extension: None,
+        zend_extension: None,
+        extension_name: None,
         is_instantiable: false,
         is_cloneable: false,
         is_iterable: false,
@@ -65,6 +71,20 @@ pub(super) fn const_string_or_class_operand(
     owner: &str,
 ) -> Result<String> {
     const_data_operand(ctx, value, owner, true)
+}
+
+/// Extracts a reflected class from a string/class-name operand or an object's static type.
+pub(super) fn const_string_or_object_class(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    owner: &str,
+) -> Result<String> {
+    if let PhpType::Object(class_name) = ctx.value_php_type(value)?.codegen_repr() {
+        if !class_name.is_empty() {
+            return Ok(class_name);
+        }
+    }
+    const_string_or_class_operand(ctx, value, owner)
 }
 
 /// Extracts a constant string operand from an EIR value.

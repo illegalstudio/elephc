@@ -179,7 +179,12 @@ pub(super) fn lower_closure_with_context(
     let with_this;
     let captures: &[String] = if !is_static
         && !captures.iter().any(|name| name == "this")
-        && crate::types::checker::closure_body_uses_this(body)
+        && (crate::types::checker::closure_body_uses_this(body)
+            // A reflector can ask any method-defined closure for its `$this`.
+            || (crate::reflection_prelude::active()
+                && expr.span.is_from_source()
+                && (ctx.local_slots.contains_key("this")
+                    || crate::ir_lower::reflection_metadata::binds_closures())))
     {
         with_this = captures
             .iter()
@@ -197,6 +202,17 @@ pub(super) fn lower_closure_with_context(
     let mut by_value_capture_views = Vec::with_capacity(captures.len());
     for capture in captures {
         let by_ref = capture_refs.iter().any(|name| name == capture);
+        if capture != "this" && crate::reflection_prelude::active() && !ctx.local_slots.contains_key(capture) {
+            // The variable does not exist yet: PHP creates it as null for a reference, and reads
+            // null after a warning otherwise.
+            let null = if by_ref {
+                lower_boxed_null(ctx, expr)
+            } else {
+                let read = lower_expr(ctx, &Expr::new(ExprKind::Variable(capture.clone()), expr.span));
+                ctx.box_value_as_mixed(read, PhpType::Mixed, Some(expr.span))
+            };
+            ctx.store_local(capture, null, PhpType::Mixed, Some(expr.span));
+        }
         let (captured, php_type) = if capture == "this" && !ctx.local_slots.contains_key("this") {
             // Top-level closure: no enclosing `$this`. Start with a null receiver
             // that `Closure::bind` overwrites; `Mixed` so members dispatch at
@@ -346,7 +362,17 @@ pub(super) fn lower_closure_with_context(
         })
         .collect::<Vec<_>>();
     let name = ctx.next_closure_name();
-    ctx.register_closure_display_name(&name, expr.span.line);
+    ctx.register_closure_display_name(&name, expr.span);
+    if !is_static {
+        ctx.register_receiver_closure(&name);
+    }
+    crate::ir_lower::reflection_metadata::record_closure(
+        &name,
+        ctx.peek_closure_display_name(&name),
+        ctx.current_class.as_deref(),
+        ctx.closure_generator_spans.contains(&expr.span),
+        expr,
+    );
     if let Some(display) = ctx.peek_closure_display_name(&name) {
         super::scalar_param_guards::register_closure_param_lines(&display, expr.span);
     }
@@ -389,6 +415,7 @@ pub(super) fn lower_closure_with_context(
             by_ref_return,
             loop_storage_scope,
             source_is_generator,
+            expr.span,
             collector,
         )
     } else {
@@ -409,6 +436,7 @@ pub(super) fn lower_closure_with_context(
             by_ref_return,
             loop_storage_scope,
             source_is_generator,
+            expr.span,
             collector,
         )
     };

@@ -16,7 +16,7 @@ pub(super) fn builtin_reflection_function() -> FlattenedClass {
     let mut class = builtin_reflection_owner_class(
         "ReflectionFunction",
         true,
-        vec![("function", Some(TypeExpr::Str), None, false)],
+        vec![("function", Some(mixed_type()), None, false)],
     );
     if let Some(constructor) = class
         .methods
@@ -25,6 +25,15 @@ pub(super) fn builtin_reflection_function() -> FlattenedClass {
     {
         *constructor = builtin_reflection_function_constructor_method();
     }
+    class.properties.push(builtin_property(
+        "__is_anonymous",
+        Visibility::Private,
+        Some(TypeExpr::Bool),
+        bool_lit(false),
+    ));
+    class
+        .methods
+        .push(builtin_reflection_class_bool_method("isAnonymous", "__is_anonymous"));
     class
 }
 
@@ -36,9 +45,9 @@ pub(super) fn builtin_reflection_parameter() -> FlattenedClass {
         name: "ReflectionParameter".to_string(),
         span: dummy(),
         extends: None,
-        implements: Vec::new(),
+        implements: vec!["Stringable".to_string(), "Reflector".to_string()],
         is_abstract: false,
-        is_final: true,
+        is_final: false,
         is_readonly_class: false,
         properties: vec![
             builtin_property("name", Visibility::Public, Some(TypeExpr::Str), empty_string()),
@@ -361,7 +370,13 @@ pub(super) fn builtin_reflection_class_new_instance_without_constructor_method()
         return_type: Some(mixed_type()),
         by_ref_return: false,
         body: vec![Stmt::new(
-            StmtKind::Return(Some(Expr::new(ExprKind::Null, dummy_span))),
+            StmtKind::Return(Some(Expr::new(
+                ExprKind::NewDynamic {
+                    name_expr: Box::new(string_lit("stdClass", dummy_span)),
+                    args: Vec::new(),
+                },
+                dummy_span,
+            ))),
             dummy_span,
         )],
         span: dummy_span,

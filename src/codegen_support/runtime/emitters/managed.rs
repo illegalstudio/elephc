@@ -130,6 +130,7 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_array_unbox_slots(emitter);
     arrays::emit_array_edge_key(emitter);
     arrays::emit_array_edge_value(emitter);
+    arrays::emit_array_reference_id(emitter);
     arrays::emit_array_ptr_seek(emitter);
     arrays::emit_array_ptr_key(emitter);
     arrays::emit_array_ptr_value(emitter);

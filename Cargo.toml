@@ -20,6 +20,7 @@ include = [
     "/Cargo.toml",
     "/build.rs",
     "/src/**",
+    "/shared/reflection/engine.data",
     "/shared/zend/**",
     "/shared/tz/abbreviations.data",
     "/shared/tz/version.data",

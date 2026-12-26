@@ -91,6 +91,11 @@ pub(crate) struct Usage {
     /// gate that decides which of them to register has to treat this as "any of them". A literal
     /// name lands in `literals` and needs no such widening; this flag is for the rest.
     pub(crate) constructs_dynamic_class: bool,
+    /// A function reflector is built from a value this walk cannot read, so the program can ask
+    /// about any builtin function.
+    pub(crate) reflects_unknown_function: bool,
+    /// Folded function names written as the subject of a function reflector.
+    pub(crate) reflected_functions: HashSet<String>,
     /// The program asks a question this walk cannot answer and whose WRONG ANSWER IS SILENT:
     /// it enumerates the symbol table (`get_defined_functions`, `eval`), or it PROBES a computed
     /// name (`function_exists($f)`). A dynamic CALL that is wrong fails loudly at the call site;
@@ -252,6 +257,42 @@ fn record_class(usage: &mut Usage, name: &str) {
     let name = name.trim_start_matches('\\');
     if !name.is_empty() {
         usage.classes.insert(php_symbol_key(name));
+    }
+}
+
+/// Returns whether `class` is a reflector whose constructor accepts the name of a function.
+fn reflects_function(class: &crate::names::Name) -> bool {
+    let name = class.as_canonical();
+    let name = name.trim_start_matches('\\').rsplit('\\').next().unwrap_or_default();
+    ["ReflectionFunction", "ReflectionParameter"].iter().any(|reflector| name.eq_ignore_ascii_case(reflector))
+}
+
+/// Returns whether the subject of a function reflector can only be a function this walk records.
+fn names_known_function(subject: &Expr) -> bool {
+    match &subject.kind {
+        ExprKind::StringLiteral(_) | ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) => true,
+        // `[class, method]` reflects a parameter of a method.
+        ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) => true,
+        ExprKind::NamedArg { value, .. } => names_known_function(value),
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            names_known_function(then_expr) && names_known_function(else_expr)
+        }
+        _ => false,
+    }
+}
+
+/// Records the function names the subject of a function reflector spells.
+fn record_reflected_functions(subject: &Expr, names: &mut HashSet<String>) {
+    match &subject.kind {
+        ExprKind::StringLiteral(name) => {
+            names.insert(php_symbol_key(name.trim_start_matches('\\')));
+        }
+        ExprKind::NamedArg { value, .. } => record_reflected_functions(value, names),
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            record_reflected_functions(then_expr, names);
+            record_reflected_functions(else_expr, names);
+        }
+        _ => {}
     }
 }
 
@@ -706,9 +747,41 @@ fn scan_class_const(constant: &ClassConst, usage: &mut Usage) {
 fn scan_program(program: &[Stmt], usage: &mut Usage) {
     let imports = usage.callable_imports.clone();
     for stmt in program {
-        scan_stmt(stmt, usage);
+        if is_reflection_prelude_declaration(stmt) {
+            scan_reflection_prelude_stmt(stmt, usage);
+        } else {
+            scan_stmt(stmt, usage);
+        }
     }
     usage.callable_imports = imports;
+}
+
+/// Returns whether `stmt` declares a reflector or a helper of the reflection prelude.
+fn is_reflection_prelude_declaration(stmt: &Stmt) -> bool {
+    if !crate::reflection_prelude::active() || crate::reflection_prelude::is_program_source(stmt) {
+        return false;
+    }
+    match &stmt.kind {
+        StmtKind::ClassDecl { name, .. } => name.starts_with("Reflection"),
+        StmtKind::FunctionDecl { name, .. } => name.starts_with("__elephc_refl_"),
+        _ => false,
+    }
+}
+
+/// Scans one reflection prelude declaration without the widening its dynamic code would cause.
+///
+/// A reflector only constructs, calls or probes names the reflection metadata holds, and those
+/// are the names the program itself declares or spells, which its own statements record.
+fn scan_reflection_prelude_stmt(stmt: &Stmt, usage: &mut Usage) {
+    let dynamic_function_call = usage.dynamic_function_call;
+    let constructs_dynamic_class = usage.constructs_dynamic_class;
+    let introspects = usage.introspects;
+    let ffi_introspects = usage.ffi_introspects;
+    scan_stmt(stmt, usage);
+    usage.dynamic_function_call = dynamic_function_call;
+    usage.constructs_dynamic_class = constructs_dynamic_class;
+    usage.introspects = introspects;
+    usage.ffi_introspects = ffi_introspects;
 }
 
 /// Scans every expression-bearing position of one statement.
@@ -956,6 +1029,8 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
             // A supertype is a reference: keeping a class means keeping what it inherits from.
             if let Some(parent) = extends {
                 record_class(usage, &parent.as_canonical());
+                // Its constructor may hand any value to the parent's.
+                usage.reflects_unknown_function |= reflects_function(parent);
                 if usage.environment_mode {
                     super::environment_callables::class_edge(
                         &mut usage.callable_class_edges, name, &parent.as_canonical(),
@@ -1077,6 +1152,9 @@ fn scan_stmt(stmt: &Stmt, usage: &mut Usage) {
                 }
                 record_name(usage, &name);
                 record_class(usage, &name);
+                // The constructions under another name are not recognized before resolution.
+                usage.reflects_unknown_function |=
+                    reflects_function(&import.name) && !name.eq_ignore_ascii_case(&import.alias);
                 if usage.environment_mode && import.kind == crate::parser::ast::UseKind::Function {
                     usage.callable_parameter_inputs.escape(&name, false);
                 }
@@ -1477,6 +1555,12 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         }
         ExprKind::NewObject { class_name, args } => {
             record_class(usage, &class_name.as_canonical());
+            if reflects_function(class_name) {
+                if let Some(subject) = args.first() {
+                    record_reflected_functions(subject, &mut usage.reflected_functions);
+                }
+                usage.reflects_unknown_function |= !args.first().is_some_and(names_known_function);
+            }
             scan_constructor_callbacks(usage, &crate::parser::ast::StaticReceiver::Named(class_name.clone()), args);
             for arg in args {
                 scan_expr(arg, usage);

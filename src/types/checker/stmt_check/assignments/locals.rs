@@ -963,6 +963,9 @@ fn reflection_class_assignment_target(
     source: &Expr,
     env: &TypeEnv,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let ExprKind::NewObject { class_name, args } = &source.kind else {
         return None;
     };

@@ -1,5 +1,5 @@
 //! Purpose:
-//! Combines external eval owners and native coroutine and SPL owners into one object child boundary.
+//! Combines external eval owners and native coroutine, SPL and trace owners into one object child boundary.
 //!
 //! Called from:
 //! - Both collectors, shared marking and structural object scan accounting.
@@ -25,7 +25,7 @@ pub fn emit_gc_object_children(e: &mut Emitter) {
     arguments(e, true);
     op(e, "mov x0, #0", "xor eax, eax", "initialize the combined count without creating PHP owners");
     save(e, 24);
-    for helper in ["__rt_gc_eval_object_children", "__rt_gc_fiber_children", "__rt_gc_generator_children", "__rt_gc_spl_children", "__rt_gc_incomplete_children", "__rt_gc_frame_children"] {
+    for helper in ["__rt_gc_eval_object_children", "__rt_gc_fiber_children", "__rt_gc_generator_children", "__rt_gc_spl_children", "__rt_gc_incomplete_children", "__rt_gc_trace_children", "__rt_gc_frame_children"] {
         arguments(e, false);
         abi::emit_call_label(e, helper);
         op(e, "ldr x9, [sp, #24]", "mov r10, QWORD PTR [rsp + 24]", "recover the preceding independent object-owner count");
@@ -44,6 +44,7 @@ pub fn emit_gc_object_children(e: &mut Emitter) {
     fixed(e, "spl", &["_spl_dll_class_id", "_spl_stack_class_id", "_spl_queue_class_id", "_spl_fixed_array_class_id"], 16,
         &[crate::codegen_support::runtime::spl::SPL_DLL_STORAGE_OFFSET as i32]);
     incomplete(e);
+    trace(e);
 }
 
 /// Saves or restores the three C traversal arguments without PHP ownership changes.
@@ -108,12 +109,19 @@ fn fiber(e: &mut Emitter) {
     abi::emit_return(e);
 }
 
-/// Processes one native owned slot using the same modes as external object children.
+/// Processes one owned slot inside the visited object.
 fn child(e: &mut Emitter, name: &str, index: usize, offset: i32) {
+    owner(e, name, index, 0, offset);
+}
+
+/// Processes one native owned slot using the same modes as external object children.
+///
+/// The slot lies `offset` bytes after the address saved at `base` in the visitor's frame.
+fn owner(e: &mut Emitter, name: &str, index: usize, base: usize, offset: i32) {
     let mark = format!("__rt_gc_{name}_mark_{index}");
     let note = format!("__rt_gc_{name}_note_{index}");
     let next = format!("__rt_gc_{name}_next_{index}");
-    restore(e, 0);
+    restore(e, base);
     op(e, &format!("ldr x0, [x0, #{offset}]"), &format!("mov rax, QWORD PTR [rax + {offset}]"), "borrow one real native-owned value without acquiring an owner");
     op(e, "ldr x9, [sp, #16]", "mov r10, QWORD PTR [rsp + 16]", "select graph marking or incoming-edge accounting");
     op(e, "cmp x9, #1", "cmp r10, 1", "marking shares the normal graph discovery and proof modes");
@@ -195,6 +203,38 @@ fn incomplete(e: &mut Emitter) {
     e.label("__rt_gc_incomplete_done");
     restore(e, 24);
     e.label("__rt_gc_incomplete_return");
+    abi::emit_frame_restore(e, 64);
+    abi::emit_return(e);
+}
+
+/// Visits the frames an exception keeps for `getTrace()`, which a table indexed by handle owns.
+///
+/// The entry names its exception only by position, so without this edge the arguments in the
+/// frames would look as if something outside the graph held them.
+fn trace(e: &mut Emitter) {
+    e.blank();
+    e.label_global("__rt_gc_trace_children");
+    abi::emit_frame_prologue(e, 64);
+    arguments(e, true);
+    op(e, "mov x0, #0", "xor eax, eax", "most objects keep no trace frames");
+    save(e, 24);
+    load(e, "x9", "r10", "_throwable_frames_live");
+    op(e, "cmp x9, #0", "test r10, r10", "programs without live traces must not look up a handle");
+    op(e, "b.eq __rt_gc_trace_done", "je __rt_gc_trace_done", "leave every other object to its own visitor");
+    restore(e, 0);
+    abi::emit_branch_if_int_result_zero(e, "__rt_gc_trace_done");
+    crate::codegen_support::runtime::exceptions::emit_throwable_frames_entry(e);
+    save(e, 40);
+    op(e, "ldr x0, [x0]", "mov rax, QWORD PTR [rax]", "borrow the frames this handle owns");
+    abi::emit_branch_if_int_result_zero(e, "__rt_gc_trace_done");
+    op(e, "ldr x9, [sp, #16]", "mov r10, QWORD PTR [rsp + 16]", "distinguish pure slot counting from owner traversal");
+    op(e, "cmp x9, #3", "cmp r10, 3", "pure accounting must not inspect the frames");
+    op(e, "mov x0, #1", "mov eax, 1", "count exactly the one table entry");
+    op(e, "b.eq __rt_gc_trace_return", "je __rt_gc_trace_return", "return structural work without tracing it");
+    owner(e, "trace", 0, 40, 0);
+    e.label("__rt_gc_trace_done");
+    restore(e, 24);
+    e.label("__rt_gc_trace_return");
     abi::emit_frame_restore(e, 64);
     abi::emit_return(e);
 }

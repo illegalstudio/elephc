@@ -138,9 +138,61 @@ pub(crate) fn runtime_param_boundary(expected: &PhpType, actual: &PhpType) -> Op
     declared_param_boundary(expected)
 }
 
+/// Returns the runtime check an object of a wider class needs when it is bound to a by-value
+/// parameter declared with a narrower one (`f(Circle $c)` called with a `?Shape`).
+///
+/// `is_a(child, ancestor)` answers from the caller's class table. Only a possible downcast
+/// qualifies: when no source class is an ancestor of a declared one, the binding can only fail
+/// and stays a compile error, and a source every member of which already fits needs no check.
+pub(crate) fn downcast_param_boundary(
+    expected: &PhpType,
+    actual: &PhpType,
+    is_a: impl Fn(&str, &str) -> bool,
+) -> Option<ObjectBoundary> {
+    let sources = match actual {
+        PhpType::Union(members) => members.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let boundary = declared_object_boundary(expected)?;
+    let mut downcast = false;
+    for source in sources {
+        match source {
+            // A bare `object` can hold any class.
+            PhpType::Object(class) if class.is_empty() => {
+                downcast |= !boundary.classes.iter().any(String::is_empty);
+            }
+            PhpType::Object(class) => {
+                let fits = boundary.classes.iter().any(|declared| is_a(class, declared));
+                downcast |= !fits && boundary.classes.iter().any(|declared| is_a(declared, class));
+            }
+            PhpType::Void => {}
+            _ => return None,
+        }
+    }
+    downcast.then_some(boundary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Verifies a wider class earns the check only when the declared one can descend from it.
+    #[test]
+    fn downcast_boundary_needs_a_possible_descendant() {
+        let object = |name: &str| PhpType::Object(name.into());
+        let is_a = |child: &str, ancestor: &str| child == ancestor || (child == "Circle" && ancestor == "Shape");
+        let nullable = PhpType::Union(vec![object("Shape"), PhpType::Void]);
+        assert!(downcast_param_boundary(&object("Circle"), &object("Shape"), is_a).is_some());
+        assert!(downcast_param_boundary(&object("Circle"), &nullable, is_a).is_some());
+        assert!(downcast_param_boundary(&object("Shape"), &object("Circle"), is_a).is_none());
+        assert!(downcast_param_boundary(&object("Shape"), &nullable, is_a).is_none());
+        assert!(downcast_param_boundary(&object("Other"), &object("Shape"), is_a).is_none());
+        assert!(downcast_param_boundary(&PhpType::Int, &object("Shape"), is_a).is_none());
+        assert!(downcast_param_boundary(&object("Circle"), &object(""), is_a).is_some());
+        assert!(downcast_param_boundary(&object(""), &object(""), is_a).is_none());
+        let scalar = PhpType::Union(vec![object("Shape"), PhpType::Int]);
+        assert!(downcast_param_boundary(&object("Circle"), &scalar, is_a).is_none());
+    }
 
     /// Verifies classes, `object` and nullable class unions are boundaries; scalars are not.
     #[test]

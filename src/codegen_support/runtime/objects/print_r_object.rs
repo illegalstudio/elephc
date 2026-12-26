@@ -453,6 +453,7 @@ fn emit_print_r_object_header(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x1", "_incomplete_class_name");          // __PHP_Incomplete_Class
     emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_pr_obj_name");
+    emit_cut_class_name_at_nul(emitter, "__rt_pr_obj_name");
     emitter.instruction("bl __rt_pr_write");                                    // write the class name
 
     // -- header suffix: PHP writes ` Object` for a class and ` Enum[:type]` for an enum --
@@ -505,6 +506,7 @@ fn emit_print_r_object_header(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "rsi", "_incomplete_class_name");         // __PHP_Incomplete_Class
     emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_pr_obj_name_x86");
+    emit_cut_class_name_at_nul(emitter, "__rt_pr_obj_name");
     emitter.instruction("call __rt_pr_write");                                  // write the class name
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
@@ -556,4 +558,37 @@ fn print_r_shared_header_preserves_incomplete_class_names_on_all_targets() {
             "{name}: recognize the synthetic class before indexed class-name lookup");
         assert!(assembly.contains("_incomplete_class_name"), "{name}: PHP synthetic class heading");
     }
+}
+
+/// Shortens the class name in the write registers to its text before the first NUL byte.
+///
+/// An anonymous class is named `class@anonymous`, NUL, then its position. Dumps print the C
+/// string, while `get_class()` and `var_export()` keep every byte.
+/// Input and output: AArch64 x1/x2, x86_64 rsi/rdx. Clobbers one index and one byte register.
+pub(crate) fn emit_cut_class_name_at_nul(emitter: &mut Emitter, prefix: &str) {
+    let scan = format!("{prefix}_cut_scan");
+    let done = format!("{prefix}_cut_done");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x9, #0");                                  // start at the first name byte
+            emitter.label(&scan);
+            emitter.instruction("cmp x9, x2");                                  // has the whole name been scanned?
+            emitter.instruction(&format!("b.hs {done}"));                       // a name without NUL is written whole
+            emitter.instruction("ldrb w10, [x1, x9]");                          // load the next name byte
+            emitter.instruction("add x9, x9, #1");                              // advance to the following byte
+            emitter.instruction(&format!("cbnz w10, {scan}"));                  // keep scanning until the NUL
+            emitter.instruction("sub x2, x9, #1");                              // keep only the bytes before the NUL
+        }
+        Arch::X86_64 => {
+            emitter.instruction("xor ecx, ecx");                                // start at the first name byte
+            emitter.label(&scan);
+            emitter.instruction("cmp rcx, rdx");                                // has the whole name been scanned?
+            emitter.instruction(&format!("jae {done}"));                        // a name without NUL is written whole
+            emitter.instruction("inc rcx");                                     // advance to the following byte
+            emitter.instruction("cmp BYTE PTR [rsi + rcx - 1], 0");             // is this byte the NUL?
+            emitter.instruction(&format!("jne {scan}"));                        // keep scanning until the NUL
+            emitter.instruction("lea rdx, [rcx - 1]");                          // keep only the bytes before the NUL
+        }
+    }
+    emitter.label(&done);
 }

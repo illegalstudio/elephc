@@ -14,12 +14,15 @@ mod arrow_preludes;
 mod calls;
 mod prefix;
 mod prefix_complex;
+mod reference_literals;
 mod pratt;
 mod runtime_members;
 
 pub use assignment_targets::plain_assignment_expression;
 pub(crate) use assignment_targets::{compound_assignment_expression, desugar_scoped_lvalue_incdec};
 pub(crate) use pratt::is_increment_target;
+pub use reference_literals::REFERENCED_LITERAL_LOCAL;
+pub(in crate::syntax::parser) use reference_literals::{flatten_literal_assignment, is_local_element};
 pub(crate) use prefix_complex::{has_generated_assert_message, parse_statement_unset_call};
 
 use crate::syntax::errors::CompileError;

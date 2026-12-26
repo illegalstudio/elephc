@@ -119,6 +119,9 @@ pub(super) fn reflection_class_new_instance_reflected_class(
     ctx: &LoweringContext<'_, '_>,
     object_expr: &Expr,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let ExprKind::NewObject { class_name, args } = &object_expr.kind else {
         return None;
     };
@@ -157,6 +160,9 @@ pub(super) fn reflection_class_reflected_class(
     ctx: &LoweringContext<'_, '_>,
     object_expr: &Expr,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     reflection_class_new_instance_reflected_class(ctx, object_expr).or_else(|| {
         let ExprKind::Variable(name) = &object_expr.kind else {
             return None;
@@ -335,6 +341,9 @@ pub(super) fn is_reflection_class_new_instance_call(
     object: ValueId,
     method: &str,
 ) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     if php_symbol_key(method) != "newinstance" {
         return false;
     }
@@ -347,6 +356,9 @@ pub(super) fn is_reflection_class_new_instance_args_call(
     object: ValueId,
     method: &str,
 ) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     if php_symbol_key(method) != "newinstanceargs" {
         return false;
     }
@@ -359,6 +371,9 @@ pub(super) fn is_reflection_class_new_instance_without_constructor_call(
     object: ValueId,
     method: &str,
 ) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     if php_symbol_key(method) != "newinstancewithoutconstructor" {
         return false;
     }
@@ -370,6 +385,11 @@ pub(super) fn is_reflection_class_construction_receiver(
     ctx: &LoweringContext<'_, '_>,
     object: ValueId,
 ) -> bool {
+    !crate::reflection_prelude::active() && is_class_reflector(ctx, object)
+}
+
+/// Returns true when a value is statically a `ReflectionClass` or `ReflectionObject`.
+pub(super) fn is_class_reflector(ctx: &LoweringContext<'_, '_>, object: ValueId) -> bool {
     let object_ty = ctx.builder.value_php_type(object);
     let Some((class_name, false)) = singular_object_class(&object_ty) else {
         return false;

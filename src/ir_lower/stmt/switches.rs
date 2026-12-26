@@ -48,8 +48,10 @@ pub(super) fn lower_switch(
                 subject = captured;
             }
         }
+        // The comparisons only borrow the subject: a temporary is released on every dispatch edge.
         let (subject, owner) = if preserve_subject
             || ctx.builder.value_defining_op(subject.value) == Some(Op::StrCharAt)
+            || ctx.value_is_owning_temporary(subject)
         {
             crate::ir_lower::expr::root_owned_call_operand(ctx, subject, span)
         } else { (subject, None) };

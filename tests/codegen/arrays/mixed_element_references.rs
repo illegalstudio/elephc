@@ -546,3 +546,141 @@ echo $y, "|", $z, "|", $b['k'];
     );
     assert_eq!(out, "1|2|1|9|9");
 }
+
+/// Verifies `[&$a[$k]]` and `$b[$k] = &$a[$j]` share the element of a local array, and that no
+/// compiler temporary keeps the reference alive.
+#[test]
+fn test_array_literal_references_local_elements() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = [0, 1, 2]; $b = [&$a[2], 'k' => &$a[0]]; $b[0] = 9; $b['k'] = 7; print_r($a); unset($a); var_dump($b);
+function f(array &$x) { return [&$x['new']]; }
+$d = []; $e = f($d); $e[0] = 'n'; var_dump($d);
+$g = ['z' => 1]; $h = []; $h['q'] = &$g['z']; $h['q'] = 2; echo $g['z'], "\n";
+$n = [[1, 2], [3]]; foreach ([0, 1] as $i) { $c = [$i => [&$n[$i][0]]]; $c[$i][0] = "v$i"; } print_r($n);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"Array
+(
+    [0] => 7
+    [1] => 1
+    [2] => 9
+)
+array(2) {
+  [0]=>
+  int(9)
+  ["k"]=>
+  int(7)
+}
+array(1) {
+  ["new"]=>
+  &string(1) "n"
+}
+2
+Array
+(
+    [0] => Array
+        (
+            [0] => v0
+            [1] => 2
+        )
+
+    [1] => Array
+        (
+            [0] => v1
+        )
+
+)
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A literal that references an element dies with the expression that uses it.
+#[test]
+fn test_referenced_literal_temporary_dies_with_its_expression() {
+    let out = compile_and_run(
+        r##"<?php
+class D { function __destruct() { echo "D;"; } }
+function consume($x) { echo "in;"; }
+function id($x) { return $x; }
+function t() { $a = [1]; consume([&$a[0], new D]); echo "after\n"; }
+function u() { $a = [1]; $n = count([&$a[0], new D]) + count([new D, &$a[0]]); echo "after$n\n"; }
+function w() { $a = [1]; for ($i = 0; $i < 2; $i++) { consume([&$a[0], new D]); echo "it\n"; } }
+function r() { $a = [1]; return [&$a[0], new D]; }
+function e() { $a = [1]; try { consume([&$a[0], new D, throw new Exception('x')]); } catch (Exception $e) { unset($e); echo "caught\n"; } }
+function n() { $a = [1]; consume(['k' => [&$a[0], new D], 'z' => new D]); echo "after\n"; }
+function c($c) { $a = [1]; $q = $c ? [&$a[0], new D] : null; echo "have\n"; unset($q); echo "gone\n"; }
+t(); u(); w(); $z = r(); echo "got\n"; unset($z); echo "x\n"; e(); n(); c(true);
+$a = [1]; consume([&$a[0], new D]); echo "top\n";
+consume(id([&$a[0], new D])); echo "top2\n";
+$s = 0; $a[0] = 5; consume([&$a[0]]); $a[0]++; $copy = $a; $a[0] = 9; echo $copy[0], "\n";
+foreach ([&$a[0], new D] as $v) { echo is_object($v) ? 'o' : $v, ';'; } echo "loop\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"in;D;after
+D;D;after4
+in;D;it
+in;D;it
+got
+D;x
+D;caught
+in;D;D;after
+have
+D;gone
+in;D;top
+in;D;top2
+in;6
+9;o;loop
+D;"##
+    );
+}
+
+/// An exception raised while a literal is built releases what it already holds before the `catch`.
+#[test]
+fn test_referenced_literal_releases_its_parts_when_building_throws() {
+    let out = compile_and_run(
+        r##"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "~", $this->n, " "; } }
+function consume(array $a) { echo count($a), " "; }
+function fail(): int { throw new Exception('no'); }
+function f() { $a = [1]; try { consume([new D('a'), &$a[0], fail()]); } catch (Exception $e) { echo "caught "; } echo "end\n"; }
+function g() { $a = [1]; try { $r = ['k' => new D('b'), 'r' => &$a[0], 'f' => fail()]; } catch (Exception $e) { echo "caught "; } echo "end\n"; }
+function h() { $a = [1]; for ($i = 0; $i < 2; $i++) { try { consume([new D("c$i"), &$a[0], $i ? fail() : 2]); } catch (Exception $e) { echo "caught "; } } echo "end\n"; }
+f(); g(); h();
+"##,
+    );
+    assert_eq!(out, r##"~a caught end
+~b caught end
+3 ~c0 ~c1 caught end
+"##);
+}
+
+/// Calls, generators and returns keep their order and results in literals that can throw.
+#[test]
+fn test_referenced_literal_keeps_order_when_entries_can_throw() {
+    let out = compile_and_run(
+        r##"<?php
+class D { public function __construct(public string $n) {} public function __destruct() { echo "~", $this->n, " "; } }
+function idx(int $i): int { if ($i > 5) { throw new Exception("idx"); } return $i; }
+function pair($x, array $a): string { return $x . json_encode($a); }
+function f(int $i): array { $a = [1, 2]; $r = [idx(1), &$a[idx($i)], 'k' => strtoupper('z')]; $a[$i] = 9; return $r; }
+function g(): string { $a = [1, 2]; return pair(strtoupper('p'), [strtolower('Q'), &$a[idx(0)]]); }
+function copies(): void { $a = [1]; try { $r = [new D('x'), &$a[0], idx(9)]; } catch (Exception $e) { } $b = $a; $b[0] = 5; echo json_encode($a), "\n"; }
+function gen() { $a = [1, 2]; $r = [yield 1, &$a[(int) (yield 2)], new D('g')]; $a[1] = 7; unset($r[2]); return $r; }
+function ret() { $a = [3]; foreach ([1, 2] as $n) { if ($n === 2) { return [idx($n), &$a[idx(0)]]; } } return []; }
+echo json_encode(f(0)), g(), json_encode(ret()), "\n";
+copies();
+$g = gen(); $g->current(); $g->send('s'); $g->send(1); echo json_encode($g->getReturn()), "\n";
+"##,
+    );
+    assert_eq!(out, r##"{"0":1,"1":9,"k":"Z"}P["q",1][2,3]
+~x [1]
+~g ["s",7]
+"##);
+}

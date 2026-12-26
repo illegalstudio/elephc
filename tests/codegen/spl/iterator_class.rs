@@ -731,6 +731,23 @@ __elephc_array_iterator_allocate 1\nuser(refl)\n1\n0=1\n1=2\nAbsIt\n";
     assert_eq!(compile_and_run(USER_ALLOCATOR_NAME), round.repeat(2));
 }
 
+/// Without a user function of that name, reflection does not know the compiler's allocator.
+#[test]
+fn test_array_iterator_allocator_is_not_reflectable() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class AbsIt extends ArrayIterator { abstract function zz(); }
+try {
+    $r = new ReflectionFunction('__elephc_array_iterator_allocate');
+    $r->invoke('AbsIt');
+} catch (ReflectionException $e) {
+    echo $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "Function __elephc_array_iterator_allocate() does not exist");
+}
+
 /// Verifies the user-declared allocator-name program is leak-free.
 #[test]
 fn test_user_function_with_the_allocator_name_is_heap_clean() {

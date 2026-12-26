@@ -150,6 +150,7 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
         }
         if !added_reference && source.len() == target.len()
             && !has_promoted_variadic_transport(caller, physical, &source, &target)
+            && !gains_actual_count(caller, physical)
         {
             return false;
         }
@@ -194,6 +195,25 @@ fn has_promoted_variadic_transport(
             if element.codegen_repr() != PhpType::Mixed)
         && matches!(&physical.params[target].1, PhpType::Array(element)
             if element.codegen_repr() == PhpType::Mixed)
+}
+
+/// Requires an EIR call for an implementation that counts its arguments behind a contract that
+/// does not transmit the count: only a call that unpacks the collector again can supply it. The
+/// implementation's collector must hold the contract's elements, or boxed ones.
+fn gains_actual_count(caller: &FunctionSig, physical: &FunctionSig) -> bool {
+    let container = |sig: &FunctionSig| {
+        let name = sig.variadic.as_deref()?;
+        let index = sig.params.iter().position(|(param, _)| param == name)?;
+        let by_ref = sig.ref_params.get(index).copied().unwrap_or(false);
+        match &sig.params[index].1 {
+            PhpType::Array(element) if !by_ref => Some(element.codegen_repr()),
+            _ => None,
+        }
+    };
+    crate::func_args::sig_has_hidden_argc_param(physical)
+        && !crate::func_args::sig_has_hidden_argc_param(caller)
+        && container(caller).zip(container(physical))
+            .is_some_and(|(source, target)| target == PhpType::Mixed || source == target)
 }
 
 /// Routes fixed source parameters absorbed by a shorter implementation variadic through EIR.

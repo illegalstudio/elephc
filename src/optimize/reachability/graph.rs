@@ -171,6 +171,11 @@ pub fn compute(
     if options.eval_forced {
         state.keep_everything();
     }
+    if let Some(group) = options.inventory.groups.get(crate::reflection_prelude::PRELUDE_GROUP)
+        .filter(|_| crate::reflection_prelude::active())
+    {
+        state.keep_reflected_declarations(program, group);
+    }
     state.apply_global_hazards();
     state.fixed_point();
     let mut reach = state.reach;
@@ -261,6 +266,10 @@ struct GraphState {
     all_variables_opaque: bool,
     behavioral_variable_methods: HashMap<String, HashSet<(String, bool)>>,
     internal_callable_methods: HashSet<(String, String, bool)>,
+    /// The reflection prelude's declarations. What their dynamic calls and constructions reach is
+    /// the metadata's content, kept by `keep_reflected_declarations`, so their bodies widen nothing.
+    reflection_functions: HashSet<String>,
+    reflection_classes: HashSet<String>,
     checker_interface_methods: HashMap<String, HashSet<(String, bool)>>,
     checker_method_implementations: HashMap<(String, String, bool), String>,
     checker_methods_by_class: HashMap<String, HashMap<(String, bool), String>>,
@@ -371,6 +380,8 @@ impl GraphState {
             all_variables_opaque: false,
             behavioral_variable_methods: HashMap::new(),
             internal_callable_methods,
+            reflection_functions: HashSet::new(),
+            reflection_classes: HashSet::new(),
             checker_interface_methods,
             checker_method_implementations,
             checker_methods_by_class,
@@ -496,7 +507,10 @@ impl GraphState {
             if behavioral {
                 self.behaviorally_scanned_functions.insert(name.clone());
             }
-            if let Some(usage) = self.index.functions.get(&name).cloned() {
+            if let Some(mut usage) = self.index.functions.get(&name).cloned() {
+                if self.reflection_functions.contains(&name) {
+                    usage.hazards.clear_dynamic();
+                }
                 self.apply_usage(usage, behavioral);
             }
         }
@@ -804,6 +818,9 @@ impl GraphState {
                         .cloned()
                 });
             if let Some(usage) = usage.as_mut() {
+                if self.reflection_classes.contains(&class) {
+                    usage.hazards.clear_dynamic();
+                }
                 if behavioral && self.internal_callable_methods.contains(&key) {
                     usage.hazards.dynamic_function = false;
                     usage.hazards.dynamic_method = false;
@@ -895,6 +912,32 @@ impl GraphState {
                 .extend(usage.wildcard_methods);
         }
         self.apply_global_hazards();
+    }
+
+    /// Retains what the reflection metadata describes: every function the program declares, and
+    /// every class-like it declares or names, whole.
+    ///
+    /// These are exactly the declarations a reflector can invoke, read or construct, so they stand
+    /// in for the dynamic calls inside the prelude's own bodies.
+    fn keep_reflected_declarations(&mut self, program: &[Stmt], group: &PreludeGroup) {
+        self.reflection_functions = group.functions.clone();
+        self.reflection_classes = group.classes.clone();
+        let usage = crate::reflection_prelude::user_usage(program);
+        let Some(names) = crate::reflection_prelude::reflected_class_names(program, &usage) else {
+            self.keep_everything();
+            return;
+        };
+        for name in &names {
+            if self.index.functions.contains_key(name) {
+                self.reach.functions.insert(name.clone());
+                self.behavioral.functions.insert(name.clone());
+            }
+            self.keep_class_whole(name);
+        }
+        let mut declared = HashSet::new();
+        crate::reflection_prelude::collect_declared_functions(program, &mut declared);
+        self.reach.functions.extend(declared.iter().cloned());
+        self.behavioral.functions.extend(declared);
     }
 
     /// Retains a class a literal eval fragment names, with its ancestors and every method of

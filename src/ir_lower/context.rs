@@ -304,6 +304,13 @@ struct PointerReferenceBinding {
     param_ty: PhpType,
 }
 
+/// The locals that alias by-reference storage at one point of a function.
+#[derive(Clone)]
+pub(crate) struct ReferenceBindings {
+    bound: HashSet<String>,
+    borrowed: HashSet<String>,
+}
+
 /// Rollback point for a speculative statement lowering.
 #[derive(Clone)]
 pub(crate) struct LoweringSnapshot {
@@ -778,6 +785,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     source_path: Option<String>,
     /// PHP-visible labels of closures lowered from this body, keyed by their EIR symbol name.
     closure_display_names: HashMap<String, String>,
+    /// EIR symbol names of the closures about to be lowered that PHP binds to `$this`.
+    receiver_closures: HashSet<String>,
 }
 
 impl<'m, 'f> LoweringContext<'m, 'f> {
@@ -995,6 +1004,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             pipe_guard_arg_span: None,
             source_path,
             closure_display_names: HashMap::new(),
+            receiver_closures: HashSet::new(),
         }
     }
 
@@ -1200,13 +1210,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.source_path.as_deref()
     }
 
+    /// Returns the file `span` lies in, which an `include` makes another than the entry script.
+    pub(crate) fn source_path_at(&self, span: Span) -> String {
+        crate::source::canonical_span_source_path(span)
+            .or_else(|| self.source_path.clone())
+            .unwrap_or_else(|| "unknown".to_string())
+    }
 
     /// Records PHP's `{closure:<context>:<line>}` label for the closure about to be lowered.
     ///
     /// The context is the file for top-level code, `name()` inside a function, `Class::name()`
     /// inside a method and the enclosing closure's own label inside a closure, the spelling PHP
     /// 8.4+ prints in traces and `__FUNCTION__`.
-    pub(crate) fn register_closure_display_name(&mut self, closure_name: &str, line: u32) {
+    pub(crate) fn register_closure_display_name(&mut self, closure_name: &str, span: Span) {
         let enclosing_closure = self
             .builder
             .function()
@@ -1216,11 +1232,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             .flatten();
         let context = if let Some(enclosing) = enclosing_closure {
             enclosing
-        } else if self.in_main {
-            self.source_path.clone().unwrap_or_else(|| "unknown".to_string())
+        } else if self.in_main || crate::ir_lower::reflection_metadata::is_generated(&self.php_owner_name()) {
+            // A constant expression such as an attribute argument belongs to its file.
+            self.source_path_at(span)
         } else {
             format!("{}()", self.php_owner_name())
         };
+        let line = span.line;
         self.closure_display_names
             .insert(closure_name.to_string(), format!("{{closure:{context}:{line}}}"));
     }
@@ -1233,6 +1251,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Takes the label recorded by [`Self::register_closure_display_name`] for `closure_name`.
     pub(crate) fn take_closure_display_name(&mut self, closure_name: &str) -> Option<String> {
         self.closure_display_names.remove(closure_name)
+    }
+
+    /// Records that PHP binds the current `$this`, if any, to the closure about to be lowered.
+    pub(crate) fn register_receiver_closure(&mut self, closure_name: &str) {
+        if self.local_slots.contains_key("this") || self.builder.function().flags.binds_receiver {
+            self.receiver_closures.insert(closure_name.to_string());
+        }
+    }
+
+    /// Takes the mark left by [`Self::register_receiver_closure`] for `closure_name`.
+    pub(crate) fn take_receiver_closure(&mut self, closure_name: &str) -> bool {
+        self.receiver_closures.remove(closure_name)
     }
 
     /// Interns a string literal or metadata name in the module data pool.
@@ -1988,6 +2018,27 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         for name in markers {
             self.borrowed_element_ref_locals.insert(name.clone());
         }
+    }
+
+    /// Captures which locals alias by-reference storage at a control-flow split.
+    pub(crate) fn reference_bindings_snapshot(&self) -> ReferenceBindings {
+        ReferenceBindings {
+            bound: self.ref_bound_locals.clone(),
+            borrowed: self.borrowed_element_ref_locals.clone(),
+        }
+    }
+
+    /// Restores the reference bindings one path starts with.
+    ///
+    /// A finalizer or a sibling arm lowered before it may have ended a binding with `unset()`,
+    /// which must not turn this path's own `unset()` or write into one on the raw slot. A name
+    /// whose slot was abandoned since the split stays unbound.
+    pub(crate) fn restore_reference_bindings(&mut self, bindings: ReferenceBindings) {
+        let ReferenceBindings { mut bound, mut borrowed } = bindings;
+        bound.retain(|name| self.local_slots.contains_key(name));
+        borrowed.retain(|name| self.local_slots.contains_key(name));
+        self.ref_bound_locals = bound;
+        self.borrowed_element_ref_locals = borrowed;
     }
 
     /// Returns whether this frame owns the storage that can acquire a managed reference cell.
@@ -5004,10 +5055,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     | Op::ICheckedMul
                     | Op::ICheckedPow
             )
-        ) {
+        ) || self.is_boxed_operator_call(argument) {
             return false;
         }
         self.arg_and_result_types_can_alias(argument, result)
+    }
+
+    /// Returns whether a value is the fresh box of an operator lowered through its shared helper,
+    /// which replaces the inline operator once a class with operators is available.
+    fn is_boxed_operator_call(&self, value: ValueId) -> bool {
+        self.builder.value_defining_instruction(value).is_some_and(|instruction| {
+            instruction.op == Op::Call
+                && matches!(instruction.immediate, Some(Immediate::Data(name))
+                    if self.data.function_names.get(name.as_raw() as usize).is_some_and(|name| crate::ir_lower::boxed_operators::is_helper(name)))
+        })
     }
 
     /// Returns whether the argument and result runtime types permit a shared payload.
@@ -7090,7 +7151,7 @@ pub(crate) fn type_expr_to_php_type(type_expr: &TypeExpr) -> PhpType {
         TypeExpr::CallableSig { .. } => PhpType::Callable,
         TypeExpr::Int => PhpType::Int,
         TypeExpr::Float => PhpType::Float,
-        TypeExpr::Bool => PhpType::Bool,
+        TypeExpr::Bool | TypeExpr::True => PhpType::Bool,
         TypeExpr::False => PhpType::False,
         TypeExpr::Str => PhpType::Str,
         TypeExpr::Void => PhpType::Void,

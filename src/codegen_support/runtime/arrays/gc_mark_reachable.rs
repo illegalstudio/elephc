@@ -32,7 +32,7 @@ use crate::codegen_support::sentinels::{
 ///
 /// # Invariants
 /// * Null, non-heap, freed, and non-refcounted pointers are rejected early and return immediately.
-/// * Only heap kinds 2–5 (indexed array, hash, object, boxed mixed) are traversed.
+/// * Only heap kinds 2–6 (indexed array, hash, object, boxed mixed, native Throwable), 8 and 9 are traversed.
 /// * Array traversal only recurses into refcounted payloads (value_type 4–7).
 /// * Hash traversal only recurses into entries whose runtime value_tag is heap-backed (4–7).
 /// * Object traversal consults the emitted per-class `_class_gc_desc_ptrs` table.
@@ -88,7 +88,7 @@ pub fn emit_gc_mark_reachable(emitter: &mut Emitter) {
     emitter.instruction("and x12, x11, #0xff");                                 // isolate the low-byte heap kind tag
     emitter.instruction("cmp x12, #2");                                         // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_mark_reachable_done");                    // strings/raw values are not traversed by cycle collection
-    emitter.instruction("cmp x12, #5");                                         // is this within the array/hash/object/mixed range?
+    emitter.instruction("cmp x12, #6");                                         // is this within the array to native Throwable range?
     emitter.instruction("b.ls __rt_gc_mark_reachable_known");                   // accept existing graph containers
     emitter.instruction(&format!("cmp x12, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_mark_reachable_known");                   // accept callable nodes before the reference-cell fallback
@@ -147,7 +147,7 @@ pub fn emit_gc_mark_reachable(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_gc_mark_reachable_callable");                // select callable traversal or ownership dispatch
     emitter.instruction(&format!("cmp x12, #{REFERENCE_CELL_HEAP_KIND}"));      // cell nodes store a typed low-word child
     emitter.instruction("b.eq __rt_gc_mark_reachable_reference");               // trace the reference payload without object metadata
-    emitter.instruction("b __rt_gc_mark_reachable_object");                     // remaining refcounted kind 4 is an object
+    emitter.instruction("b __rt_gc_mark_reachable_object");                     // remaining refcounted kinds 4 and 6 are objects
     emitter.label("__rt_gc_mark_reachable_callable");
     emitter.instruction("mov x1, #0");                                          // no exact candidate is selected during child marking
     emitter.instruction("mov x2, #1");                                          // shared callable traversal follows the active gathering mode
@@ -415,7 +415,7 @@ fn emit_gc_mark_reachable_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte uniform heap kind tag from the packed metadata word
     emitter.instruction("cmp rcx, 2");                                          // is this at least an indexed array?
     emitter.instruction("jb __rt_gc_mark_reachable_done");                      // strings and raw buffers do not participate in cycle traversal
-    emitter.instruction("cmp rcx, 5");                                          // is this within the array/hash/object/mixed range?
+    emitter.instruction("cmp rcx, 6");                                          // is this within the array to native Throwable range?
     emitter.instruction("jbe __rt_gc_mark_reachable_known");                    // accept existing graph containers
     emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_mark_reachable_known");                     // accept callable nodes before the reference-cell fallback

@@ -968,6 +968,24 @@ fn lower_postfix_reference_assignment(
     source: Expr,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    // An element of a local array is aliased by a compiler local, which the target then joins.
+    if matches!(target.kind, ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. })
+        && crate::syntax::parser::expr::is_local_element(&source)
+    {
+        let name = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_ref_source_{}_{}",
+            span.line, span.col
+        ));
+        let alias = Expr::new(ExprKind::Variable(name.clone()), source.span);
+        let bind = Stmt::new(StmtKind::RefAssign { target: name, source }, span);
+        let store = lower_postfix_reference_assignment(target, alias.clone(), span)?;
+        let unset = ExprKind::FunctionCall {
+            name: crate::syntax::names::Name::unqualified("unset"),
+            args: vec![alias],
+        };
+        let release = Stmt::new(StmtKind::ExprStmt(Expr::new(unset, span)), span);
+        return Ok(Stmt::new(StmtKind::Synthetic(vec![bind, store, release]), span));
+    }
     // `Class::$property =& $local` joins the static storage; the checker refuses it when the
     // property already has an alias because the two-step lowering cannot detach that alias.
     if let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind {

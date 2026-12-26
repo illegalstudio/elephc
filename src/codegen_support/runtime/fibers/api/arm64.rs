@@ -16,7 +16,7 @@ use super::super::switch::{fiber_initial_entry_offset, fiber_initial_stack_frame
 use super::super::{
     FIBER_CALLABLE_OFFSET, FIBER_CALLABLE_WRAPPER_OFFSET, FIBER_CALLER_OFFSET,
     FIBER_DEFAULT_STACK_SIZE, FIBER_FLOAT_ARGS_MAX, FIBER_FLOAT_ARGS_OFFSET,
-    FIBER_OBJECT_SIZE, FIBER_OWN_CALL_FRAME_OFFSET, FIBER_OWN_EXC_HEAD_OFFSET,
+    COROUTINE_SITE_OFFSET, FIBER_OBJECT_SIZE, FIBER_OWN_CALL_FRAME_OFFSET, FIBER_OWN_EXC_HEAD_OFFSET,
     FIBER_OWN_MAGIC_SET_GUARD_OFFSET, FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET,
     FIBER_PENDING_THROW_OFFSET, FIBER_SAVED_SP_OFFSET,
     FIBER_STACK_BASE_OFFSET, FIBER_STACK_SIZE_OFFSET, FIBER_STACK_TOP_OFFSET,
@@ -110,6 +110,7 @@ pub(super) fn emit_construct(emitter: &mut Emitter) {
     emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_OWN_CALL_FRAME_OFFSET)); // own_call_frame cleared (no activation records on the fresh fiber stack yet)
     emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_OWN_MAGIC_SET_GUARD_OFFSET)); // no active magic-set recursion guard on a fresh fiber
     emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET)); // a fresh coroutine has no suspended deep release
+    emitter.instruction(&format!("str xzr, [x21, #{}]", COROUTINE_SITE_OFFSET)); // a fresh coroutine has not switched away yet
     for i in 0..FIBER_START_ARGS_MAX {
         emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_START_ARGS_OFFSET + i * 8)); // start_args[i] cleared
     }

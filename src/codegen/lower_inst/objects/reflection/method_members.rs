@@ -37,7 +37,21 @@ pub(in crate::codegen) fn reflection_declared_method_name(
         .find_map(|owner| {
             reflection_declared_method_name_in(ctx, owner.trim_start_matches('\\'), method_key)
         })
-        .unwrap_or_else(|| method_key.to_string())
+        .unwrap_or_else(|| {
+            // BackedEnum's synthetic method is keyed `tryfrom` for case-insensitive lookup,
+            // but php's reflection surface spells it `tryFrom`.
+            if method_key == "tryfrom"
+                && owners.iter().any(|owner| {
+                    let owner = owner.trim_start_matches('\\');
+                    ctx.module.enum_infos.contains_key(owner)
+                        || matches!(owner, "BackedEnum" | "UnitEnum")
+                })
+            {
+                "tryFrom".to_string()
+            } else {
+                method_key.to_string()
+            }
+        })
 }
 
 /// [`reflection_declared_method_name`] for one class-like, interface or trait owner.
@@ -104,7 +118,7 @@ pub(super) fn reflection_class_method_member(
         return Ok(None);
     };
     let declaring_class_name =
-        reflection_method_declaring_class_name(info, class_name, &method_key);
+        reflection_method_declaring_class_name(ctx, info, class_name, &method_key);
     let declared_name = reflection_declared_method_name(
         ctx,
         &[

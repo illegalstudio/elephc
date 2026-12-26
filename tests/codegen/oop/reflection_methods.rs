@@ -529,3 +529,17 @@ heapProbe();
     assert_eq!(out.stdout, "fresh:1:HeapBase:HeapBase:HeapBase:7|".repeat(3));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Reflecting a method through an object target uses that object's class, like PHP.
+#[test]
+fn test_reflection_method_constructor_accepts_an_object_target() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectObjectMethodTarget { public function run(): void {} }
+$object = new ReflectObjectMethodTarget();
+$method = new ReflectionMethod($object, 'run');
+echo $method->getDeclaringClass()->getName(), "::", $method->getName();
+"#,
+    );
+    assert_eq!(out, "ReflectObjectMethodTarget::run");
+}

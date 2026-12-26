@@ -161,6 +161,7 @@ pub(super) fn lower_try_catch_finally(
     // not change how the handler-side copies lower their earlier statements.
     let handler_types = ctx.local_types_snapshot();
     let handler_initialized = ctx.initialized_slots_snapshot();
+    let handler_references = ctx.reference_bindings_snapshot();
     if !ctx.builder.insertion_block_is_terminated() {
         emit_try_pop_handler(ctx, handler_token, span);
         lower_block(ctx, finally_body);
@@ -173,6 +174,7 @@ pub(super) fn lower_try_catch_finally(
     ctx.builder.position_at_end(handler_block);
     ctx.restore_local_types(handler_types);
     ctx.restore_initialized_slots(handler_initialized);
+    ctx.restore_reference_bindings(handler_references);
     ctx.clear_static_callable_locals();
     emit_try_pop_handler(ctx, handler_token, span);
     after_reachable |=
@@ -205,9 +207,11 @@ pub(super) fn lower_catch_dispatch(
     let mut after_reachable = false;
     let dispatch_types = ctx.local_types_snapshot();
     let dispatch_initialized = ctx.initialized_slots_snapshot();
+    let dispatch_references = ctx.reference_bindings_snapshot();
     for catch in catches {
         ctx.restore_local_types(dispatch_types.clone());
         ctx.restore_initialized_slots(dispatch_initialized.clone());
+        ctx.restore_reference_bindings(dispatch_references.clone());
         let catch_body = ctx.builder.create_named_block("try.catch_body", Vec::new());
         let next_catch = ctx.builder.create_named_block("try.catch_next", Vec::new());
         lower_catch_match(ctx, catch, catch_body, next_catch, span);
@@ -241,9 +245,11 @@ pub(super) fn lower_catch_dispatch_with_finally(
     let mut after_reachable = false;
     let dispatch_types = ctx.local_types_snapshot();
     let dispatch_initialized = ctx.initialized_slots_snapshot();
+    let dispatch_references = ctx.reference_bindings_snapshot();
     for catch in catches {
         ctx.restore_local_types(dispatch_types.clone());
         ctx.restore_initialized_slots(dispatch_initialized.clone());
+        ctx.restore_reference_bindings(dispatch_references.clone());
         let catch_body = ctx.builder.create_named_block("try.catch_body", Vec::new());
         let next_catch = ctx.builder.create_named_block("try.catch_next", Vec::new());
         lower_catch_match(ctx, catch, catch_body, next_catch, span);
@@ -281,6 +287,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
         // facts independent from mutations performed by the normal-edge copy below.
         let unwind_types = ctx.local_types_snapshot();
         let unwind_initialized = ctx.initialized_slots_snapshot();
+        let unwind_references = ctx.reference_bindings_snapshot();
         if !ctx.builder.insertion_block_is_terminated() {
             emit_try_pop_handler(ctx, body_token, span);
             lower_block(ctx, finally_body);
@@ -293,6 +300,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
         ctx.builder.position_at_end(body_handler);
         ctx.restore_local_types(unwind_types);
         ctx.restore_initialized_slots(unwind_initialized);
+        ctx.restore_reference_bindings(unwind_references);
         emit_try_pop_handler(ctx, body_token, span);
         lower_finally_with_pending_exception(ctx, finally_body, span);
         ctx.clear_static_callable_locals();
@@ -302,6 +310,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
     // No catch matched: the finalizer runs with the exception pending, then rethrows it.
     ctx.restore_local_types(dispatch_types);
     ctx.restore_initialized_slots(dispatch_initialized);
+    ctx.restore_reference_bindings(dispatch_references);
     lower_finally_with_pending_exception(ctx, finally_body, span);
     after_reachable
 }

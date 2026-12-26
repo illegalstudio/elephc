@@ -11,6 +11,9 @@ use super::*;
 
 /// Returns true for reflection owner classes that need metadata-aware construction.
 pub(in crate::codegen::lower_inst::objects) fn is_reflection_owner_class(class_name: &str) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     matches!(
         class_name,
         "ReflectionClass"
@@ -23,6 +26,8 @@ pub(in crate::codegen::lower_inst::objects) fn is_reflection_owner_class(class_n
             | "ReflectionEnum"
             | "ReflectionEnumUnitCase"
             | "ReflectionEnumBackedCase"
+            | "ReflectionExtension"
+            | "ReflectionZendExtension"
     )
 }
 
@@ -31,6 +36,9 @@ pub(in crate::codegen::lower_inst::objects) fn reflection_owner_base_class(
     ctx: &FunctionContext<'_>,
     class_name: &str,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let mut current = class_name.trim_start_matches('\\');
     for _ in 0..=ctx.module.class_infos.len() {
         if is_reflection_owner_class(current) {
@@ -54,16 +62,55 @@ pub(in crate::codegen::lower_inst::objects) fn lower_reflection_owner_new(
             class_name
         ))
     })?;
+    let mut result_stored = false;
+    let closure_literal = owner_class_name == "ReflectionFunction"
+        && inst
+            .operands
+            .first()
+            .copied()
+            .is_some_and(|operand| reflection_closure_for_value(ctx, operand).is_some());
     if let Some(object_operand) = reflection_object_operand(ctx, &owner_class_name, inst)? {
         emit_reflection_owner_from_runtime_object(ctx, class_name, object_operand)?;
+    } else if lower_dynamic_reflection_class_new(
+        ctx,
+        inst,
+        &owner_class_name,
+        class_name,
+    )? {
+        result_stored = true;
+    } else if lower_dynamic_reflection_property_new(ctx, inst, &owner_class_name)? {
+        result_stored = true;
+    } else if lower_dynamic_reflection_method_new(
+        ctx,
+        inst,
+        &owner_class_name,
+        class_name,
+    )? {
+        result_stored = true;
+    } else if !closure_literal
+        && lower_dynamic_reflection_function_new(
+            ctx,
+            inst,
+            &owner_class_name,
+            class_name,
+        )?
+    {
+        result_stored = true;
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
-        emit_reflection_owner_object(ctx, class_name, &metadata)?;
+        let result = inst
+            .result
+            .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
+        emit_reflection_owner_object_saved(ctx, class_name, &metadata, result)?;
+        result_stored = true;
     }
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("reflection object_new missing result"))?;
-    ctx.store_result_value(result)
+    if !result_stored {
+        ctx.store_result_value(result)?;
+    }
+    Ok(())
 }
 
 /// Populates Reflection metadata after the generic object path has allocated a user subclass.
@@ -90,7 +137,11 @@ pub(in crate::codegen::lower_inst::objects) fn populate_reflection_owner_new(
     } else {
         let metadata = reflection_owner_metadata(ctx, &owner_class_name, inst)?;
         ctx.load_value_to_result(result)?;
-        emit_reflection_owner_metadata(ctx, class_name, &metadata)
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result_reg);
+        let emitted = emit_reflection_owner_metadata(ctx, class_name, &metadata);
+        abi::emit_pop_reg(ctx.emitter, result_reg);
+        emitted
     }
 }
 
@@ -203,8 +254,14 @@ pub(super) fn emit_runtime_object_class_dispatch(
             ctx.emitter.instruction("ldr x9, [x0]");                            // load the object's concrete runtime class id
             for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
                 abi::emit_load_int_immediate(ctx.emitter, "x10", candidate.class_id as i64);
+                let trampoline = ctx.next_label("reflection_object_match");
+                let after = ctx.next_label("reflection_object_match_continue");
                 ctx.emitter.instruction("cmp x9, x10");                         // compare the object class id with this reflection candidate
-                ctx.emitter.instruction(&format!("b.eq {}", label));            // select metadata for the matched runtime class
+                ctx.emitter.instruction(&format!("b.eq {}", trampoline));        // route the match through a long-range trampoline
+                ctx.emitter.instruction(&format!("b {}", after));               // no match: continue the candidate chain
+                ctx.emitter.label(&trampoline);
+                ctx.emitter.instruction(&format!("b {}", label));               // select metadata for the matched runtime class
+                ctx.emitter.label(&after);
             }
             ctx.emitter.instruction(&format!("b {}", fallback_label));          // fall back when no generated candidate matches
         }

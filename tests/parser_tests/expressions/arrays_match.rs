@@ -278,7 +278,20 @@ fn test_parse_array_element_reference_assignment() {
 #[test]
 fn test_parse_rejects_non_variable_reference_array_element() {
     assert!(parse_fails("<?php $refs = [&1];"));
-    assert!(parse_fails("<?php $refs = [&$items[0]];"));
+    assert!(parse_fails("<?php $refs = [&$box->items];"));
+    assert!(parse_fails("<?php $refs = [&Box::$items[0]];"));
+}
+
+/// An element of a local array is aliased first, then the literal goes straight to its variable.
+#[test]
+fn test_parse_binds_referenced_local_elements_before_the_literal() {
+    let stmts = parse_source("<?php $refs = [&$items[0]];");
+    let StmtKind::Synthetic(steps) = &stmts[0].kind else {
+        panic!("expected the lowered steps: {:?}", stmts[0].kind);
+    };
+    assert_eq!(steps.len(), 3);
+    assert!(matches!(&steps[0].kind, StmtKind::RefAssign { source, .. } if matches!(source.kind, ExprKind::ArrayAccess { .. })));
+    assert!(matches!(&steps[1].kind, StmtKind::Assign { name, .. } if name == "refs"));
 }
 
 /// A bare reference after a spread needs a runtime key and is rejected explicitly.

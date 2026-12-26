@@ -100,9 +100,10 @@ pub(crate) fn validate_enum_interface_contracts(
     }
     checker.classes.get_mut(&enum_unit.name).expect("enum metadata exists").interfaces = state.interfaces;
     // Captured interface callers transport surplus arguments in Mixed cells. The
-    // shared promotion changes only storage, preserving the declared element hint.
+    // shared promotion changes only storage, preserving the declared element hint. Other
+    // contracts keep their declared shape until every enum has been validated against them.
     for (method, is_static) in collected_variadics {
-        checker.promote_descriptor_variadic_container_for_method(&enum_unit.name, &method, is_static);
+        checker.promote_one_method_variadic_container(&enum_unit.name, &method, is_static);
     }
     Ok(())
 }

@@ -156,6 +156,12 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     let after_block = ctx.builder.create_named_block("static_local_after", Vec::new());
 
     ctx.builder.position_at_end(init_block);
+    let borrowed = crate::ir_lower::reflection_metadata::borrowed_static(name);
+    if matches!(borrowed, Some((_, false))) {
+        super::control_exit::lower_return(ctx, Some(&Expr::new(ExprKind::Null, span)), span);
+        let unreachable = ctx.builder.create_named_block("static_local_skipped", Vec::new());
+        ctx.builder.position_at_end(unreachable);
+    }
     let value = lower_expr(ctx, init);
     // The initializer runs once; subsequent calls may enter with an object or another value.
     // A null initializer therefore requires boxed persistent storage and no null-only flow fact.
@@ -173,6 +179,7 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     } else {
         initialized_type
     };
+    let storage_type = borrowed.map_or(storage_type, |(owned, _)| owned);
     let slot = ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal);
     ctx.builder.emit_with_effects(
         Op::InitStaticLocal,

@@ -160,7 +160,8 @@ fn emit_class_constants(ctx: &mut LoweringContext<'_, '_>, span: Span) {
         return;
     }
     options.sort();
-    let class_value = this_property(ctx, "__name", span);
+    let slot = if crate::reflection_prelude::active() { "name" } else { "__name" };
+    let class_value = this_property(ctx, slot, span);
     crate::ir_lower::property_default_errors::dispatch_string(ctx, class_value, span, &options, true, &|ctx, class_like| {
         reads::emit_constant_table_evaluation(ctx, class_like, LineSource::Caller);
     });

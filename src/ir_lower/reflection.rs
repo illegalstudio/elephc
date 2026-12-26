@@ -23,6 +23,7 @@ use super::program::{
 
 /// Builtin Reflection classes whose concrete method bodies can be lowered into EIR.
 const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
+    "Reflection",
     "ReflectionAttribute",
     "ReflectionClass",
     "ReflectionObject",
@@ -31,12 +32,16 @@ const BUILTIN_REFLECTION_CLASS_NAMES: &[&str] = &[
     "ReflectionEnumBackedCase",
     "ReflectionEnumUnitCase",
     "ReflectionFunction",
+    "ReflectionFunctionAbstract",
     "ReflectionMethod",
     "ReflectionNamedType",
     "ReflectionParameter",
     "ReflectionProperty",
+    "ReflectionType",
     "ReflectionUnionType",
     "ReflectionIntersectionType",
+    "ReflectionExtension",
+    "ReflectionZendExtension",
 ];
 
 /// Reflection slots codegen fills with a freshly built Reflection object of another class.
@@ -84,6 +89,7 @@ pub(super) fn lower_referenced_builtin_methods(
     constants: &HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &HashMap<String, FunctionSig>,
 ) {
+    collect_doc_comments(module, check_result);
     loop {
         let classes = referenced_builtin_reflection_classes(module);
         let before = module.class_methods.len();
@@ -108,6 +114,78 @@ pub(super) fn lower_referenced_builtin_methods(
         }
         include_lowered_runtime_features(module);
     }
+}
+
+/// Copies recovered doc-comment text from physical spans into the EIR module.
+///
+/// Codegen can run on another thread than parsing, so the comment registry is resolved here
+/// while the compile thread still owns the spans and source paths.
+fn collect_doc_comments(module: &mut Module, check_result: &CheckResult) {
+    let mut comments = HashMap::new();
+    for (name, info) in &check_result.classes {
+        let class_key = crate::names::php_symbol_key(name);
+        if let Some(comment) = crate::docblock::raw_doc_comment(info.declaration_span) {
+            comments.insert(format!("class:{class_key}"), comment);
+        }
+        for method in &info.method_decls {
+            if let Some(comment) = crate::docblock::raw_doc_comment(method.span) {
+                let method_key = crate::names::php_symbol_key(&method.name);
+                comments.insert(format!("method:{class_key}::{method_key}"), comment);
+            }
+        }
+        for (property, span) in &info.property_spans {
+            if let Some(comment) = crate::docblock::raw_doc_comment(*span) {
+                comments.insert(
+                    format!("property:{class_key}::{}", crate::names::php_symbol_key(property)),
+                    comment,
+                );
+            }
+        }
+        for (constant, span) in &info.constant_spans {
+            if let Some(comment) = crate::docblock::raw_doc_comment(*span) {
+                comments.insert(
+                    format!("constant:{class_key}::{}", crate::names::php_symbol_key(constant)),
+                    comment,
+                );
+            }
+        }
+    }
+    for (enum_name, enum_info) in &check_result.enums {
+        let enum_key = crate::names::php_symbol_key(enum_name);
+        for case in &enum_info.cases {
+            if let Some(comment) = case
+                .span
+                .and_then(crate::docblock::raw_doc_comment)
+            {
+                comments.insert(
+                    format!("constant:{enum_key}::{}", crate::names::php_symbol_key(&case.name)),
+                    comment,
+                );
+            }
+        }
+    }
+    for (name, info) in &check_result.interfaces {
+        let interface_key = crate::names::php_symbol_key(name);
+        if let Some(comment) = crate::docblock::raw_doc_comment(info.declaration_span) {
+            comments.insert(format!("class:{interface_key}"), comment);
+        }
+        for method in &info.method_decls {
+            if let Some(comment) = crate::docblock::raw_doc_comment(method.span) {
+                let method_key = crate::names::php_symbol_key(&method.name);
+                comments.insert(format!("method:{interface_key}::{method_key}"), comment);
+            }
+        }
+    }
+    for function in all_lowered_functions(module) {
+        let Some(span) = function.declaration_span else {
+            continue;
+        };
+        if let Some(comment) = crate::docblock::raw_doc_comment(span) {
+            let function_key = crate::names::php_symbol_key(function.display_name());
+            comments.insert(format!("function:{function_key}"), comment);
+        }
+    }
+    module.doc_comments = comments;
 }
 
 /// Lowers a selected Reflection class's property-default thunk once it becomes reachable.
@@ -459,6 +537,7 @@ fn lower_builtin_reflection_class_methods(
                 &method.params,
                 method.return_type.as_ref(),
                 body,
+                method.span,
                 module,
                 check_result,
                 constants,
@@ -487,8 +566,9 @@ mod catalog_tests {
     use super::BUILTIN_REFLECTION_CLASS_NAMES;
 
     /// Pins this lowering list to the shared class catalog: it is exactly the `ext/reflection`
-    /// CLASSES minus `ReflectionException`, which is a throwable with no synthetic methods to
-    /// lower (the checker injects it with the other builtin throwables). The module's enum
+    /// CLASSES the checker injects minus `ReflectionException`, which is a throwable with no
+    /// synthetic methods to lower (the checker injects it with the other builtin throwables). The
+    /// classes only the reflection prelude declares have ordinary bodies. The module's enum
     /// (`PropertyHookType`) is injected by `builtin_enums` and has no methods either.
     #[test]
     fn reflection_class_list_matches_the_catalog() {
@@ -497,6 +577,7 @@ mod catalog_tests {
             .filter(|class| {
                 class.module == elephc_builtin_contract::PhpModule::Reflection
                     && class.kind == elephc_builtin_contract::ClassKind::Class
+                    && class.aot == elephc_builtin_contract::ClassRoute::CheckerInjected
                     && class.name != "ReflectionException"
             })
             .map(|class| class.name)

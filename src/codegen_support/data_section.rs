@@ -112,6 +112,7 @@ pub struct DataSection {
     invoker_owner_visitors: HashMap<usize, String>,
     shared_helpers: std::collections::HashSet<&'static str>,
     dense_words: std::collections::HashSet<String>,
+    source_files: Option<String>,
 }
 
 impl DataSection {
@@ -135,7 +136,24 @@ impl DataSection {
             invoker_owner_visitors: HashMap::new(),
             shared_helpers: std::collections::HashSet::new(),
             dense_words: std::collections::HashSet::new(),
+            source_files: None,
         }
+    }
+
+    /// Returns the label of the `[pointer, length]` rows naming the module's source files, which
+    /// every backtrace frame reader shares.
+    pub fn source_file_table(&mut self, files: &[String]) -> String {
+        if let Some(label) = &self.source_files {
+            return label.clone();
+        }
+        let mut words = Vec::with_capacity(files.len() * 2);
+        for file in files {
+            let (label, length) = self.add_string(file.as_bytes());
+            words.extend([DataWord::Symbol(label), DataWord::U64(length as u64)]);
+        }
+        let label = self.add_words(words);
+        self.source_files = Some(label.clone());
+        label
     }
 
     /// Claims the right to emit one module-level helper routine; true only for the first caller.

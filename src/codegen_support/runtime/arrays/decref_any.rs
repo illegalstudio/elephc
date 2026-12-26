@@ -182,7 +182,7 @@ fn emit_decref_any_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_decref_any_callable_tag_171");
     emitter.instruction("mov r11d, 2");                                         // restore the concrete kind before the existing graph-range test
     emitter.label("__rt_decref_any_graph_kind");
-    emitter.instruction("cmp r11d, 5");                                         // the collector directly reclaims array, hash, object, and Mixed nodes
+    emitter.instruction("cmp r11d, 6");                                         // the collector directly reclaims every kind up to native Throwables
     emitter.instruction("jbe __rt_decref_any_done");                            // never decrement already reclaimed or independently pinned doomed nodes
     emitter.instruction(&format!("cmp r11d, {CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction("je __rt_decref_any_done");                             // select callable traversal or ownership dispatch

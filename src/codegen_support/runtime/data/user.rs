@@ -4496,6 +4496,10 @@ fn var_dump_descriptor_rows(
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
+            // A virtual hooked property has no storage, so PHP's dumps never list it.
+            if metadata.property_hooks.get(prop_name).is_some_and(|hooks| hooks.is_virtual()) {
+                return None;
+            }
             Some(VarDumpRow {
                 key: var_dump_property_key(metadata, owner_name, prop_name),
                 print_r_key: print_r_property_key(metadata, owner_name, prop_name),
@@ -4551,6 +4555,13 @@ fn is_reflection_backing_slot(class_info: &ClassInfo, class_name: &str, prop_nam
         return true;
     }
     if is_uri_opaque_handle(class_name, prop_name) {
+        return true;
+    }
+    let owner = class_info.property_declaring_classes.get(prop_name).map_or(class_name, String::as_str);
+    if prop_name.starts_with("__")
+        && owner.starts_with("Reflection")
+        && class_property_is_hidden(owner, prop_name)
+    {
         return true;
     }
     if !prop_name.starts_with("__")
@@ -5421,6 +5432,8 @@ mod tests {
         vtable_slots.insert(method_name.to_string(), 0);
 
         ClassInfo {
+            property_spans: HashMap::new(),
+            constant_spans: HashMap::new(),
             class_id,
             declaration_span: crate::span::Span::dummy(),
             is_internal: false,

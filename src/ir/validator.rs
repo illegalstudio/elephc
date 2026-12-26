@@ -847,7 +847,7 @@ fn validate_instruction_immediate(
         }
         // A class-name `Data` immediate restricts a native factory to one class tree.
         DynamicObjectNewWithoutConstructorMixed => {
-            if matches!(inst.immediate, None | Some(Imm::Bool(_) | Imm::Data(_))) {
+            if matches!(inst.immediate, None | Some(Imm::Bool(_) | Imm::Data(_) | Imm::FixedClass(_))) {
                 Ok(())
             } else {
                 Err(ValidationError::UnexpectedImmediate(inst_id))

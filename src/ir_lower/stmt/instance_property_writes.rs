@@ -177,6 +177,8 @@ pub(super) fn lower_property_assign(
     } else {
         let object = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let object = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, object, span);
+        // `object` names no class, so the store finds the slot from the run-time one.
+        let object = crate::ir_lower::expr::box_opaque_property_receiver(ctx, object, span);
         let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let rhs = match object_property_type(ctx, object.value, property) {
             Some(property_ty) => {
@@ -299,6 +301,12 @@ fn reflection_receiver_has_public_mirror_handler(
     receiver: LoweredValue,
     property: &str,
 ) -> bool {
+    // The reflectors' own PHP bodies are the engine's initialization, not a user write.
+    if crate::reflection_prelude::active()
+        && ctx.current_class.as_deref().and_then(|class| ctx.classes.get(class)).is_some_and(|class| class.is_internal)
+    {
+        return false;
+    }
     let ty = ctx.builder.value_php_type(receiver.value);
     let class = match &ty {
         PhpType::Object(class) => Some(class.as_str()),

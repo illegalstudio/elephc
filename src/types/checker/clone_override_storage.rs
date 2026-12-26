@@ -564,6 +564,8 @@ fn reserve_property_hash_storage(checker: &mut Checker, class_name: &str) {
         || checker.packed_classes.contains_key(class_name)
         || checker.enums.contains_key(class_name)
         || super::builtin_stdclass::is_stdclass(class_name)
+        // Neither a clone nor a write may create a name on such a class, so it needs no hash.
+        || super::scope_dynamic_storage::class_forbids_dynamic_properties(checker, class_name)
     {
         return;
     }

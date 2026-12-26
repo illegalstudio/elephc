@@ -34,6 +34,14 @@ fn lower_callable_descriptor(ctx: &mut LoweringContext<'_, '_>, target: &Callabl
         let object = lower_expr(ctx, object);
         return lower_instance_callable_descriptor(ctx, object, method, expr.span, op);
     }
+    if let (CallableTarget::StaticMethod { receiver, method }, Op::FirstClassCallableNew) = (target, op) {
+        if let Some(callable) = super::bodyless_callables::lower_enum_method_callable(ctx, receiver, method, expr.span) {
+            return callable;
+        }
+        if let Some(callable) = super::bodyless_callables::lower_magic_static_callable(ctx, receiver, method, expr.span) {
+            return callable;
+        }
+    }
     let data = ctx.intern_string(&callable_target_name(target));
     ctx.emit_value(
         op,
@@ -59,6 +67,14 @@ pub(super) fn lower_instance_callable_from_receiver(
 fn lower_instance_callable_descriptor(
     ctx: &mut LoweringContext<'_, '_>, receiver: LoweredValue, method: &str, span: crate::span::Span, op: Op,
 ) -> LoweredValue {
+    if op == Op::FirstClassCallableNew {
+        if let Some(callable) = super::bodyless_callables::lower_inline_method_callable(ctx, receiver, method, span) {
+            return callable;
+        }
+        if let Some(callable) = super::bodyless_callables::lower_selected_method_callable(ctx, receiver, method, span) {
+            return callable;
+        }
+    }
     let data = ctx.intern_string(&format!("object::{method}"));
     ctx.emit_value(
         op, vec![receiver.value],
@@ -123,7 +139,19 @@ pub(super) fn lower_buffer_new(
 pub(super) fn lower_class_constant(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, expr: &Expr) -> LoweredValue {
     let name = match receiver {
         StaticReceiver::Static => receiver_name(receiver),
-        _ => static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver)),
+        _ => match static_receiver_class_name(ctx, receiver) {
+            Some(name) => name,
+            None => {
+                let name = receiver_name(receiver);
+                if crate::reflection_prelude::active() {
+                    if let Some(message) = relative_scope_error(ctx, &name) {
+                        let message = message.replacen("access", "use", 1);
+                        return crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, expr.span, PhpType::Str);
+                    }
+                }
+                name
+            }
+        },
     };
     // An instantiation of a PHPDoc template is named as its template was written, and its
     // `self::class` is that plain string, exactly as the literal `'Box'` would be.
@@ -258,6 +286,9 @@ pub(super) fn lower_scoped_constant(ctx: &mut LoweringContext<'_, '_>, receiver:
     emit_inherited_constant_deprecation(ctx, &class_name, name, expr);
     if let Some(value) = ctx.scoped_constant_value(&class_name, name) {
         return lower_class_constant_value(ctx, &class_name, name, &value, expr.span);
+    }
+    if crate::reflection_prelude::active() {
+        return lower_missing_class_constant(ctx, normalized_class_name, name, expr);
     }
     let key = format!("{}::{}", class_name, name);
     let data = ctx.intern_string(&key);
@@ -668,6 +699,37 @@ pub(super) fn lower_scoped_constant_fallback(ctx: &mut LoweringContext<'_, '_>, 
     )
 }
 
+/// Returns the error PHP raises for `self` or `parent` where no class gives it a meaning.
+fn relative_scope_error(ctx: &LoweringContext<'_, '_>, receiver: &str) -> Option<String> {
+    crate::types::class_like_constant_scope_error(
+        ctx.classes, &format!("{receiver}::X"), ctx.current_class.as_deref(),
+    )
+}
+
+/// Lowers the read of a class constant nothing declares: PHP throws when it is evaluated.
+///
+/// Only reflection evaluates a constant inside the trait that declares it, so a trait's own
+/// constants are found here.
+///
+/// Constant expressions had `self` replaced by the class name, so that spelling is restored.
+fn lower_missing_class_constant(ctx: &mut LoweringContext<'_, '_>, class_name: &str, name: &str, expr: &Expr) -> LoweredValue {
+    let own = crate::ir_lower::initializer_reads::trait_constants(class_name);
+    if let Some((_, value)) = own.iter().find(|(own, _)| own == name) {
+        return lower_class_constant_value(ctx, class_name, name, value, expr.span);
+    }
+    let known = ctx.classes.contains_key(class_name) || ctx.interfaces.contains_key(class_name);
+    let message = if let Some(message) = relative_scope_error(ctx, class_name) {
+        message
+    } else if !known {
+        format!("Class \"{class_name}\" not found")
+    } else if ctx.current_class.as_deref() == Some(class_name) {
+        format!("Undefined constant self::{name}")
+    } else {
+        format!("Undefined constant {class_name}::{name}")
+    };
+    crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, expr.span, PhpType::Mixed)
+}
+
 /// Lowers `new self`, `new static`, or `new parent`.
 pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receiver: &StaticReceiver, args: &[Expr], expr: &Expr) -> LoweredValue {
     if matches!(receiver, StaticReceiver::Static) {
@@ -697,6 +759,11 @@ pub(super) fn lower_new_scoped_object(ctx: &mut LoweringContext<'_, '_>, receive
         return lower_late_static_new(ctx, class_name, &fallback_class, args, expr);
     }
     let name = static_receiver_class_name(ctx, receiver).unwrap_or_else(|| receiver_name(receiver));
+    if crate::reflection_prelude::active() {
+        if let Some(message) = relative_scope_error(ctx, &name) {
+            return crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, expr.span, PhpType::Mixed);
+        }
+    }
     lower_new_object(ctx, &Name::from(name), args, expr)
 }
 
@@ -743,19 +810,25 @@ pub(super) fn lower_late_static_new(
             ctx.promote_local_mixed_ref_cell(local_name, Some(place.span));
         }
     }
+    let handle = super::object_construction::reserve_object_handle(ctx, args, expr.span);
+    let arguments = super::object_construction::lower_late_bound_arguments(ctx, args, expr.span);
     let mut operands = vec![class_name.value];
-    operands.extend(lower_args(ctx, args));
+    operands.extend(arguments.values.iter().copied());
     ctx.record_late_bound_constructor_bindings(Some(fallback_class), args, &operands[1..]);
     let metadata = format!("{fallback_class}|{fallback_class}");
     let data = ctx.intern_class_name(&metadata);
-    ctx.emit_value(
+    super::object_construction::return_object_handle(ctx, handle, expr.span);
+    let object = ctx.emit_value(
         Op::DynamicObjectNew,
         operands,
         Some(Immediate::Data(data)),
         PhpType::Object(fallback_class.to_string()),
         Op::DynamicObjectNew.default_effects(),
         Some(expr.span),
-    )
+    );
+    arguments.retire(ctx, expr.span);
+    super::object_construction::finish_object_handle(ctx, handle, expr.span);
+    object
 }
 
 /// Lowers a residual magic constant.
