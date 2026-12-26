@@ -60,6 +60,11 @@ impl CallArgumentModes {
         self.parameter_index(name, position).and_then(|index| self.references.get(index)).copied().unwrap_or(false)
     }
 
+    /// Reports a parameter known to take its argument by value; an unresolved signature reports none.
+    pub(super) fn known_by_value(&self, name: Option<&str>, position: usize) -> bool {
+        !self.names.is_empty() && !self.by_reference(name, position)
+    }
+
     /// Promotes fresh variables only for native boxed slots that may acquire a lasting cell owner.
     pub(super) fn persistent_native_reference(&self, name: Option<&str>, position: usize) -> bool {
         self.parameter_index(name, position).and_then(|index| self.native_boxed_references.get(index))

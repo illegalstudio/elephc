@@ -47,7 +47,11 @@ pub(in crate::interpreter) fn execute_program_statements(
         }
     }
     let bound = bind_program_declarations(statements, context, scope, values)?;
-    execute_statement_sequence(statements, &bound, context, scope, values)
+    // The caller may be a `$GLOBALS` write in this scope whose value runs this program.
+    let pending = scope.take_globals_write_targets();
+    let control = execute_statement_sequence(statements, &bound, context, scope, values);
+    scope.restore_globals_write_targets(pending);
+    control
 }
 
 /// Executes nested statements in source order without registering unreachable declarations.
@@ -470,9 +474,7 @@ pub(in crate::interpreter) fn execute_stmt(
             Ok(EvalControl::None)
         }
         EvalStmt::UnsetVar { name } => {
-            if let Some(replaced) = unset_scope_cell(context, scope, name.clone()) {
-                eval_release_value(context, values, replaced)?;
-            }
+            eval_unset_variable(context, scope, name, values)?;
             Ok(EvalControl::None)
         }
         EvalStmt::GcCollect => {

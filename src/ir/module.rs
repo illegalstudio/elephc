@@ -119,6 +119,8 @@ pub struct Module {
     /// paths still use it only to recognize names that have program storage; reads never add
     /// to it, so a missing key keeps PHP's undefined-variable warning.
     pub program_global_write_names: HashSet<String>,
+    /// Globals named by literal `eval` fragments, which own storage even without a native access.
+    pub eval_fragment_global_names: std::collections::BTreeSet<String>,
     /// `--probe` build key, embedded as `_elephc_probe_key` so the probe endpoint
     /// can prove the binary's identity through the HMAC handshake. `None` unless
     /// `--probe` is set.
@@ -257,6 +259,7 @@ impl Module {
             mbstring_startup: None,
             included_files: Vec::new(),
             program_global_write_names: HashSet::new(),
+            eval_fragment_global_names: std::collections::BTreeSet::new(),
             probe_key: None,
             apm_collector: None,
             apm_rules: None,

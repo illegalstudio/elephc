@@ -29,6 +29,7 @@ mod members;
 mod signatures;
 mod closures;
 mod expressions;
+mod globals;
 mod switch;
 pub(crate) mod templates;
 mod tokens;
@@ -108,6 +109,9 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
             StmtKind::Include { path, once, required } => EvalStmt::Expr(EvalExpr::Include {
                 path: Box::new(lower_expression(scope, path)?), once, required,
             }),
+            // PHP allows only element access to `$GLOBALS`, and rejects the rest at compile time.
+            StmtKind::Assign { name, .. } | StmtKind::TypedAssign { name, .. }
+                if globals::is_globals(&name) => return None,
             StmtKind::Assign { name, value } => EvalStmt::StoreVar {
                 name: local_name(name)?,
                 value: lower_expression(scope, value)?,
@@ -120,6 +124,12 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                     value: lower_expression(scope, value)?,
                 }
             }
+            StmtKind::ArrayAssign { array, index, value } if globals::is_globals(&array) => {
+                let name = globals::bind_write_variable(scope, index, statements)?;
+                EvalStmt::StoreVar { name, value: lower_expression(scope, value)? }
+            }
+            // PHP rejects `$GLOBALS[] = ...` when it compiles the fragment.
+            StmtKind::ArrayPush { array, .. } if globals::is_globals(&array) => return None,
             StmtKind::ArrayAssign { array, index, value } => EvalStmt::ArraySetVar {
                 name: local_name(array)?,
                 index: lower_expression(scope, index)?,
@@ -140,7 +150,15 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                 value: lower_expression(scope, value)?,
             },
             StmtKind::RefAssign { target, source } => {
-                let ExprKind::Variable(source) = source.kind else { return None };
+                let source = match source.kind {
+                    ExprKind::Variable(source) => source,
+                    ExprKind::ArrayAccess { array, index }
+                        if matches!(&array.kind, ExprKind::Variable(name) if globals::is_globals(name)) =>
+                    {
+                        globals::bind_write_variable(scope, *index, statements)?
+                    }
+                    _ => return None,
+                };
                 EvalStmt::ReferenceAssign { target: local_name(target)?, source: local_name(source)? }
             }
             StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
@@ -230,6 +248,7 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
             StmtKind::ExprStmt(value) => match value.kind {
                 ExprKind::Runtime(write) if matches!(write.as_ref(), RuntimeExpr::Write { .. }) => {
                     let RuntimeExpr::Write { target, operation } = *write else { unreachable!() };
+                    let target = globals::bind_write_target(scope, target, statements)?;
                     writes::lower_write(scope, target, operation)?
                 }
                 ExprKind::Closure { .. } => return None,
@@ -281,6 +300,7 @@ fn lower_unset(scope: &Scope<'_>, args: Vec<Expr>, statements: &mut Vec<EvalStmt
         return None;
     }
     for target in args {
+        let target = globals::bind_write_target(scope, target, statements)?;
         statements.push(match lower_expression(scope, target)? {
             EvalExpr::LoadVar(name) => EvalStmt::UnsetVar { name },
             EvalExpr::ArrayGet { array, index } => EvalStmt::UnsetArrayElement { array: *array, index: *index },

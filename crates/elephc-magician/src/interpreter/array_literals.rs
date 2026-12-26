@@ -178,6 +178,10 @@ fn eval_reference_array_element_value(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
+    if let EvalExpr::GlobalsEntry { key, alias: None } = value {
+        let variable = eval_globals_entry_variable(key, context, scope, values)?;
+        return eval_reference_array_element_value(&variable, context, scope, values);
+    }
     if let EvalExpr::LoadVar(local) = value {
         if let Some(reference) = eval_persistent_variable_reference(local, context, scope, values)? {
             return Ok((values.retain(reference)?, Some(EvalReferenceTarget::Cell { cell: reference })));

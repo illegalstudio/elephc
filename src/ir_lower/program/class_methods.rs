@@ -14,6 +14,7 @@ pub(super) fn lower_class_like_methods(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
+    globals_key_methods: &GlobalsKeyMethods,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
@@ -23,6 +24,7 @@ pub(super) fn lower_class_like_methods(
         statements,
         module,
         check_result,
+        globals_key_methods,
         constants,
         fiber_return_sigs,
     );
@@ -33,17 +35,14 @@ fn lower_class_like_methods_inner(
     statements: &[Stmt],
     module: &mut Module,
     check_result: &CheckResult,
+    globals_key_methods: &GlobalsKeyMethods,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
     for stmt in statements {
         match &stmt.kind {
             StmtKind::ClassDecl { name, methods, .. } => {
-                let methods = check_result
-                    .classes
-                    .get(name)
-                    .map(|class_info| class_info.method_decls.as_slice())
-                    .unwrap_or(methods.as_slice());
+                let methods = globals_key_methods.methods_to_lower(name, check_result, methods);
                 lower_methods_for_class_like(
                     name,
                     methods,
@@ -67,11 +66,7 @@ fn lower_class_like_methods_inner(
             StmtKind::EnumDecl { name, methods, .. } => {
                 // Enum methods are lowered like class methods on the case singleton; prefer the
                 // checker's flattened declarations (with `self` types resolved to the enum).
-                let methods = check_result
-                    .classes
-                    .get(name)
-                    .map(|class_info| class_info.method_decls.as_slice())
-                    .unwrap_or(methods.as_slice());
+                let methods = globals_key_methods.methods_to_lower(name, check_result, methods);
                 lower_methods_for_class_like(
                     name,
                     methods,
@@ -84,7 +79,7 @@ fn lower_class_like_methods_inner(
             StmtKind::NamespaceBlock { body, .. }
             | StmtKind::Synthetic(body)
             | StmtKind::IncludeOnceGuard { body, .. } => {
-                lower_class_like_methods_inner(body, module, check_result, constants, fiber_return_sigs);
+                lower_class_like_methods_inner(body, module, check_result, globals_key_methods, constants, fiber_return_sigs);
             }
             StmtKind::If {
                 then_body,
@@ -96,6 +91,7 @@ fn lower_class_like_methods_inner(
                     then_body,
                     module,
                     check_result,
+                    globals_key_methods,
                     constants,
                     fiber_return_sigs,
                 );
@@ -104,6 +100,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -113,6 +110,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -127,6 +125,7 @@ fn lower_class_like_methods_inner(
                     then_body,
                     module,
                     check_result,
+                    globals_key_methods,
                     constants,
                     fiber_return_sigs,
                 );
@@ -135,6 +134,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -144,7 +144,7 @@ fn lower_class_like_methods_inner(
             | StmtKind::DoWhile { body, .. }
             | StmtKind::For { body, .. }
             | StmtKind::Foreach { body, .. } => {
-                lower_class_like_methods_inner(body, module, check_result, constants, fiber_return_sigs);
+                lower_class_like_methods_inner(body, module, check_result, globals_key_methods, constants, fiber_return_sigs);
             }
             StmtKind::Switch { cases, default, .. } => {
                 for (_, body) in cases {
@@ -152,6 +152,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -161,6 +162,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -175,6 +177,7 @@ fn lower_class_like_methods_inner(
                     try_body,
                     module,
                     check_result,
+                    globals_key_methods,
                     constants,
                     fiber_return_sigs,
                 );
@@ -183,6 +186,7 @@ fn lower_class_like_methods_inner(
                         &catch.body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );
@@ -192,6 +196,7 @@ fn lower_class_like_methods_inner(
                         body,
                         module,
                         check_result,
+                        globals_key_methods,
                         constants,
                         fiber_return_sigs,
                     );

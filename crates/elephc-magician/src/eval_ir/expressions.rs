@@ -107,6 +107,14 @@ pub enum EvalExpr {
         target: EvalInstanceOfTarget,
     },
     LoadVar(String),
+    /// `$GLOBALS[key]`.
+    ///
+    /// Without `alias` it reads the global the key names. With `alias` it only binds that variable
+    /// to the global, for the write statement that follows, and yields null.
+    GlobalsEntry {
+        key: Box<EvalExpr>,
+        alias: Option<String>,
+    },
     /// `$name = value` in expression position, yielding the assigned value.
     ///
     /// The parser builds this for a simple variable target. Mutating statements keep their

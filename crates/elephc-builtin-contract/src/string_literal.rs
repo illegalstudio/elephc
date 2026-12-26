@@ -77,6 +77,19 @@ pub fn literal_bytes(value: &str) -> Vec<u8> {
     bytes
 }
 
+/// Spells the PHP variable name `bytes` the one way every name table uses.
+///
+/// The parser keeps `"\xC3\xA9"` as two byte markers and `"é"` as one char although both name the
+/// same variable. Valid UTF-8 becomes plain text here, and only other names keep byte markers.
+pub fn variable_name(bytes: &[u8]) -> String {
+    let mut name = String::with_capacity(bytes.len());
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.chars().for_each(|ch| push_literal_char(ch, &mut name)),
+        Err(_) => bytes.iter().for_each(|byte| push_escaped_byte(*byte, &mut name)),
+    }
+    name
+}
+
 /// Computes the PHP byte length of a literal string.
 ///
 /// Each private-use marker char (U+E000–U+E0FF) counts as 1 byte; all other
@@ -104,7 +117,7 @@ pub fn literal_byte_len(value: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_byte_len, literal_bytes, push_escaped_byte, push_literal_char};
+    use super::{literal_byte_len, literal_bytes, push_escaped_byte, push_literal_char, variable_name};
 
     /// Verifies high escaped byte round trips to single PHP byte.
     #[test]
@@ -121,6 +134,19 @@ mod tests {
     fn test_unicode_source_text_stays_utf8() {
         assert_eq!(literal_byte_len("😀"), 4);
         assert_eq!(literal_bytes("é"), vec![0xc3, 0xa9]);
+    }
+
+    /// Verifies escaped and plain spellings of one name agree, and that any byte string has a name.
+    #[test]
+    fn test_variable_names_have_one_spelling() {
+        let mut escaped = String::new();
+        push_escaped_byte(0xc3, &mut escaped);
+        push_escaped_byte(0xa9, &mut escaped);
+        assert_eq!(variable_name(&literal_bytes(&escaped)), "é");
+        for bytes in [&b"\xff"[..], b"a\xc3", "\u{e0ff}".as_bytes(), b""] {
+            assert_eq!(literal_bytes(&variable_name(bytes)), bytes);
+        }
+        assert_ne!(variable_name(b"\xff"), variable_name("\u{e0ff}".as_bytes()));
     }
 
     /// Verifies private use source text does not collide with byte markers.

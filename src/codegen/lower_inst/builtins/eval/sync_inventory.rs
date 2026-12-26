@@ -144,11 +144,19 @@ pub(super) fn push_eval_process_superglobal(
 /// Returns one unambiguous codegen type used for a program global, if available.
 pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
     let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
+    // A global that only literal fragments name has storage but no native access to infer from.
+    if !crate::superglobals::is_superglobal(name)
+        && !ctx.module.extern_globals.contains_key(name)
+        && ctx.module.eval_fragment_global_names.contains(name)
+    {
+        return Some(PhpType::Mixed);
+    }
     let mut inferred = None;
     for function in ctx
         .module
         .functions
         .iter()
+        .chain(ctx.module.class_methods.iter())
         .chain(ctx.module.closures.iter())
     {
         for inst in &function.instructions {
@@ -180,7 +188,25 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             }
         }
     }
-    inferred
+    inferred.or_else(|| is_fragment_only_superglobal(ctx, name).then_some(PhpType::Mixed))
+}
+
+/// Returns whether literal `eval` fragments name the superglobal `name` but no compiled code does.
+///
+/// Nothing creates such a superglobal at startup, so its storage is null until a fragment writes
+/// it. Under `--web` the request prelude creates every superglobal.
+fn is_fragment_only_superglobal(ctx: &FunctionContext<'_>, name: &str) -> bool {
+    !ctx.module.web
+        && crate::superglobals::is_superglobal(name)
+        && ctx.module.eval_fragment_global_names.contains(name)
+        && !ctx.module.functions.iter()
+            .chain(&ctx.module.class_methods)
+            .chain(&ctx.module.closures)
+            .flat_map(|function| &function.instructions)
+            .any(|inst| {
+                matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal)
+                    && global_instruction_name(ctx, inst) == Some(name)
+            })
 }
 
 /// Returns the global name referenced by a load/store-global instruction.
@@ -331,12 +357,38 @@ fn flush_eval_global_scope_with_mask(
         emit_owned_eval_scope_value(ctx.emitter, &global.ty);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED);
+        let flags = EVAL_SCOPE_FLAG_OWNED | EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT;
+        if global_keeps_written_marker(ctx, &global.name) {
+            // An undefined global must stay undefined in the fragment, not turn into null.
+            let undefined = ctx.next_label("eval_global_flush_undefined");
+            let done = ctx.next_label("eval_global_flush_done");
+            crate::codegen::lower_inst::globals_constants::load_global_written_marker(ctx, &global.name);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, &undefined);
+            emit_eval_global_scope_set(ctx, global, flags);
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&undefined);
+            emit_eval_global_scope_set(ctx, global, flags | EVAL_SCOPE_FLAG_UNDEFINED_IF_NULL);
+            ctx.emitter.label(&done);
+        } else {
+            emit_eval_global_scope_set(ctx, global, flags);
+        }
         if let Some(skip) = skip {
             ctx.emitter.label(&skip);
         }
     }
     Ok(())
+}
+
+/// Returns whether every store to the global `name` maintains its written marker.
+///
+/// Superglobals and the process globals are populated by startup code that sets no marker. A
+/// superglobal that only literal fragments name has no such code: the reload after `eval()` is
+/// its only store.
+pub(super) fn global_keeps_written_marker(ctx: &FunctionContext<'_>, name: &str) -> bool {
+    if crate::superglobals::is_superglobal(name) {
+        return is_fragment_only_superglobal(ctx, name);
+    }
+    !matches!(name, "argc" | "argv")
 }
 
 /// Branches when the saved conservative access mask does not select one PHP variable name.

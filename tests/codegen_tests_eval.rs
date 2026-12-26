@@ -33,6 +33,7 @@ mod codegen {
     mod eval_constructors;
     mod eval_reflection_invocation;
     mod eval_global_scope;
+    mod eval_globals_access;
     mod eval_escape_guard;
     mod eval_emission_size;
     mod eval_fragment_constructs;

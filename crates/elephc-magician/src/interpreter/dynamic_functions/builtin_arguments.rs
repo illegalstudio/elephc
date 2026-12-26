@@ -27,6 +27,10 @@ pub(super) fn reference(
     expr: &EvalExpr, context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if let EvalExpr::GlobalsEntry { key, alias: None } = expr {
+        let variable = eval_globals_entry_variable(key, context, scope, values)?;
+        return reference(&variable, context, scope, values);
+    }
     let EvalExpr::LoadVar(name) = expr else { return Err(EvalStatus::UnsupportedConstruct); };
     let reference = eval_persistent_variable_reference(name, context, scope, values)?
         .ok_or(EvalStatus::UnsupportedConstruct)?;

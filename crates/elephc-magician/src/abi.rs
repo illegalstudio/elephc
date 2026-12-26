@@ -33,6 +33,8 @@ pub const SCOPE_FLAG_OWNED: u32 = 1 << 4;
 pub const SCOPE_FLAG_NATIVE_SNAPSHOT: u32 = 1 << 5;
 /// A native PHP name was detached by unset, including when eval subsequently rebound it.
 pub const SCOPE_FLAG_NATIVE_DETACHED: u32 = 1 << 6;
+/// Scope-set input flag: native code never defined this global, so a null cell means "undefined".
+pub const SCOPE_FLAG_UNDEFINED_IF_NULL: u32 = 1 << 7;
 
 /// Result storage written by `__elephc_eval_execute`.
 #[repr(C)]

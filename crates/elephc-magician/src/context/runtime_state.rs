@@ -406,12 +406,25 @@ impl ElephcEvalContext {
         self.eval_backtrace_boundaries.pop();
     }
 
-    /// Reports whether an `eval()` call (bridge or nested) is executing in this context.
+    /// Enters an `eval()` call made by compiled code, which installed the global scope handle.
+    pub(crate) fn begin_native_eval(&mut self) {
+        self.native_eval_depth += 1;
+        self.push_eval_backtrace_boundary();
+    }
+
+    /// Leaves an `eval()` call entered with `begin_native_eval()`.
+    pub(crate) fn end_native_eval(&mut self) {
+        self.pop_eval_backtrace_boundary();
+        self.native_eval_depth = self.native_eval_depth.saturating_sub(1);
+    }
+
+    /// Reports whether an `eval()` call made by compiled code is executing in this context.
     ///
     /// The native frame that installed the global scope handle is alive for the whole call,
-    /// whereas a context a callback retains can outlive that frame and its scopes.
+    /// whereas a context a callback retains can outlive that frame and its scopes. An `eval()`
+    /// nested in such a callback has a backtrace boundary, but no live frame behind the scope.
     pub(crate) fn in_eval_execution(&self) -> bool {
-        !self.eval_backtrace_boundaries.is_empty()
+        self.native_eval_depth > 0
     }
 
     /// Stores the non-owned global scope handle used by eval `global` aliases.

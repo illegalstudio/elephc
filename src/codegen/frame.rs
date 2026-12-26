@@ -1103,6 +1103,10 @@ fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
             continue;
         }
         let symbol = ir_global_symbol(&name);
+        // Functions emitted after main can be the only users of a global that eval fragments name.
+        if ctx.module.eval_fragment_global_names.contains(&name) {
+            ctx.data.add_comm(symbol.clone(), 8);
+        }
         if !ctx.data.has_comm(&symbol) {
             continue;
         }

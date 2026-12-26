@@ -86,6 +86,20 @@ pub(crate) fn release_scope_cell(cell: RuntimeCellHandle) -> Option<RuntimeCellH
     }
 }
 
+/// Returns whether a native scope cell is absent or holds PHP null.
+pub(crate) fn scope_cell_is_null(cell: RuntimeCellHandle) -> bool {
+    if cell.as_ptr().is_null() { return true; }
+    #[cfg(not(test))]
+    {
+        use crate::interpreter::RuntimeValueOps;
+        crate::runtime_hooks::ElephcRuntimeOps::new().is_null(cell).unwrap_or(false)
+    }
+    #[cfg(test)]
+    {
+        false
+    }
+}
+
 /// Clears optional result storage before an ABI call writes a result.
 pub(crate) unsafe fn clear_result(out: *mut ElephcEvalResult) {
     if !out.is_null() {

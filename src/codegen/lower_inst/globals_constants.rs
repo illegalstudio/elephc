@@ -329,7 +329,7 @@ fn global_written_symbol(name: &str) -> String {
 }
 
 /// Emits a write of `value` to a program global's written marker.
-fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
+pub(super) fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
     let marker = global_written_symbol(name);
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, value);
@@ -345,10 +345,15 @@ pub(super) fn lower_global_written(
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("global_written missing result value"))?;
-    let marker = global_written_symbol(&name);
+    load_global_written_marker(ctx, &name);
+    ctx.store_result_value(result)
+}
+
+/// Loads a program global's written marker into the integer result register.
+pub(super) fn load_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str) {
+    let marker = global_written_symbol(name);
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
-    ctx.store_result_value(result)
 }
 
 /// Lowers the `mark_global_written` marker set used by a `global` declaration.

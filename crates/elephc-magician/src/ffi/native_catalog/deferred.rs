@@ -160,6 +160,7 @@ impl<F: FnMut(RuntimeCellHandle) -> Option<u64>> NumericProof<'_, F> {
     fn binding(&mut self, name: &str, allow_missing: bool) -> bool {
         if matches!(name, "this" | "GLOBALS" | "_SESSION")
             || crate::eval_ir::EVAL_CLI_POPULATED_SUPERGLOBALS.contains(&name)
+            || crate::eval_ir::is_globals_variable(name)
             || self.scope.is_global_alias(name) || self.scope.reference_target(name).is_some()
             || self.scope.local_type(name).is_some() { return false; }
         if self.assigned.contains(name) { return true; }

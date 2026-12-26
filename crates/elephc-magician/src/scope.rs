@@ -146,6 +146,10 @@ pub struct ElephcEvalScope {
     native_detached_names: HashSet<String>,
     aot_visible_names: HashSet<String>,
     global_aliases: HashMap<String, String>,
+    /// Newline-separated names of program variables this global scope holds no storage for.
+    unreachable_globals: &'static str,
+    /// Whether a function frame owns this global scope, which then ends with the frame.
+    is_function_global_scope: bool,
     reference_targets: HashMap<String, EvalReferenceTarget>,
     generation: u64,
 }
@@ -160,6 +164,8 @@ impl ElephcEvalScope {
             native_detached_names: HashSet::new(),
             aot_visible_names: HashSet::new(),
             global_aliases: HashMap::new(),
+            unreachable_globals: "",
+            is_function_global_scope: false,
             reference_targets: HashMap::new(),
             generation: 0,
         }
@@ -498,6 +504,37 @@ impl ElephcEvalScope {
         self.global_aliases.insert(name.into(), global_name.into());
     }
 
+    /// Marks this as a function frame's global scope, which cannot reach the program variables
+    /// `names` and outlives no value that native code did not share with it.
+    pub fn set_unreachable_globals(&mut self, names: &'static str) {
+        self.unreachable_globals = names;
+        self.is_function_global_scope = true;
+    }
+
+    /// Returns whether a write that creates the global `name` here would be lost with the frame.
+    pub(crate) fn loses_global_write(&self, name: &str) -> bool {
+        self.is_function_global_scope && !self.aot_visible_names.contains(name)
+    }
+
+    /// Returns whether `name` is a program variable this global scope holds no storage for.
+    pub fn is_unreachable_global(&self, name: &str) -> bool {
+        self.unreachable_globals.split('\n').any(|candidate| !name.is_empty() && candidate == name)
+    }
+
+    /// Takes the targets of the `$GLOBALS` writes that are in progress, leaving none.
+    ///
+    /// The alias of such a write belongs to its lowered statement, so running the same code again
+    /// in this scope before the write is done would otherwise retarget it.
+    pub(crate) fn take_globals_write_targets(&mut self) -> Vec<(String, String)> {
+        self.global_aliases.extract_if(|alias, _| crate::eval_ir::is_globals_variable(alias)).collect()
+    }
+
+    /// Puts back the targets `take_globals_write_targets` returned, dropping any bound since.
+    pub(crate) fn restore_globals_write_targets(&mut self, targets: Vec<(String, String)>) {
+        self.global_aliases.retain(|alias, _| !crate::eval_ir::is_globals_variable(alias));
+        self.global_aliases.extend(targets);
+    }
+
     /// Removes a variable's global alias marker after local `unset()`.
     pub fn clear_global_alias(&mut self, name: &str) {
         self.global_aliases.remove(name);
@@ -508,9 +545,32 @@ impl ElephcEvalScope {
         self.global_aliases.contains_key(name)
     }
 
-    /// Returns the target global name for a local alias.
-    pub fn global_alias_target(&self, name: &str) -> Option<&str> {
-        self.global_aliases.get(name).map(String::as_str)
+    /// Returns the target global name for a local alias or a `$GLOBALS` element variable.
+    pub fn global_alias_target<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        crate::eval_ir::globals_entry_name(name)
+            .or_else(|| self.global_aliases.get(name).map(String::as_str))
+    }
+
+    /// Returns the variables aliased to the global `global_name`, in stable name order.
+    pub(crate) fn aliases_of_global(&self, global_name: &str) -> Vec<String> {
+        let mut aliases = self.global_aliases.iter()
+            .filter(|(_, target)| *target == global_name)
+            .map(|(alias, _)| alias.clone())
+            .collect::<Vec<_>>();
+        aliases.sort();
+        aliases
+    }
+
+    /// Returns another visible variable in the PHP reference group of `name`, if any.
+    pub(crate) fn other_reference_name(&self, name: &str) -> Option<String> {
+        let entry = self.entry(name).filter(|entry| entry.flags().is_visible() && entry.flags().by_ref)?;
+        self.entries.iter()
+            .filter(|(other, candidate)| {
+                *other != name && candidate.flags().is_visible() && candidate.flags().by_ref
+                    && candidate.cell() == entry.cell()
+            })
+            .map(|(other, _)| other.clone())
+            .min()
     }
 
     /// Returns the names of entries dirtied since the last synchronization.

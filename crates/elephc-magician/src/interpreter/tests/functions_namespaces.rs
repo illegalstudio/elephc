@@ -362,14 +362,14 @@ fn execute_program_superglobals_resolve_through_the_global_scope() {
     let server = values.array_set(server, key, value).expect("seed server array");
     global_scope.set("_SERVER", server, ScopeCellOwnership::Owned);
     context.set_global_scope(&mut global_scope);
-    context.push_eval_backtrace_boundary();
+    context.begin_native_eval();
 
     let result = execute_program_with_context(&mut context, &program, &mut scope, &mut values)
         .expect("execute eval ir");
     let mut other_scope = ElephcEvalScope::new();
     let written = execute_program_with_context(&mut context, &reread, &mut other_scope, &mut values)
         .expect("execute second eval ir");
-    context.pop_eval_backtrace_boundary();
+    context.end_native_eval();
 
     assert_eq!(values.output, "v");
     assert_eq!(values.get(result), FakeValue::Bool(true));
@@ -408,7 +408,7 @@ fn execute_program_superglobal_unset_reaches_the_global_scope() {
     let get = values.assoc_new(0).expect("allocate the program's $_GET");
     global_scope.set("_GET", get, ScopeCellOwnership::Owned);
     context.set_global_scope(&mut global_scope);
-    context.push_eval_backtrace_boundary();
+    context.begin_native_eval();
 
     let mut results = Vec::new();
     for program in [&unset_get, &read_get, &unset_server, &read_server] {
@@ -418,7 +418,7 @@ fn execute_program_superglobal_unset_reaches_the_global_scope() {
                 .expect("execute eval ir"),
         );
     }
-    context.pop_eval_backtrace_boundary();
+    context.end_native_eval();
 
     for result in results {
         assert_eq!(values.get(result), FakeValue::Bool(false));

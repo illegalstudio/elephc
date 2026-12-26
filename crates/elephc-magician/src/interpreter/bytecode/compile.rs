@@ -175,6 +175,10 @@ impl<'a> Compiler<'a> {
 
     /// Reserves a local slot for a name, reusing a parameter or earlier assignment.
     fn local(&mut self, name: &str) -> Result<u16, CompileGap> {
+        // A `$GLOBALS` element lives in the global scope, like the names of a `global` statement.
+        if crate::eval_ir::is_globals_variable(name) {
+            return Err(CompileGap::new("Globals"));
+        }
         if let Some(index) = self.local_index.get(name) {
             return Ok(*index);
         }
@@ -503,6 +507,7 @@ impl<'a> Compiler<'a> {
             EvalExpr::Throw(_) => Err(CompileGap::new("ThrowExpression")),
             EvalExpr::ConstantPropertyReceiver { .. } => Err(CompileGap::new("ConstantPropertyReceiver")),
             EvalExpr::Match { .. } => Err(CompileGap::new("Match")),
+            EvalExpr::GlobalsEntry { .. } => Err(CompileGap::new("Globals")),
             EvalExpr::Clone(_) => Err(CompileGap::new("Clone")),
             EvalExpr::NamespacedCall { .. } => Err(CompileGap::new("NamespacedCall")),
             EvalExpr::NamespacedConstFetch { .. } => Err(CompileGap::new("NamespacedConstFetch")),

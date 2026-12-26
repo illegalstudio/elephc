@@ -298,6 +298,7 @@ use ascii_folds::*;
 #[allow(unused_imports)]
 use public_utilities::*;
 
+pub(crate) use scope_reads::variable_names;
 #[allow(unused_imports)]
 pub(crate) use planning::{
     eir_function_name, eir_scope_function_name, parse_literal_fragment,
