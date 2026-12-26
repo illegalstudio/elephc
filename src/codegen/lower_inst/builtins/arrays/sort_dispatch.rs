@@ -345,6 +345,9 @@ pub(super) fn lower_user_sort_static_callback(
         "__rt_hash_uksort_boxed"
     } else if name == "uksort" {
         "__rt_hash_uksort"
+    } else if elem_ty == PhpType::Mixed {
+        // Mixed entries store each value under its own tag: the runtime boxes each one.
+        "__rt_hash_uasort_boxed"
     } else {
         "__rt_hash_uasort"
     };
@@ -474,7 +477,8 @@ fn hash_preserving_user_sort(
 /// Returns the type the user comparator receives for a hash-preserving sort.
 ///
 /// `uksort` compares integer keys raw, or `mixed` keys (integers and strings side by side) as
-/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads.
+/// boxed cells through `__rt_hash_uksort_boxed`. `uasort` compares 8-byte value payloads raw,
+/// or `mixed` values as boxed cells through `__rt_hash_uasort_boxed`.
 /// Statically string keys and string values stay unsupported: the comparator ABI for those is
 /// two registers per operand.
 fn hash_user_sort_compared_type(

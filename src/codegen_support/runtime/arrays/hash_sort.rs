@@ -13,7 +13,9 @@
 //! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
-//! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
+//! - `uksort()` over `mixed` keys and `uasort()` over `mixed` values box both operands per
+//!   comparison: a hash entry stores its value under its own tag, so its payload word is not a
+//!   `Mixed` cell the comparator could read. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
 //!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
 //!   compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers can clobber
@@ -82,16 +84,19 @@ pub(super) const MODE_USER_KEY: i64 = 4;
 /// Mode word for `uasort()`: user comparator over entry values, ascending as the callback reports.
 pub(super) const MODE_USER_VALUE: i64 = 6;
 
-/// Mode bit asking a user key comparator for boxed keys instead of raw key words.
+/// Mode bit asking a user comparator for boxed operands instead of raw entry words.
 ///
-/// A hash whose keys are statically `mixed` holds integer and string keys side by side, so its
-/// comparator takes `mixed` parameters. Each comparison boxes both keys with
-/// `__rt_mixed_from_value` (an integer key as an int, a string key as a copied string), passes
-/// the boxes borrowed, and releases them once the comparator returns.
-pub(super) const MODE_USER_BOXED_KEYS: i64 = 16;
+/// A hash whose keys or values are statically `mixed` holds differently tagged operands side by
+/// side, so its comparator takes `mixed` parameters. Each comparison reads both operands with
+/// `__rt_hash_sort_triple`, boxes them with `__rt_mixed_from_value` (which copies a string and
+/// retains a container), passes the boxes borrowed, and releases them once the comparator returns.
+pub(super) const MODE_USER_BOXED: i64 = 16;
 
 /// Mode word for `uksort()` over a hash with `mixed` keys.
-pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED_KEYS;
+pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED;
+
+/// Mode word for `uasort()` over a hash with `mixed` values.
+pub(super) const MODE_USER_VALUE_BOXED: i64 = MODE_USER_VALUE | MODE_USER_BOXED;
 
 /// The case-folded selectors sit directly above their base. That is what lets the key-sort
 /// entry stub add `SORT_FLAG_CASE` into the selector instead of branching on it.
@@ -140,7 +145,7 @@ const USER_PENDING: usize = 32;
 const USER_SAVED_CALLBACK: usize = 40;
 /// Frame offset of the caller's value of the capture-environment register.
 const USER_SAVED_ENVIRONMENT: usize = 48;
-/// Frame offsets of a boxed-key sort's two in-flight key boxes, left then right. The left slot
+/// Frame offsets of a boxed sort's two in-flight operand boxes, left then right. The left slot
 /// is the lower address: the box register holds its address and the right box sits 8 bytes above.
 const USER_BOXES: [usize; 2] = [64, 56];
 /// Frame offset of the caller's value of the box register.
@@ -150,7 +155,7 @@ const USER_SAVED_BOX_REG: usize = 72;
 ///
 /// Input: first argument the hash, second the comparator, third the optional capture
 /// environment. The comparator and environment live in callee-saved registers (`r12`/`r13`,
-/// `x19`/`x20`) across every comparison and are restored before returning. A boxed-key entry
+/// `x19`/`x20`) across every comparison and are restored before returning. A boxed entry
 /// also points `x21` at its in-flight box slots on AArch64, and passes their address as the
 /// engine's fourth argument on x86_64. The entry allocates
 /// one order word per live entry and passes it to the engine in the third argument. If the
@@ -165,7 +170,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
         Arch::X86_64 => ("r12", "r13", "rdi"),
         Arch::AArch64 => ("x19", "x20", "x1"),
     };
-    let box_reg = boxed_keys_reg(emitter);
+    let box_reg = boxed_operands_reg(emitter);
     let boxes_arg = abi::int_arg_reg_name(emitter.target, 3);
     let caught = format!("{label}_caught");
     emitter.blank();
@@ -191,9 +196,9 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::store_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::store_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
     abi::store_at_offset(emitter, table, USER_TABLE);
-    let boxed = mode & MODE_USER_BOXED_KEYS != 0;
+    let boxed = mode & MODE_USER_BOXED != 0;
     if boxed {
-        // The comparison records its in-flight key boxes in this frame, through the box register.
+        // The comparison records its in-flight operand boxes in this frame, through the box register.
         if let Some(box_reg) = box_reg {
             abi::store_at_offset(emitter, box_reg, USER_SAVED_BOX_REG);
             abi::emit_frame_slot_address(emitter, box_reg, USER_BOXES[0]);
@@ -267,7 +272,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::store_at_offset(emitter, result, USER_PENDING);
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
     if boxed {
-        // The comparator threw while both key boxes were live: release them here.
+        // The comparator threw while both operand boxes were live: release them here.
         for slot in USER_BOXES {
             abi::load_at_offset(emitter, result, slot);
             abi::emit_call_label(emitter, "__rt_decref_mixed");
@@ -290,14 +295,14 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::emit_jump(emitter, "__rt_throw_current");
 }
 
-/// Returns the callee-saved register through which a boxed-key comparison reaches its entry's
+/// Returns the callee-saved register through which a boxed comparison reaches its entry's
 /// in-flight box slots, if the target has one that survives compiled PHP code.
 ///
 /// AArch64 uses `x21`: callee-saved, so it survives the comparator, and saved per context by
 /// fiber switches. On x86_64, compiled frames restore only `rbx` and `r12` (the comparator), and
 /// compiled code and runtime helpers can clobber `r13`-`r15`, so there the slot address travels
 /// as the engine's fourth argument instead.
-fn boxed_keys_reg(emitter: &Emitter) -> Option<&'static str> {
+fn boxed_operands_reg(emitter: &Emitter) -> Option<&'static str> {
     match emitter.target.arch {
         Arch::X86_64 => None,
         Arch::AArch64 => Some("x21"),
@@ -356,7 +361,12 @@ mod tests {
             let engine = section(&asm, "__rt_hash_sort_links:\n");
             assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
             assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
-            for label in ["__rt_hash_uasort", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
+            for label in [
+                "__rt_hash_uasort",
+                "__rt_hash_uasort_boxed",
+                "__rt_hash_uksort",
+                "__rt_hash_uksort_boxed",
+            ] {
                 let what = format!("{name} {label}");
                 let entry = section(&asm, &format!("{label}:\n"));
                 let caught_label = format!("{label}_caught:");
