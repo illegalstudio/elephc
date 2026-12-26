@@ -1192,6 +1192,87 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/set") {
     );
 }
 
+/// Verifies the system logger a request opened is closed at the end of that request, as
+/// php-src's request shutdown does since GH-24308: the next request's `syslog()` opens the log
+/// again as `php`, without the first request's `LOG_PERROR`, so only the first entry reaches the
+/// worker's stderr.
+#[test]
+fn web_reset_closes_syslog_between_requests() {
+    let dir = make_test_dir("web_reset_syslog");
+    let src = r#"<?php
+if (($_SERVER["REQUEST_URI"] ?? "") === "/open") {
+    openlog("web-syslog", LOG_PERROR, LOG_USER);
+}
+syslog(LOG_ERR, "entry of " . ($_SERVER["REQUEST_URI"] ?? ""));
+echo "logged";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create syslog stderr capture");
+    let mut child = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn syslog server");
+    wait_until_ready(&addr);
+    let first = http_get(&addr, "/open");
+    let second = http_get(&addr, "/next");
+    let pid = child.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = child.wait();
+    let logged = fs::read_to_string(&stderr_path).expect("read syslog stderr");
+    assert!(first.ends_with("logged") && second.ends_with("logged"), "responses: {first:?} {second:?}");
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
+/// Verifies the application lifecycle closes the system logger at the end of each request too:
+/// the retained application survives, but the log its first request opened with `LOG_PERROR`
+/// does not, so the second request's entry never reaches the worker's stderr.
+#[test]
+fn web_application_closes_syslog_between_requests() {
+    let dir = make_test_dir("web_application_syslog");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+class LogApplication implements WorkerApplication {
+    public function handle(Request $request): void {
+        $uri = $_SERVER["REQUEST_URI"] ?? "";
+        if ($uri === "/open") {
+            openlog("web-app-syslog", LOG_PERROR, LOG_USER);
+        }
+        syslog(LOG_ERR, "entry of " . $uri);
+        echo "logged";
+    }
+    public function shutdown(): void {}
+}
+Worker::register(new LogApplication());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create syslog stderr capture");
+    let mut child = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn syslog application server");
+    wait_until_ready(&addr);
+    let first = http_get(&addr, "/open");
+    let second = http_get(&addr, "/next");
+    let pid = child.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = child.wait();
+    let logged = fs::read_to_string(&stderr_path).expect("read syslog stderr");
+    assert!(first.ends_with("logged") && second.ends_with("logged"), "responses: {first:?} {second:?}");
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
 /// Verifies state created by a destructor during the request reset cannot survive into
 /// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
 /// this destructor re-opens an output buffer and publishes a fresh stream context after

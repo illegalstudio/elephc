@@ -1,0 +1,163 @@
+//! Purpose:
+//! End-to-end tests for `openlog()`, `syslog()` and `closelog()`.
+//!
+//! Called from:
+//! - `cargo test --test codegen_tests_core test_core_syslog_`.
+//!
+//! Key details:
+//! - The fixtures open the log with `LOG_PERROR`, so the C library copies each entry to stderr,
+//!   which the tests read. glibc writes `<prefix>: <entry>`; other C libraries may decorate the
+//!   line, so the tests compare the whole stderr on Linux and look for the entries elsewhere.
+//! - The expectations follow PHP 8.5.13 and later: a `syslog()` after `closelog()` opens the log
+//!   again as `php` without `LOG_PERROR` (php-src's GH-24308 fix), so nothing reaches stderr.
+//!   PHP 8.5.10 printed those entries under the program's name; PHP 8.6 refuses a NUL byte in
+//!   the prefix, which PHP 8.5 passes to the C library, which reads the prefix up to it. The
+//!   other lines match `php -n` 8.5.10 and 8.6.0 on the same fixtures.
+
+use crate::support::*;
+
+/// Checks the captured stderr: the exact glibc lines on Linux, the entries elsewhere, and none
+/// of the entries that must not reach stderr.
+fn assert_logged(stderr: &str, linux: &str, entries: &[&str], absent: &[&str]) {
+    if cfg!(target_os = "linux") {
+        assert_eq!(stderr, linux);
+    }
+    for entry in entries {
+        assert!(stderr.contains(entry), "missing entry {entry:?} in {stderr:?}");
+    }
+    for entry in absent {
+        assert!(!stderr.contains(entry), "unexpected entry {entry:?} in {stderr:?}");
+    }
+}
+
+/// Verifies `syslog()` writes control bytes as `\xNN` and splits entries on newlines, keeps `%`
+/// literal, binds coercively, opens the log again as `php` after `closelog()`, and that
+/// `openlog()` keeps an object prefix's text and reads a prefix up to its NUL byte.
+#[test]
+fn test_core_syslog_filters_entries_and_reopens_after_close() {
+    let out = compile_and_run_capture(r##"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+class Name { public function __toString(): string { return "from object"; } }
+var_dump(openlog("t", LOG_PERROR, LOG_USER));
+var_dump(syslog(LOG_WARNING, "a\tb\nc\x00dé\r!%s%m\x7f"));
+var_dump(syslog(LOG_ERR, ""), syslog(LOG_ERR, "x\n"));
+var_dump(syslog(LOG_ERR, new Name()), syslog("3", 42), syslog(LOG_ERR, 1.5), syslog(LOG_ERR, true));
+var_dump(syslog(null, null));
+var_dump(openlog(new Name(), LOG_PERROR, LOG_USER), syslog(LOG_ERR, "object prefix"));
+var_dump(closelog());
+var_dump(syslog(LOG_ERR, "after close"));
+var_dump(closelog(), closelog());
+var_dump(openlog("a\0b", LOG_PERROR, LOG_USER), syslog(LOG_ERR, "nul prefix"));"##);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    let deprecations = "[8192] syslog(): Passing null to parameter #1 ($priority) of type int is deprecated\n\
+                        [8192] syslog(): Passing null to parameter #2 ($message) of type string is deprecated\n";
+    assert_eq!(out.stdout, format!("{}{deprecations}{}", "bool(true)\n".repeat(8), "bool(true)\n".repeat(9)));
+    assert_logged(
+        &out.stderr,
+        "t: a\\x09b\nt: c\\x00dé\\x0d!%s%m\\x7f\nt: \nt: x\nt: \nt: from object\nt: 42\nt: 1.5\nt: 1\nt: \n\
+         from object: object prefix\na: nul prefix\n",
+        &["a\\x09b", "c\\x00dé\\x0d!%s%m\\x7f", "from object", "object prefix", "nul prefix"],
+        &["after close"],
+    );
+}
+
+/// Verifies the arguments bind left to right with PHP's `TypeError`s and deprecation, and that
+/// first-class callables, `call_user_func()`, `call_user_func_array()` with named entries, a
+/// spread, named arguments, a run-time name, a case-insensitive name and `eval()` reach the
+/// same logger.
+#[test]
+fn test_core_syslog_binds_like_php_through_every_call_form() {
+    let out = compile_and_run_capture(r##"<?php
+function pick(mixed $v): mixed { return $v; }
+foreach ([
+    fn() => openlog(pick([]), 0, 0),
+    fn() => openlog("p", pick("x"), 0),
+    fn() => openlog("p", 0, pick(new stdClass())),
+    fn() => syslog(pick("x"), "m"),
+    fn() => syslog(LOG_ERR, pick([])),
+    fn() => syslog(pick("x"), new stdClass()),
+] as $f) {
+    try { $f(); echo "ok\n"; } catch (\TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+var_dump(openlog(null, LOG_PERROR, LOG_USER));
+$log = syslog(...);
+var_dump($log(LOG_ERR, "first-class"));
+var_dump(call_user_func('syslog', LOG_ERR, "call_user_func"));
+var_dump(call_user_func_array('openlog', ['prefix' => 'named', 'flags' => LOG_PERROR, 'facility' => LOG_USER]));
+var_dump(syslog(...[LOG_ERR, "spread"]), syslog(message: "named arguments", priority: LOG_ERR));
+$name = pick("closelog");
+var_dump($name());
+$name = pick("syslog");
+var_dump($name(LOG_ERR, "dynamic after close"));
+var_dump(\SYSLOG(LOG_ERR, "upper case"));
+eval('openlog("ev", LOG_PERROR, LOG_USER); var_dump(syslog(LOG_ERR, "from eval"), closelog());');"##);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "\
+         TypeError: openlog(): Argument #1 ($prefix) must be of type string, array given\n\
+         TypeError: openlog(): Argument #2 ($flags) must be of type int, string given\n\
+         TypeError: openlog(): Argument #3 ($facility) must be of type int, stdClass given\n\
+         TypeError: syslog(): Argument #1 ($priority) must be of type int, string given\n\
+         TypeError: syslog(): Argument #2 ($message) must be of type string, array given\n\
+         TypeError: syslog(): Argument #1 ($priority) must be of type int, string given\n\
+         [8192] openlog(): Passing null to parameter #1 ($prefix) of type string is deprecated\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         ");
+    assert_logged(
+        &out.stderr,
+        ": first-class\n: call_user_func\nnamed: spread\nnamed: named arguments\nev: from eval\n",
+        &["first-class", "call_user_func", "spread", "named arguments", "from eval"],
+        &["dynamic after close", "upper case"],
+    );
+}
+
+/// Verifies `strict_types=1` refuses every value but the declared type, `Stringable` objects
+/// and `null` included, for direct calls and first-class callables.
+#[test]
+fn test_core_syslog_strict_types() {
+    let out = compile_and_run_capture(r##"<?php
+declare(strict_types=1);
+function pick(mixed $v): mixed { return $v; }
+class Name { public function __toString(): string { return "from object"; } }
+foreach ([
+    fn() => openlog(pick(1), LOG_PERROR, LOG_USER),
+    fn() => openlog("p", pick("32"), LOG_USER),
+    fn() => openlog("p", LOG_PERROR, pick(8.0)),
+    fn() => syslog(pick(true), "m"),
+    fn() => syslog(LOG_ERR, pick(new Name())),
+    fn() => syslog(LOG_ERR, pick(null)),
+] as $f) {
+    try { $f(); echo "ok\n"; } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$open = openlog(...);
+$object = new stdClass();
+try { $open(pick([]), pick("x"), $object); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+$log = syslog(...);
+try { $log(pick("x"), $object); } catch (\TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(openlog("strict", LOG_PERROR, LOG_USER), syslog(LOG_ERR, "strict"), closelog());"##);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "\
+         openlog(): Argument #1 ($prefix) must be of type string, int given\n\
+         openlog(): Argument #2 ($flags) must be of type int, string given\n\
+         openlog(): Argument #3 ($facility) must be of type int, float given\n\
+         syslog(): Argument #1 ($priority) must be of type int, true given\n\
+         syslog(): Argument #2 ($message) must be of type string, Name given\n\
+         syslog(): Argument #2 ($message) must be of type string, null given\n\
+         openlog(): Argument #1 ($prefix) must be of type string, array given\n\
+         syslog(): Argument #1 ($priority) must be of type int, string given\n\
+         bool(true)\n\
+         bool(true)\n\
+         bool(true)\n\
+         ");
+    assert_logged(&out.stderr, "strict: strict\n", &["strict"], &[]);
+}
