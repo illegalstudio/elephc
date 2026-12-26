@@ -33,6 +33,9 @@ pub(crate) enum RuntimeCallableSelector<'a> {
 #[derive(Clone)]
 pub(crate) struct RuntimeStaticMethodCallableCase {
     pub(crate) class_name: String,
+    /// Runtime class id an object receiver (`[$obj, 'method']`) must carry to select this case.
+    /// `None` for a class-name alias, whose primary case already matches the same objects.
+    pub(crate) receiver_class_id: Option<u64>,
     pub(crate) method_name: String,
     pub(crate) case: RuntimeCallableCase,
 }

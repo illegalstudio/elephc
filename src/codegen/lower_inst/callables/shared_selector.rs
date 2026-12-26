@@ -462,6 +462,36 @@ mod tests {
             );
         }
     }
+    /// `$object::method()` selects a static method by the receiver's runtime class id on every
+    /// target, with one object arm per class so an override is reachable.
+    #[test]
+    fn object_receivers_select_static_methods_on_every_target() {
+        let source = "<?php
+            class P { public static function late(mixed $c): string { return 'P'; } }
+            class Q extends P { public static function late(mixed $c): string { return 'Q'; } }
+            function call(P $o): string { return $o::late(1); }
+            echo call(new P), call(new Q);";
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let module = crate::ir_lower::tests::lower_source_at_for_target(
+                source,
+                std::path::Path::new("main.php"),
+                std::path::Path::new("."),
+                Target::parse(name).unwrap(),
+            );
+            let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            let body = function_body(&assembly, "call");
+            for class in ["P", "Q"] {
+                let class_id = module.class_infos[class].class_id;
+                let load = if name.ends_with("x86_64") {
+                    format!("mov r10, {class_id}\n")
+                } else {
+                    format!("mov x11, #{class_id}\n")
+                };
+                assert!(body.contains(&load), "{name}: no object receiver arm for {class}");
+            }
+        }
+    }
+
     /// Invoking a `?Closure` value needs no candidate selector, so a program whose only dynamic
     /// call goes through one links neither the argument normalizer nor any builtin wrapper.
     #[test]

@@ -2394,6 +2394,7 @@ fn runtime_static_method_descriptor_cases_with_scope(
         };
         let static_case = callable_dispatch::RuntimeStaticMethodCallableCase {
             class_name,
+            receiver_class_id: Some(class_id),
             method_name,
             case,
         };
@@ -2425,6 +2426,7 @@ fn push_static_method_case(
         let mut alias = case.clone();
         alias.case.php_name = Some(format!("{}::{}", visible, case.method_name));
         alias.class_name = visible;
+        alias.receiver_class_id = None;
         alias
     });
     cases.push(case);
@@ -2803,14 +2805,32 @@ fn emit_branch_if_runtime_array_instance_mismatch(
     );
 }
 
-/// Branches unless saved mixed slots match a public static-method callable case.
+/// Branches unless saved mixed slots match a static-method callable case.
+///
+/// The receiver is either a class-name string (`['P', 'make']`) or an object (`[$p, 'make']`,
+/// which `$p::make()` desugars to). An object matches on its exact runtime class id: every class
+/// has a case for each static method it inherits, so a subclass selects its own override and
+/// keeps its own late static binding. The object is only a selector and is not captured.
 fn emit_branch_if_mixed_static_case_mismatch(
     ctx: &mut FunctionContext<'_>,
     case: &callable_dispatch::RuntimeStaticMethodCallableCase,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_STRING, next_label);
     emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, next_label);
+    let receiver_matched = ctx.next_label("callable_array_static_receiver_match");
+    if let Some(class_id) = case.receiver_class_id {
+        let class_string = ctx.next_label("callable_array_static_class_string");
+        emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, &class_string);
+        emit_branch_if_saved_receiver_class_id_mismatch(
+            ctx,
+            class_id,
+            MIXED_RECEIVER_PAYLOAD_OFFSET,
+            next_label,
+        );
+        abi::emit_jump(ctx.emitter, &receiver_matched);
+        ctx.emitter.label(&class_string);
+    }
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_STRING, next_label);
     emit_branch_if_static_class_string_mismatch(
         ctx,
         MIXED_RECEIVER_PAYLOAD_OFFSET,
@@ -2818,6 +2838,7 @@ fn emit_branch_if_mixed_static_case_mismatch(
         &case.class_name,
         next_label,
     );
+    ctx.emitter.label(&receiver_matched);
     emit_branch_if_stack_string_mismatch(
         ctx,
         MIXED_METHOD_PAYLOAD_OFFSET,
