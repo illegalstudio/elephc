@@ -225,7 +225,11 @@ pub(super) fn lower_trigger_error(
     emit_bool_result(ctx, true);
     ctx.emitter.instruction(&branch_instruction(ctx, &done_label));             // skip PHP's default diagnostic after handler suppression
     ctx.emitter.label(&default_label);
-    emit_default_user_error(ctx, message, level, file, line)?;
+    // A synthetic (compiler-generated) body carries a dummy span whose line is 0; php reports
+    // the line of the call that entered the frame, which `prepare_call_site` published in
+    // `_php_diagnostic_line` at the call site.
+    let use_published_site = !inst.span.map(|s| s.identifies_a_node()).unwrap_or(false);
+    emit_default_user_error(ctx, message, level, file, line, use_published_site)?;
     ctx.emitter.label(&done_label);
     Ok(())
 }
@@ -431,6 +435,7 @@ fn emit_default_user_error(
     level: ValueId,
     file: ValueId,
     line: ValueId,
+    use_published_site: bool,
 ) -> Result<()> {
     let skip_output = ctx.next_label("trigger_error_skip_output");
     load_integer_operand(ctx, level)?;
@@ -454,7 +459,11 @@ fn emit_default_user_error(
     }
     abi::emit_call_label(ctx.emitter, "__rt_diag_write_both");
     emit_user_error_fragment(ctx, b" on line ");
-    load_integer_operand(ctx, line)?;
+    if use_published_site {
+        abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), "_php_diagnostic_line", 0);
+    } else {
+        load_integer_operand(ctx, line)?;
+    }
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {}
