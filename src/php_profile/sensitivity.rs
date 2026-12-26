@@ -502,6 +502,12 @@ mod tests {
             r#"<?php $a = []; $a[-3] = 1; $a[] = 2;"#,
             r#"<?php $a = array(); $a[-5] = "a"; $a[] = "b";"#,
             r#"<?php class C { public array $p = []; } $c = new C(); $c->p[-1] = 0; $c->p[] = 1;"#,
+            // array_push() appends at the next automatic index like `$a[] = ...` does, so the
+            // scan counts it too (phcorp review on PR 1568), case-insensitively and through
+            // namespaced-fallback spellings.
+            r#"<?php $a = []; $a[-5] = "a"; array_push($a, "b");"#,
+            r#"<?php $a = array(); $a[-3] = 1; \array_push($a, 2);"#,
+            r#"<?php $a = []; $a[-5] = "a"; ARRAY_PUSH($a, "b");"#,
         ] {
             let found = scan(&parse(source), false);
             assert_eq!(found.len(), 1, "{source}");
@@ -523,6 +529,11 @@ mod tests {
             r#"<?php $a = [1, 2]; $a[] = 3;"#,
             r#"<?php $a = ["k" => 1, "b"]; $s = "abc"; echo $s[-1];"#,
             r#"<?php $a = [5 => "a", "b"]; $a[] = "c";"#,
+            // A non-empty literal continues from the negative key on every profile, so
+            // array_push on it is profile-independent too.
+            r#"<?php $a = [-5 => "a"]; array_push($a, "b");"#,
+            // A value-less array_push() only reads the count and appends nothing.
+            r#"<?php $a = []; $a[-5] = "a"; array_push($a);"#,
         ] {
             assert!(scan(&parse(source), false).is_empty(), "{source}");
         }

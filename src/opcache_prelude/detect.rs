@@ -727,6 +727,7 @@ fn expr_refs(expr: &Expr, target: Symbol<'_>) -> Option<Span> {
         ExprKind::FunctionCall { name, args } => (name_is(name, target)
             && args_select_subject(args, target))
         .then_some(expr.span)
+        .or_else(|| array_push_append(name, args, target).then_some(expr.span))
         .or_else(|| fragment_mentions(name, args, target).then_some(expr.span))
         .or_else(|| args.iter().find_map(|arg| expr_refs(arg, target))),
         ExprKind::MethodCall { object, args, .. }
@@ -1130,6 +1131,23 @@ fn negative_key_write(stmt: &Stmt, index: &Expr, target: Symbol<'_>) -> Option<S
 /// [`SymbolKind::ArrayAppend`].
 fn append_write(stmt: &Stmt, target: Symbol<'_>) -> Option<Span> {
     (target.kind == SymbolKind::ArrayAppend).then_some(stmt.span)
+}
+
+/// Returns whether one call is an `array_push()` append and the search is for
+/// [`SymbolKind::ArrayAppend`].
+///
+/// The builtin appends at the array's next automatic index exactly like `$a[] = ...`, so the
+/// profile scan must count it: `$a = []; $a[-5] = 'a'; array_push($a, 'b');` prints `-5,0`
+/// on 8.2 and `-5,-4` from 8.3 (phcorp review on PR 1568). A call without a value argument
+/// only reads the count and appends nothing, so it does not match. The name is matched on its
+/// last segment case-insensitively, so `\array_push` and namespaced-fallback spellings are
+/// found the way the function-name arms match.
+fn array_push_append(name: &Name, args: &[Expr], target: Symbol<'_>) -> bool {
+    target.kind == SymbolKind::ArrayAppend
+        && args.len() >= 2
+        && name
+            .last_segment()
+            .is_some_and(|segment| segment.eq_ignore_ascii_case("array_push"))
 }
 
 #[cfg(test)]
