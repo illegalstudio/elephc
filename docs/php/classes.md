@@ -901,6 +901,25 @@ function fetch(PsrContainer $c) { return $c->get("svc"); }
 echo fetch(new Container()); // svc:1
 ```
 
+An override may also accept more than the method it replaces, by declaring a wider parameter type or none at all. This works for instance and static methods, by-value, by-reference and variadic parameters. A caller that knows only the parent, through a parent-typed variable or `static::`, passes the parent's type and the override receives it in its own:
+
+```php
+<?php
+class Label {
+    public function show(string $value): string { return $value; }
+    public static function wrap(int $n): string { return "<$n>"; }
+    public static function badge(): string { return static::wrap(3); }
+}
+class TypedLabel extends Label {
+    public function show(mixed $value): string { return gettype($value) . ":" . $value; }
+    public static function wrap(int|string $n): string { return "<$n items>"; }
+}
+function render(Label $label): string { return $label->show("ok"); }
+echo render(new TypedLabel()), TypedLabel::badge(); // string:ok<3 items>
+```
+
+Such a call still converts each argument to the parent's declared type first, and a by-reference argument keeps the parent's type; see the [known incompatibilities](types.md#known-incompatibilities-with-php).
+
 An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
 ## Traits
