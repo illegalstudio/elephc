@@ -211,6 +211,9 @@ pub(crate) struct DeferredObjectParamCheck {
     /// callee entry: the caller runs it here when another parameter of the same call is
     /// checked at the call site, so the first invalid parameter is the one reported.
     pub callable: bool,
+    /// The declared type the binding guard checks and converts to (`expr::bound_param_guards`),
+    /// when the parameter is not a class-like one.
+    pub bound: Option<PhpType>,
 }
 
 /// Keeps one call's evaluation owners distinct from nested expression lowering.
@@ -559,6 +562,11 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// declared `string`/`float`/`bool` return, that need the runtime `TypeError` check
     /// (`CheckResult::scalar_guard_arg_sites`).
     pub scalar_guard_arg_sites: &'m HashSet<Span>,
+    /// One entry per active call whose variadic collector holds unbound `mixed` elements: the
+    /// call's expression depth, and whether an unpacked source was sliced into the collector.
+    /// The call's ordered parameter pass binds the elements (`expr::bound_param_guards`). An
+    /// element can itself be such a call, so the innermost one is last.
+    pub unbound_variadic_collectors: Vec<(usize, bool)>,
     /// Checked property classes and write refusals before opaque calls erase flow facts.
     pub array_push_property_plans: &'m HashMap<(String, Span), crate::types::ArrayPushPropertyPlan>,
     /// Checked receiver views at property reads and method calls, scoped to the current body.
@@ -884,6 +892,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             builtin_call_types,
             closure_generator_spans,
             scalar_guard_arg_sites,
+            unbound_variadic_collectors: Vec::new(),
             array_push_property_plans,
             member_receiver_types,
             array_append_element_types,
@@ -4694,6 +4703,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             // Callable and object coercion extract and retain a payload from physical Mixed
             // storage. Only a producer that asked for `Owned` claims that lease; every other
             // `MixedUnbox` stays the borrowed projection its consumers expect.
+            return true;
+        }
+        if self.builder.value_defining_op(value.value) == Some(Op::ScalarParamGuard)
+            && self.builder.value_ownership(value.value) == Ownership::Owned
+            && php_type.codegen_repr() == PhpType::Mixed
+        {
+            // A binding guard's cell: a converted value's fresh cell, or a lease on the source.
             return true;
         }
         if self.builder.value_defining_op(value.value) == Some(Op::NormalizeCallable)

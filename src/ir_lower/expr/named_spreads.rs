@@ -33,7 +33,13 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
     first_named_pos: usize,
     span: crate::span::Span,
 ) -> LoweredValue {
-    let value_ty = variadic_tail_value_type(sig);
+    // The unpacked prefix has no per-element checker record, so every element is bound.
+    let value_ty = if super::bound_param_guards::binds_variadic_later(ctx, sig) {
+        super::bound_param_guards::mark_unbound_collector(ctx);
+        PhpType::Mixed
+    } else {
+        variadic_tail_value_type(sig)
+    };
     let prefix_tail_len = prefix_len.saturating_sub(regular_param_count);
     let named_tail_len = plan
         .source_values

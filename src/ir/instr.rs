@@ -1686,6 +1686,10 @@ pub enum Op {
     /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
     /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
     /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
+    ///
+    /// Modes `m` (coercive) and `M` (strict) are the binding form for every other declared
+    /// type: `types::param_binding::ParamBindSpec` follows the flags, and the result is an
+    /// owned Mixed cell holding the bound value. Its effects are [`Op::param_guard_effects`].
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
@@ -2218,6 +2222,17 @@ impl Op {
         match operand.codegen_repr() {
             PhpType::Object(_) => Effects::all(),
             _ => Self::Cast.default_effects(),
+        }
+    }
+
+    /// Returns the exact effects of a `scalar_param_guard` whose result has type `result`.
+    ///
+    /// The binding form returns a boxed cell. It converts a `Stringable` object itself and
+    /// raises the lossy float deprecation, either of which runs arbitrary PHP code.
+    pub fn param_guard_effects(result: &PhpType) -> Effects {
+        match result.codegen_repr() {
+            PhpType::Mixed => Effects::all(),
+            _ => Self::ScalarParamGuard.default_effects(),
         }
     }
 

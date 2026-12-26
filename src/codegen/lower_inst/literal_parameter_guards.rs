@@ -231,8 +231,13 @@ fn throw_type_error(emitter: &mut Emitter) {
 ///
 /// Contract: the boxed argument pointer in the integer result register, the message prefix
 /// pointer and length in the second and third integer argument registers, and the descriptor
-/// pointer in the fourth (zero when the prefix already starts with the callee name). The helper
-/// never returns: it builds PHP's `TypeError` and unwinds through `__rt_throw_current`.
+/// pointer in the fourth (zero when the prefix already starts with the callee name). The fifth
+/// is a site word: bit zero suppresses the caller's location (an internal callee), and the bits
+/// above it hold an argument position the prefix leaves out, or zero. The frame pointer is still
+/// the invoker's, whose profile word says whether the program's source made the call.
+///
+/// The helper never returns: it builds PHP's `TypeError` and unwinds through
+/// `__rt_throw_current`.
 pub(in crate::codegen) const INVOKER_REFUSE_ARGUMENT_HELPER: &str = "__elephc_invoker_refuse_argument";
 
 /// Emits, once per module, the refusal every guarded invoker parameter shares.
@@ -253,6 +258,8 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
     let finish = ctx.next_label("invoker_refuse_finish");
     let fallback_label = ctx.next_label("invoker_refuse_object_fallback");
     let done_label = ctx.next_label("invoker_refuse_object_done");
+    let located = ctx.next_label("invoker_refuse_located");
+    let positioned = ctx.next_label("invoker_refuse_positioned");
     let arms = super::objects::RUNTIME_TAGS
         .iter()
         .filter(|(tag, _)| *tag != super::objects::BOOL_TAG && *tag != super::objects::OBJECT_TAG)
@@ -264,10 +271,11 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
     let target = emitter.target;
     let result = abi::int_result_reg(emitter);
     let payload = crate::codegen_support::mixed_unbox_payload_reg(target);
-    let (prefix_ptr, prefix_len, descriptor_arg) = (
+    let (prefix_ptr, prefix_len, descriptor_arg, site_arg) = (
         abi::int_arg_reg_name(target, 1),
         abi::int_arg_reg_name(target, 2),
         abi::int_arg_reg_name(target, 3),
+        abi::int_arg_reg_name(target, 4),
     );
     let (ptr, len) = abi::string_result_regs(emitter);
     let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
@@ -275,9 +283,9 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
     emitter.comment("invoker scalar argument refusal");
     emitter.raw(".align 2");
     emitter.label_global(INVOKER_REFUSE_ARGUMENT_HELPER);
-    // -- keep the message operands across the unbox call: prefix pair above descriptor pair --
+    // -- keep the message operands across the unbox call: prefix pair above descriptor and site --
     abi::emit_push_reg_pair(emitter, prefix_ptr, prefix_len);
-    abi::emit_push_reg_pair(emitter, descriptor_arg, descriptor_arg);
+    abi::emit_push_reg_pair(emitter, descriptor_arg, site_arg);
     // -- dispatch on the refused value's tag to PHP's type name --
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     branch_tag(emitter, result, i64::from(super::objects::BOOL_TAG), &boolean);
@@ -307,17 +315,18 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
     abi::emit_jump(emitter, &named);
     emitter.label(&falsy);
     load_type_name(emitter, data, "false");
-    // -- message: [descriptor name] . prefix . type name . " given" --
+    // -- message: [descriptor name] . [position] . prefix . type name . " given" . [location] --
     emitter.label(&named);
-    let (given, given_len) = data.add_string(b" given");
-    abi::emit_symbol_address(emitter, right_ptr, &given);
-    abi::emit_load_int_immediate(emitter, right_len, given_len as i64);
-    abi::emit_call_label(emitter, "__rt_concat");
+    append_static(emitter, data, " given");
+    emit_caller_location(emitter, data, &located);
+    emitter.label(&located);
     abi::emit_reg_move(emitter, right_ptr, ptr);
     abi::emit_reg_move(emitter, right_len, len);
     abi::emit_load_temporary_stack_slot(emitter, ptr, 16);
     abi::emit_load_temporary_stack_slot(emitter, len, 24);
     abi::emit_call_label(emitter, "__rt_concat");
+    emit_argument_position(emitter, data, &positioned);
+    emitter.label(&positioned);
     let descriptor = abi::symbol_scratch_reg(emitter);
     abi::emit_load_temporary_stack_slot(emitter, descriptor, 0);
     match target.arch {
@@ -367,6 +376,110 @@ pub(in crate::codegen) fn emit_invoker_refuse_argument_helper(ctx: &mut Function
     abi::emit_release_temporary_stack(emitter, 32);
     throw_type_error(emitter);
     ctx.emitter.end_out_of_line(scope);
+}
+
+/// Appends a static text to the string in the string result registers.
+fn append_static(emitter: &mut Emitter, data: &mut DataSection, text: &str) {
+    let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
+    let (label, len) = data.add_string(text.as_bytes());
+    abi::emit_symbol_address(emitter, right_ptr, &label);
+    abi::emit_load_int_immediate(emitter, right_len, len as i64);
+    abi::emit_call_label(emitter, "__rt_concat");
+}
+
+/// Appends PHP's `, called in FILE on line N` to the message tail in the string result
+/// registers, or branches to `skip` when the call was not made by the program's source or the
+/// callee is internal.
+///
+/// The invocation published its own file and line before it entered the invoker, as every call
+/// that can warn does. A guarded invoker saved them in its frame, because an earlier argument's
+/// `__toString()` publishes others.
+fn emit_caller_location(emitter: &mut Emitter, data: &mut DataSection, skip: &str) {
+    use crate::codegen::runtime_callable_invoker as invoker;
+    let (ptr, len) = abi::string_result_regs(emitter);
+    let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
+    let result = abi::int_result_reg(emitter);
+    let (site, profile) = (abi::symbol_scratch_reg(emitter), abi::secondary_scratch_reg(emitter));
+    abi::emit_load_temporary_stack_slot(emitter, site, 8);
+    abi::load_at_offset(emitter, profile, invoker::INVOKER_SCOPE_OFFSET);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tbnz {site}, #0, {skip}"));           // an internal callee reports no caller location
+            emitter.instruction(&format!("tbz {profile}, #0, {skip}"));         // neither does a callback a builtin invokes
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {site}, 1"));                    // is the callee internal?
+            emitter.instruction(&format!("jnz {skip}"));                        // an internal callee reports no caller location
+            emitter.instruction(&format!("test {profile}, 1"));                 // did the program's source make this call?
+            emitter.instruction(&format!("jz {skip}"));                         // a callback a builtin invokes reports none either
+        }
+    }
+    append_static(emitter, data, ", called in ");
+    let file = format!("{skip}_file");
+    // -- an unpublished file slot names the program entry file --
+    abi::load_at_offset(emitter, right_ptr, invoker::INVOKER_CALL_FILE_OFFSET);
+    abi::load_at_offset(emitter, right_len, invoker::INVOKER_CALL_FILE_LEN_OFFSET);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbnz {right_ptr}, {file}"));          // the call published the file it is written in
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {right_ptr}, {right_ptr}"));     // did the call publish the file it is written in?
+            emitter.instruction(&format!("jnz {file}"));                        // use the published file
+        }
+    }
+    abi::emit_symbol_address(emitter, right_ptr, "_script_source_file");
+    abi::emit_load_symbol_to_reg(emitter, right_len, "_script_source_file_len", 0);
+    emitter.label(&file);
+    abi::emit_call_label(emitter, "__rt_concat");
+    append_static(emitter, data, " on line ");
+    // -- the line number in decimal --
+    abi::emit_push_reg_pair(emitter, ptr, len);
+    abi::load_at_offset(emitter, result, invoker::INVOKER_CALL_LINE_OFFSET);
+    abi::emit_call_label(emitter, "__rt_itoa");
+    append_to_pushed(emitter);
+}
+
+/// Prepends `(): Argument #N` for a refusal whose position only the invoker knows at run time,
+/// or branches to `skip` when the prefix already spells it.
+fn emit_argument_position(emitter: &mut Emitter, data: &mut DataSection, skip: &str) {
+    let (ptr, len) = abi::string_result_regs(emitter);
+    let result = abi::int_result_reg(emitter);
+    let site = abi::symbol_scratch_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, site, 8);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("lsr {site}, {site}, #1"));            // drop the location switch below the position
+            emitter.instruction(&format!("cbz {site}, {skip}"));                // the prefix already names the argument
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("shr {site}, 1"));                     // drop the location switch below the position
+            emitter.instruction(&format!("jz {skip}"));                         // the prefix already names the argument
+        }
+    }
+    let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
+    abi::emit_push_reg_pair(emitter, ptr, len);
+    abi::emit_reg_move(emitter, result, site);
+    abi::emit_call_label(emitter, "__rt_itoa");
+    abi::emit_reg_move(emitter, right_ptr, ptr);
+    abi::emit_reg_move(emitter, right_len, len);
+    let (label, text_len) = data.add_string(b"(): Argument #");
+    abi::emit_symbol_address(emitter, ptr, &label);
+    abi::emit_load_int_immediate(emitter, len, text_len as i64);
+    abi::emit_call_label(emitter, "__rt_concat");
+    abi::emit_pop_reg_pair(emitter, right_ptr, right_len);
+    abi::emit_call_label(emitter, "__rt_concat");
+}
+
+/// Concatenates the string pushed on the temporary stack with the one in the string result
+/// registers, popping it.
+fn append_to_pushed(emitter: &mut Emitter) {
+    let (ptr, len) = abi::string_result_regs(emitter);
+    let (right_ptr, right_len) = super::runtime_class_messages::concat_right_operand_regs(emitter);
+    abi::emit_reg_move(emitter, right_ptr, ptr);
+    abi::emit_reg_move(emitter, right_len, len);
+    abi::emit_pop_reg_pair(emitter, ptr, len);
+    abi::emit_call_label(emitter, "__rt_concat");
 }
 
 /// Loads a static PHP type name into the string result registers.

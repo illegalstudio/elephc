@@ -48,6 +48,8 @@ pub(crate) struct SharedCodegenState {
     pub(super) invoker_numeric_param_helpers: bool,
     /// Descriptor invokers' shared scalar-argument refusal routine has been emitted.
     pub(super) invoker_refuse_argument_helper: bool,
+    /// The routine binding a boxed argument to a declared non-scalar type has been emitted.
+    pub(super) bind_param_helper: bool,
     generated_runtime_features: GeneratedRuntimeFeatures,
     /// Declared parameter contracts cached independently of emitted method bodies.
     pub(super) literal_methods: super::literal_method_index::LiteralMethodIndex,

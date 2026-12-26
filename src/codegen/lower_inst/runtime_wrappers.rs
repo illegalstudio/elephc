@@ -145,11 +145,20 @@ fn emit_runtime_callable_invoker_named(
     // bound to its declared scalar parameters like a direct call does. The methods of the
     // internal `ext/uri` prelude classes are exempt, as their direct calls are: PHP coerces a
     // `null` there with a deprecation. Whether the invoker checks keys its cache entry.
-    let internal_callee = current_class.is_some_and(crate::uri_prelude::is_internal_uri_class);
-    let scalar_guards = invoker_scalar_guards(ctx, sig, php_return_status, guard_callee, internal_callee);
-    // 0: no checks, 1: checks, 2: strict-mode checks only (an internal URI method).
-    let scalar_guarded = scalar_guards.as_ref().map_or(0, |guards| if guards.strict_only { 2 } else { 1 });
-    let guard_callee = scalar_guards.as_ref().and_then(|guards| guards.callee.clone());
+    let strict_only = current_class.is_some_and(crate::uri_prelude::is_internal_uri_class);
+    let scalar_guards =
+        invoker_scalar_guards(ctx, sig, php_return_status, guard_callee, strict_only, current_class);
+    // 0: no checks, 1: checks, 2: strict-mode checks only (an internal URI method), 3: checks
+    // whose message leaves out the caller (a method of a class PHP implements internally).
+    // A `callable` parameter also binds by the methods its class can call, so that class is
+    // part of the key.
+    let scalar_guarded = scalar_guards.as_ref().map_or(0, |guards| {
+        if guards.strict_only { 2 } else if guards.internal_callee { 3 } else { 1 }
+    });
+    let guard_callee = scalar_guards.as_ref().and_then(|guards| match &guards.callable_scope {
+        Some(scope) => Some(format!("{}\n{scope}", guards.callee.as_deref().unwrap_or(""))),
+        None => guards.callee.clone(),
+    });
     if let Some(label) = ctx.shared.runtime_callable_invoker(
         sig, captures, owns_string_return, php_return_status, &defaults, scalar_guarded,
         guard_callee.as_deref(),
@@ -181,8 +190,8 @@ fn emit_runtime_callable_invoker_named(
     label
 }
 
-/// Returns the scalar-parameter checks a user callable's invoker performs, emitting the shared
-/// numeric helpers the first time an `int`/`float` parameter needs them.
+/// Returns the parameter checks a user callable's invoker performs, emitting the shared helpers
+/// the first time a parameter needs them.
 ///
 /// Builtin and extern descriptors (`php_return_status == false`) never check: PHP only
 /// deprecates `null` for builtins, and externs bind through the C ABI.
@@ -192,25 +201,72 @@ fn invoker_scalar_guards(
     php_return_status: bool,
     callee: Option<&str>,
     strict_only: bool,
+    current_class: Option<&str>,
 ) -> Option<crate::codegen::runtime_callable_invoker::InvokerScalarGuards> {
     if !php_return_status {
         return None;
     }
+    let bindings = (0..sig.params.len())
+        .map(|index| invoker_parameter_binding(ctx, sig, index, current_class))
+        .collect::<Vec<_>>();
     let guarded = (0..sig.params.len())
         .filter_map(|index| crate::types::param_binding::runtime_scalar_guard_param(sig, index))
+        .filter(|ty| crate::types::param_binding::is_plain_scalar(ty))
         .collect::<Vec<_>>();
-    if guarded.is_empty() {
+    let binds = bindings.iter().any(Option::is_some);
+    if guarded.is_empty() && !binds {
         return None;
     }
     super::emit_invoker_refuse_argument_helper(ctx);
     if !strict_only && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float)) {
         super::scalar_param_guard::emit_invoker_numeric_param_helpers(ctx);
     }
+    if binds {
+        super::param_bind::emit_bind_param_helper(ctx);
+    }
     Some(crate::codegen::runtime_callable_invoker::InvokerScalarGuards {
         stringable: super::objects::classify_named_target(ctx, "Stringable"),
         eval_bridge: ctx.module.required_runtime_features.eval_bridge,
         callee: callee.map(str::to_string),
         strict_only,
+        internal_callee: strict_only || current_class
+            .and_then(|class| ctx.module.class_infos.get(class))
+            .is_some_and(|info| info.is_internal),
+        callable_scope: current_class
+            .filter(|_| (0..sig.params.len()).any(|index| {
+                // The declaration, not the storage: a variadic's collector hides its element type.
+                crate::types::param_binding::runtime_bound_param(
+                    sig, index, crate::ir_lower::type_expr_to_php_type,
+                ).is_some_and(|declared| declared.declares_callable())
+            }))
+            .map(str::to_string),
+        bindings,
+    })
+}
+
+/// Describes how an invoker binds parameter `index`, or `None` when its declared type is not
+/// checked or is a plain scalar, which has its own inline check.
+fn invoker_parameter_binding(
+    ctx: &mut FunctionContext<'_>,
+    sig: &FunctionSig,
+    index: usize,
+    current_class: Option<&str>,
+) -> Option<crate::codegen::runtime_callable_invoker::BoundParameter> {
+    use crate::types::param_binding as binding;
+    let declared = binding::runtime_bound_param(sig, index, crate::ir_lower::type_expr_to_php_type)?;
+    let variadic = crate::types::signatures::variadic_param_index(sig) == Some(index);
+    if binding::is_plain_scalar(&declared) && !variadic {
+        return None;
+    }
+    let mut spec = binding::param_bind_spec(&declared)?;
+    if let Some(class) = current_class {
+        spec.set_callable_scope(class);
+    }
+    Some(crate::codegen::runtime_callable_invoker::BoundParameter {
+        index,
+        name: (!variadic).then(|| sig.params[index].0.clone()),
+        type_name: crate::types::diagnostic_names::php_type_name(&declared),
+        table: super::param_bind::bind_table(ctx, &spec),
     })
 }
 

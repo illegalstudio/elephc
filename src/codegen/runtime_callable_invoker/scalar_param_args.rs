@@ -11,8 +11,9 @@
 //! - Calls through a callable value (`call_user_func*()`, a callable held in a variable, a
 //!   callback a builtin such as `array_map()` invokes) bind their arguments here. Invoker bodies
 //!   are shared per signature, so the callee name comes from the descriptor, like the literal
-//!   parameter guard's, and the message has no "called in" suffix (PHP's spelling for a callback
-//!   a builtin invokes).
+//!   parameter guard's. The refusal routine appends PHP's "called in F on line N" when the
+//!   invocation profile says the program's source makes the call; a callback a builtin invokes
+//!   has no such suffix.
 //! - Strictness follows the invocation profile word the caller passed: `-2` (strict global) and
 //!   `-id-3` (strict class scope) select `strict_types=1`.
 //! - `string`/`bool` leave the borrowed argument in the result register for the ordinary cast
@@ -42,6 +43,15 @@ pub(in crate::codegen) struct InvokerScalarGuards {
     /// The callee is a method of an internal `ext/uri` class: coercive callers bind as before
     /// (PHP coerces `null` with a deprecation) and only `strict_types=1` callers are checked.
     pub(in crate::codegen) strict_only: bool,
+    /// The callee is a method of a class PHP implements internally: its `TypeError` ends at
+    /// "given", without the caller's location.
+    pub(in crate::codegen) internal_callee: bool,
+    /// The class declaring a callee with bound parameters: a `callable` argument may name the
+    /// methods only that class can call.
+    pub(in crate::codegen) callable_scope: Option<String>,
+    /// The parameters bound through the shared routine (every checked declared type but one
+    /// plain scalar), by parameter index; the variadic's entry binds each of its elements.
+    pub(in crate::codegen) bindings: Vec<Option<super::BoundParameter>>,
 }
 
 /// The parameter whose boxed argument is checked, selected per container entry.
@@ -54,7 +64,8 @@ pub(super) struct ScalarParameter {
 
 /// Returns the scalar parameter `index` a guarded invoker checks, if any.
 pub(super) fn select(sig: &FunctionSig, index: usize) -> Option<ScalarParameter> {
-    let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)?;
+    let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)
+        .filter(|declared| crate::types::param_binding::is_plain_scalar(declared))?;
     Some(ScalarParameter { index, name: sig.params[index].0.clone(), declared: declared.clone() })
 }
 
@@ -108,7 +119,7 @@ pub(super) fn emit_guard(
             None
         }
     };
-    emit_refusal(emitter, data, guards, parameter, &refuse);
+    emit_refusal(emitter, ctx, data, guards, parameter, &refuse);
     // -- accepted: drop the saved cell, keeping the converted value or the original argument --
     emitter.label(&accept);
     if converted.is_some() {
@@ -271,6 +282,7 @@ fn emit_string_or_bool(
 /// the inline sequence left it.
 fn emit_refusal(
     emitter: &mut Emitter,
+    ctx: &InvokerEmitContext,
     data: &mut DataSection,
     guards: &InvokerScalarGuards,
     parameter: &ScalarParameter,
@@ -296,6 +308,9 @@ fn emit_refusal(
     } else {
         abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 3), 0);
     }
+    // The position is spelled in the prefix; only the caller-location switch remains.
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 4), 0);
+    super::bound_param_args::emit_site_word(emitter, ctx, abi::int_arg_reg_name(target, 4));
     abi::emit_jump(emitter, INVOKER_REFUSE_ARGUMENT_HELPER);
 }
 

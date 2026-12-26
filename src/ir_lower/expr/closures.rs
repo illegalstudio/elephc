@@ -364,6 +364,10 @@ pub(super) fn lower_closure_with_context(
             }
             _ => None,
         },
+        hint: match &expr.kind {
+            ExprKind::Closure { variadic_type, .. } if by_value_collector => variadic_type.clone(),
+            _ => None,
+        },
     };
     let hinted_param_types = if contextual_arg_types.is_empty() {
         crate::ir_lower::closure_param_hints::param_hints(expr.span)

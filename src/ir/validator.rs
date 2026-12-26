@@ -431,6 +431,8 @@ fn validate_instruction_effects_with_operand(
         Effects::PURE
     } else if inst.op == Op::MixedUnbox {
         Op::mixed_unbox_effects(&inst.result_php_type)
+    } else if inst.op == Op::ScalarParamGuard {
+        Op::param_guard_effects(&inst.result_php_type)
     } else if inst.op == Op::FToI
         && matches!(
             inst.immediate,

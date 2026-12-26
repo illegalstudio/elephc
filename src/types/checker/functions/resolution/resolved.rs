@@ -345,7 +345,7 @@ impl Checker {
                         .copied()
                         .unwrap_or(false)
                     {
-                        self.require_strict_types_param_binding(
+                        self.require_variadic_element_binding(
                             expected_ty,
                             &actual_ty,
                             arg.span,
@@ -363,12 +363,6 @@ impl Checker {
                             .copied()
                             .unwrap_or(false),
                     )?;
-                    self.require_compatible_arg_type(
-                        expected_ty,
-                        &actual_ty,
-                        arg.span,
-                        &format!("Function '{}' variadic parameter ${}", name, vname),
-                    )?;
                     let declared = variadic_index
                         .and_then(|index| effective_sig.declared_params.get(index))
                         .copied()
@@ -377,6 +371,13 @@ impl Checker {
                         .and_then(|index| effective_sig.ref_params.get(index))
                         .copied()
                         .unwrap_or(false);
+                    self.require_variadic_element_type(
+                        expected_ty,
+                        &actual_ty,
+                        arg,
+                        &format!("Function '{}' variadic parameter ${}", name, vname),
+                        by_reference || !declared,
+                    )?;
                     if declared && !by_reference {
                         // A collected list is rebuilt as the element hash, or refused.
                         self.require_packed_argument_hash_storage(
