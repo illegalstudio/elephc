@@ -12,6 +12,8 @@
 //! - The candidates are the scope-only ones the callable factories and invocations already bind
 //!   (`shared_selector::scope_only_*`). A class with none emits nothing, so public-only code and
 //!   every function outside a class keep the public lookup unchanged.
+//! - A static method may be named through an object too (`[$this, 'privateStatic']`), so an
+//!   object receiver is matched by class id against both inventories.
 //! - The probe runs only after the public lookup answered false, never raises (a malformed
 //!   array is simply not callable) and allocates nothing: a receiver row is matched, not bound.
 
@@ -34,6 +36,7 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     }
     let instance_targets = shared_selector::scope_only_instance_targets(ctx);
     let static_cases = shared_selector::scope_only_static_cases(ctx, None);
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, true);
     if instance_targets.is_empty() && static_cases.is_empty() {
         return Ok(());
     }
@@ -105,6 +108,11 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
         &static_label,
     )?;
     ctx.emitter.label(&static_label);
+    let class_string_label = ctx.next_label("scope_is_callable_class_string");
+    selector_tables::emit_object_static_table_lookup(
+        ctx, &object_statics, None, &matched, &class_string_label,
+    );
+    ctx.emitter.label(&class_string_label);
     for case in &static_cases {
         let next = ctx.next_label("scope_is_callable_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next);
@@ -121,4 +129,43 @@ pub(in crate::codegen) fn emit_scope_is_callable_probe(
     abi::emit_load_int_immediate(ctx.emitter, result, 0);
     ctx.emitter.label(&done);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::codegen_support::platform::Target;
+
+    /// Inside the class, the probe matches an object receiver against the non-public static
+    /// methods; a function outside it emits no probe at all.
+    #[test]
+    fn object_receiver_static_methods_are_probed_on_every_target() {
+        let source = "<?php
+            class P {
+                private static function ps(): int { return 1; }
+                public function inside(mixed $o, string $m): bool { return is_callable([$o, $m]); }
+            }
+            function outside(mixed $o, string $m): bool { return is_callable([$o, $m]); }
+            echo (new P)->inside(new P, 'ps'), outside(new P, 'ps');";
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let module = crate::ir_lower::tests::lower_source_at_for_target(
+                source,
+                std::path::Path::new("main.php"),
+                std::path::Path::new("."),
+                Target::parse(name).unwrap(),
+            );
+            let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            let body = |function: &str| {
+                let start = assembly.find(&format!("@fn name={function} symbol=")).unwrap();
+                let end = assembly[start..].find(&format!("@endfn name={function}")).unwrap();
+                assembly[start..start + end].to_string()
+            };
+            let probe = body("P::inside");
+            let static_rows = probe.split_once("scope_is_callable_static").expect(name).1;
+            assert!(
+                static_rows.contains("callable_receiver_table"),
+                "{name}: an object receiver scans the scope's static methods"
+            );
+            assert!(!body("outside").contains("scope_is_callable"), "{name}: no scope outside a class");
+        }
+    }
 }
