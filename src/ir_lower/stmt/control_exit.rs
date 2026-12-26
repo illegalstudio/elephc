@@ -102,7 +102,10 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
         return;
     }
     let value = if let Some(value_expr) = value_expr {
-        lower_return_expr(ctx, value_expr)
+        let value = lower_return_expr(ctx, value_expr);
+        // An expression this compiler refuses at run time ends the block with a fatal.
+        if ctx.builder.insertion_block_is_terminated() { return; }
+        value
     } else {
         emit_null_value(ctx, Some(span))
     };

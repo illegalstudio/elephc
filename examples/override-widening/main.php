@@ -3,6 +3,9 @@
 // An override may append trailing optional parameters to the method it replaces.
 // Callers typed against the narrower parent or interface still reach the override,
 // which then sees its own defaults for the parameters they did not pass.
+//
+// An override may also accept more types than the method it replaces. The caller still passes
+// the parent's type, and the override receives it as a value of its own wider type.
 
 interface EventDispatcher {
     public function dispatch(object $event);
@@ -50,3 +53,34 @@ $dispatcher->dispatch($event, "user.created");
 echo implode(", ", $event->log) . "\n";
 
 echo fold(new Unicode("HeLLo")) . " " . (new Unicode("HeLLo"))->folded(false)->value . "\n";
+
+class Label {
+    public function render(string $value): string {
+        return "[" . $value . "]";
+    }
+
+    public static function wrap(int $value): string {
+        return "<" . $value . ">";
+    }
+
+    public static function badge(int $count): string {
+        return static::wrap($count);
+    }
+}
+
+final class TypedLabel extends Label {
+    public function render(mixed $value): string {
+        return "[" . gettype($value) . ": " . json_encode($value) . "]";
+    }
+
+    public static function wrap(int|string|null $value): string {
+        return "<" . ($value ?? "none") . " items>";
+    }
+}
+
+function show(Label $label, string $value): string {
+    return $label->render($value);
+}
+
+echo show(new Label(), "ok") . " " . show(new TypedLabel(), "ok") . "\n";
+echo Label::badge(3) . " " . TypedLabel::badge(3) . " " . TypedLabel::wrap(null) . "\n";

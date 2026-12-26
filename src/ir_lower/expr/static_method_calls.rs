@@ -17,6 +17,17 @@ pub(super) fn lower_static_method_call(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    // The adapter behind a retired static-vtable slot is a plain function, so codegen cannot
+    // resolve `self` from its name. Name its lexical class and forward the called class.
+    let flags = &ctx.builder.function().flags;
+    if flags.is_internal && flags.is_static && matches!(receiver, StaticReceiver::Self_) {
+        if let Some(class_name) = ctx.current_class.clone() {
+            return lower_static_method_call_bound(
+                ctx, &static_receiver_for_class_name(&class_name), method, args, expr, None,
+                StaticCallBinding::Forwarded,
+            );
+        }
+    }
     lower_static_method_call_bound(ctx, receiver, method, args, expr, None, StaticCallBinding::Lexical)
 }
 

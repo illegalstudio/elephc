@@ -40,7 +40,7 @@ mod user_wrapper_context;
 pub(super) use user_wrapper_context::lower_user_wrapper_context_dispatch;
 pub(crate) use builtin_wrappers::{lower_array_merge_callable, lower_boxed_usort_callable, lower_prepared_builtin_callable};
 mod interface_adapters;
-pub(crate) use interface_adapters::lower_optional_interface_adapters;
+pub(crate) use interface_adapters::{lower_optional_interface_adapters, lower_adapter_intrinsic};
 mod destructor_discard_adapters;
 pub(crate) use destructor_discard_adapters::lower_destructor_discard_adapters;
 mod narrowed_vtable_adapters;

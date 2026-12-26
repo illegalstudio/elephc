@@ -1681,7 +1681,7 @@ pub(super) fn unbox_array_param_storage(
 /// unboxed as a list VIEW and handed to `Op::ArrayToHash`, which reads the runtime heap kind:
 /// a hash is passed through as it is, a list is rebuilt. Either way the result owns one
 /// reference, taken over from the unbox.
-pub(super) fn unbox_hash_param_storage(
+pub(crate) fn unbox_hash_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     param_ty: PhpType,
@@ -1707,7 +1707,7 @@ pub(super) fn unbox_hash_param_storage(
 
 /// Extracts a statically checked callable whose merge storage became a Mixed cell.
 /// The backend retains the descriptor, so the extracted EIR value must own that lease.
-pub(super) fn unbox_callable_param_storage(
+pub(crate) fn unbox_callable_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
@@ -1726,7 +1726,7 @@ pub(super) fn unbox_callable_param_storage(
 
 /// Extracts a checked iterable's raw array, hash or Traversable pointer from a Mixed cell.
 /// The layout-neutral unbox acquires its payload before retiring the cell's source lease.
-fn unbox_iterable_param_storage(
+pub(crate) fn unbox_iterable_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
