@@ -37,6 +37,7 @@ mod eval_status_helper;
 mod fibers;
 mod frame;
 mod function_variants;
+mod global_reference_offers;
 mod literal_defaults;
 mod literal_method_index;
 mod local_analysis;

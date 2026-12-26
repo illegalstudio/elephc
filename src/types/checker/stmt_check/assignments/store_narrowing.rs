@@ -10,7 +10,8 @@
 //!   slot it allocated and a later store of a wider member is measured against the union.
 //! - Only stable locals qualify: by-reference parameters, reference-aliased or by-reference
 //!   captured locals, globals, statics, boxed `Mixed` frames and program globals keep their
-//!   declared view, since something outside this flow may write them.
+//!   declared view, since something outside this flow may write them. A nullable-object static
+//!   that no assignment sets back to `null` qualifies too (`Checker::static_object_view`).
 //! - The arithmetic `int|float` union is left alone: it models integer overflow, and the
 //!   loop-storage analysis reads a reset counter with that type.
 
@@ -37,6 +38,16 @@ pub(super) fn narrow_local_to_stored_value(
     // overflow, not a choice between two members. A loop counter reset by `$i = 0` keeps it,
     // so the loop-storage analysis and the numeric slot decisions see the type they always did.
     if storage.is_int_float_union() { return; }
+    // Another activation may store a sibling or parent object, never `null`: the static reads
+    // as its class, whatever subclass this store put there.
+    if let Some(view) = checker.static_object_view(name) {
+        if matches!(stored, PhpType::Object(_)) && checker.type_contains_values(&storage, stored) {
+            checker.guarded_union_types.entry(name.to_string())
+                .or_insert(GuardedLocalStorage { ty: storage, coalesced: false });
+            env.insert(name.to_string(), view);
+        }
+        return;
+    }
     if checker.type_contains_values(stored, &storage)
         || !(stored_non_null || is_guarded_self_normalisation(checker, name, value, stored, env))
         || !type_is_definitely_non_null(stored)

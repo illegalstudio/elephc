@@ -688,10 +688,12 @@ impl Checker {
                     if single_clause && guards.len() == 1 {
                         let guard = &guards[0];
                         let branch_exit = env.get(&guard.var);
+                        let stable = self.local_flow_read_is_stable(&guard.var)
+                            || self.static_object_view(&guard.var).is_some();
                         let nullable_initialized_local = !Self::narrowed_place_key_is_property(&guard.var)
                             && branch_exit.is_some_and(|ty|
                                 (*ty == PhpType::Int || (matches!(ty, PhpType::Object(_))
-                                    && self.local_flow_read_is_stable(&guard.var)))
+                                    && stable))
                                 && saved.iter().any(|(name, original)| name == &guard.var
                                     && matches!(original, Some(PhpType::Union(members)) if members.len() == 2
                                         && members.contains(&PhpType::Void)
@@ -705,7 +707,7 @@ impl Checker {
                             .and_then(|(_, original)| original.clone())
                             .filter(|original| matches!(original, PhpType::Union(_))
                                 && !Self::narrowed_place_key_is_property(&guard.var)
-                                && self.local_flow_read_is_stable(&guard.var)
+                                && stable
                                 && branch_exit.is_some_and(|ty| !self.type_contains_values(ty, original)
                                     && self.merged_assignment_type(original, ty).as_ref() == Some(original)));
                         if (Self::narrowed_place_key_is_property(&guard.var) || nullable_initialized_local

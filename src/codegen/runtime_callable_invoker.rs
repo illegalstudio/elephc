@@ -61,6 +61,7 @@ use crate::codegen::callable_invoker_args::{
 };
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
+use crate::codegen::global_reference_offers;
 use crate::codegen::platform::{Arch, Target};
 use crate::codegen::{
     abi, emit_box_current_owned_value_as_mixed, emit_box_current_value_as_mixed,
@@ -843,6 +844,12 @@ fn emit_loaded_indexed_array_callback_call(
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
         emit_add_reg(emitter, data_reg, offset_reg);
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
+        if variadic_param_is_by_ref(sig) && elem_ty.codegen_repr() == PhpType::Mixed {
+            let by_value_label = ctx.next_label("invoker_variadic_by_value");
+            emit_branch_if_by_value_invocation(&by_value_label, emitter);
+            global_reference_offers::emit_bind_argument(emitter, data, abi::int_result_reg(emitter));
+            emitter.label(&by_value_label);
+        }
         let (stored_ty, boxed_to_mixed) =
             coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
         if !boxed_to_mixed {
@@ -1395,7 +1402,7 @@ fn push_loaded_indexed_array_ref_arg(
     let storage_reg = abi::symbol_scratch_reg(emitter);
     abi::emit_load_from_address(emitter, storage_reg, result_reg, 8);
     abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
-    push_invoker_ref_storage_address(storage_reg, tag_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(storage_reg, tag_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&php_reference_label);
@@ -1436,7 +1443,9 @@ fn push_invoker_ref_storage_address(
     target_ty: Option<&PhpType>,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
 ) {
+    global_reference_offers::emit_bind_storage(emitter, data, storage_reg);
     let result_reg = abi::int_result_reg(emitter);
     let matching_layout = ctx.next_label("invoker_ref_tagged_layout_checked");
     let target_is_tagged = target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::TaggedScalar);
@@ -1818,7 +1827,7 @@ fn emit_materialize_invoker_ref_cell_value_inline(
 }
 
 /// Branches when a boxed Mixed argument is an invoker ref-cell marker.
-fn emit_branch_if_invoker_ref_cell_tag(tag_reg: &str, label: &str, emitter: &mut Emitter) {
+pub(super) fn emit_branch_if_invoker_ref_cell_tag(tag_reg: &str, label: &str, emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(                                                // compare the value tag against the invoker ref-cell marker
@@ -2679,16 +2688,16 @@ fn push_loaded_mixed_hash_value_ref_arg(
         Arch::X86_64 => emitter.instruction("mov rdi, QWORD PTR [r8 + 24]"),    // load the managed reference from its hash entry
     }
     abi::emit_load_int_immediate(emitter, raw_hi_reg, 7);                       // hash reference cells own one boxed Mixed payload
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&direct_marker_label);
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&boxed_marker_label);
     load_boxed_invoker_ref_cell_to_raw_regs(raw_lo_reg, raw_hi_reg, emitter);
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&ordinary_label);
@@ -3604,6 +3613,9 @@ fn emit_loaded_assoc_variadic_entries(
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
+    if preserve_references {
+        emit_bind_collected_entry(VALUE_LO_OFF, VALUE_TAG_OFF, emitter, ctx, data);
+    }
     emit_insert_assoc_variadic_entry(
         SCRATCH_BYTES,
         KEY_PTR_OFF,
@@ -3620,6 +3632,53 @@ fn emit_loaded_assoc_variadic_entries(
     abi::emit_jump(emitter, &loop_label);
     emitter.label(&done_label);
     abi::emit_release_temporary_stack(emitter, SCRATCH_BYTES);
+}
+
+/// Branches to `label` for a call_user_func-family invocation, which passes arguments by value.
+fn emit_branch_if_by_value_invocation(label: &str, emitter: &mut Emitter) {
+    let profile = abi::symbol_scratch_reg(emitter);
+    let profile_mask = abi::tertiary_scratch_reg(emitter);
+    abi::load_at_offset(emitter, profile, INVOKER_SCOPE_OFFSET);
+    abi::emit_load_int_immediate(emitter, profile_mask, CALLABLE_PROFILE_WARN_BY_REF);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("tst {profile}, {profile_mask}"));     // is this a call_user_func-family invocation?
+            emitter.instruction(&format!("b.ne {label}"));                      // its arguments bind no caller storage
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {profile}, {profile_mask}"));    // is this a call_user_func-family invocation?
+            emitter.instruction(&format!("jnz {label}"));                       // its arguments bind no caller storage
+        }
+    }
+}
+
+/// Defines an offered global whose marker a by-reference collector is about to keep.
+///
+/// The entry holds the marker either directly, as a storage address, or inside a Mixed box.
+fn emit_bind_collected_entry(
+    value_lo_off: usize,
+    value_tag_off: usize,
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) {
+    let direct_label = ctx.next_label("assoc_variadic_bind_direct");
+    let boxed_label = ctx.next_label("assoc_variadic_bind_boxed");
+    let done_label = ctx.next_label("assoc_variadic_bind_done");
+    let value_reg = abi::secondary_scratch_reg(emitter);
+    let tag_reg = abi::tertiary_scratch_reg(emitter);
+    emit_branch_if_by_value_invocation(&done_label, emitter);
+    abi::emit_load_temporary_stack_slot(emitter, value_reg, value_lo_off);
+    abi::emit_load_temporary_stack_slot(emitter, tag_reg, value_tag_off);
+    emit_branch_if_invoker_ref_cell_tag(tag_reg, &direct_label, emitter);
+    emit_branch_if_hash_value_tag(tag_reg, 7, &boxed_label, emitter);
+    abi::emit_jump(emitter, &done_label);
+    emitter.label(&direct_label);
+    global_reference_offers::emit_bind_storage(emitter, data, value_reg);
+    abi::emit_jump(emitter, &done_label);
+    emitter.label(&boxed_label);
+    global_reference_offers::emit_bind_argument(emitter, data, value_reg);
+    emitter.label(&done_label);
 }
 
 /// Skips numeric keys consumed by fixed parameters.
@@ -4386,6 +4445,7 @@ mod tests {
                 Some(&PhpType::Int),
                 &mut concrete,
                 &mut concrete_ctx,
+                &mut DataSection::new(),
             );
             let concrete_asm = concrete.output();
             assert!(concrete_asm.contains(mixed_compare), "{name}: {concrete_asm}");
@@ -4403,6 +4463,7 @@ mod tests {
                 Some(&PhpType::Mixed),
                 &mut mixed,
                 &mut mixed_ctx,
+                &mut DataSection::new(),
             );
             let mixed_asm = mixed.output();
             assert!(mixed_asm.contains(mixed_compare), "{name}: {mixed_asm}");
@@ -4436,6 +4497,7 @@ mod tests {
                 Some(&PhpType::Object("PAYLOAD".to_string())),
                 &mut emitter,
                 &mut ctx,
+                &mut DataSection::new(),
             );
 
             let assembly = emitter.output();
@@ -4471,7 +4533,7 @@ mod tests {
                 let mut emitter = Emitter::new(target);
                 let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
                 let mut ctx = InvokerEmitContext::new("layout_guard", owners, false, false, Vec::new(), target);
-                push_invoker_ref_storage_address(storage, source_tag, Some(&ty), &mut emitter, &mut ctx);
+                push_invoker_ref_storage_address(storage, source_tag, Some(&ty), &mut emitter, &mut ctx, &mut DataSection::new());
                 let assembly = emitter.output();
                 assert!(assembly.find(scalar_compare).unwrap()
                     < assembly.find("__rt_tagged_reference_argument_error").unwrap(), "{name}: {ty:?}");

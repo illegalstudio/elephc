@@ -445,6 +445,30 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A static keeps the type of its last value, not of its initializer. An integer static can
+later hold a float, a bool or `null`, and an incremented counter that overflows stays a
+float:
+
+```php
+<?php
+function total() {
+    static $x = 0;
+    $x += 1.5;
+    return $x;
+}
+echo total(), ",", total(); // 1.5,3
+```
+
+Binding the name of such a static to a typed property or by-reference parameter with `=&` is a
+compile-time error when later code can also read the static's own value (`if ($c) { $x = &$o->n; }
+$x += 1.5;`). Declare the property or parameter `mixed`, or bind a separate variable.
+
+Declaring the same static twice in one function is a compile-time error, as in PHP 8.3 and
+later, even after an `unset`.
+
+Assigning a value the checker cannot merge with the static's type, such as a string to an
+integer static, is still a compile-time `cannot reassign` error.
+
 ## Pass by reference
 
 ```php

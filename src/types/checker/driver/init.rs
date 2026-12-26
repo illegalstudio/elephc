@@ -237,6 +237,8 @@ impl Checker {
             promotable_view_reads: HashSet::new(),
             promotable_walk_locals: HashSet::new(),
             promotable_view_denied: HashSet::new(),
+            static_entries: HashMap::new(),
+            static_aliases: HashMap::new(),
             statement_position_expr: None,
             body_contains_eval: false,
             reference_entry_locals: HashSet::new(),

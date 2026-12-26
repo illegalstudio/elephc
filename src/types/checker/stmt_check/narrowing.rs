@@ -116,7 +116,8 @@ impl Checker {
     /// Detects a type-predicate guard in an `if`/ternary condition and computes the then/else
     /// narrowing for the guarded binding against the current environment. Handles the scalar
     /// `is_*` predicates, `is_null`, `instanceof Class`, and `=== false` / `=== null`, each with an
-    /// optional leading `!` that swaps the branches. The guarded receiver may be a variable
+    /// optional leading `!` that swaps the branches. A bare nullable-object variable (`if ($o)`)
+    /// loses its `null` where it is true. The guarded receiver may be a variable
     /// (narrowed under its name) or a simple property access `$var->prop` / `$this->prop`
     /// (narrowed under a synthetic key that `infer_property_access_type` consults). Returns
     /// `Ok(None)` when the condition is not a recognized guard or the receiver's current type is
@@ -130,6 +131,17 @@ impl Checker {
             ExprKind::Not(inner) => (inner.as_ref(), true),
             _ => (condition, false),
         };
+        if let ExprKind::Variable(name) = &cond.kind {
+            return Ok(env.get(name).and_then(|current| {
+                let object = truthy_nullable_object(current)?;
+                let (then_ty, else_ty) = if prefix_negated {
+                    (current.clone(), object)
+                } else {
+                    (object, current.clone())
+                };
+                Some(GuardNarrowing { var: name.clone(), then_ty, else_ty })
+            }));
+        }
         let Some((receiver, target, comparison_negated)) = guard_receiver_and_target(cond) else {
             return Ok(None);
         };
@@ -633,6 +645,20 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
         }
         _ => None,
     }
+}
+
+/// The type a nullable object has where it is true: its object members without the `null`.
+///
+/// `None` for every other type. The false side keeps the whole type, because an object can be
+/// falsy too (an empty `SimpleXMLElement`).
+fn truthy_nullable_object(ty: &PhpType) -> Option<PhpType> {
+    let PhpType::Union(members) = ty else { return None; };
+    let mut objects: Vec<_> = members.iter()
+        .filter(|member| matches!(member, PhpType::Object(_))).cloned().collect();
+    if objects.is_empty() || !members.contains(&PhpType::Void) || objects.len() + 1 != members.len() {
+        return None;
+    }
+    Some(if objects.len() == 1 { objects.remove(0) } else { PhpType::Union(objects) })
 }
 
 /// Returns whether a type can never hold `null` on any path.
