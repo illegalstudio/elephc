@@ -57,7 +57,7 @@ fn emit_scan_aarch64(emitter: &mut Emitter, fill: bool) {
     emitter.instruction("and x13, x12, #0xff");                                 // isolate the heap kind
     emitter.instruction("cmp x13, #2");                                         // candidates start at indexed-array storage
     emitter.instruction(&format!("b.lo {next}"));                               // raw allocations and strings are not cycle candidates
-    emitter.instruction("cmp x13, #5");                                         // candidates end at boxed Mixed storage
+    emitter.instruction("cmp x13, #6");                                         // candidates end at native Throwable storage
     emitter.instruction(&format!("b.ls {loop_label}_known"));                   // preserve the existing container candidate range
     emitter.instruction(&format!("cmp x13, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction(&format!("b.eq {ready}"));                              // select callable traversal or ownership dispatch
@@ -243,7 +243,7 @@ fn emit_scan_x86_64(emitter: &mut Emitter, fill: bool) {
     emitter.instruction("and ecx, 0xff");                                       // isolate the uniform heap kind
     emitter.instruction("cmp ecx, 2");                                          // graph candidates start at indexed arrays
     emitter.instruction(&format!("jb {next}"));                                 // raw storage and strings are not cycle candidates
-    emitter.instruction("cmp ecx, 5");                                          // graph candidates end at boxed Mixed cells
+    emitter.instruction("cmp ecx, 6");                                          // graph candidates end at native Throwables
     emitter.instruction(&format!("jbe {loop_label}_known"));                    // preserve the existing container candidate range
     emitter.instruction(&format!("cmp ecx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
     emitter.instruction(&format!("je {ready}"));                                // select callable traversal or ownership dispatch

@@ -366,3 +366,27 @@ var_dump(spl_object_id(Pure::A) < spl_object_id(Pure::B));
 "#);
     assert_eq!(out, "A\nbool(true)\nBA\nbool(false)\n");
 }
+
+/// Reflection reports a default converted to its declared float type where PHP converts it:
+/// literals everywhere, constants on instance properties and class constants only.
+#[test]
+fn test_reflection_defaults_follow_float_declarations() {
+    let out = compile_and_run(r#"<?php
+const FIVE = 5;
+class C {
+    public float $literal = 7;
+    public ?float $constant = FIVE;
+    public float|string $union = FIVE;
+    public int|float $both = FIVE;
+    public static float $static = FIVE;
+    const float X = FIVE;
+    public function f(float $a = 3, float $b = FIVE) {}
+}
+$class = new ReflectionClass('C');
+$defaults = $class->getDefaultProperties();
+var_dump($defaults['literal'], $defaults['constant'], $defaults['union'], $defaults['both'], $defaults['static']);
+var_dump($class->getConstant('X'));
+foreach ($class->getMethod('f')->getParameters() as $parameter) var_dump($parameter->getDefaultValue());
+"#);
+    assert_eq!(out, "float(7)\nfloat(5)\nfloat(5)\nint(5)\nint(5)\nfloat(5)\nfloat(3)\nint(5)\n");
+}

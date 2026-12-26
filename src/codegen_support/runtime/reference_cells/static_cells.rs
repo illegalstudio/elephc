@@ -212,9 +212,7 @@ staticCellReadViews();
 "#;
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).unwrap();
-            let mut module = crate::ir_lower::tests::lower_source_at_for_target(
-                source, std::path::Path::new("main.php"), std::path::Path::new("."), target,
-            );
+            let mut module = crate::ir_lower::tests::lower_source_with_checker_reflection(source, target);
             crate::ir_lower::enable_native_reference_validation(&mut module).unwrap();
             crate::ir::validate_module(&module).unwrap();
             let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();

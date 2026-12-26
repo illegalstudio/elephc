@@ -137,6 +137,7 @@ fn type_refs_zip(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Float
         | TypeExpr::Bool
         | TypeExpr::False
+        | TypeExpr::True
         | TypeExpr::Str
         | TypeExpr::Void
         | TypeExpr::Never
@@ -439,8 +440,7 @@ fn member_arguments_refs_zip(arguments: &MemberArguments) -> bool {
 /// bypass detection.
 fn stmt_refs_zip(stmt: &Stmt) -> bool {
     match &stmt.kind {
-        StmtKind::RefAssign { .. }
-        | StmtKind::IncludeOnceMark { .. }
+        StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
         | StmtKind::Continue(_)
         | StmtKind::NamespaceDecl { .. }
@@ -460,7 +460,7 @@ fn stmt_refs_zip(stmt: &Stmt) -> bool {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs_zip(expr)
         }
-        StmtKind::Assign { value, .. } => expr_refs_zip(value),
+        StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => expr_refs_zip(value),
         StmtKind::If {
             condition,
             then_body,

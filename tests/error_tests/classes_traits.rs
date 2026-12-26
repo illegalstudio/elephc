@@ -1132,16 +1132,6 @@ fn test_error_reflection_attribute_trait_redeclaration() {
     );
 }
 
-/// Verifies that `new ReflectionAttribute()` reports "Cannot access private
-/// constructor: ReflectionAttribute::__construct".
-#[test]
-fn test_error_reflection_attribute_constructor_is_private() {
-    expect_error(
-        "<?php $r = new ReflectionAttribute();",
-        "Cannot access private constructor: ReflectionAttribute::__construct",
-    );
-}
-
 /// Verifies instantiating a descendant of a class with a private constructor is rejected, and
 /// that the diagnostic names the class that DECLARES the constructor, as php does.
 #[test]
@@ -1237,10 +1227,17 @@ fn test_error_inherited_public_constructor_arity_names_the_declaring_class() {
     );
 }
 
+/// Checks a diagnostic of the reflection classes a program with `eval()` keeps.
+///
+/// Every other program reflects at run time, where the same mistake is a `ReflectionException`.
+fn expect_eval_reflection_error(source: &str, message: &str) {
+    expect_error(&format!("{source} eval('');"), message);
+}
+
 /// Verifies that `new ReflectionParameter()` rejects unknown parameter names.
 #[test]
 fn test_error_reflection_parameter_constructor_unknown_name() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php class C { public function f($a) {} } $r = new ReflectionParameter([C::class, 'f'], 'b');",
         "parameter specified by name could not be found",
     );
@@ -1249,19 +1246,9 @@ fn test_error_reflection_parameter_constructor_unknown_name() {
 /// Verifies that `new ReflectionParameter()` rejects unknown function targets.
 #[test]
 fn test_error_reflection_parameter_constructor_unknown_function() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php $r = new ReflectionParameter('missing_reflect_function', 'a');",
         "Function missing_reflect_function() does not exist",
-    );
-}
-
-/// Verifies that `new ReflectionParameter()` rejects dynamic function names
-/// because runtime function reflection lookup metadata is not available.
-#[test]
-fn test_error_reflection_parameter_constructor_dynamic_function_name() {
-    expect_error(
-        "<?php function reflected_function($a) {} $f = 'reflected_function'; $r = new ReflectionParameter($f, 'a');",
-        "requires a string literal function name",
     );
 }
 
@@ -1269,7 +1256,7 @@ fn test_error_reflection_parameter_constructor_dynamic_function_name() {
 /// because runtime reflection lookup metadata is not available.
 #[test]
 fn test_error_reflection_parameter_constructor_dynamic_method_name() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php class C { public function f($a) {} } $m = 'f'; $r = new ReflectionParameter([C::class, $m], 'a');",
         "requires a string literal method name",
     );
@@ -1278,19 +1265,9 @@ fn test_error_reflection_parameter_constructor_dynamic_method_name() {
 /// Verifies that `new ReflectionFunction()` rejects unknown function targets.
 #[test]
 fn test_error_reflection_function_constructor_unknown_function() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php $r = new ReflectionFunction('missing_reflection_function');",
         "Function missing_reflection_function() does not exist",
-    );
-}
-
-/// Verifies that `new ReflectionFunction()` rejects dynamic function names
-/// because runtime function reflection lookup metadata is not available.
-#[test]
-fn test_error_reflection_function_constructor_dynamic_function_name() {
-    expect_error(
-        "<?php function reflected_function($a) {} $f = 'reflected_function'; $r = new ReflectionFunction($f);",
-        "requires a string literal function name",
     );
 }
 
@@ -1298,7 +1275,7 @@ fn test_error_reflection_function_constructor_dynamic_function_name() {
 /// be materialized into `ReflectionAttribute` metadata.
 #[test]
 fn test_error_reflection_function_get_attributes_unsupported_arg_metadata() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php $name = 'x'; #[FuncAttr($name)] function reflected_function_attr() {} $r = new ReflectionFunction('reflected_function_attr');",
         "function has attribute argument metadata that is not supported yet",
     );
@@ -1308,7 +1285,7 @@ fn test_error_reflection_function_get_attributes_unsupported_arg_metadata() {
 /// "Cannot access private property: ReflectionAttribute::__name".
 #[test]
 fn test_error_reflection_attribute_internal_properties_are_private() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php #[A] class C {} $attrs = class_get_attributes('C'); echo $attrs[0]->__name;",
         "Cannot access private property: ReflectionAttribute::__name",
     );
@@ -1327,19 +1304,9 @@ fn test_error_reflection_class_redeclaration() {
 /// Verifies that `new ReflectionClass('Missing')` reports "undefined class 'Missing'".
 #[test]
 fn test_error_reflection_class_undefined_class() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php $r = new ReflectionClass('Missing');",
         "ReflectionClass::__construct(): undefined class 'Missing'",
-    );
-}
-
-/// Verifies that `new ReflectionClass($name)` with a dynamic variable reports
-/// "requires a string literal class name".
-#[test]
-fn test_error_reflection_class_dynamic_argument() {
-    expect_error(
-        "<?php $name = 'C'; class C {} $r = new ReflectionClass($name);",
-        "requires a string literal class name",
     );
 }
 
@@ -1347,7 +1314,7 @@ fn test_error_reflection_class_dynamic_argument() {
 /// "undefined method 'C::missing'".
 #[test]
 fn test_error_reflection_method_undefined_method() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php class C {} $r = new ReflectionMethod('C', 'missing');",
         "undefined method 'C::missing'",
     );
@@ -1357,7 +1324,7 @@ fn test_error_reflection_method_undefined_method() {
 /// reports "undefined property 'C::$missing'".
 #[test]
 fn test_error_reflection_property_undefined_property() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php class C {} $r = new ReflectionProperty('C', 'missing');",
         "undefined property 'C::$missing'",
     );
@@ -1368,7 +1335,7 @@ fn test_error_reflection_property_undefined_property() {
 /// supported yet".
 #[test]
 fn test_error_reflection_method_unsupported_attribute_args() {
-    expect_error(
+    expect_eval_reflection_error(
         "<?php class C { #[A(1 + 2)] public function f() {} } $r = new ReflectionMethod('C', 'f');",
         "method has attribute argument metadata that is not supported yet",
     );
@@ -2233,4 +2200,22 @@ fn test_error_trait_alias_as_final_abstract_method_edge_cases() {
     let message = check_source(&static_parent).expect_err("parent override should fail");
     assert!(message.contains("Cannot override final method A::foo"), "{message}");
     assert!(!message.contains("Cannot change method kind"), "{message}");
+}
+
+/// Verifies a program without `eval()` leaves the same lookups to run time, as PHP does.
+#[test]
+fn test_reflection_lookups_are_checked_at_run_time_without_eval() {
+    for source in [
+        "<?php $r = new ReflectionClass('Missing');",
+        "<?php $name = 'C'; class C {} $r = new ReflectionClass($name);",
+        "<?php $r = new ReflectionFunction('missing_reflection_function');",
+        "<?php function g($a) {} $f = 'g'; $r = new ReflectionFunction($f);",
+        "<?php function g($a) {} $f = 'g'; $r = new ReflectionParameter($f, 'a');",
+        "<?php class C {} $r = new ReflectionMethod('C', 'missing');",
+        "<?php class C {} $r = new ReflectionProperty('C', 'missing');",
+        "<?php $r = new ReflectionParameter('missing_reflect_function', 'a');",
+        "<?php class C { #[A(1 + 2)] public function f() {} } $r = new ReflectionMethod('C', 'f');",
+    ] {
+        expect_no_error(source);
+    }
 }

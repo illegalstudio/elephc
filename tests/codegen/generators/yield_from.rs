@@ -367,3 +367,29 @@ foreach (g() as $k => $v) { echo "$k=$v "; }
     );
     assert_eq!(out, "p=1 q=2 0=3 ");
 }
+
+/// Verifies `yield from` accepts any expression whose type can be delegated: method, static and
+/// closure calls, properties, and a method that only declares `array`.
+#[test]
+fn test_generator_yield_from_calls_and_properties() {
+    let out = compile_and_run(
+        r#"<?php
+class T {
+    public array $list = ['a' => 1];
+    public ?Generator $gen = null;
+    private function inner(string $tag): Generator { yield $tag . 1; yield $tag . 2; return $tag . 'end'; }
+    public function numbers(): array { return [10, 20]; }
+    public static function make(): Generator { yield 's'; return 'S'; }
+    public function all(): Generator {
+        $r = yield from $this->inner('m'); echo "<$r>";
+        $r = yield from self::make(); echo "<$r>";
+        $r = yield from (function () { yield 'c'; return 'C'; })(); echo "<$r>";
+        yield from $this->numbers();
+        yield from $this->list;
+    }
+}
+foreach ((new T)->all() as $k => $v) { echo $k, '=', $v, "\n"; }
+"#,
+    );
+    assert_eq!(out, "0=m1\n1=m2\n<mend>0=s\n<S>0=c\n<C>0=10\n1=20\na=1\n");
+}

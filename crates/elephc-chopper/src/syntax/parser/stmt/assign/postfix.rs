@@ -968,6 +968,11 @@ fn lower_postfix_reference_assignment(
     source: Expr,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    if matches!(target.kind, ExprKind::ArrayAccess { .. } | ExprKind::PropertyAccess { .. })
+        && crate::syntax::parser::expr::is_local_element(&source)
+    {
+        return lower_reference_to_local_element(target, source, span);
+    }
     // `Class::$property =& $local` joins the static storage; the checker refuses it when the
     // property already has an alias because the two-step lowering cannot detach that alias.
     if let ExprKind::StaticPropertyAccess { receiver, property } = &target.kind {
@@ -1093,6 +1098,64 @@ fn lower_postfix_reference_assignment(
         value: reference,
     };
     Ok(Stmt::new(store, span))
+}
+
+/// Lowers `$place = &$array[...]` through a compiler local that aliases the source element.
+///
+/// PHP evaluates the target's calls before the source, and holds nothing once the statement ends,
+/// so `$d[f()] = &$a[g()]` becomes `$k = f(); $t = &$a[g()]; $d[$k] = &$t; unset($t, $k);`. The
+/// `unset()` sits in a `finally` unless no step but the source's own index can throw.
+fn lower_reference_to_local_element(
+    mut target: Expr,
+    source: Expr,
+    span: Span,
+) -> Result<Stmt, CompileError> {
+    let local = |stem: &str| {
+        crate::syntax::names::generated_local_name(&format!("{stem}_{}_{}", span.line, span.col))
+    };
+    let mut steps = Vec::new();
+    let mut temps = Vec::new();
+    let early = match &mut target.kind {
+        ExprKind::ArrayAccess { array, index } if matches!(array.kind, ExprKind::Variable(_)) => {
+            // PHP reads a plain variable only when it writes the element, after the source.
+            let late = matches!(index.kind, ExprKind::Variable(_))
+                || crate::syntax::parser::expr::is_constant(index);
+            (!late).then_some(("__elephc_ref_index", index))
+        }
+        ExprKind::PropertyAccess { object, .. } if !reference_target_object_is_stable(object) => {
+            Some(("__elephc_ref_receiver", object))
+        }
+        _ => None,
+    };
+    if let Some((stem, operand)) = early {
+        let name = local(stem);
+        let kept = Expr::new(ExprKind::Variable(name.clone()), operand.span);
+        let at = operand.span;
+        let value = std::mem::replace(operand.as_mut(), kept);
+        steps.push(Stmt::new(StmtKind::Assign { name: name.clone(), value }, at));
+        temps.push(name);
+    }
+    let quiet = matches!(&target.kind, ExprKind::ArrayAccess { index, .. }
+        if crate::syntax::parser::expr::is_constant(index));
+    let alias = local("__elephc_ref_source");
+    let aliased = Expr::new(ExprKind::Variable(alias.clone()), source.span);
+    steps.push(Stmt::new(StmtKind::RefAssign { target: alias.clone(), source }, span));
+    steps.push(lower_postfix_reference_assignment(target, aliased, span)?);
+    temps.insert(0, alias);
+    let release = temps.into_iter().map(|name| {
+        let unset = ExprKind::FunctionCall {
+            name: crate::syntax::names::Name::unqualified("unset"),
+            args: vec![Expr::new(ExprKind::Variable(name), span)],
+        };
+        Stmt::new(StmtKind::ExprStmt(Expr::new(unset, span)), span)
+    });
+    if quiet {
+        steps.extend(release);
+    } else {
+        let finally_body = Some(release.collect());
+        steps = vec![Stmt::new(StmtKind::Try { try_body: steps, catches: Vec::new(), finally_body }, span)];
+    }
+    Ok(Stmt::new(StmtKind::Synthetic(steps), span))
 }
 
 /// Returns whether a property-reference target's receiver names storage that outlives the

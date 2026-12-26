@@ -17,6 +17,9 @@ pub(super) fn lower_reflection_method_invoke_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
     let (class_name, reflected_method) = reflection_method_reflected_target(ctx, object_expr)?;

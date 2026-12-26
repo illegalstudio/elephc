@@ -167,7 +167,7 @@ fn lower_type_variant(
     let variant = match atom {
         TypeExpr::Int => EvalParameterTypeVariant::Int,
         TypeExpr::Float => EvalParameterTypeVariant::Float,
-        TypeExpr::Bool => EvalParameterTypeVariant::Bool,
+        TypeExpr::Bool | TypeExpr::True => EvalParameterTypeVariant::Bool,
         TypeExpr::Str => EvalParameterTypeVariant::String,
         TypeExpr::Iterable => EvalParameterTypeVariant::Iterable,
         TypeExpr::False => EvalParameterTypeVariant::Generic(elephc_generics::Type::atom("false")),

@@ -126,6 +126,8 @@ impl Checker {
         env.get(name)
             .map(|ty| self.binding_read_type(name, ty, env))
             .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
+            // The read warns and answers null when it runs.
+            .or_else(|| crate::reflection_prelude::active().then_some(PhpType::Void))
             .ok_or_else(|| CompileError::new(span, &format!("Undefined variable: ${}", name)))
     }
 

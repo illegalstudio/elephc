@@ -15,6 +15,7 @@ pub(super) fn lower_fiber_start(
     inst: &Instruction,
     object: ValueId,
 ) -> Result<()> {
+    record_coroutine_site(ctx, inst, 2);
     let args = fiber_start_visible_args(ctx, inst)?;
     if args.len() > runtime::FIBER_START_ARGS_MAX as usize {
         return Err(CodegenIrError::unsupported(
@@ -45,6 +46,7 @@ pub(super) fn lower_fiber_resume(
     inst: &Instruction,
     object: ValueId,
 ) -> Result<()> {
+    record_coroutine_site(ctx, inst, 3);
     let value =
         fiber_single_optional_arg(ctx, inst.operands.get(1..).unwrap_or(&[]), "Fiber::resume")?;
     emit_optional_mixed_arg(ctx, value)?;
@@ -62,6 +64,7 @@ pub(super) fn lower_fiber_throw(
     inst: &Instruction,
     object: ValueId,
 ) -> Result<()> {
+    record_coroutine_site(ctx, inst, 4);
     let args = fiber_visible_args(ctx, inst.operands.get(1..).unwrap_or(&[]), "Fiber::throw")?;
     if args.len() != 1 {
         return Err(CodegenIrError::unsupported(

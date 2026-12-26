@@ -206,6 +206,9 @@ impl Checker {
                 let class_info = self.classes.get(&resolved_class_name).ok_or_else(|| {
                     CompileError::new(span, &format!("Undefined class: {}", resolved_class_name))
                 })?;
+                if self.magic_call_answers(class_info, &resolved_class_name, &method_key, true) {
+                    return Ok(crate::types::signatures::magic_callable_signature());
+                }
                 let sig = class_info.static_methods.get(&method_key).ok_or_else(|| {
                     if class_info.methods.contains_key(&method_key) {
                         CompileError::new(
@@ -252,6 +255,17 @@ impl Checker {
                 let method_key = crate::names::php_symbol_key(method);
                 let object_ty = self.infer_type(object, env)?;
                 match object_ty {
+                    PhpType::Object(name) if !self.classes.contains_key(&name) && self.interfaces.contains_key(&name) => {
+                        // The object's class selects the method when the callable is created.
+                        self.promote_method_variadic_containers();
+                        let sig = self.interfaces[&name].methods.get(&method_key).ok_or_else(|| {
+                            CompileError::new(
+                                span,
+                                &format!("Undefined method for first-class callable: {}::{}", name, method),
+                            )
+                        })?;
+                        Ok(Self::callable_wrapper_sig(sig))
+                    }
                     PhpType::Object(class_name) => {
                         // See the static-method arm: promote before publishing the wrapper, so
                         // the descriptor and the method frame agree on one collector container.
@@ -263,6 +277,9 @@ impl Checker {
                         let class_info = self.classes.get(&class_name).ok_or_else(|| {
                             CompileError::new(span, &format!("Undefined class: {}", class_name))
                         })?;
+                        if self.magic_call_answers(class_info, &class_name, &method_key, false) {
+                            return Ok(crate::types::signatures::magic_callable_signature());
+                        }
                         let sig = class_info.methods.get(&method_key).ok_or_else(|| {
                             CompileError::new(
                                 span,
@@ -306,6 +323,30 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// Returns whether `__callStatic()` (or `__call()`) answers for a method the current scope
+    /// cannot call: one the class does not declare, or one it hides.
+    fn magic_call_answers(
+        &self,
+        info: &crate::types::ClassInfo,
+        class: &str,
+        method: &str,
+        is_static: bool,
+    ) -> bool {
+        let (methods, magic, visibilities, owners) = if is_static {
+            (&info.static_methods, "__callstatic", &info.static_method_visibilities, &info.static_method_declaring_classes)
+        } else {
+            (&info.methods, "__call", &info.method_visibilities, &info.method_declaring_classes)
+        };
+        let other_kind = if is_static { info.methods.contains_key(method) } else { info.static_methods.contains_key(method) };
+        if !methods.contains_key(magic) || other_kind {
+            return false;
+        }
+        !methods.contains_key(method)
+            || visibilities.get(method).is_some_and(|visibility| {
+                !self.can_access_member(owners.get(method).map_or(class, String::as_str), visibility)
+            })
     }
 
     /// Specializes an untyped user-defined function for a first-class callable call site.
@@ -525,8 +566,21 @@ impl Checker {
         method: &str,
         is_static: bool,
     ) {
+        // Overrides and interface contracts share the dispatch slot, so they move together.
+        if self.promote_one_method_variadic_container(class_name, method, is_static) {
+            self.promote_method_variadic_containers();
+        }
+    }
+
+    /// Promotes one method's variadic collector alone, reporting whether it moved.
+    pub(crate) fn promote_one_method_variadic_container(
+        &mut self,
+        class_name: &str,
+        method: &str,
+        is_static: bool,
+    ) -> bool {
         let Some(class_info) = self.classes.get_mut(class_name) else {
-            return;
+            return false;
         };
         let table = if is_static {
             &mut class_info.static_methods
@@ -544,29 +598,32 @@ impl Checker {
             crate::names::php_symbol_key(method)
         };
         let Some(sig) = table.get_mut(&key) else {
-            return;
+            return false;
         };
-        crate::types::signatures::promote_variadic_to_descriptor_container(sig);
+        crate::types::signatures::promote_variadic_to_descriptor_container(sig)
     }
 
-    /// Gives every eval-reachable native variadic the container Magician actually constructs.
-    ///
-    /// Unlike a statically resolved first-class callable, `eval()` can name any method or
-    /// constructor through a runtime string. Magician therefore binds every source variadic into
-    /// an array of boxed Mixed cells. A narrower native container such as `array<string>` would
-    /// interpret those cell pointers as inline string pairs and corrupt the first consumer.
-    /// Promoting only the storage type keeps `param_type_exprs` unchanged, so the binder still
-    /// coerces each element according to the PHP declaration and Reflection still reports it.
-    pub(crate) fn promote_eval_native_variadic_containers(&mut self) -> Result<(), CompileError> {
-        self.eval_native_callables_reachable = true;
+    /// Promotes what a name built at run time can reach: any method, and the functions the
+    /// program mentions other than by calling them.
+    pub(crate) fn promote_runtime_named_variadic_containers(&mut self) -> Result<(), CompileError> {
+        self.promote_function_variadic_containers(true)?;
+        self.promote_method_variadic_containers();
+        Ok(())
+    }
+
+    /// Promotes the functions declared with a variadic, or only those whose name is mentioned
+    /// other than by a call. The variants of a conditional function move with their group.
+    fn promote_function_variadic_containers(&mut self, mentioned_only: bool) -> Result<(), CompileError> {
         let mut function_names = self
             .fn_decls
             .iter()
-            .filter(|(_, declaration)| {
+            .filter(|(name, declaration)| {
                 declaration
                     .variadic
                     .as_deref()
                     .is_some_and(|name| name != crate::func_args::HIDDEN_ARGS_PARAM)
+                    && (!mentioned_only
+                        || self.indirect_function_names.contains(&crate::names::php_symbol_key(name)))
             })
             .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
@@ -581,15 +638,37 @@ impl Checker {
         for name in function_names {
             self.promote_descriptor_variadic_container(&name)?;
         }
-        for class_info in self.classes.values_mut() {
-            for signature in class_info
-                .methods
-                .values_mut()
-                .chain(class_info.static_methods.values_mut())
-            {
-                crate::types::signatures::promote_variadic_to_descriptor_container(signature);
-            }
+        Ok(())
+    }
+
+    /// Moves every method's typed variadic collector to the descriptor container.
+    ///
+    /// Interface contracts move too: a call through one that unpacks at run time hands over
+    /// boxed elements, which an adapter compiled for the declared element would misread.
+    fn promote_method_variadic_containers(&mut self) {
+        let contracts = self.interfaces.values_mut().flat_map(|interface| {
+            interface.methods.values_mut().chain(interface.static_methods.values_mut())
+        });
+        let methods = self.classes.values_mut().flat_map(|class| {
+            class.methods.values_mut().chain(class.static_methods.values_mut())
+        });
+        for signature in contracts.chain(methods) {
+            crate::types::signatures::promote_variadic_to_descriptor_container(signature);
         }
+    }
+
+    /// Gives every eval-reachable native variadic the container Magician actually constructs.
+    ///
+    /// Unlike a statically resolved first-class callable, `eval()` can name any method or
+    /// constructor through a runtime string. Magician therefore binds every source variadic into
+    /// an array of boxed Mixed cells. A narrower native container such as `array<string>` would
+    /// interpret those cell pointers as inline string pairs and corrupt the first consumer.
+    /// Promoting only the storage type keeps `param_type_exprs` unchanged, so the binder still
+    /// coerces each element according to the PHP declaration and Reflection still reports it.
+    pub(crate) fn promote_eval_native_variadic_containers(&mut self) -> Result<(), CompileError> {
+        self.eval_native_callables_reachable = true;
+        self.promote_function_variadic_containers(false)?;
+        self.promote_method_variadic_containers();
         Ok(())
     }
 

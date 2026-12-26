@@ -674,6 +674,8 @@ fn test_example_magic_methods_compiles_and_runs() {
             "interp:  @ada\n",
             "concat:  @ada\n",
             "cast:    @ada\n",
+            "callable: missing displayName(short), missing displayName(long)\n",
+            "static:   static create(grace)\n",
         )
     );
 }

@@ -1378,3 +1378,228 @@ echo $total, "\n";
     assert_eq!(out.stdout, "10060\n");
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// A callable, method or class named at run time binds a typed variadic tail to its declared type.
+#[test]
+fn test_runtime_named_calls_bind_typed_variadics() {
+    let out = compile_and_run(
+        r##"<?php
+interface Loud { function shout(int ...$n): int; }
+class Dog implements Loud {
+    public function __construct(string $name = '', string ...$tags) { echo $name, json_encode($tags), "\n"; }
+    function shout(int ...$n): int { return array_sum($n); }
+    static function mean(float ...$n): string { return json_encode(array_map(is_float(...), $n)); }
+}
+function words(string ...$w): string { return implode('-', $w) . json_encode(array_map(is_string(...), $w)); }
+function direct(Loud $l): int { return $l->shout(1, 2); }
+$class = $argc > 0 ? 'Dog' : 'Cat';
+$args = ['rex', 'good', 7];
+$dog = new $class(...$args);
+new $class('max', 'x', 'y');
+$method = $argc > 0 ? 'shout' : 'bark';
+echo $dog->$method(3, 4), direct($dog), "\n";
+$callable = $argc > 0 ? ['Dog', 'mean'] : 'strlen';
+echo $callable(1, 2.5), call_user_func_array($callable, [1, 2]), "\n";
+$callable = $argc > 0 ? 'words' : 'strlen';
+echo $callable('a', 'b'), call_user_func_array($callable, [1, 'z']), "\n";
+echo (new ReflectionMethod('Dog', 'shout'))->invokeArgs($dog, [5, 6]), "\n";
+(new ReflectionClass('Dog'))->newInstance('fido', 'k', 'long');
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"rex["good","7"]
+max["x","y"]
+73
+[true,true][true,true]
+a-b[true,true]1-z[true,true]
+11
+fido["k","long"]
+"##
+    );
+}
+
+/// Named and positional entries of a runtime unpack convert to the declared variadic type.
+#[test]
+fn test_runtime_unpack_converts_named_variadic_entries() {
+    let out = compile_and_run(
+        r##"<?php
+function f(float ...$m) { var_dump($m); }
+function s(int $a, string ...$m) { var_dump($m); }
+function i(int ...$m) { var_dump($m); }
+function b(bool ...$m) { var_dump($m); }
+function any(...$m) { var_dump($m); }
+$mk = fn(string $n) => $n;
+for ($k = 0; $k < 2; $k++) {
+    $a = ['x' => 1, 'y' => 2.5]; $c = $mk('f'); $c(...$a); call_user_func_array($c, $a);
+    $a = [1, 2, 'z' => 3]; $c = $mk('s'); $c(...$a); call_user_func_array($c, $a);
+    $a = ['12', 'q' => 3.0]; $c = $mk('i'); $c(...$a); call_user_func_array($c, $a);
+    $a = [0, 'q' => 'yes']; $c = $mk('b'); $c(...$a);
+    $a = [0, 'q' => 'yes', 'r' => [1]]; $c = $mk('any'); $c(...$a);
+}
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"array(2) {
+  ["x"]=>
+  float(1)
+  ["y"]=>
+  float(2.5)
+}
+array(2) {
+  ["x"]=>
+  float(1)
+  ["y"]=>
+  float(2.5)
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  ["z"]=>
+  string(1) "3"
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  ["z"]=>
+  string(1) "3"
+}
+array(2) {
+  [0]=>
+  int(12)
+  ["q"]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(12)
+  ["q"]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  bool(false)
+  ["q"]=>
+  bool(true)
+}
+array(3) {
+  [0]=>
+  int(0)
+  ["q"]=>
+  string(3) "yes"
+  ["r"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+array(2) {
+  ["x"]=>
+  float(1)
+  ["y"]=>
+  float(2.5)
+}
+array(2) {
+  ["x"]=>
+  float(1)
+  ["y"]=>
+  float(2.5)
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  ["z"]=>
+  string(1) "3"
+}
+array(2) {
+  [0]=>
+  string(1) "2"
+  ["z"]=>
+  string(1) "3"
+}
+array(2) {
+  [0]=>
+  int(12)
+  ["q"]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  int(12)
+  ["q"]=>
+  int(3)
+}
+array(2) {
+  [0]=>
+  bool(false)
+  ["q"]=>
+  bool(true)
+}
+array(3) {
+  [0]=>
+  int(0)
+  ["q"]=>
+  string(3) "yes"
+  ["r"]=>
+  array(1) {
+    [0]=>
+    int(1)
+  }
+}
+"##
+    );
+}
+
+/// Direct, interface and runtime-named calls agree on how a typed variadic tail is stored.
+#[test]
+fn test_typed_variadics_through_interfaces_and_runtime_names() {
+    let out = compile_and_run(
+        r##"<?php
+interface Loud { function shout(int ...$n): int; static function all(string ...$s): string; }
+abstract class Base { abstract function join(string ...$s): string; }
+class Dog extends Base implements Loud {
+    function shout(int ...$n): int { return array_sum($n); }
+    static function all(string ...$s): string { return implode(',', $s); }
+    function join(string ...$s): string { return implode('-', $s); }
+}
+class Cat implements Loud { function shout(int ...$n): int { return count($n); } static function all(string ...$s): string { return 'cat'; } }
+function viaInterface(Loud $l) { return $l->shout(1, 2, 3); }
+function viaBase(Base $b) { return $b->join('a', 'b'); }
+function spread(Loud $l, array $a) { return $l->shout(...$a); }
+$o = [new Dog, new Cat][$argc - 1];
+echo viaInterface($o), viaInterface(new Cat), viaBase(new Dog), spread($o, [4, 5]), Dog::all('x', 'y'), "\n";
+$m = $argc > 0 ? 'shout' : 'all';
+echo $o->$m(7, 8), "\n";
+echo (function (int ...$z) { return array_sum($z); })(1, 2), "\n";
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"63a-b9x,y
+15
+3
+"##
+    );
+}
+
+/// An enum method that counts its arguments answers through its interface and by run-time name.
+#[test]
+fn test_typed_variadic_counts_arguments_through_interface() {
+    let out = compile_and_run(
+        r##"<?php
+interface T { public function f(int $x, int ...$rest): int; }
+enum V implements T { case A; public function f(int $x = 1, int ...$rest): int { echo func_num_args(), ' '; foreach ($rest as $i) { $x += $i; } return $x; } }
+class W implements T { public function f(int $x, int ...$rest): int { return $x * 10 + count($rest); } }
+function di(T $t): int { return $t->f(1, 2, 3); }
+$m = $argc > 0 ? 'f' : 'g';
+foreach ([V::A, new W] as $t) { echo di($t), ' ', $t->$m(7, 8), "\n"; }
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"3 6 2 15
+12 71
+"##
+    );
+}

@@ -148,6 +148,15 @@ fn desugar_on_compiler_stack(program: Program) -> Result<Program, CompileError> 
     }
 }
 
+/// Returns whether a statement belongs to the snapshot of a source variadic on function entry.
+pub(crate) fn is_variadic_snapshot(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::Assign { name, .. } => name == HIDDEN_ARGS_PARAM,
+        StmtKind::Foreach { value_var, .. } => value_var == SNAPSHOT_VALUE_LOCAL,
+        _ => false,
+    }
+}
+
 /// Removes the compiler-added surplus-argument collector from a signature used at a C
 /// callback boundary.
 ///

@@ -77,6 +77,8 @@ impl Checker {
         returns: &mut Vec<ReturnInfo>,
     ) {
         match &stmt.kind {
+            // `fn(): string => throw ...` never returns, so it has no value to compare.
+            StmtKind::Return(Some(expr)) if matches!(expr.kind, crate::parser::ast::ExprKind::Throw(_)) => {}
             StmtKind::Return(Some(expr)) => {
                 // Prefer the type recorded while this exact statement was checked: it reflects
                 // the environment at the return site, whereas `env` here is the body's final

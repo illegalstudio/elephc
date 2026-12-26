@@ -28,9 +28,16 @@ pub(super) fn emit_generic_dynamic_new_class_string(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
+                    // `b.cond` only reaches +/-1 MB, and a closed-world reflection dispatch can
+                    // exceed that. Route the miss through an unconditional branch trampoline.
+                    let trampoline = ctx.next_label("dynamic_new_non_string");
+                    let after = ctx.next_label("dynamic_new_non_string_continue");
                     ctx.emitter.instruction("cmp x0, #1");                      // require a boxed string class name for dynamic construction
-                    ctx.emitter
-                        .instruction(&format!("b.ne {}", non_string_label)); // non-string class names produce the runtime null fallback
+                    ctx.emitter.instruction(&format!("b.ne {}", trampoline)); // non-string class names produce the runtime null fallback
+                    ctx.emitter.instruction(&format!("b {}", after));         // continue the string path
+                    ctx.emitter.label(&trampoline);
+                    ctx.emitter.instruction(&format!("b {}", non_string_label)); // jump to the distant fallback
+                    ctx.emitter.label(&after);
                 }
                 Arch::X86_64 => {
                     ctx.emitter.instruction("cmp rax, 1");                      // require a boxed string class name for dynamic construction
@@ -212,6 +219,8 @@ pub(super) fn dynamic_new_mixed_refusals(
             .take(regular)
             .filter(|default| default.is_none())
             .count();
+        let builtin = constructor_is_builtin(&ctx.module.class_infos, constructor_class_name);
+        let takes_surplus = constructor_takes_surplus(constructor, builtin);
         if arg_count < required {
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
@@ -222,7 +231,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                     line,
                     arg_count,
                     required,
-                    required == regular && constructor.variadic.is_none(),
+                    required == regular && !takes_surplus,
                 ),
                 kind: DynamicNewRefusalKind::ArgumentCount,
             });
@@ -230,9 +239,9 @@ pub(super) fn dynamic_new_mixed_refusals(
         }
         // A builtin constructor counts its arguments like any internal function and refuses
         // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
-        if constructor.variadic.is_none()
+        if !takes_surplus
             && arg_count > regular
-            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
+            && builtin
         {
             let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
                 .map_or(constructor_class_name, String::as_str);
@@ -428,7 +437,9 @@ fn too_few_arguments_message(
     exact: bool,
 ) -> String {
     let bound = if exact { "exactly" } else { "at least" };
-    if known_dynamic_new_builtin_class_names().contains(&class_name) {
+    if known_dynamic_new_builtin_class_names().contains(&class_name)
+        || crate::reflection_prelude::is_engine_class(class_name)
+    {
         let plural = if required == 1 { "argument" } else { "arguments" };
         return format!(
             "{}::__construct() expects {} {} {}, {} given",
@@ -451,6 +462,14 @@ pub(super) fn constructor_is_builtin(
         .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
         .map_or(owner, String::as_str);
     known_dynamic_new_builtin_class_names().contains(&declaring)
+        || crate::reflection_prelude::is_engine_class(declaring)
+}
+
+/// Returns whether a constructor accepts any number of arguments.
+///
+/// A builtin one written in PHP collects surplus arguments only to count them, and refuses them.
+pub(super) fn constructor_takes_surplus(constructor: &crate::types::FunctionSig, builtin: bool) -> bool {
+    constructor.variadic.is_some() && !(builtin && crate::func_args::sig_collects_surplus_args(constructor))
 }
 
 /// php's wording for a builtin constructor the site passes too many arguments to.
@@ -479,7 +498,10 @@ pub(super) fn is_dynamic_new_mixed_aot_candidate(class_name: &str) -> bool {
     if class_name.starts_with("__Elephc") {
         return false;
     }
-    if supported_dynamic_new_builtin_class_names().contains(&class_name) {
+    // The reflectors are compiled from PHP source, so their constructors run like a program's own.
+    if supported_dynamic_new_builtin_class_names().contains(&class_name)
+        || crate::reflection_prelude::is_engine_class(class_name)
+    {
         return true;
     }
     !known_dynamic_new_builtin_class_names().contains(&class_name)
@@ -665,8 +687,14 @@ fn emit_branch_if_saved_class_string_matches(
             abi::emit_symbol_address(ctx.emitter, "x3", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "x4", candidate_len as i64);
             abi::emit_call_label(ctx.emitter, "__rt_strcasecmp");
+            let trampoline = ctx.next_label("dynamic_new_class_match");
+            let after = ctx.next_label("dynamic_new_class_match_continue");
             ctx.emitter.instruction("cmp x0, #0");                              // check whether the dynamic class-string matches this AOT class
-            ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // select this AOT allocation path on a class-name match
+            ctx.emitter.instruction(&format!("b.eq {}", trampoline));           // route the match through a long-range trampoline
+            ctx.emitter.instruction(&format!("b {}", after));                   // no match: continue the candidate chain
+            ctx.emitter.label(&trampoline);
+            ctx.emitter.instruction(&format!("b {}", matched_label));           // select this AOT allocation path on a class-name match
+            ctx.emitter.label(&after);
         }
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(ctx.emitter, "rdi", 0);

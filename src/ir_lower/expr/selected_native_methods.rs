@@ -45,8 +45,20 @@ pub(super) fn lower(
         !info.methods.contains_key(&key) && info.methods.contains_key("__call"))
         || ctx.classes.values().any(|info| info.methods.get(&key).is_some_and(|sig|
             sig.variadic.is_none() && args.len() > sig.params.len()));
-    if signature.is_some() && !select_all { return None; }
-    let candidates = candidates(ctx, method, select_all);
+    let mut candidates = candidates(ctx, method);
+    if !select_all {
+        // The common plan fits every other class; a reflector counts its arguments itself.
+        let unpacks = args.iter().any(is_spread_arg);
+        candidates.retain(|candidate| {
+            let (class, sig) = (&candidate.implementation, &candidate.signature);
+            signature.is_none() && sig.variadic.is_some() && !crate::func_args::sig_collects_surplus_args(sig)
+                || crate::reflection_prelude::is_engine_class(class)
+                    && (unpacks || super::selected_method_arguments::engine_arity_error(
+                        ctx, class, method, sig, args, expr.span,
+                    ).is_some())
+        });
+        if signature.is_some() && candidates.is_empty() { return None; }
+    }
     if candidates.is_empty() && key != "__invoke" { return None; }
     Some(if op == Op::NullsafeMethodCall {
         lower_guarded_nullsafe_receiver(ctx, object, PhpType::Mixed, expr, |ctx, object|
@@ -54,8 +66,8 @@ pub(super) fn lower(
     } else { dispatch(ctx, object, method, args, &candidates, expr) })
 }
 
-/// Includes accessible native classes while leaving different or eval-only signatures untouched.
-fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> Vec<Candidate> {
+/// Groups the accessible native classes that answer `method` by implementation and signature.
+fn candidates(ctx: &LoweringContext<'_, '_>, method: &str) -> Vec<Candidate> {
     let key = php_symbol_key(method);
     let mut names = ctx.classes.keys().cloned().collect::<Vec<_>>();
     names.sort();
@@ -65,10 +77,6 @@ fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> 
         let magic = !info.methods.contains_key(&key) && info.methods.contains_key("__call");
         let selected_key = if magic { "__call" } else { key.as_str() };
         let Some(signature) = class_method_signature(ctx, &name, selected_key) else { continue; };
-        if !select_all && (signature.variadic.is_none()
-            || crate::func_args::sig_collects_surplus_args(signature)) {
-            continue;
-        }
         let declaring = info.method_declaring_classes.get(selected_key).map(String::as_str).unwrap_or(&name);
         if info.method_visibilities.get(selected_key).is_some_and(|visibility|
             !ir_can_access_member(ctx, declaring, visibility)) { continue; }
@@ -161,9 +169,12 @@ fn dispatch(
         let next = next_group;
         let before = ctx.initialized_slots_snapshot();
         ctx.builder.position_at_end(selected);
-        if candidate.magic || !super::selected_method_arguments::reject_invalid(
+        let refused = !candidate.magic && (super::selected_method_arguments::reject_engine_arity(
             ctx, &candidate.implementation, method, &candidate.signature, args, span,
-        ) {
+        ) || super::selected_method_arguments::reject_invalid(
+            ctx, &candidate.implementation, method, &candidate.signature, args, span,
+        ));
+        if !refused {
             let ty = PhpType::Object(candidate.implementation.clone());
             let receiver = if matches!(ctx.builder.value_php_type(object.value).codegen_repr(), PhpType::Object(_)) {
                 let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,

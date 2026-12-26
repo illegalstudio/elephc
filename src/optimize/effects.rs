@@ -384,6 +384,10 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         ExprKind::IncludeValue { .. } => unreachable!(
             "ExprKind::IncludeValue must be expanded by the resolver"
         ),
+        // `$this` outside any class throws when it runs.
+        ExprKind::This if crate::reflection_prelude::active() && !calls::inside_class() => {
+            Effect::PURE.with_side_effects().with_may_throw()
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

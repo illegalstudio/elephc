@@ -450,6 +450,7 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
         | StmtKind::ExprStmt(expr)
         | StmtKind::ConstDecl { value: expr, .. }
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
         | StmtKind::ListUnpack { value: expr, .. }
@@ -543,7 +544,6 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
                 || finally_body.as_deref().is_some_and(body_has_regex_call)
         }
         StmtKind::Return(None)
-        | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -957,6 +957,7 @@ fn stmt_needs_descriptor_invoker(stmt: &Stmt) -> bool {
         | StmtKind::ExprStmt(expr)
         | StmtKind::ConstDecl { value: expr, .. }
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
         | StmtKind::ListUnpack { value: expr, .. }
@@ -1056,7 +1057,6 @@ fn stmt_needs_descriptor_invoker(stmt: &Stmt) -> bool {
                     .is_some_and(body_needs_descriptor_invoker)
         }
         StmtKind::Return(None)
-        | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)

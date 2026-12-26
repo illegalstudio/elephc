@@ -389,6 +389,7 @@ fn prelude_injection_survives_the_nesting_limit_on_a_small_embedder_stack() {
         let ast = elephc::image_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::hash_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::random_prelude::inject_if_used(ast, false, &mut inventory);
+        let ast = elephc::reflection_prelude::inject_if_used(ast, None, &mut inventory);
         let ast = elephc::curl_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut inventory);

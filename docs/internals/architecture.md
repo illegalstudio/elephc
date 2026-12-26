@@ -561,6 +561,7 @@ src/
 ├── opcache_prelude.rs         `opcache_*` function injection
 ├── opcache_prelude/           OPcache declaration builders, INI sources, manifest baking, and preload
 ├── object_cast_prelude.rs     `__elephc_cast_object*` helpers behind the `(object)` cast
+├── magic_callable_prelude.rs  `__elephc_magic_callable()`, which gives an undeclared method to `__call()`
 ├── pack_prelude.rs            `pack()` built from synthetic AST when referenced
 ├── parse_str_prelude.rs       `parse_str` as a native call plus the configured `filter.default` post-pass
 ├── tokenizer_prelude.rs       Tokenizer functions and `PhpToken` declarations

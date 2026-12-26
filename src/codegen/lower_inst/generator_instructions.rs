@@ -24,6 +24,8 @@ use super::*;
 /// call targets `__rt_gen_suspend_delegated`, which skips PHP's auto-key
 /// bookkeeping exactly like `__rt_gen_delegate` does for inner generators.
 pub(super) fn lower_generator_yield(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    record_coroutine_site(ctx, inst, 0);
+    publish_delegate(ctx, None);
     let target = ctx.emitter.target;
     let key_arg = abi::int_arg_reg_name(target, 0);
     let value_arg = abi::int_arg_reg_name(target, 1);
@@ -125,6 +127,8 @@ pub(super) fn lower_generator_yield_from(ctx: &mut FunctionContext<'_>, inst: &I
     // what actually drives those resumes, so the flattened edge names something
     // real.
     crate::codegen::frame::emit_instr_suspend(ctx, &[arg0]);
+    record_coroutine_site(ctx, inst, 0);
+    publish_delegate(ctx, Some(arg0));
     abi::emit_call_label(ctx.emitter, "__rt_gen_delegate");
     crate::codegen::frame::emit_instr_resume(ctx, &[result_reg]);
     store_call_result(ctx, inst, &PhpType::Mixed)
@@ -219,3 +223,55 @@ pub(super) fn generator_intrinsic_return_type(intrinsic: IntrinsicCall) -> PhpTy
     }
 }
 
+/// Notes on the running coroutine where it switches away, for `ReflectionGenerator` and
+/// `ReflectionFiber`.
+///
+/// `method` tells which `Fiber` method switches: 1 `suspend`, 2 `start`, 3 `resume`, 4 `throw`,
+/// or 0 for a `yield`. The file's number sits above it, from bit 40. Clobbers only the two scratch registers no staged argument uses.
+pub(super) fn record_coroutine_site(ctx: &mut FunctionContext<'_>, inst: &Instruction, method: i64) {
+    if !ctx.module.reflection_prelude {
+        return;
+    }
+    let site = inst.span.filter(|span| span.is_from_source()).map_or(0, |span| {
+        ctx.module.source_file_id(span) << 40 | i64::from(span.line)
+    });
+    let offset = crate::codegen::runtime::COROUTINE_SITE_OFFSET as usize;
+    let done = ctx.next_label("coroutine_site_done");
+    let (current, scratch) = load_running_coroutine(ctx, &done);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, site | method << 32);
+    abi::emit_store_to_address(ctx.emitter, scratch, current, offset);
+    ctx.emitter.label(&done);
+}
+
+/// Publishes the generator the running one delegates to, or clears it.
+fn publish_delegate(ctx: &mut FunctionContext<'_>, inner: Option<&str>) {
+    if !ctx.module.reflection_prelude {
+        return;
+    }
+    let offset = crate::codegen::runtime::generators::coro::GEN_DELEGATED_ITER_OFFSET as usize;
+    let done = ctx.next_label("generator_delegate_done");
+    let (current, zero) = load_running_coroutine(ctx, &done);
+    let value = inner.unwrap_or_else(|| {
+        abi::emit_load_int_immediate(ctx.emitter, zero, 0);
+        zero
+    });
+    abi::emit_store_to_address(ctx.emitter, value, current, offset);
+    ctx.emitter.label(&done);
+}
+
+/// Loads the running coroutine, branching to `none` in the main program, and names a free register.
+fn load_running_coroutine(ctx: &mut FunctionContext<'_>, none: &str) -> (&'static str, &'static str) {
+    let registers = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x10", "x11"),
+        Arch::X86_64 => ("r10", "r11"),
+    };
+    abi::emit_load_symbol_to_reg(ctx.emitter, registers.0, "_fiber_current", 0);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction(&format!("cbz x10, {none}")),  // the main program is no coroutine
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test r10, r10");                           // is a coroutine running?
+            ctx.emitter.instruction(&format!("jz {none}"));                     // the main program is no coroutine
+        }
+    }
+    registers
+}

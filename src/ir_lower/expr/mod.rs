@@ -35,6 +35,7 @@ use std::collections::HashSet;
 mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
+mod bodyless_callables;
 use array_merge_values::lower_array_value_for_merge;
 mod nullsafe_chain;
 mod ref_place_args;
@@ -172,12 +173,14 @@ mod reflection_property_calls;
 mod reflection_filters;
 mod reflection_constructors;
 mod reflection_static_properties;
+mod reflection_slots;
 mod reflection_current_statics;
 mod class_introspection;
 mod class_introspection_mixed;
 mod core_introspection;
 mod reflection_new_instance;
 mod nullable_method_calls;
+mod runtime_static_receivers;
 mod packed_builtin_args;
 mod method_metadata;
 mod static_method_calls;
@@ -229,7 +232,7 @@ use array_builtin_args::*;
 use weak_string_unions::*;
 use builtin_special_args::*;
 use call_arg_coercion::*;
-pub(crate) use call_arg_coercion::coerce_scalar_arg_to_param_storage;
+pub(crate) use call_arg_coercion::{coerce_scalar_arg_to_param_storage, unbox_callable_param_storage};
 pub(crate) use constants::{
     constant_deprecations_suppressed, emit_constant_deprecation,
     emit_constant_deprecation_with_line, emit_mt_rand_php_deprecation,
@@ -261,12 +264,15 @@ use method_calls::*;
 use closure_binding::*;
 use member_receivers::{checked_member_receiver_type, lower_member_receiver, refine_member_receiver};
 pub(crate) use member_receivers::refine_member_receiver_at_span;
+pub(crate) use property_access::box_opaque_property_receiver;
 use reflection_class_calls::*;
 use reflection_method_calls::*;
 use reflection_property_calls::*;
 use reflection_filters::*;
 use reflection_constructors::*;
 use reflection_static_properties::*;
+use reflection_slots::allocate_without_constructor;
+pub(super) use reflection_slots::{lower_allocation_without_constructor, lower_array_reference_id, lower_call_from_line, lower_reflection_reader, lower_reflection_slot, lower_throwable_place};
 use class_introspection::*;
 use core_introspection::*;
 use reflection_new_instance::*;
@@ -392,7 +398,7 @@ fn entry_initialized_local(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
 }
 
 /// Reads an undefined variable as `null` and emits PHP 8's E_WARNING at this call site.
-fn lower_undefined_variable_read(
+pub(super) fn lower_undefined_variable_read(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
     expr: &Expr,
@@ -611,6 +617,10 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
             args,
         } => lower_static_method_call(ctx, receiver, method, args, expr),
         ExprKind::FirstClassCallable(target) => lower_first_class_callable(ctx, target, expr),
+        ExprKind::This if crate::reflection_prelude::active() && !ctx.local_slots.contains_key("this") => {
+            let message = "Using $this when not in object context";
+            crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, message, expr.span, PhpType::Mixed)
+        }
         ExprKind::This => ctx.load_local("this", Some(expr.span)),
         ExprKind::PtrCast { target_type, expr: inner } => lower_ptr_cast(ctx, target_type, inner, expr),
         ExprKind::BufferNew { element_type, len } => lower_buffer_new(ctx, element_type, len, expr),

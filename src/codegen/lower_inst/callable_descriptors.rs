@@ -289,6 +289,16 @@ fn emit_called_class_static_method_descriptor(
     Ok(())
 }
 
+/// Throws an `Error` where reflection asks for a method the compiler only runs in place.
+fn emit_missing_implementation_error(ctx: &mut FunctionContext<'_>, message: &str) {
+    let (label, len) = ctx.data.add_string(message.as_bytes());
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    super::exceptions::emit_error_from_string_result(ctx);
+}
+
 /// Emits a runtime descriptor for receiver-bound `object::method` first-class callables.
 pub(super) fn emit_instance_method_first_class_callable(
     ctx: &mut FunctionContext<'_>,
@@ -345,7 +355,13 @@ pub(super) fn emit_instance_method_first_class_callable(
     // Start needs its dedicated argument array; state predicates need a hidden state operand.
     let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
         .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
+    let has_target = class_method_body_exists(ctx, &impl_class, &method_key) || has_descriptor_wrapper;
+    if !has_target && ctx.function.name.starts_with(crate::reflection_prelude::PLACEHOLDER_PREFIX) {
+        // The program may never ask for this method: only doing so fails.
+        emit_missing_implementation_error(ctx, &format!("{impl_class}::{method_name}() has no callable body"));
+        return Ok(true);
+    }
+    if !has_target {
         return Err(CodegenIrError::unsupported(format!(
             "instance first-class callable '{}' without emitted method body",
             target

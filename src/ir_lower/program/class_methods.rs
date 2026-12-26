@@ -343,17 +343,23 @@ pub(super) fn lower_methods_for_class_like(
         if class_method_already_lowered(module, class_name, &method_key, method.is_static) {
             continue;
         }
-        function::lower_class_method(
-            class_name,
-            &method.name,
-            method.is_static,
-            &method.params,
-            method.return_type.as_ref(),
-            &method.body,
-            module,
-            check_result,
-            constants,
-            fiber_return_sigs,
-        );
+        let prologue = crate::reflection_prelude::active()
+            .then(|| crate::ir_lower::reflection_deprecations::ReflectionPrologue::for_method(class_name, &method_key))
+            .flatten();
+        crate::ir_lower::reflection_deprecations::with_prologue(prologue, || {
+            function::lower_class_method(
+                class_name,
+                &method.name,
+                method.is_static,
+                &method.params,
+                method.return_type.as_ref(),
+                &method.body,
+                method.span,
+                module,
+                check_result,
+                constants,
+                fiber_return_sigs,
+            );
+        });
     }
 }

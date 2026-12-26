@@ -230,6 +230,9 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
                         attribute_groups(&constant.attributes, depth + 2)
                     ));
                 }
+                if let Some(ty) = &constant.type_expr {
+                    out.push_str(&format!("\n{}.constant_type({})", pad(depth + 1), ty_expr(ty)));
+                }
             }
             for property in properties {
                 let default = match &property.default {
@@ -326,12 +329,11 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
                     "a by-ref return is not modelled: {}",
                     class_method.name
                 );
-                assert!(
-                    class_method.attributes.is_empty(),
-                    "attributes on a method are not modelled: {}",
-                    class_method.name
-                );
                 let mut m = format!("method({})", lit(&class_method.name));
+                for group in &class_method.attributes {
+                    let group = attribute_groups(std::slice::from_ref(group), depth + 3);
+                    m.push_str(&format!("\n{}.attributed({group})", pad(depth + 3)));
+                }
                 match class_method.visibility {
                     Visibility::Public => {}
                     Visibility::Private => m.push_str(&format!("\n{}.private()", pad(depth + 3))),
@@ -543,11 +545,14 @@ fn params_calls(
                     .iter()
                     .flat_map(|group| group.attributes.iter())
                     .map(|attribute| {
-                        assert!(
-                            attribute.args.is_empty(),
-                            "a parameter attribute with arguments is not modelled: {}",
-                            attribute.name.as_str()
-                        );
+                        if !attribute.args.is_empty() {
+                            return format!(
+                                "\n{}.param_attr_with({}, {})",
+                                pad(depth),
+                                lit(&name_source(&attribute.name)),
+                                expr_vec(&attribute.args, depth)
+                            );
+                        }
                         // The SOURCE spelling, not the canonical text: `as_str()` drops the
                         // leading separator, and `\SensitiveParameter` reparses as an
                         // unqualified name once it is gone — a different node from the one
@@ -636,6 +641,9 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
         StmtKind::Continue(levels) => format!("s_continue({})", levels),
         StmtKind::Assign { name, value } => {
             format!("s_assign({}, {})", lit(name), expr(value, depth))
+        }
+        StmtKind::RefAssign { target, source } => {
+            format!("s_ref_assign({}, {})", lit(target), expr(source, depth))
         }
         StmtKind::TypedAssign {
             type_expr,
@@ -933,7 +941,10 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             constants,
         } => {
             assert!(generics.is_none(), "generic enums are not modelled");
-            assert!(backing_type.is_none(), "backed enums are not modelled");
+            let backing_type = match backing_type {
+                Some(backing) => format!("Some({})", ty_expr(backing)),
+                None => "None".to_string(),
+            };
             assert!(implements.is_empty(), "enum interfaces are not modelled");
             assert!(trait_uses.is_empty(), "enum traits are not modelled");
             assert!(methods.is_empty(), "enum methods are not modelled");
@@ -941,26 +952,24 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             let cases = cases
                 .iter()
                 .map(|case| {
-                    assert!(case.value.is_none(), "backed enum cases are not modelled");
+                    let value = match &case.value {
+                        Some(value) => format!("Some({})", expr(value, depth)),
+                        None => "None".to_string(),
+                    };
                     assert!(case.attributes.is_empty(), "enum case attributes are not modelled");
                     format!(
-                        "EnumCaseDecl {{ name: {}.to_string(), value: None, span: Span::dummy(), attributes: Vec::new() }}",
+                        "EnumCaseDecl {{ name: {}.to_string(), value: {value}, span: Span::dummy(), attributes: Vec::new() }}",
                         lit(&case.name)
                     )
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "Stmt::new(StmtKind::EnumDecl {{ name: {}.to_string(), generics: None, backing_type: None, cases: vec![{}], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }}, Span::dummy())",
+                "Stmt::new(StmtKind::EnumDecl {{ name: {}.to_string(), generics: None, backing_type: {backing_type}, cases: vec![{}], implements: Vec::new(), trait_uses: Vec::new(), methods: Vec::new(), constants: Vec::new() }}, Span::dummy())",
                 lit(name),
                 cases
             )
         }
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "Stmt::new(StmtKind::NestedArrayAssign {{ target: {}, value: {} }}, Span::dummy())",
-            expr(target, depth),
-            expr(value, depth)
-        ),
         other => panic!("transcribe: unmodelled statement {:?}", other),
     }
 }
@@ -1159,6 +1168,7 @@ fn expr(value: &Expr, depth: usize) -> String {
                 _ => format!("e_new({}, {})", lit(&class_name.as_canonical()), rendered),
             }
         }
+        ExprKind::Reference(place) => format!("e_reference({})", expr(place, depth)),
         ExprKind::Spread(value) => format!("e_spread({})", expr(value, depth)),
         ExprKind::ClosureCall { var, args } => format!(
             "e_closure_call({}, {})",
@@ -1243,6 +1253,9 @@ fn expr(value: &Expr, depth: usize) -> String {
             ),
             other => panic!("transcribe: unmodelled instanceof target {:?}", other),
         },
+        ExprKind::FirstClassCallable(crate::parser::ast::CallableTarget::Function(name)) => {
+            format!("e_function_closure({})", lit(&name_source(name)))
+        }
         ExprKind::NewDynamic { name_expr, args } => format!(
             "e_new_dynamic({}, {})",
             expr(name_expr, depth),
@@ -1253,6 +1266,9 @@ fn expr(value: &Expr, depth: usize) -> String {
             StaticReceiver::Static => format!("e_new_static({})", expr_vec(args, depth)),
             other => panic!("transcribe: unmodelled scoped receiver {:?}", other),
         },
+        ExprKind::NamedArg { name, value } => {
+            format!("e_named_arg({}, {})", lit(name), expr(value, depth))
+        }
         other => panic!("transcribe: unmodelled expression {:?}", other),
     }
 }
@@ -1273,6 +1289,7 @@ fn ty_expr(ty: &TypeExpr) -> String {
         TypeExpr::Float => "TypeExpr::Float".to_string(),
         TypeExpr::Bool => "TypeExpr::Bool".to_string(),
         TypeExpr::False => "TypeExpr::False".to_string(),
+        TypeExpr::True => "TypeExpr::True".to_string(),
         TypeExpr::Str => "TypeExpr::Str".to_string(),
         TypeExpr::Void => "TypeExpr::Void".to_string(),
         TypeExpr::Ptr(None) => "t_ptr()".to_string(),

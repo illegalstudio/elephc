@@ -16,20 +16,25 @@ use crate::parser::ast::Stmt;
 /// duplicated in `crate::ir_lower::reflection`, which decides separately which of them get
 /// METHOD BODIES emitted; this one only decides whether the CHECKER learns they exist.
 pub(crate) const REFLECTION_CLASS_NAMES: &[&str] = &[
+    "Reflection",
     "ReflectionAttribute",
     "ReflectionClass",
     "ReflectionObject",
     "ReflectionEnum",
     "ReflectionFunction",
+    "ReflectionFunctionAbstract",
     "ReflectionMethod",
     "ReflectionProperty",
     "ReflectionParameter",
+    "ReflectionType",
     "ReflectionNamedType",
     "ReflectionUnionType",
     "ReflectionIntersectionType",
     "ReflectionClassConstant",
     "ReflectionEnumUnitCase",
     "ReflectionEnumBackedCase",
+    "ReflectionExtension",
+    "ReflectionZendExtension",
 ];
 
 /// Returns whether `program` can reach any builtin Reflection class.
@@ -64,27 +69,30 @@ pub(crate) const REFLECTION_CLASS_NAMES: &[&str] = &[
 /// AND SOME REFERENCES ARE NOT SPELLED AT ALL — see `REFLECTION_PRODUCING_BUILTINS`.
 pub(crate) fn program_may_reference_reflection(program: &[Stmt]) -> bool {
     let usage = crate::prelude_prune::usage::collect(program);
-    if usage.introspects {
-        return true;
-    }
-    if REFLECTION_PRODUCING_BUILTINS
-        .iter()
-        .any(|name| usage.references(name))
-    {
-        return true;
-    }
     // Same hole as the SPL gate: `new $c` carries its class name in a VALUE, so nothing is
     // spelled, nothing is reported, and the program dies at runtime with
     // `Class "ReflectionClass" not found`. `ReflectionClass`, `ReflectionMethod` and
     // `ReflectionProperty` are all in `dynamic_new::supported_dynamic_new_builtin_class_names`.
-    if usage.constructs_dynamic_class {
-        return true;
-    }
-    REFLECTION_CLASS_NAMES.iter().any(|name| {
-        let key = php_symbol_key(name);
-        usage.classes.contains(&key) || usage.literals.contains(&key)
-    })
+    usage.introspects || usage.constructs_dynamic_class || usage_names_reflection(&usage)
 }
+
+/// Returns whether `program` names a Reflection class, spells one in a string, or calls a
+/// builtin that makes one.
+///
+/// This decides whether the reflectors come from the prelude, whose bodies and metadata are far
+/// larger than the checker's own classes. A program that could only reach one through a computed
+/// name (PDO's `fetchObject()` alone contains a `new $class`) keeps those.
+pub(crate) fn usage_names_reflection(usage: &crate::prelude_prune::usage::Usage) -> bool {
+    REFLECTION_PRODUCING_BUILTINS.iter().any(|name| usage.references(name))
+        || PRELUDE_ONLY_CLASS_NAMES.iter().chain(REFLECTION_CLASS_NAMES).any(|name| {
+            let key = php_symbol_key(name);
+            usage.classes.contains(&key) || usage.literals.contains(&key)
+        })
+}
+
+/// Reflection classes only the prelude declares, so the checker injects nothing for them.
+const PRELUDE_ONLY_CLASS_NAMES: &[&str] =
+    &["ReflectionConstant", "ReflectionReference", "ReflectionGenerator", "ReflectionFiber", "Reflector"];
 
 /// Builtins that MANUFACTURE a Reflection object the program never names.
 ///
@@ -124,7 +132,7 @@ mod tests {
             "<?php $parts = ['Reflection', 'Class']; $c = $parts[0] . $parts[1]; new $c('X');"
         )));
         assert!(!program_may_reference_reflection(&parse(
-            "<?php $parts = ['Reflection', 'Class']; echo $parts[0] . $parts[1];"
+            "<?php $parts = ['Reflect', 'ions']; echo $parts[0] . $parts[1];"
         )));
     }
 
@@ -180,6 +188,16 @@ mod tests {
         assert!(program_may_reference_reflection(&parse(
             "<?php var_dump(class_exists('ReflectionEnum'));"
         )));
+    }
+
+    /// A computed class name registers the checker's classes without injecting the prelude.
+    #[test]
+    fn a_computed_class_name_does_not_name_reflection() {
+        let program = parse("<?php function make($class) { return new $class(); } make($argv[1]);");
+        assert!(program_may_reference_reflection(&program));
+        assert!(!usage_names_reflection(&crate::prelude_prune::usage::collect(&program)));
+        assert!(usage_names_reflection(&crate::prelude_prune::usage::collect(&parse("<?php $c = 'ReflectionClass'; $r = new $c('Foo');"))));
+        assert!(usage_names_reflection(&crate::prelude_prune::usage::collect(&parse("<?php class_get_attributes('C');"))));
     }
 
     /// PHP class names are case-insensitive, and so is the index this predicate consults.

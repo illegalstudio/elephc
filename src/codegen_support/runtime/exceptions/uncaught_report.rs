@@ -114,11 +114,8 @@ const UNCAUGHT_HASH_LEN: usize = 1;
 
 /// Returns the frame-reader options for an uncaught trace: PHP's
 /// `zend.exception_ignore_args=1` hides argument values, while the default (`0`) prints them.
-fn uncaught_trace_options() -> i64 {
-    let ignore_args = crate::codegen_support::ini_overrides().iter().any(|(name, value)| {
-        name.eq_ignore_ascii_case("zend.exception_ignore_args") && value == "1"
-    });
-    if ignore_args { 2 } else { 0 }
+pub(super) fn uncaught_trace_options() -> i64 {
+    if crate::codegen_support::exception_ignore_args() { 2 } else { 0 }
 }
 
 /// Byte length of `"\n  thrown in "`.

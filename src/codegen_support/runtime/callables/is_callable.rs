@@ -334,6 +334,14 @@ fn emit_static_method_name_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x4, [x11, #24]");                                  // pass table method length as comparison right side
     abi::emit_call_label(emitter, "__rt_strcasecmp");                           // compare static method names case-insensitively like PHP method lookup
     emitter.instruction("cbz x0, __rt_is_callable_static_method_true");         // matching class and method strings name a public static callable
+    // -- a class with a public __callStatic answers for any other name --
+    emitter.instruction("ldr x11, [sp, #56]");                                  // reload the entry of the matching class
+    abi::emit_symbol_address(emitter, "x1", "_callable_callstatic_name");
+    emitter.instruction("mov x2, #12");                                         // pass the length of __callStatic
+    emitter.instruction("ldr x3, [x11, #16]");                                  // pass the entry's method pointer
+    emitter.instruction("ldr x4, [x11, #24]");                                  // pass the entry's method length
+    abi::emit_call_label(emitter, "__rt_strcasecmp");                           // is this entry the class's __callStatic?
+    emitter.instruction("cbz x0, __rt_is_callable_static_method_true");         // __callStatic makes any method name callable
 
     emitter.label("__rt_is_callable_static_method_next");
     emitter.instruction("ldr x9, [sp, #48]");                                   // reload current static callable table index
@@ -992,6 +1000,15 @@ fn emit_static_method_name_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_strcasecmp");                           // compare static method names case-insensitively like PHP method lookup
     emitter.instruction("test rax, rax");                                       // zero comparison result means equal method names
     emitter.instruction("je __rt_is_callable_static_method_true_x86_64");       // matching class and method strings name a public static callable
+    // -- a class with a public __callStatic answers for any other name --
+    emitter.instruction("mov r11, QWORD PTR [rbp - 64]");                       // reload the entry of the matching class
+    abi::emit_symbol_address(emitter, "rdi", "_callable_callstatic_name");
+    emitter.instruction("mov esi, 12");                                         // pass the length of __callStatic
+    emitter.instruction("mov rdx, QWORD PTR [r11 + 16]");                       // pass the entry's method pointer
+    emitter.instruction("mov rcx, QWORD PTR [r11 + 24]");                       // pass the entry's method length
+    abi::emit_call_label(emitter, "__rt_strcasecmp");                           // is this entry the class's __callStatic?
+    emitter.instruction("test rax, rax");                                       // zero means the entry is __callStatic
+    emitter.instruction("je __rt_is_callable_static_method_true_x86_64");       // __callStatic makes any method name callable
 
     emitter.label("__rt_is_callable_static_method_next_x86_64");
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload current static callable table index

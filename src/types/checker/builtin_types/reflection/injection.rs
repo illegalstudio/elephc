@@ -27,21 +27,30 @@ pub(crate) fn inject_builtin_reflection(
     trait_names: &HashSet<String>,
     register: bool,
 ) -> Result<(), CompileError> {
+    // The prelude declares the family as ordinary classes, which reserves the names itself.
+    if crate::reflection_prelude::active() {
+        return Ok(());
+    }
     for builtin_name in [
+        "Reflection",
         "ReflectionAttribute",
         "ReflectionClass",
         "ReflectionObject",
         "ReflectionEnum",
         "ReflectionFunction",
+        "ReflectionFunctionAbstract",
         "ReflectionMethod",
         "ReflectionProperty",
         "ReflectionParameter",
+        "ReflectionType",
         "ReflectionNamedType",
         "ReflectionUnionType",
         "ReflectionIntersectionType",
         "ReflectionClassConstant",
         "ReflectionEnumUnitCase",
         "ReflectionEnumBackedCase",
+        "ReflectionExtension",
+        "ReflectionZendExtension",
     ] {
         let builtin_key = php_symbol_key(builtin_name);
         if interface_map
@@ -64,15 +73,21 @@ pub(crate) fn inject_builtin_reflection(
         return Ok(());
     }
 
+    class_map.insert("Reflection".to_string(), builtin_reflection_utility_class());
+    class_map.insert(
+        "ReflectionFunctionAbstract".to_string(),
+        builtin_reflection_function_abstract(),
+    );
+    class_map.insert("ReflectionType".to_string(), builtin_reflection_type_base());
     class_map.insert(
         "ReflectionAttribute".to_string(),
         FlattenedClass {
             name: "ReflectionAttribute".to_string(),
             span: dummy(),
             extends: None,
-            implements: Vec::new(),
+            implements: vec!["Stringable".to_string(), "Reflector".to_string()],
             is_abstract: false,
-            is_final: true,
+            is_final: false,
             is_readonly_class: false,
             properties: vec![
                 builtin_property("name", Visibility::Public, Some(TypeExpr::Str), empty_string()),
@@ -106,6 +121,12 @@ pub(crate) fn inject_builtin_reflection(
                     Some(TypeExpr::Bool),
                     false_bool(),
                 ),
+                builtin_property(
+                    "__string",
+                    Visibility::Private,
+                    Some(TypeExpr::Str),
+                    empty_string(),
+                ),
             ],
             methods: vec![
                 builtin_reflection_attribute_constructor_method(),
@@ -114,6 +135,7 @@ pub(crate) fn inject_builtin_reflection(
                 builtin_reflection_attribute_new_instance_method(),
                 builtin_reflection_class_int_method("getTarget", "__target"),
                 builtin_reflection_class_bool_method("isRepeated", "__is_repeated"),
+                builtin_reflection_class_string_method("__toString", "__string"),
             ],
             attributes: Vec::new(),
             // PHP declares exactly one constant on this class, and it is the second argument to
@@ -131,6 +153,14 @@ pub(crate) fn inject_builtin_reflection(
         builtin_reflection_object_class(),
     );
     class_map.insert("ReflectionEnum".to_string(), builtin_reflection_enum_class());
+    class_map.insert(
+        "ReflectionExtension".to_string(),
+        builtin_reflection_extension(),
+    );
+    class_map.insert(
+        "ReflectionZendExtension".to_string(),
+        builtin_reflection_zend_extension(),
+    );
     class_map.insert("ReflectionFunction".to_string(), builtin_reflection_function());
     class_map.insert(
         "ReflectionMethod".to_string(),
@@ -138,13 +168,8 @@ pub(crate) fn inject_builtin_reflection(
             "ReflectionMethod",
             true,
             vec![
-                ("class_name", Some(TypeExpr::Str), None, false),
-                (
-                    "method_name",
-                    Some(TypeExpr::Nullable(Box::new(TypeExpr::Str))),
-                    null_expr(),
-                    false,
-                ),
+                ("objectOrMethod", Some(mixed_type()), None, false),
+                ("method", Some(mixed_type()), null_expr(), false),
             ],
         ),
     );
@@ -154,8 +179,8 @@ pub(crate) fn inject_builtin_reflection(
             "ReflectionProperty",
             true,
             vec![
-                ("class_name", Some(TypeExpr::Str), None, false),
-                ("property_name", Some(TypeExpr::Str), None, false),
+                ("class", Some(mixed_type()), None, false),
+                ("property", Some(mixed_type()), None, false),
             ],
         ),
     );
@@ -183,8 +208,8 @@ pub(crate) fn inject_builtin_reflection(
                 class_name,
                 true,
                 vec![
-                    ("class_name", Some(TypeExpr::Str), None, false),
-                    ("constant_name", Some(TypeExpr::Str), None, false),
+                    ("class", Some(mixed_type()), None, false),
+                    ("constant", Some(mixed_type()), None, false),
                 ],
             ),
         );

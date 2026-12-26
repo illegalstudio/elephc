@@ -78,6 +78,7 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
         methods.retain(|(class_name, _)| !matches!(class_name.as_str(),
             "RegexIterator" | "RecursiveRegexIterator"));
     }
+    let regex_iterators = !module.reflection_prelude || may_hold_regex_iterator(module);
     for function in module
         .functions
         .iter()
@@ -150,6 +151,8 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                         push_builtin_spl_metadata_methods(&mut methods, module, class_name);
                     }
                 }
+                Op::DynamicObjectNewWithoutConstructorMixed
+                    if matches!(inst.immediate, Some(Immediate::FixedClass(_))) => {}
                 Op::DynamicObjectNewWithoutConstructorMixed => {
                     let required_parent = module.constructorless_required_parent(inst);
                     for class_name in module.class_infos.keys() {
@@ -162,6 +165,16 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                             continue;
                         }
                         push_builtin_spl_metadata_methods(&mut methods, module, class_name);
+                    }
+                }
+                Op::FirstClassCallableNew | Op::CallableValueNew => {
+                    let target = string_data_name(module, inst).and_then(|name| name.strip_prefix("object::"));
+                    let receiver = inst.operands.first().and_then(|receiver| function.value(*receiver));
+                    let (Some(method), Some(receiver)) = (target, receiver) else { continue };
+                    if let PhpType::Object(class_name) = receiver.php_type.codegen_repr() {
+                        push_supported_builtin_spl_method_for_receiver(
+                            &mut methods, module, class_name.trim_start_matches('\\'), &php_method_key(method),
+                        );
                     }
                 }
                 Op::MethodCall | Op::NullsafeMethodCall => {
@@ -197,7 +210,9 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                         // iterators (e.g. DirectoryIterator), which the EIR lowers as Mixed locals.
                         PhpType::Mixed | PhpType::Union(_) => {
                             for (candidate_class, class_info) in &module.class_infos {
-                                if class_info.methods.contains_key(&method_key) {
+                                if (regex_iterators || !is_regex_iterator(module, candidate_class))
+                                    && class_info.methods.contains_key(&method_key)
+                                {
                                     push_supported_builtin_spl_method_for_receiver(
                                         &mut methods,
                                         module,
@@ -254,12 +269,46 @@ const UNSERIALIZABLE_BUILTIN_SPL_CLASSES: &[&str] = &[
     "SplStack",
 ];
 
+/// Whether `class_name` is `RegexIterator` or a class below it.
+fn is_regex_iterator(module: &Module, class_name: &str) -> bool {
+    let mut current = Some(class_name);
+    while let Some(name) = current {
+        if name == "RegexIterator" {
+            return true;
+        }
+        current = module.class_infos.get(name).and_then(|info| info.parent.as_deref());
+    }
+    false
+}
+
+/// Whether the program creates a regex iterator, or spells the name of one so that it could.
+///
+/// Reflection lists every class and calls methods on `mixed` receivers. Their dispatch must not
+/// make a program that never holds a regex iterator depend on the optional PCRE2 package.
+fn may_hold_regex_iterator(module: &Module) -> bool {
+    let spelled = module.data.strings.iter().any(|text| {
+        let name = text.trim_start_matches('\\');
+        name.eq_ignore_ascii_case("RegexIterator")
+            || name.eq_ignore_ascii_case("RecursiveRegexIterator")
+    });
+    spelled
+        || module
+            .functions
+            .iter()
+            .chain(module.class_methods.iter())
+            .chain(module.closures.iter())
+            .flat_map(|function| &function.instructions)
+            .filter(|inst| inst.op == Op::ObjectNew)
+            .filter_map(|inst| class_data_name(module, inst))
+            .any(|class_name| is_regex_iterator(module, class_name))
+}
+
 /// Returns true when generic `new $class` can emit static metadata for this class.
 pub(super) fn is_dynamic_new_mixed_metadata_candidate(class_name: &str) -> bool {
     if class_name.starts_with("__Elephc") {
         return false;
     }
-    if supported_dynamic_new_builtin_class_name(class_name) {
+    if supported_dynamic_new_builtin_class_name(class_name) || crate::reflection_prelude::is_engine_class(class_name) {
         return true;
     }
     !known_dynamic_new_builtin_class_name(class_name)
@@ -445,7 +494,7 @@ pub(in crate::ir_lower) fn string_data_name<'a>(
     module: &'a Module,
     inst: &crate::ir::Instruction,
 ) -> Option<&'a str> {
-    let Some(Immediate::Data(data)) = inst.immediate else {
+    let Some(Immediate::Data(data) | Immediate::ProfiledData { data, .. }) = inst.immediate else {
         return None;
     };
     module

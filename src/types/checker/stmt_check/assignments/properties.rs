@@ -169,6 +169,10 @@ pub(super) fn check_property_assign(
     {
         scope_dynamic_storage::record_scope_dynamic_mixed_receiver_mutation(checker, property);
     }
+    let opaque_object = matches!(&obj_ty, PhpType::Object(name) if name.is_empty());
+    if opaque_object || untyped_parameter || matches!(obj_ty.codegen_repr(), PhpType::Mixed) {
+        open_null_slots_to_unknown_receivers(checker, property);
+    }
     if let PhpType::Pointer(Some(class_name)) | PhpType::Packed(class_name) = &obj_ty {
         check_pointer_property_write(checker, class_name, property, &val_ty, span)?;
     }
@@ -817,6 +821,21 @@ pub(super) fn refined_untyped_property_assignment_type(
             }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
+    }
+}
+
+/// Gives every slot that has only held null (`public $id;`) storage for the value a receiver of
+/// unknown class writes. Without it the class has no field the write can use, and loses the value.
+fn open_null_slots_to_unknown_receivers(checker: &mut Checker, property: &str) {
+    let classes: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(_, info)| !info.is_internal && !info.visible_property_is_declared(property))
+        .filter(|(_, info)| info.visible_property_index(property).is_some_and(|slot| info.properties[slot].1 == PhpType::Void))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for class_name in classes {
+        update_inherited_property_slot_type(checker, &class_name, property, PhpType::Mixed);
     }
 }
 

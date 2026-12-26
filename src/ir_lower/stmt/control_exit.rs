@@ -96,7 +96,10 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
     }
     if ctx.return_type == IrType::Void {
         if let Some(value_expr) = value_expr {
-            lower_expr(ctx, value_expr);
+            let value = lower_expr(ctx, value_expr);
+            if !ctx.builder.insertion_block_is_terminated() {
+                release_expr_statement_result(ctx, value, value_expr.span);
+            }
         }
         terminate_return(ctx, None);
         return;
@@ -732,6 +735,7 @@ pub(super) fn acquire_borrowed_return_value(
                 | Op::NullsafePropGet
                 | Op::LoadStaticLocal
                 | Op::LoadStaticProperty
+                | Op::LoadReflectionStaticProperty
         )
     ) {
         return value;

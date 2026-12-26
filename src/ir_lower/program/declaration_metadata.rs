@@ -112,6 +112,25 @@ pub(super) fn collect_declared_trait_source_lines(program: &Program) -> HashMap<
     lines
 }
 
+/// Collects full declaration spans for user-declared traits, keyed by trait name.
+pub(super) fn collect_declared_trait_spans(
+    program: &Program,
+) -> HashMap<String, crate::span::Span> {
+    let mut spans = HashMap::new();
+    for stmt in program {
+        match &stmt.kind {
+            StmtKind::TraitDecl { name, .. } => {
+                spans.insert(name.clone(), stmt.span);
+            }
+            StmtKind::NamespaceBlock { body, .. } => {
+                spans.extend(collect_declared_trait_spans(body));
+            }
+            _ => {}
+        }
+    }
+    spans
+}
+
 /// Collects direct trait-to-trait use declarations keyed by declaring trait name.
 pub(super) fn collect_declared_trait_uses(program: &Program) -> HashMap<String, Vec<String>> {
     let mut uses = HashMap::new();

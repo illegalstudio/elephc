@@ -43,6 +43,8 @@ pub(in crate::codegen) struct SharedCallableSelectorKey {
     candidates: Option<Vec<String>>,
     /// The declared-`callable` set, which also changes the string-name miss path.
     declared_candidates: Option<Vec<String>>,
+    /// The calling class, when it changes what `__callStatic()` answers for.
+    magic_scope: Option<String>,
 }
 
 /// The conversion policy a selector site carries; the inline expansion takes the same fields.
@@ -81,6 +83,7 @@ pub(super) fn emit_shared_selector_site(
         fresh_closure: policy.fresh_closure,
         candidates: ctx.runtime_callable_candidates(callable),
         declared_candidates: ctx.declared_callable_candidates.clone(),
+        magic_scope: magic::deciding_scope(ctx).filter(|_| policy.retain_existing_descriptor),
     };
     let label = ctx.shared.request_callable_selector(&key);
     let done_label = ctx.next_label("shared_callable_selector_done");
@@ -127,6 +130,7 @@ fn emit_callable_selector(
     ctx.inline_callable_selectors = true;
     ctx.shared_selector_candidates = key.candidates.clone();
     ctx.declared_callable_candidates = key.declared_candidates.clone();
+    ctx.shared_selector_scope = key.magic_scope.clone();
     ctx.emitter.blank();
     ctx.emitter.comment(&format!("shared callable selector for {}", key.op_name));
     ctx.emitter.label_global(label);

@@ -112,6 +112,18 @@ pub enum ThrowAccessKind {
         /// Property name without the leading `$`.
         property: String,
     },
+    /// A call an engine method refuses before running, such as one with a wrong argument count.
+    EngineCall {
+        /// The exception class PHP throws.
+        exception: &'static str,
+        /// The complete exception message.
+        message: String,
+    },
+    /// An argument an engine method converts to its scalar parameter.
+    EngineConversion {
+        /// The deprecation PHP reports first, when the argument is null.
+        deprecation: Option<String>,
+    },
     /// A property argument whose declared storage cannot satisfy a typed by-reference
     /// parameter. PHP raises the call-site `TypeError` before the callee body runs; lowering
     /// reports this exact message and skips the callee.
@@ -144,7 +156,7 @@ pub struct ArrayPushPropertyPlan {
     pub live_addressable: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 /// Aggregate result of type checking, carrying type environments, declarations,
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
 /// codegen, and linker setup.

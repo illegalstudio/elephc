@@ -30,6 +30,18 @@ pub(crate) fn prune_block(body: Vec<Stmt>) -> Vec<Stmt> {
     pruned
 }
 
+/// Puts the attributes written on one statement back on the declaration a pass rebuilt from it.
+///
+/// Only declarations carry attributes, and rewriting one yields that single declaration.
+pub(in crate::optimize) fn restore_declaration_attributes(
+    attributes: Vec<crate::parser::ast::AttributeGroup>,
+    rebuilt: &mut [Stmt],
+) {
+    if let (false, [declaration]) = (attributes.is_empty(), rebuilt) {
+        declaration.attributes = attributes;
+    }
+}
+
 /// Rewrites a single statement, recursively pruning expressions and child blocks.
 /// For If/While/DoWhile/For/Switch/Try, applies constant folding to conditions and
 /// bodies while preserving required side-effect evaluations. Removes effect-free
@@ -37,7 +49,10 @@ pub(crate) fn prune_block(body: Vec<Stmt>) -> Vec<Stmt> {
 /// do-while with false condition becoming just its body).
 pub(crate) fn prune_stmt(stmt: Stmt) -> Vec<Stmt> {
     let profile = stmt.profile();
-    crate::source::with_parse_mode(profile, || prune_stmt_in_source_mode(stmt))
+    let attributes = stmt.attributes.clone();
+    let mut pruned = crate::source::with_parse_mode(profile, || prune_stmt_in_source_mode(stmt));
+    restore_declaration_attributes(attributes, &mut pruned);
+    pruned
 }
 
 /// Prunes one statement while reconstructed nodes inherit its physical source mode.

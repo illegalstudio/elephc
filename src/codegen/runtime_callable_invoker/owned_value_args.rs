@@ -69,6 +69,42 @@ pub(super) fn coerce(
     coerced
 }
 
+/// Replaces the borrowed boxed argument in the result register with an owned box of its value.
+///
+/// An argument that still names its caller's storage, as a reference cell or as an invoker
+/// marker, gives the value it refers to.
+pub(super) fn own_borrowed_box(emitter: &mut Emitter, ctx: &mut InvokerEmitContext) {
+    let marker = ctx.next_label("owned_box_marker");
+    let owned = ctx.next_label("owned_box");
+    let tag = abi::secondary_scratch_reg(emitter);
+    abi::emit_load_from_address(emitter, tag, abi::int_result_reg(emitter), 0);
+    super::emit_branch_if_invoker_ref_cell_tag(tag, &marker, emitter);
+    abi::emit_call_label(emitter, "__rt_mixed_deref_reference");
+    abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+    abi::emit_jump(emitter, &owned);
+    emitter.label(&marker);
+    super::emit_box_loaded_invoker_ref_cell_value_as_mixed(emitter, ctx);
+    emitter.label(&owned);
+}
+
+/// Converts a borrowed boxed argument to an owned value of the scalar type `declared`.
+///
+/// The conversion reads the value the argument refers to, as [`own_borrowed_box`] gives it.
+pub(super) fn coerce_borrowed_box(
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+    declared: &PhpType,
+) -> PhpType {
+    own_borrowed_box(emitter, ctx);
+    ctx.argument_owners.record_coercion_source(emitter);
+    abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
+    let (bound, _) = coerce(emitter, ctx, data, &PhpType::Mixed, Some(declared));
+    ctx.argument_owners.clear_coercion_source(emitter);
+    super::release_preserved_mixed_after_arg_coercion(emitter, &bound);
+    bound
+}
+
 /// Converts supported PHP callback values to owned native descriptors without leaking source boxes.
 pub(super) fn normalize_callable(
     emitter: &mut Emitter,

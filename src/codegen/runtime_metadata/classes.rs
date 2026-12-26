@@ -139,6 +139,7 @@ fn compute_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
             names.insert(class_name);
         }
     }
+    names.extend(runtime_selected_static_class_names(module));
     for class_name in referenced_class_data_names(module) {
         if module.class_infos.contains_key(&class_name) {
             names.insert(class_name);
@@ -433,6 +434,32 @@ pub(in crate::codegen) fn dynamic_instanceof_class_names(module: &Module) -> Has
                 && class_metadata_supported_for_dynamic_instanceof(name, module, &emitted_methods)
         })
         .cloned()
+        .collect()
+}
+
+/// Returns the classes a callable named at run time can select a static method of.
+///
+/// `$class::make()`, `call_user_func([$class, 'make'])` and `Closure::fromCallable()` name no class
+/// in EIR, yet the method they run may read `static::class` from the class-name table.
+fn runtime_selected_static_class_names(module: &Module) -> HashSet<String> {
+    let selects = module.functions.iter().chain(&module.class_methods).chain(&module.closures)
+        .flat_map(|function| function.instructions.iter().map(move |inst| (function, inst)))
+        .any(|(function, inst)| {
+            matches!(inst.op, Op::CallableDescriptorInvoke | Op::NormalizeCallable)
+                && inst.operands.first().and_then(|callable| function.value(*callable))
+                    .is_some_and(|callable| callable.php_type != PhpType::Callable)
+        });
+    if !selects {
+        return HashSet::new();
+    }
+    let emitted = emitted_class_method_keys(module);
+    module.class_infos.iter()
+        .filter(|(name, info)| {
+            info.static_method_impl_classes.iter()
+                .any(|(method, owner)| emitted.contains(&(owner.clone(), method.clone(), true)))
+                && class_metadata_supported_for_dynamic_instanceof(name, module, &emitted)
+        })
+        .map(|(name, _)| name.clone())
         .collect()
 }
 

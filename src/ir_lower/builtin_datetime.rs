@@ -459,7 +459,9 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
                         push_constructor_and_interface_methods(&mut methods, module, class_name);
                     }
                 }
-                Op::MethodCall | Op::NullsafeMethodCall => {
+                Op::MethodCall | Op::NullsafeMethodCall | Op::FirstClassCallableNew | Op::CallableValueNew
+                    if !inst.operands.is_empty() =>
+                {
                     let Some(receiver) = inst.operands.first().copied() else {
                         continue;
                     };
@@ -478,11 +480,11 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
                     let Some(method_name) = string_data_name(module, inst) else {
                         continue;
                     };
-                    let method_key = php_method_key(method_name);
+                    let method_key = php_method_key(method_name.trim_start_matches("object::"));
                     let impl_class = method_impl_class(module, &normalized, &method_key);
                     methods.push((impl_class, method_key));
                 }
-                Op::StaticMethodCall => {
+                Op::StaticMethodCall | Op::FirstClassCallableNew | Op::CallableValueNew => {
                     if let Some(name) = string_data_name(module, inst) {
                         if let Some((class_name, method_name)) = name.split_once("::") {
                             let normalized = class_name.trim_start_matches('\\');
@@ -603,6 +605,7 @@ fn lower_builtin_datetime_method(
         &method.params,
         method.return_type.as_ref(),
         &method.body,
+        method.span,
         module,
         check_result,
         constants,
@@ -643,7 +646,7 @@ fn datetime_class_data_name<'a>(
 
 /// Returns the string immediate attached to an instruction.
 fn string_data_name<'a>(module: &'a Module, inst: &crate::ir::Instruction) -> Option<&'a str> {
-    let Some(Immediate::Data(data)) = inst.immediate else {
+    let Some(Immediate::Data(data) | Immediate::ProfiledData { data, .. }) = inst.immediate else {
         return None;
     };
     module

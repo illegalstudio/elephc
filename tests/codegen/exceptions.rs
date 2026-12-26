@@ -203,8 +203,7 @@ try {
 /// every run. `getLine()` is `1` because the whole probe is one line — and it is the line of the
 /// `new`, which is what PHP records; the two coincide here only because they are the same line.
 ///
-/// `getTrace()` stays empty: elephc records the trace as text, not as an array of frames. It is
-/// empty in PHP as well here, because the exception is created outside every function.
+/// `getTrace()` is empty because the exception is created outside every function.
 #[test]
 fn test_builtin_throwable_catch_exposes_standard_api() {
     let out = compile_and_run(
@@ -1862,4 +1861,45 @@ echo "end";
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "[d]in after [d]in after [d]in end", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Every `catch` and every path into a `finally` ends or writes the reference it was given,
+/// whatever a path lowered before it did to the same variable.
+#[test]
+fn test_exception_paths_keep_reference_bindings() {
+    let out = compile_and_run(
+        r#"<?php
+class X1 extends Exception {} class X2 extends Exception {}
+class D { public function __destruct() { echo "~D "; } }
+function boom(int $i): int { if ($i === 1) { throw new X1("1"); } if ($i === 2) { throw new X2("2"); } return $i; }
+function show(array $a): void { $b = $a; $b[0] = 5; echo json_encode($a), "\n"; }
+function catches(int $i) { $a = [1]; $t = &$a[0]; try { boom($i); } catch (X1 $e) { unset($t); echo "x1 "; } catch (X2 $e) { unset($t); echo "x2 "; } show($a); }
+function catchFinally(int $i) { $a = [1]; $t = &$a[0]; try { boom($i); } catch (X1 $e) { echo "x1 "; } catch (X2 $e) { echo "x2 "; } finally { unset($t); } show($a); }
+function unwinds(int $i) { $a = [1]; $t = &$a[0]; try { try { boom(1); } catch (X1 $e) { boom($i); } finally { unset($t); } } catch (X2 $e) { echo "outer "; } show($a); }
+function write(int $i) { $x = 1; $t = &$x; try { try { boom($i); } finally { unset($t); $t = 7; } } catch (X1 $e) { echo "w "; } echo $x, $t, "\n"; }
+function capture(int $i) { $n = 1; $f = function () use (&$n) { $n++; return $n; }; try { try { boom($i); } finally { unset($n); $n = "s"; } } catch (X1 $e) { echo "c "; } echo $f(), $n, "\n"; }
+function obj(int $i) { $o = new D; $r = &$o; try { try { boom($i); } finally { unset($o, $r); echo "f "; } } catch (X1 $e) { echo "c "; } echo "|\n"; }
+function rebind(int $i) { $a = [1, 2]; $t = &$a[0]; try { try { boom($i); } finally { $t = &$a[1]; $t = 9; } } catch (X1 $e) { echo "r "; } echo json_encode($a), "\n"; }
+foreach ([0, 1, 2] as $i) { catches($i); catchFinally($i); }
+foreach ([0, 2] as $i) { unwinds($i); }
+foreach ([0, 1] as $i) { write($i); capture($i); obj($i); rebind($i); }
+"#,
+    );
+    assert_eq!(out, r#"[5]
+[1]
+x1 [1]
+x1 [1]
+x2 [1]
+x2 [1]
+[1]
+outer [1]
+17
+2s
+~D f |
+[1,9]
+w 17
+c 2s
+~D f c |
+r [1,9]
+"#);
 }

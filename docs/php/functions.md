@@ -46,7 +46,7 @@ function repeat(string $label, int $count): string {
 - Argument unpacking cannot follow a named argument: `foo(c: 9, ...$args)` is a compile-time error ("cannot use argument unpacking after named arguments"), matching PHP's fatal. The rule is syntactic, so it applies whatever the unpacked array contains — including a static string-keyed literal such as `foo(c: 9, ...["a" => 1])` — and on every call surface, including calls whose target is only known at run time. Back-to-back spreads (`foo(...$a, ...$b)`) and a string-keyed spread on its own (`foo(...["a" => 1])`) stay legal.
 - Associative-array unpacking maps string keys to named arguments (`foo(...["name" => "Ada"])`) and keeps numeric keys positional. Variable associative-array spreads can satisfy any parameter by string key, including parameters after explicit named arguments. Duplicate static string keys use PHP's last-wins behavior before argument planning.
 - A positional spread into a variadic function fills regular parameters first; only excess spread elements are collected into the variadic parameter. If a spread is too short to fill required parameters, the call fails instead of reading beyond the array payload.
-- User-defined variadic functions collect unknown named arguments into the variadic parameter using string keys
+- User-defined variadic functions collect unknown named arguments into the variadic parameter using string keys. This includes an untyped `...$rest` filled from an array only known at run time (`f(...$mixed)`); a typed one such as `int ...$rest` does not accept a `mixed` unpacking yet
 - Built-in variadic functions reject unknown named arguments, matching PHP's internal-function behavior
 
 ## Recursion

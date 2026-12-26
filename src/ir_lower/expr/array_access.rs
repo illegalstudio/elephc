@@ -805,7 +805,7 @@ fn lower_array_access_from_values_with_receiver_pins(
         index_value.value = claim_owned_string_operand(ctx, index_value.value, index.span);
     }
     let is_string_key = (matches!(op, Op::HashGet | Op::HashGetSilent
-        | Op::ArrayGetMixedKey | Op::ArrayGetMixedKeySilent) || native_method.is_some())
+        | Op::ArrayGetMixedKey | Op::ArrayGetMixedKeySilent | Op::RuntimeCall) || native_method.is_some())
         && ctx.builder.value_php_type(index_value.value).codegen_repr() == PhpType::Str;
     let owns_string_key = is_string_key && ctx.value_is_owning_temporary(index_value);
     // A later foreach can make this local read own a detached string copy. Cleanup is
@@ -851,7 +851,7 @@ fn lower_array_access_from_values_with_receiver_pins(
             .is_some_and(|producer| producer.op == Op::StrPersist
                 && producer.immediate == Some(Immediate::Bool(true)));
         if release_string_key && !normalized_copy {
-            // Indexed, hash and native reads never retain the key. Ternaries and calls can own
+            // Indexed, hash, boxed and native reads never retain the key. Ternaries and calls can own
             // ordinary string keys independently of the normalized-cast copies below.
             crate::ir_lower::ownership::release_if_owned(ctx, index_value, Some(index.span));
         }

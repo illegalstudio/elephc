@@ -30,6 +30,7 @@ const BUILTIN_INTERFACE_NAMES: &[&str] = &[
     "SplObserver",
     "SplSubject",
     "Stringable",
+    "Reflector",
     "UnitEnum",
     "BackedEnum",
     "Serializable",
@@ -285,6 +286,18 @@ pub(crate) fn inject_builtin_interfaces(
             extends: Vec::new(),
             properties: Vec::new(),
             methods: vec![builtin_interface_method("__toString", TypeExpr::Str)],
+            span: crate::span::Span::dummy(),
+            constants: Vec::new(),
+        },
+    );
+
+    interface_map.insert(
+        "Reflector".to_string(),
+        InterfaceDeclInfo {
+            name: "Reflector".to_string(),
+            extends: vec!["Stringable".to_string()],
+            properties: Vec::new(),
+            methods: Vec::new(),
             span: crate::span::Span::dummy(),
             constants: Vec::new(),
         },

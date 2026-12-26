@@ -168,7 +168,14 @@ fn check_types_pass(
     // inspect does not count.
     checker.callbacks_reach_from_unseen_code = reach_usage.hazards.unseen_callers
         || (reach_usage.hazards.reflection_callable_class
-            && reach_usage.hazards.reflection_invoke_name);
+            && reach_usage.hazards.reflection_invoke_name
+            && crate::reflection_prelude::program_invokes_through_reflection(program));
+    // A callable, method or class only named at run time is entered through the descriptor
+    // invoker, which collects a variadic tail into the same boxed container as `eval()` does.
+    let runtime_names = reach_usage.hazards.dynamic_function
+        || reach_usage.hazards.dynamic_method
+        || reach_usage.hazards.dynamic_class;
+    checker.eval_native_callables_reachable = reach_usage.hazards.enumerates_functions;
     checker.indirect_function_names = reach_usage.indirect_functions;
     let mut errors = Vec::new();
 
@@ -652,6 +659,10 @@ fn check_types_pass(
     checker.resolve_unchecked_functions(&mut errors);
     if checker.eval_native_callables_reachable {
         if let Err(error) = checker.promote_eval_native_variadic_containers() {
+            errors.extend(error.flatten());
+        }
+    } else if runtime_names {
+        if let Err(error) = checker.promote_runtime_named_variadic_containers() {
             errors.extend(error.flatten());
         }
     }

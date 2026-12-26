@@ -32,6 +32,7 @@ fn stmt_has_includes(stmt: &Stmt) -> bool {
         | StmtKind::ListUnpack { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::ArrayPush { value: expr, .. }
         | StmtKind::StaticPropertyAssign { value: expr, .. }
@@ -104,7 +105,6 @@ fn stmt_has_includes(stmt: &Stmt) -> bool {
         StmtKind::IncludeOnceMark { .. }
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. }
-        | StmtKind::RefAssign { .. }
         | StmtKind::IfDef { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)

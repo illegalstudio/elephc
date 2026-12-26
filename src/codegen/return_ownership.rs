@@ -127,7 +127,8 @@ pub(super) fn classify_return_value(
                 | Op::LoadRefCell
                 | Op::LoadGlobal
                 | Op::LoadStaticLocal
-                | Op::LoadStaticProperty => {
+                | Op::LoadStaticProperty
+                | Op::LoadReflectionStaticProperty => {
                     Ok(ReturnOwnershipStatus::Static(false))
                 }
                 Op::Move | Op::Borrow => {

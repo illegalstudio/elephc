@@ -56,6 +56,7 @@ use crate::codegen::literal_defaults::{
 use crate::codegen::{CodegenIrError, Result};
 
 mod reflection;
+pub(crate) use reflection::reflection_default_text;
 
 const RUNTIME_NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 const ITERATOR_ITERATOR_DOWNCAST_MESSAGE: &str =

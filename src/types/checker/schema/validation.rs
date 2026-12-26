@@ -714,12 +714,14 @@ pub(crate) fn validate_override_signature(
     let omits_to_string_return = method.name == "__toString"
         && matches!(child_sig.return_type, PhpType::Void);
     // SimpleXMLElement::count() carries a tentative return type, so an internal subclass may
-    // replace it under `#[ReturnTypeWillChange]` exactly as php-src's own fixtures do.
-    let tentative_simplexml_count = class
+    // replace it under `#[ReturnTypeWillChange]` exactly as php-src's own fixtures do. A static
+    // method is called through its own class, so its result never crosses the parent's contract.
+    let extends_simplexml = class
         .extends
         .as_deref()
-        .is_some_and(|parent| parent.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement"))
-        && method.name.eq_ignore_ascii_case("count")
+        .is_some_and(|parent| parent.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement"));
+    let tentative_return = (extends_simplexml && method.name.eq_ignore_ascii_case("count")
+        || is_static && !parent_declaration_is_source)
         && method.attributes.iter().any(|group| {
             group.attributes.iter().any(|attribute| {
                 attribute.name.as_str().trim_start_matches('\\')
@@ -727,7 +729,7 @@ pub(crate) fn validate_override_signature(
             })
         });
     let return_compatible = omits_to_string_return
-        || tentative_simplexml_count
+        || tentative_return
         || is_pdo_exception_get_code_contract(
             class_name,
             &method.name,

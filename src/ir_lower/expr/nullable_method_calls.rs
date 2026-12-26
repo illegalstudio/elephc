@@ -340,6 +340,10 @@ pub(super) fn lower_method_call_with_receiver(
         release_owning_receiver_temporary(ctx, object, expr.span);
         return crate::ir_lower::stmt::lower_throw_access_error_expr(ctx, &message, expr.span);
     }
+    let refused = super::object_construction::lower_refused_engine_call(ctx, None, Some(object), args, expr, PhpType::Mixed);
+    if let Some(value) = refused {
+        return value;
+    }
     // The ordinary call path applies this gate before dispatching; the nullsafe call reaches
     // this helper directly after its own null check, so it needs the same static-only reroute.
     if op == Op::NullsafeMethodCall {

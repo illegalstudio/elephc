@@ -280,6 +280,10 @@ pub enum Immediate {
     /// limited exactly like `DeclaredCallableNames`, so the conversion and `$callable()` agree.
     DeclaredCallableFactory(bool),
     Data(DataId),
+    /// Names the one class a constructorless allocation creates, known at compile time.
+    ///
+    /// `Data` on the same operation restricts a native factory to a whole class tree instead.
+    FixedClass(DataId),
     /// The declared `int` a checked integer result binds to: `Op::TypedLocalCheckedToInt` and
     /// the `IChecked*ToInt` producer a declared return or typed local was fused into.
     IntBoundary(IntBoundary),
@@ -982,6 +986,30 @@ pub enum CoreBuiltinOp {
     /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
     /// with it when the flags are known only at run time.
     EchoIfFlagSet = 36,
+    /// Identifies the reference set an array element belongs to, or 0 for an ordinary value.
+    ///
+    /// Operands: the array and the element's insertion-order position.
+    ArrayReferenceId = 37,
+    /// Reads one fact of a callable value: what it calls or what it captured.
+    ///
+    /// Operands: the boxed callable and a selector `__rt_closure_part` documents.
+    ClosurePart = 38,
+    /// Builds the backtrace of one coroutine's own stack.
+    ///
+    /// Operands: the boxed coroutine and the `debug_backtrace()` options.
+    CoroutineBacktrace = 39,
+    /// Reads one fact of a coroutine.
+    ///
+    /// Operands: the boxed coroutine and a selector `__rt_coroutine_part` documents.
+    CoroutinePart = 40,
+    /// Moves an exception to the line and the stack the engine would have created it on.
+    ///
+    /// Operands: the exception, its line, the text of its trace and its innermost frame.
+    PlaceThrowable = 41,
+    /// Names the source line of the next call, for a call the engine makes on behalf of that line.
+    ///
+    /// Operand: the line. The call itself carries no position.
+    PublishCallLine = 42,
 }
 
 impl CoreBuiltinOp {
@@ -1001,6 +1029,9 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::GetErrorHandler
             | Self::GetExceptionHandler
+            | Self::ClosurePart
+            | Self::CoroutineBacktrace
+            | Self::CoroutinePart
             | Self::AssertCallbackTake => BuiltinResultOwnership::Fresh,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
@@ -1022,7 +1053,10 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
             | Self::AssertCallbackSettle
-            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
+            | Self::EchoIfFlagSet
+            | Self::PlaceThrowable
+            | Self::PublishCallLine
+            | Self::ArrayReferenceId => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1071,6 +1105,12 @@ impl CoreBuiltinOp {
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
+            37 => Some(Self::ArrayReferenceId),
+            38 => Some(Self::ClosurePart),
+            39 => Some(Self::CoroutineBacktrace),
+            40 => Some(Self::CoroutinePart),
+            41 => Some(Self::PlaceThrowable),
+            42 => Some(Self::PublishCallLine),
             _ => None,
         }
     }
@@ -1090,7 +1130,11 @@ impl CoreBuiltinOp {
             | Self::RegisterShutdownFunction
             | Self::RegisterTickFunction
             | Self::AssertCallbackBind
-            | Self::AssertCallbackRefuse => 2,
+            | Self::AssertCallbackRefuse
+            | Self::ArrayReferenceId
+            | Self::ClosurePart
+            | Self::CoroutineBacktrace
+            | Self::CoroutinePart => 2,
             Self::Tick | Self::UnregisterTickFunction => 1,
             Self::TriggerError
             | Self::BuiltinNotice
@@ -1110,9 +1154,10 @@ impl CoreBuiltinOp {
             | Self::DeprecatedOnceBegin
             | Self::AssertCallbackTake
             | Self::AssertCallbackSettle => 0,
-            Self::PublishCallStrictness => 1,
+            Self::PublishCallStrictness | Self::PublishCallLine => 1,
             Self::GetDefinedFunctions => 1,
             Self::EchoIfFlagSet => 3,
+            Self::PlaceThrowable => 4,
         }
     }
 
@@ -1120,13 +1165,17 @@ impl CoreBuiltinOp {
     pub const fn effects(self) -> Effects {
         use Effects as E;
         match self {
-            Self::StrZero => Effects::from_bits_retain(
+            Self::StrZero | Self::PlaceThrowable => Effects::from_bits_retain(
                 E::READS_HEAP.bits() | E::WRITES_HEAP.bits(),
             ),
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
-            Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            Self::ArrayReferenceId => E::READS_HEAP,
+            Self::ClosurePart | Self::CoroutineBacktrace | Self::CoroutinePart => Effects::from_bits_retain(
+                E::READS_HEAP.bits() | E::ALLOC_HEAP.bits() | E::REFCOUNT_OP.bits(),
+            ),
+            Self::PublishCallStrictness | Self::PublishCallLine => E::WRITES_GLOBAL,
             // Like `echo`: a hosted output handler can throw.
             Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,

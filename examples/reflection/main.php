@@ -1,11 +1,10 @@
 <?php
 
-// Reflecting over declarations and array-valued constants at compile time.
+// Reflecting over declarations, live values and names chosen at run time.
 //
-// elephc resolves reflection in a closed world: ReflectionFunction,
-// ReflectionParameter, and ReflectionClass read metadata baked from
-// declarations, so signatures and constant values are available without
-// runtime interpretation.
+// Every reflector reads a description of the program compiled into the binary, so
+// signatures, types, defaults and attributes are available without the source, and
+// invoke(), newInstance(), getValue() and setValue() reach the compiled code itself.
 
 class Mailer {}
 
@@ -49,8 +48,7 @@ $constant = $class->getReflectionConstant("OPTIONS");
 echo "Reflected options: ", json_encode($constant->getValue()), "\n";
 echo "All constants: ", json_encode($class->getConstants()), "\n";
 
-// A custom reflector keeps its defaults and runs its constructor after forwarding
-// the leading metadata argument unchanged to the builtin constructor.
+// A custom reflector is an ordinary class: its constructor chooses what it forwards.
 class LabeledReflection extends ReflectionClass
 {
     private string $prefix = 'class';
@@ -73,9 +71,7 @@ echo $labeled->describe(), "\n";
 echo "Public reflector properties: ", json_encode(get_object_vars($labeled)), "\n";
 
 // `__toString()` renders PHP's own dump, which is the fastest way to see
-// everything a reflector holds. The only line PHP prints that elephc does not
-// is `@@ <file> <line> - <line>`: a compiled binary has no honest answer for
-// it, since the source it was built from need not exist where it runs.
+// everything a reflector holds.
 echo "\n", $fn;
 
 class Inbox
@@ -97,3 +93,49 @@ function configureReport(iterable $columns = [], float $ratio = 0.3, string $sep
 }
 
 echo "\n", new ReflectionFunction('configureReport');
+
+// The class name, the method name and the arguments may all be run-time values.
+#[Attribute(Attribute::TARGET_METHOD)]
+class Route
+{
+    public function __construct(public string $path, public string $verb = 'GET') {}
+}
+
+class Home
+{
+    private int $visits = 0;
+
+    #[Route('/')]
+    public function index(): string
+    {
+        $this->visits++;
+        return 'welcome';
+    }
+
+    #[Route('/hello', verb: 'POST')]
+    public function hello(string $name = 'you'): string
+    {
+        $this->visits++;
+        return "hello $name";
+    }
+}
+
+function dispatch(object $controller, string $path, array $arguments = []): string
+{
+    foreach ((new ReflectionObject($controller))->getMethods() as $method) {
+        foreach ($method->getAttributes(Route::class) as $attribute) {
+            $route = $attribute->newInstance();
+            if ($route->path === $path) {
+                return $route->verb . ' ' . $method->invokeArgs($controller, $arguments);
+            }
+        }
+    }
+    return 'not found';
+}
+
+$controllerName = $argv[1] ?? 'Home';
+$controller = (new ReflectionClass($controllerName))->newInstance();
+echo "\n", dispatch($controller, '/'), "\n";
+echo dispatch($controller, '/hello', ['name' => 'Ada']), "\n";
+echo dispatch($controller, '/missing'), "\n";
+echo 'visits: ', (new ReflectionProperty($controller, 'visits'))->getValue($controller), "\n";

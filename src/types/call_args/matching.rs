@@ -8,6 +8,7 @@
 //! Key details:
 //! - Matching uses caller-visible regular parameters so hidden implementation parameters do not leak into PHP semantics.
 
+use crate::parser::ast::TypeExpr;
 use crate::types::{FunctionSig, PhpType};
 
 /// Discriminates a named-parameter match into regular positional, variadic, or unknown categories.
@@ -104,10 +105,36 @@ pub(crate) fn positional_param_type(sig: &FunctionSig, index: usize) -> Option<P
 pub(crate) fn variadic_element_type(sig: &FunctionSig) -> Option<PhpType> {
     let variadic = sig.variadic.as_ref()?;
     let (_, collector) = sig.params.iter().find(|(name, _)| name == variadic)?;
+    if let Some(declared) = boxed_variadic_scalar(sig) {
+        return Some(declared);
+    }
     Some(match collector {
         PhpType::Array(element) => (**element).clone(),
         other => other.clone(),
     })
+}
+
+/// Returns the scalar the elements of a boxed by-value collector are declared as.
+///
+/// Promotion to the container a descriptor fills (`array<mixed>`) leaves only the source type
+/// expression to say so. `None` means the collector is not boxed or its elements are no scalar.
+pub(crate) fn boxed_variadic_scalar(sig: &FunctionSig) -> Option<PhpType> {
+    let index = crate::types::signatures::variadic_param_index(sig)?;
+    let boxed = match &sig.params[index].1 {
+        PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
+        PhpType::Iterable => true,
+        _ => false,
+    };
+    if !boxed || sig.ref_params.get(index).copied().unwrap_or(false) {
+        return None;
+    }
+    match sig.param_type_exprs.get(index)?.as_ref()? {
+        TypeExpr::Int => Some(PhpType::Int),
+        TypeExpr::Float => Some(PhpType::Float),
+        TypeExpr::Str => Some(PhpType::Str),
+        TypeExpr::Bool => Some(PhpType::Bool),
+        _ => None,
+    }
 }
 
 /// If the signature is variadic, excludes the variadic slot from the count so that

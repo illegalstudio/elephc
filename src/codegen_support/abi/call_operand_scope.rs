@@ -69,6 +69,13 @@ pub(crate) fn emit_push_call_reference_argument_owner(emitter: &mut Emitter, own
         "__rt_gc_operand_frame_owners", 0);
 }
 
+/// Links the slot of a new object while the arguments of its constructor are released.
+pub(crate) fn emit_push_constructed_object_owner(emitter: &mut Emitter, owner_address: &str) {
+    emit_reserve_temporary_stack(emitter, CALL_OPERAND_OWNER_RECORD_BYTES);
+    emit_link_owner_with_cleanup(emitter, owner_address, "__rt_cleanup_constructed_object",
+        "__rt_gc_operand_frame_owners", 0);
+}
+
 /// Publishes the shared owner-slot layout with an explicit cleanup discipline.
 fn emit_link_owner_with_cleanup(
     emitter: &mut Emitter, owner_address: &str, cleanup: &str, visitor: &str, record_offset: usize,

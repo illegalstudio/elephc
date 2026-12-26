@@ -32,6 +32,11 @@ fn operations() -> [(BinOp, &'static str); 20] {
     ]
 }
 
+/// Returns whether a function is one of the shared operator graphs.
+pub(super) fn is_helper(name: &str) -> bool {
+    name.starts_with(PREFIX)
+}
+
 /// Boxes scalar counterparts and calls a shared graph without changing source evaluation.
 pub(super) fn lower_call(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp,

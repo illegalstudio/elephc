@@ -1816,26 +1816,34 @@ fn reflection_subclass_hides_inherited_backing_slots() {
     );
 }
 
-/// A `__debugInfo()` projection that reads a compiler backing slot
-/// (`return ['n' => $this->__name, 'i' => $this->__interfaces]`) must not publish those slots
-/// either: PHP's Reflection classes expose no `__name`/`__interfaces`, so each read is an
-/// undefined property (a warning plus a NULL entry). elephc drops the pairs instead of
-/// rendering its private storage, so this fixture pins elephc's ACTUAL output
-/// (`object(Mine)#1 (0) {}`) against PHP's `["n"]=> NULL, ["i"]=> NULL`.
+/// A subclass of a reflector renders what its own `__debugInfo()` returns.
+/// Expected output measured on PHP 8.5.10.
 #[test]
-fn reflection_subclass_debug_info_projection_drops_backing_slots() {
+fn reflection_subclass_debug_info_renders_its_projection() {
     let out = run_php(
         "vd_reflection_subclass_debug_info_backing_slot",
         concat!(
             "<?php\n",
             "class Mine extends ReflectionClass {\n",
-            "    public function __debugInfo(): array { return ['n' => $this->__name, 'i' => $this->__interfaces]; }\n",
+            "    public function __debugInfo(): array { return ['n' => $this->name, 'i' => $this->getInterfaceNames()]; }\n",
             "}\n",
             "$m = new Mine('Mine');\n",
             "var_dump($m);\n",
         ),
     );
-    assert_eq!(out, concat!("object(Mine)#1 (0) {\n", "}\n",));
+    assert_eq!(out, concat!(
+        "object(Mine)#1 (2) {\n",
+        "  [\"n\"]=>\n",
+        "  string(4) \"Mine\"\n",
+        "  [\"i\"]=>\n",
+        "  array(2) {\n",
+        "    [0]=>\n",
+        "    string(9) \"Reflector\"\n",
+        "    [1]=>\n",
+        "    string(10) \"Stringable\"\n",
+        "  }\n",
+        "}\n",
+    ));
 }
 
 /// Reflection renderers expose PHP's public `name` mirror while hiding private compiler slots.

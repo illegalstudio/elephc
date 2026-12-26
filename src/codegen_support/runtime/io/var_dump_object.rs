@@ -533,6 +533,7 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     abi::emit_local_symbol_address(emitter, "x1", "_incomplete_class_name");    // __PHP_Incomplete_Class
     emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name");
+    crate::codegen_support::runtime::objects::emit_cut_class_name_at_nul(emitter, "__rt_vd_open_obj_name");
     emitter.instruction("bl __rt_vd_write");                                    // write the class name
 
     abi::emit_symbol_address(emitter, "x1", "_vd_object_mid");                  // load the `)#` handle separator
@@ -647,6 +648,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_local_symbol_address(emitter, "rsi", "_incomplete_class_name");   // __PHP_Incomplete_Class
     emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name_x86");
+    crate::codegen_support::runtime::objects::emit_cut_class_name_at_nul(emitter, "__rt_vd_open_obj_name");
     emitter.instruction("call __rt_vd_write");                                  // write the class name
 
     abi::emit_symbol_address(emitter, "rsi", "_vd_object_mid");                 // load the `)#` handle separator

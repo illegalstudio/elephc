@@ -138,7 +138,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut Emitter) {
     emitter.instruction("and x15, x14, #0xff");                                 // isolate the low-byte heap kind tag
     emitter.instruction("cmp x15, #2");                                         // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_collect_cycles_count_next");              // strings/raw blocks contribute no outgoing cycle edges
-    emitter.instruction("cmp x15, #5");                                         // is this within the array/hash/object/mixed range?
+    emitter.instruction("cmp x15, #6");                                         // is this within the array to native Throwable range?
     emitter.instruction("b.ls __rt_gc_collect_cycles_count_known");             // accept the existing container kind range
     emitter.instruction(&format!("cmp x15, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_callable");          // select callable traversal or ownership dispatch
@@ -152,7 +152,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_hash");              // scan hash payload children
     emitter.instruction("cmp x15, #5");                                         // is this a boxed mixed cell?
     emitter.instruction("b.eq __rt_gc_collect_cycles_count_mixed");             // scan the boxed mixed child pointer
-    emitter.instruction("b __rt_gc_collect_cycles_count_unreachable_object");   // remaining refcounted kind 4 is an object
+    emitter.instruction("b __rt_gc_collect_cycles_count_unreachable_object");   // remaining refcounted kinds 4 and 6 are objects
     emitter.label("__rt_gc_collect_cycles_count_callable");
     emitter.instruction("add x0, x9, #16");                                     // pass the current descriptor payload, keeping the header cursor saved
     emitter.instruction("mov x1, #0");                                          // ARM counts every actual child in its transient header
@@ -354,7 +354,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut Emitter) {
     emitter.instruction("and x14, x13, #0xff");                                 // isolate the low-byte heap kind tag
     emitter.instruction("cmp x14, #2");                                         // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_collect_cycles_root_next");               // strings/raw blocks are outside the cycle collector set
-    emitter.instruction("cmp x14, #5");                                         // is this within the array/hash/object/mixed range?
+    emitter.instruction("cmp x14, #6");                                         // is this within the array to native Throwable range?
     emitter.instruction("b.ls __rt_gc_collect_cycles_root_known");              // accept existing container candidates
     emitter.instruction(&format!("cmp x14, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_collect_cycles_root_refcounted");         // select callable traversal or ownership dispatch
@@ -429,7 +429,7 @@ pub fn emit_gc_collect_cycles(emitter: &mut Emitter) {
     emitter.instruction("and x14, x13, #0xff");                                 // isolate the low-byte heap kind tag
     emitter.instruction("cmp x14, #2");                                         // is this at least an indexed array?
     emitter.instruction("b.lo __rt_gc_collect_cycles_free_next");               // strings/raw blocks are outside the cycle collector set
-    emitter.instruction("cmp x14, #5");                                         // is this within the array/hash/object/mixed range?
+    emitter.instruction("cmp x14, #6");                                         // is this within the array to native Throwable range?
     emitter.instruction("b.ls __rt_gc_collect_cycles_free_known");              // accept existing container candidates
     emitter.instruction(&format!("cmp x14, #{CALLABLE_HEAP_KIND}"));            // callable descriptors own graph captures
     emitter.instruction("b.eq __rt_gc_collect_cycles_free_refcounted");         // select callable traversal or ownership dispatch

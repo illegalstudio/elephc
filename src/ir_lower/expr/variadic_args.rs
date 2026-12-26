@@ -180,8 +180,14 @@ pub(super) fn lower_variadic_tail_array(
             span,
         );
     }
+    // An item that throws leaves the call before anything else owns the collected ones.
+    let owner = (!by_ref_variadic && tail.iter().any(|item| !tail_item_cannot_throw(item)))
+        .then(|| publish_constructed_container(ctx, array, span));
     for item in tail {
         let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
+        let array = owner
+            .map(|slot| load_published_container(ctx, slot, array_ty.clone(), item.span))
+            .unwrap_or(array);
         ctx.emit_void(
             Op::ArrayPush,
             vec![array.value, value.value],
@@ -191,7 +197,22 @@ pub(super) fn lower_variadic_tail_array(
         );
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, item.span);
     }
-    array
+    owner.map(|slot| take_published_container(ctx, slot, array_ty, span)).unwrap_or(array)
+}
+
+/// Returns whether evaluating a variadic argument runs no code that could throw.
+fn tail_item_cannot_throw(item: &Expr) -> bool {
+    matches!(
+        item.kind,
+        ExprKind::Variable(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Null
+            | ExprKind::This
+            | ExprKind::Closure { .. }
+    )
 }
 
 /// Computes the PHP positional count represented by a named call plan.

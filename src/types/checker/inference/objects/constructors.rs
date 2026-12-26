@@ -71,7 +71,8 @@ impl Checker {
             ));
         }
         if !self.classes.contains_key(class_name.as_str()) {
-            if self.eval_barrier_active {
+            // The engine looks the class up when the expression runs; lowering throws then.
+            if self.eval_barrier_active || crate::reflection_prelude::active() {
                 self.infer_eval_barrier_dynamic_constructor_args(args, expr, env)?;
                 return Ok(PhpType::Mixed);
             }
@@ -405,9 +406,9 @@ impl Checker {
     ///
     /// `tidyNode`'s constructor is declared private by the extension and the php-src
     /// corpus asserts the runtime `Call to private tidyNode::__construct()` fatal. Other
-    /// classes keep elephc's compile-time rejection.
+    /// classes keep elephc's compile-time rejection, unless the program reflects.
     fn defers_private_constructor_to_runtime(&self, class_name: &str) -> bool {
-        elephc_builtin_contract::lookup_class(class_name).is_some_and(|contract| {
+        crate::reflection_prelude::active() || elephc_builtin_contract::lookup_class(class_name).is_some_and(|contract| {
             contract.module == elephc_builtin_contract::PhpModule::Tidy
                 && contract.name == "tidyNode"
         })
@@ -463,6 +464,11 @@ impl Checker {
             return self.validate_reflection_function_constructor(&normalized_args, expr, env);
         }
         if class_name == "ReflectionObject" {
+            return Ok(());
+        }
+        if !self.reflection_constructor_args_are_static(class_name, &normalized_args, env)? {
+            // Runtime class/member names are resolved by codegen's closed-world name dispatch;
+            // attribute/metadata validation needs a literal target and is skipped here.
             return Ok(());
         }
 
@@ -531,6 +537,13 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let unwrapped = match &args[0].kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => &args[0],
+        };
+        if !matches!(unwrapped.kind, ExprKind::StringLiteral(_)) {
+            return Ok(());
+        }
         let arg = match &args[0].kind {
             ExprKind::NamedArg { name, value } if name == "class_name" => value.as_ref(),
             ExprKind::NamedArg { name, value } if name == "objectOrMethod" => value.as_ref(),
@@ -602,6 +615,14 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let target = args.first().map(|arg| match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        });
+        if target.is_some_and(|arg| !matches!(arg.kind, ExprKind::StringLiteral(_))) {
+            // Runtime function names are resolved by codegen's closed-world dispatch.
+            return Ok(());
+        }
         let function_name = self.reflection_string_literal_arg(
             "ReflectionFunction",
             "function name",
@@ -635,6 +656,19 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
+        let raw_target = args.first().map(|arg| match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        });
+        if raw_target.is_some_and(|arg| {
+            !matches!(
+                arg.kind,
+                ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_) | ExprKind::ArrayLiteral(_)
+            )
+        }) {
+            // Runtime parameter targets are resolved by codegen's closed-world dispatch.
+            return Ok(());
+        }
         let target = self.reflection_parameter_target(args.first(), env)?;
         let sig = match target {
             ReflectionParameterTarget::Function(function_name) => self
@@ -881,6 +915,47 @@ impl Checker {
         None
     }
 
+    /// Returns whether a reflection constructor's class/member selectors are compile-time known.
+    ///
+    /// A runtime selector is valid PHP and resolved by codegen's closed-world name dispatch;
+    /// attribute and member validation only run when the target is statically known.
+    fn reflection_constructor_args_are_static(
+        &mut self,
+        class_name: &str,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) -> Result<bool, CompileError> {
+        let Some(first) = args.first() else {
+            return Ok(false);
+        };
+        let first_is_literal = matches!(
+            first.kind,
+            ExprKind::StringLiteral(_) | ExprKind::ClassConstant { .. }
+        );
+        if !first_is_literal {
+            let first_type = self.infer_type(first, env)?.codegen_repr();
+            return Ok(matches!(first_type, PhpType::Object(_)));
+        }
+        if class_name == "ReflectionParameter" {
+            return Ok(args.get(1).is_some_and(|argument| {
+                matches!(argument.kind, ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_))
+            }));
+        }
+        if matches!(
+            class_name,
+            "ReflectionMethod"
+                | "ReflectionProperty"
+                | "ReflectionClassConstant"
+                | "ReflectionEnumUnitCase"
+                | "ReflectionEnumBackedCase"
+        ) {
+            return Ok(args
+                .get(1)
+                .is_some_and(|argument| matches!(argument.kind, ExprKind::StringLiteral(_))));
+        }
+        Ok(true)
+    }
+
     /// Extracts the class name argument from a reflection constructor call.
     ///
     /// Accepts a string literal or `ClassName::class` constant; returns the
@@ -894,8 +969,17 @@ impl Checker {
     ) -> Result<String, CompileError> {
         let arg_ty = self.infer_type(arg, env)?;
         if let PhpType::Object(class_name) = arg_ty.codegen_repr() {
-            if reflection_type == "ReflectionClass"
-                && !class_name.is_empty()
+            // php accepts object|string for every reflection constructor that names a class.
+            if matches!(
+                reflection_type,
+                "ReflectionClass"
+                    | "ReflectionMethod"
+                    | "ReflectionProperty"
+                    | "ReflectionClassConstant"
+                    | "ReflectionEnum"
+                    | "ReflectionEnumUnitCase"
+                    | "ReflectionEnumBackedCase"
+            ) && !class_name.is_empty()
                 && self.classes.contains_key(class_name.as_str())
             {
                 return Ok(class_name);
@@ -1459,6 +1543,9 @@ fn fiber_callable_array_parts(expr: &Expr) -> Option<(&Expr, &str)> {
 /// `ReflectionParameter`, `ReflectionClassConstant`, `ReflectionEnumUnitCase`,
 /// `ReflectionEnumBackedCase`).
 fn is_reflection_owner_class(class_name: &str) -> bool {
+    if crate::reflection_prelude::active() {
+        return false;
+    }
     matches!(
         class_name,
         "ReflectionClass"

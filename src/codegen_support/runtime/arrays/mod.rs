@@ -36,6 +36,7 @@ mod array_diff_refcounted;
 mod array_diff_key;
 mod array_edge_key;
 mod array_edge_value;
+mod array_reference_id;
 mod array_ensure_unique;
 mod array_take_boxed;
 mod array_fill;
@@ -293,6 +294,7 @@ pub use array_diff_key::emit_array_diff_key;
 pub use array_edge_key::emit_array_edge_key;
 /// Emit array first/last key helper (array_key_first / array_key_last).
 pub use array_edge_value::emit_array_edge_value;
+pub use array_reference_id::emit_array_reference_id;
 /// Emit array first/last value helper (array_first / array_last).
 pub use array_internal_pointer::emit_array_ptr_key;
 /// Emit the internal-array-pointer key boxing helper (key()).

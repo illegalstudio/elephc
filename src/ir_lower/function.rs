@@ -211,6 +211,93 @@ fn merged_global_write_names(module: &Module, body: &[Stmt]) -> std::collections
     names
 }
 
+/// Collects `static` declarations from one callable body in source order.
+///
+/// Nested functions and classes own their own statics, so the walk stays inside the callable's
+/// own control-flow blocks. PHP registers a static variable at compile time even when its
+/// declaration sits in an untaken branch, which is why the scan ignores reachability.
+fn collect_static_variables(statements: &[Stmt]) -> Vec<crate::ir::StaticVariableInfo> {
+    let mut output = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_static_variables_into(statements, &mut output, &mut seen);
+    output
+}
+
+/// Recursively appends the static declarations found in one statement list.
+fn collect_static_variables_into(
+    statements: &[Stmt],
+    output: &mut Vec<crate::ir::StaticVariableInfo>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StmtKind::StaticVar { name, init } => {
+                if seen.insert(name.clone()) {
+                    output.push(crate::ir::StaticVariableInfo {
+                        name: name.clone(),
+                        initializer: init.clone(),
+                    });
+                }
+            }
+            StmtKind::If {
+                then_body,
+                elseif_clauses,
+                else_body,
+                ..
+            } => {
+                collect_static_variables_into(then_body, output, seen);
+                for (_, body) in elseif_clauses {
+                    collect_static_variables_into(body, output, seen);
+                }
+                if let Some(body) = else_body {
+                    collect_static_variables_into(body, output, seen);
+                }
+            }
+            StmtKind::IfDef {
+                then_body,
+                else_body,
+                ..
+            } => {
+                collect_static_variables_into(then_body, output, seen);
+                if let Some(body) = else_body {
+                    collect_static_variables_into(body, output, seen);
+                }
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::Foreach { body, .. } => {
+                collect_static_variables_into(body, output, seen);
+            }
+            StmtKind::Switch { cases, default, .. } => {
+                for (_, body) in cases {
+                    collect_static_variables_into(body, output, seen);
+                }
+                if let Some(body) = default {
+                    collect_static_variables_into(body, output, seen);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catches,
+                finally_body,
+            } => {
+                collect_static_variables_into(try_body, output, seen);
+                for catch in catches {
+                    collect_static_variables_into(&catch.body, output, seen);
+                }
+                if let Some(body) = finally_body {
+                    collect_static_variables_into(body, output, seen);
+                }
+            }
+            StmtKind::Synthetic(body) | StmtKind::IncludeOnceGuard { body, .. } => {
+                collect_static_variables_into(body, output, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Lowers one user-defined function declaration into an EIR function.
 pub(crate) fn lower_user_function(
     name: &str,
@@ -219,6 +306,7 @@ pub(crate) fn lower_user_function(
     return_type: Option<&TypeExpr>,
     attributes: &[AttributeGroup],
     body: &[Stmt],
+    declaration_span: crate::span::Span,
     module: &mut Module,
     check_result: &CheckResult,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -252,18 +340,22 @@ pub(crate) fn lower_user_function(
         return_ir_type(&body_return_type),
         body_return_type.clone(),
     );
+    function.declaration_span = Some(declaration_span);
     function.params = function_params(&eir_signature);
     function.flags.is_internal = is_internal;
     function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     function.flags.is_null_return = is_null_only_return_type(return_type);
     // A typed promotable clone is the original function to PHP: backtraces and introspection
-    // name the original, and `function_exists()` never lists the clone.
+    // name the original, and `function_exists()` never lists the clone. So is the hidden function
+    // the resolver declares for one of an included file.
     function.source_name = crate::generics::promotable_clones::promotable_clone_source_name(name)
-        .map(str::to_string);
+        .map(str::to_string)
+        .or_else(|| crate::ir_lower::expr::variant_public_name(name));
     function.source_signature = Some(source_signature(name, &eir_signature));
     function.signature = Some(eir_runtime_metadata_signature(&eir_signature));
     function.source_defaults = params.iter().map(|(_, _, default, _)| default.clone()).collect();
+    function.static_variables = collect_static_variables(body);
     function.attribute_names = check_result
         .function_attribute_names
         .get(name)
@@ -350,6 +442,7 @@ pub(crate) fn lower_class_method(
     params: &AstParams,
     return_type: Option<&TypeExpr>,
     body: &[Stmt],
+    declaration_span: crate::span::Span,
     module: &mut Module,
     check_result: &CheckResult,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -376,6 +469,7 @@ pub(crate) fn lower_class_method(
         return_ir_type(&method_body_return_type),
         method_body_return_type.clone(),
     );
+    function.declaration_span = Some(declaration_span);
     function.lexical_class = Some(class_name.to_string());
     let ftp_implementation = module.class_infos.get(class_name).is_some_and(|class| {
         crate::ftp_prelude::is_session_class(class_name, class)
@@ -391,6 +485,7 @@ pub(crate) fn lower_class_method(
     };
     function.source_signature = Some(source_signature(&name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
+    function.static_variables = collect_static_variables(body);
     let mut env = env_from_signature(&signature, web);
     let mut body_params = signature.params.clone();
     if is_static {
@@ -1173,7 +1268,8 @@ pub(crate) fn lower_dynamic_constructor_thunk(
     } else {
         constructor.params.len()
     };
-    if provided_args < pad_upto {
+    // A constructor that counts its arguments must not count the defaults: the call adds them.
+    if provided_args < pad_upto && !crate::func_args::sig_collects_surplus_args(&constructor) {
         for default in &constructor.defaults[provided_args..pad_upto] {
             args.push(default.clone().expect("padding requires a default"));
         }
@@ -1325,13 +1421,36 @@ pub(crate) fn lower_clone_override_function(
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) -> FunctionSig {
+    lower_scoped_synthetic_function(
+        function_name, params, PhpType::Void, scope, body, module, check_result, functions,
+        constants, fiber_return_sigs,
+    )
+}
+
+/// Lowers one compiler-written function whose body sees `scope` as its lexical class.
+///
+/// A parameter named `this` types the receiver. A non-void `return_type` counts as declared,
+/// so a body that falls off its end is a compiler bug rather than a silent null.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_scoped_synthetic_function(
+    function_name: &str,
+    params: &[(String, PhpType)],
+    return_type: PhpType,
+    scope: Option<&str>,
+    body: &[Stmt],
+    module: &mut Module,
+    check_result: &CheckResult,
+    functions: &std::collections::HashMap<String, FunctionSig>,
+    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+) -> FunctionSig {
     let sig = FunctionSig {
         params: params.to_vec(),
         param_type_exprs: vec![None; params.len()],
         param_attributes: Vec::new(),
         defaults: vec![None; params.len()],
-        return_type: PhpType::Void,
-        declared_return: false,
+        return_type: return_type.clone(),
+        declared_return: return_type != PhpType::Void,
         by_ref_return: false,
         ref_params: vec![false; params.len()],
         declared_params: vec![false; params.len()],
@@ -1346,7 +1465,7 @@ pub(crate) fn lower_clone_override_function(
     {
         return sig;
     }
-    let mut function = Function::new(function_name.to_string(), IrType::Void, PhpType::Void);
+    let mut function = Function::new(function_name.to_string(), return_ir_type(&return_type), return_type.clone());
     function.flags.is_synthetic = true;
     // The body is lowered AS IF it were written inside `scope`, so the EIR function has to carry
     // that scope too. Leaving `lexical_class` at `None` made a nested `clone($o, [...])` inside an
@@ -1415,8 +1534,8 @@ pub(crate) fn lower_clone_override_function(
         function_name.to_string(),
         constants,
         scope.map(str::to_string),
-        PhpType::Void,
-        false,
+        return_type.clone(),
+        return_type != PhpType::Void,
         params,
         None,
         false,
@@ -1729,6 +1848,7 @@ pub(crate) fn lower_closure_function(
     by_ref_return: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
+    declaration_span: crate::span::Span,
     collector: ClosureCollector,
 ) -> FunctionSig {
     let mut signature = closure_signature_from_ast(
@@ -1753,6 +1873,7 @@ pub(crate) fn lower_closure_function(
         logical_captures,
         self_ref_callable_capture,
         loop_storage_scope,
+        declaration_span,
         None,
         collector,
     )
@@ -1784,6 +1905,7 @@ pub(crate) fn lower_closure_function_with_context(
     by_ref_return: bool,
     loop_storage_scope: String,
     source_is_generator: bool,
+    declaration_span: crate::span::Span,
     collector: ClosureCollector,
 ) -> FunctionSig {
     let mut signature = closure_signature_from_ast(
@@ -1822,6 +1944,7 @@ pub(crate) fn lower_closure_function_with_context(
         logical_captures,
         self_ref_callable_capture,
         loop_storage_scope,
+        declaration_span,
         None,
         collector,
     )
@@ -1838,6 +1961,7 @@ fn lower_closure_function_with_signature(
     logical_captures: &[(String, PhpType, bool)],
     self_ref_callable_capture: Option<&str>,
     loop_storage_scope: String,
+    declaration_span: crate::span::Span,
     callable_default: Option<Expr>,
     collector: ClosureCollector,
 ) -> FunctionSig {
@@ -1853,11 +1977,14 @@ fn lower_closure_function_with_signature(
         closure_body_return_type.clone(),
     );
     function.lexical_class = parent.current_class.clone();
+    function.declaration_span = Some(declaration_span);
+    function.static_variables = collect_static_variables(body);
     function.callable_default = callable_default;
     function.closure_variadic_element = collector.element;
     function.display_name = parent.take_closure_display_name(name);
     function.flags = FunctionFlags {
         is_closure: true,
+        binds_receiver: parent.take_receiver_closure(name),
         is_synthetic: function.callable_default.is_some(),
         by_ref_return: signature.by_ref_return,
         boxes_variadic_collector: collector.boxed,
@@ -1958,6 +2085,53 @@ fn lower_closure_function_with_signature(
     signature
 }
 
+/// Builds the function that describes a generator's frame before the body runs, for
+/// `ReflectionGenerator`.
+///
+/// It takes the generator's own parameters and answers its own `debug_backtrace()` entry, so the
+/// receiver, references, omitted defaults, variadics and sensitive arguments read exactly as they
+/// do in the frame of a started generator. It never validates the arguments again.
+fn generator_initial_frame_helper(generator: &Function, body: &[Stmt]) -> (Function, Vec<Stmt>, PhpType) {
+    let span = crate::span::Span::synthetic();
+    let int = |value| Expr::new(ExprKind::IntLiteral(value), span);
+    let trace = Expr::new(ExprKind::FunctionCall {
+        name: crate::names::Name::from("debug_backtrace"),
+        args: vec![int(1), int(1)],
+    }, span);
+    let frame = Expr::new(ExprKind::ArrayAccess { array: Box::new(trace), index: Box::new(int(0)) }, span);
+    // A declared variadic reaches the trace through the snapshot the body starts with.
+    let mut frame_body = body.iter().filter(|stmt| crate::func_args::is_variadic_snapshot(stmt)).cloned()
+        .collect::<Vec<_>>();
+    frame_body.push(Stmt::new(StmtKind::Return(Some(frame)), span));
+    let mut helper = Function::new(
+        crate::names::generator_initial_frame_name(&generator.name),
+        return_ir_type(&PhpType::Mixed),
+        PhpType::Mixed,
+    );
+    helper.source_name = Some(generator.display_name().to_string());
+    helper.display_name = generator.display_name.clone();
+    helper.lexical_class = generator.lexical_class.clone();
+    helper.params = generator.params.clone();
+    helper.flags = FunctionFlags {
+        is_static: generator.flags.is_static,
+        binds_receiver: generator.flags.binds_receiver,
+        boxes_variadic_collector: generator.flags.boxes_variadic_collector,
+        is_synthetic: true,
+        // Its arguments stay with the coroutine, as those of the validator stay with the caller.
+        is_eager_parameter_validator: true,
+        describes_generator_frame: true,
+        ..FunctionFlags::default()
+    };
+    helper.signature = generator.signature.clone();
+    if let Some(signature) = &mut helper.signature {
+        signature.is_generator = false;
+        signature.return_type = PhpType::Mixed;
+        signature.declared_return = false;
+        signature.by_ref_return = false;
+    }
+    (helper, frame_body, PhpType::Mixed)
+}
+
 /// Lowers the supplied statements into `function` and appends a default terminator if needed.
 fn lower_body_into_function(
     function: &mut Function,
@@ -2039,7 +2213,7 @@ fn lower_body_into_function(
 ) -> Vec<Function> {
     // The constructor calls this ordinary EIR function before allocating a coroutine.
     // Reuse full lowering so reference/collector validation and exception cleanup stay shared.
-    let mut eager_validators = Vec::new();
+    let mut generator_helpers = Vec::new();
     if function.flags.is_generator && function.signature.as_ref().is_some_and(|signature|
         function.closure_variadic_element.is_some()
             || super::object_boundaries::needs_parameter_guards(signature, classes, interfaces)) {
@@ -2072,8 +2246,15 @@ fn lower_body_into_function(
             signature.declared_return = false;
             signature.by_ref_return = false;
         }
-        eager_validators.extend(lower_body_into_function(
-            &mut validator, None, data, &validator_body, env.clone(), top_level_env.clone(), functions,
+        generator_helpers.push((validator, validator_body, validator_return));
+    }
+    if function.flags.is_generator && classes.contains_key("ReflectionGenerator") {
+        generator_helpers.push(generator_initial_frame_helper(function, body));
+    }
+    let mut lowered_helpers = Vec::new();
+    for (mut helper, helper_body, helper_return) in generator_helpers {
+        lowered_helpers.extend(lower_body_into_function(
+            &mut helper, None, data, &helper_body, env.clone(), top_level_env.clone(), functions,
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
             fiber_return_sigs, classes, enums, interfaces, declared_trait_names,
             declared_trait_methods, declared_trait_properties, packed_classes, extern_classes,
@@ -2086,13 +2267,15 @@ fn lower_body_into_function(
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
-            current_class.clone(), validator_return, false, params, None, false,
+            current_class.clone(), helper_return, false, params, None, false,
             all_global_var_names.clone(), global_write_names.clone(), None, source_path.clone(), None, web,
         ));
-        eager_validators.push(validator);
+        lowered_helpers.push(helper);
     }
     let owner_name = function.name.clone();
     let eager_parameters = function.flags.is_generator;
+    // Its arguments were checked when the generator was created.
+    let checks_parameters = !function.flags.describes_generator_frame;
     let binds_startup_assert_callback = function.flags.is_main;
     let function_by_ref_return = function.flags.by_ref_return;
     let by_ref_params = function
@@ -2299,7 +2482,7 @@ fn lower_body_into_function(
     }
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
     ctx.lower_with_final_string_storage(|ctx| {
-        if !eager_parameters {
+        if !eager_parameters && checks_parameters {
             super::object_boundaries::guard_parameters(ctx, &reference_entry_guards);
             if let Some((display, position, name, element)) = &callable_variadic_guard {
                 crate::ir_lower::expr::guard_declared_callable_variadic_entry(
@@ -2358,7 +2541,7 @@ fn lower_body_into_function(
     // maintaining a second producer allow-list (issue #595).
     ctx.finalize_value_ownership_metadata();
     let mut closures = ctx.into_closures();
-    closures.extend(eager_validators);
+    closures.extend(lowered_helpers);
     closures
 }
 
@@ -3180,7 +3363,27 @@ fn direct_closure_return_expr_type(
                 }
                 _ => {}
             }
+        } else if let PhpType::Object(class) = direct_closure_return_expr_type(object, captures, params, ctx) {
+            // `(new P)->name`: the receiver's own expression names its class.
+            let declared = ctx.classes.get(class.trim_start_matches('\\'));
+            if let Some((_, ty)) =
+                declared.and_then(|info| info.properties.iter().find(|(name, _)| name == property))
+            {
+                return ty.clone();
+            }
         }
+    }
+    // The syntactic fallback types what it does not recognize as `int`; a property whose class
+    // is not known here can hold anything.
+    if matches!(
+        expr.kind,
+        ExprKind::PropertyAccess { .. }
+            | ExprKind::NullsafePropertyAccess { .. }
+            | ExprKind::DynamicPropertyAccess { .. }
+            | ExprKind::NullsafeDynamicPropertyAccess { .. }
+            | ExprKind::StaticPropertyAccess { .. }
+    ) {
+        return PhpType::Mixed;
     }
     crate::types::checker::infer_expr_type_syntactic(expr)
 }

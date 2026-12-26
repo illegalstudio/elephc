@@ -530,3 +530,30 @@ unset($abandoned);
     assert_eq!(out.stdout, "array|array|string|FreshYieldValue|drop|");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}\nGenerator ownership assembly:\n{}", out.stderr, assembly);
 }
+
+/// A generator binds a by-reference parameter to the cell itself, whatever type it holds.
+#[test]
+fn test_generator_reference_parameters_of_every_type() {
+    let out = compile_and_run_with_heap_debug(r##"<?php
+class Loud { public function __construct(public string $n) {} public function __destruct() { echo "~{$this->n} "; } }
+function g(string &$s, float &$f, int &$i, ?Loud &$o, array &$a) { yield $s; $s .= 'b'; $f *= 2; $i++; $o = new Loud('new'); $a['k'] = $s; yield $s . $f . $i; }
+$s="local"; $f = 1.5; $i = 3; $o = new Loud("first"); $a = [];
+$g = g($s, $f, $i, $o, $a); echo $g->current(), " "; $g->next(); echo $g->current(), "\n"; unset($g); echo "|\n";
+$g = g($s, $f, $i, $o, $a); unset($g); echo "|\n";
+$s = 's'; $f = 0.5; $i = 1; $o = new Loud('o'); $a = [1]; $g = g($s, $f, $i, $o, $a); $s = 'changed'; echo $g->current(), ' '; $g->next(); echo $s, $f, $i, $o->n, count($a), "\n"; unset($g); $s .= '!'; echo $s, "\n";
+class M { function by(string &$s, ...$r) { yield $s; $s = 'set'; yield count($r); } }
+$m = new M; $v = 'v'; foreach ($m->by($v, 1, 2) as $y) echo $y, ' '; echo $v, "\n";
+$w = 0; $c = function (string &$s) use (&$w) { $w = 5; yield $s; $s = strtoupper($s); }; foreach ($c($s) as $y) echo $y; echo $s, $w, "\n";
+unset($g, $o); echo "end\n";
+"##);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(out.stdout, r##"local ~first localb34
+|
+|
+~new changed ~o changedb12new2
+changedb!
+v 2 set
+changedb!CHANGEDB!5
+~new end
+"##);
+}

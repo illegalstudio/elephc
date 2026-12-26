@@ -592,6 +592,10 @@ impl Checker {
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return =
             matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
+        let prev_return_is_declared = std::mem::replace(
+            &mut self.current_return_is_declared,
+            matches!(&expr.kind, ExprKind::Closure { return_type: Some(_), .. }),
+        );
         let prev_return_declares_callable = std::mem::replace(
             &mut self.current_return_declares_callable,
             matches!(&expr.kind, ExprKind::Closure { return_type: Some(declared), .. }
@@ -642,6 +646,7 @@ impl Checker {
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
         self.current_return_declares_callable = prev_return_declares_callable;
+        self.current_return_is_declared = prev_return_is_declared;
         self.closure_depth -= 1;
         body_result?;
         // A `use (&$cap)` capture is aliased, so a body write is observable outside. Record

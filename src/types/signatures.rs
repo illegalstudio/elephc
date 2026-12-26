@@ -815,6 +815,25 @@ mod tests {
     }
 }
 
+/// Returns the contract of a callable `__call()` or `__callStatic()` answers: `mixed ...$arguments`.
+pub(crate) fn magic_callable_signature() -> FunctionSig {
+    let mixed = crate::synthetic_class::t_mixed();
+    FunctionSig {
+        params: vec![("arguments".to_string(), PhpType::Array(Box::new(PhpType::Mixed)))],
+        param_type_exprs: vec![Some(mixed)],
+        param_attributes: vec![Vec::new()],
+        defaults: vec![None],
+        return_type: PhpType::Mixed,
+        declared_return: true,
+        by_ref_return: false,
+        ref_params: vec![false],
+        declared_params: vec![true],
+        variadic: Some("arguments".to_string()),
+        deprecation: None,
+        is_generator: false,
+    }
+}
+
 /// Returns the shared one-parameter contract for Closure::fromCallable planning.
 pub(crate) fn closure_factory_signature() -> FunctionSig {
     let mut sig = crate::builtins::registry::function_sig("__elephc_normalize_callable")

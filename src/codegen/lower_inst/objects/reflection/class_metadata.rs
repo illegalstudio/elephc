@@ -23,6 +23,8 @@ pub(super) fn reflection_owner_metadata(
         "ReflectionProperty" => reflection_property_metadata(ctx, inst),
         "ReflectionParameter" => reflection_parameter_metadata(ctx, inst),
         "ReflectionClassConstant" => reflection_class_constant_metadata(ctx, inst),
+        "ReflectionExtension" => reflection_extension_metadata(ctx, inst),
+        "ReflectionZendExtension" => reflection_zend_extension_metadata(ctx, inst),
         "ReflectionEnumUnitCase" | "ReflectionEnumBackedCase" => {
             reflection_enum_case_metadata(ctx, class_name, inst)
         }
@@ -87,7 +89,7 @@ pub(super) fn reflection_class_metadata_for_name(
         let constant_names = reflection_class_constant_names(ctx, class_name, info);
         let constant_members = reflection_class_constant_members(ctx, class_name, info)?;
         let default_property_members =
-            reflection_class_default_property_members(ctx, info, &property_names);
+            reflection_class_default_property_members(ctx, class_name, info, &property_names);
         let constant_reflection_members =
             reflection_class_constant_reflection_members(ctx, class_name, info)?;
         let enum_case_members = if is_enum {
@@ -112,6 +114,11 @@ pub(super) fn reflection_class_metadata_for_name(
         let internal_readonly = elephc_builtin_contract::is_internal_readonly_class(class_name);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(class_name)))
+                .cloned(),
             reflected_name: Some(class_name.to_string()),
             attr_names: info.attribute_names.clone(),
             attr_args: info.attribute_args.clone(),
@@ -142,7 +149,17 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
-            type_metadata: None,
+            static_variables: Vec::new(),
+            type_metadata: is_enum
+                .then(|| {
+                    ctx.module
+                        .enum_infos
+                        .get(class_name)
+                        .and_then(|enum_info| enum_info.backing_type.as_ref())
+                        .and_then(reflection_named_type_metadata)
+                        .map(ReflectionParameterTypeMetadata::Named)
+                })
+                .flatten(),
             property_default_value: None,
             required_parameter_count: 0,
             is_deprecated: false,
@@ -156,6 +173,10 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum,
             is_readonly: (info.is_readonly_class || internal_readonly) && !is_enum,
             is_anonymous: is_reflection_anonymous_class_name(class_name),
+            is_closure: false,
+            extension: None,
+            zend_extension: None,
+            extension_name: None,
             is_instantiable,
             is_cloneable,
             is_iterable,
@@ -188,6 +209,11 @@ pub(super) fn reflection_class_metadata_for_name(
         let constructor_member = reflection_constructor_member(&method_members);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(interface_name)))
+                .cloned(),
             reflected_name: Some(interface_name.to_string()),
             attr_names: Vec::new(),
             attr_args: Vec::new(),
@@ -211,6 +237,7 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: None,
             property_default_value: None,
             required_parameter_count: 0,
@@ -225,6 +252,10 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum: false,
             is_readonly: false,
             is_anonymous: false,
+            is_closure: false,
+            extension: None,
+            zend_extension: None,
+            extension_name: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,
@@ -263,6 +294,11 @@ pub(super) fn reflection_class_metadata_for_name(
         let constructor_member = reflection_constructor_member(&method_members);
         return Ok(ReflectionOwnerMetadata {
             rendered_to_string: None,
+            doc_comment: ctx
+                .module
+                .doc_comments
+                .get(&format!("class:{}", php_symbol_key(trait_name)))
+                .cloned(),
             reflected_name: Some(trait_name.to_string()),
             attr_names: Vec::new(),
             attr_args: Vec::new(),
@@ -286,6 +322,7 @@ pub(super) fn reflection_class_metadata_for_name(
             backing_value: None,
             is_enum_case: false,
             parameter_members: Vec::new(),
+            static_variables: Vec::new(),
             type_metadata: None,
             property_default_value: None,
             required_parameter_count: 0,
@@ -300,6 +337,10 @@ pub(super) fn reflection_class_metadata_for_name(
             is_enum: false,
             is_readonly: false,
             is_anonymous: false,
+            is_closure: false,
+            extension: None,
+            zend_extension: None,
+            extension_name: None,
             is_instantiable: false,
             is_cloneable: false,
             is_iterable: false,

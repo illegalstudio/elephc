@@ -102,6 +102,7 @@ pub mod parse_str_prelude;
 pub mod proc_prelude;
 #[doc(hidden)]
 pub mod random_prelude;
+pub mod reflection_prelude;
 #[doc(hidden)]
 pub mod uri_prelude;
 /// Incremental hashing standard-library prelude injection.
@@ -160,6 +161,7 @@ pub mod opcache_prelude;
 pub mod shared_ini_prelude;
 /// PHP `(object)` cast standard-library prelude injection.
 #[doc(hidden)]
+pub mod magic_callable_prelude;
 pub mod object_cast_prelude;
 /// Transaction boundaries outside HTTP for transaction monitoring.
 #[doc(hidden)]

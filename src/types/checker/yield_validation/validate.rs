@@ -182,6 +182,7 @@ fn visit_stmt(stmt: &Stmt, st: &mut State) {
         }
         StmtKind::Echo(e) | StmtKind::ExprStmt(e) | StmtKind::Throw(e) => visit_expr(e, st),
         StmtKind::Assign { value, .. }
+        | StmtKind::RefAssign { source: value, .. }
         | StmtKind::TypedAssign { value, .. }
         | StmtKind::ConstDecl { value, .. }
         | StmtKind::ListUnpack { value, .. }
@@ -225,7 +226,6 @@ fn visit_stmt(stmt: &Stmt, st: &mut State) {
         | StmtKind::Continue(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
-        | StmtKind::RefAssign { .. }
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }
         | StmtKind::EnumDecl { .. }

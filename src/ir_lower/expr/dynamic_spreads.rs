@@ -17,6 +17,7 @@
 //!   rooted slots across later evaluation and throws.
 //! - A variadic builtin collects its surplus values like a hidden collector, but reports unknown
 //!   names and missing arguments with PHP's internal-function errors.
+//! - A user callee's own untyped `...$rest` takes the surplus values and the unknown names.
 //! - Logical read nullability does not make a native unpack source use this boxed binder.
 
 use super::*;
@@ -29,6 +30,8 @@ struct SpreadBindings {
     named: String,
     actual: String,
     collector: Option<String>,
+    /// What a user callee's own `...$rest` receives, unknown names included.
+    rest: Option<String>,
     /// Surplus positional values: a user callee ignores them and holds them until it returns, a
     /// builtin refuses them once every argument is evaluated.
     surplus: Option<String>,
@@ -111,9 +114,10 @@ fn unpacks_at_run_time(
     user_callee: bool,
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
-    !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
+    let rest = user_callee && takes_untyped_rest(sig);
+    !(sig.variadic.is_some() && !hidden && !rest || sig.ref_params.iter().any(|by_ref| *by_ref)
         || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
-        || crate::func_args::sig_has_hidden_argc_param(sig)
+        || crate::func_args::sig_has_hidden_argc_param(sig) && !rest
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
                 hidden || preserve_values
@@ -124,6 +128,13 @@ fn unpacks_at_run_time(
         }))
 }
 
+/// Returns true for a signature that declares its own `...$rest`, without a type to check.
+fn takes_untyped_rest(sig: &FunctionSig) -> bool {
+    sig.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(sig)
+        && variadic_array_type(sig) == PhpType::Array(Box::new(PhpType::Mixed))
+}
+
 /// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
 /// callee's parameters.
 pub(super) fn binds_user_call_at_run_time(
@@ -132,7 +143,7 @@ pub(super) fn binds_user_call_at_run_time(
     args: &[Expr],
 ) -> bool {
     unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, takes_untyped_rest(sig)).is_ok()
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -151,10 +162,11 @@ fn bind_boxed_spread_args(
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let takes_rest = user_callee && takes_untyped_rest(sig);
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, takes_rest).ok()?;
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
-    let surplus = (!hidden).then(|| initialize_owned_slot(
+    let surplus = (!hidden && !takes_rest).then(|| initialize_owned_slot(
         ctx,
         PhpType::Array(Box::new(PhpType::Mixed)),
         &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
@@ -168,6 +180,10 @@ fn bind_boxed_spread_args(
             &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
                 vec![Expr::new(ExprKind::IntLiteral(0), span)]
             } else { Vec::new() }), span))),
+        // Boxed, because an unknown name turns the list into a map.
+        rest: takes_rest.then(|| initialize_owned_slot(
+            ctx, PhpType::Mixed, &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
+        )),
         surplus,
         builtin_unknown: variadic_builtin.then(|| {
             initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
@@ -195,10 +211,13 @@ fn bind_boxed_spread_args(
                 source
             }
             ExprKind::NamedArg { name, value } => {
-                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name)
-                    .expect("shared planner validated fixed named argument");
+                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name);
                 let value = root_value(ctx, value);
-                bind_named(ctx, sig, &state, index, &value);
+                match (index, &state.rest) {
+                    (Some(index), _) => bind_named(ctx, sig, &state, index, &value),
+                    (None, Some(rest)) => bind_unknown_name(ctx, &state, rest, Expr::string_lit(name), &value),
+                    (None, None) => unreachable!("shared planner validated fixed named argument"),
+                }
                 value
             }
             _ => {
@@ -215,7 +234,10 @@ fn bind_boxed_spread_args(
         .rposition(Option::is_none).map_or(0, |last| last + 1);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
-    if !hidden && (!user_callee || internal_method.is_some()) {
+    // A method of an internal class collects surplus arguments only to count them.
+    let counts_surplus = internal_method.as_ref().is_some_and(|callee| !takes_rest
+        && crate::reflection_prelude::arity::stated_arity(callee, required, Some(0)).1.is_some());
+    if counts_surplus || !hidden && !user_callee {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
@@ -276,7 +298,7 @@ fn bind_boxed_spread_args(
             _ if defaulted => {}
             (Some(bound), Some(callee)) if internal_method.is_some() => {
                 let message = internal_arity_message(
-                    &callee, required, state.slots.len(), true, bound, span,
+                    &callee, required, state.slots.len() + usize::from(takes_rest), true, bound, span,
                 );
                 require_expression(ctx, ready, "ArgumentCountError", message, span);
             }
@@ -287,8 +309,8 @@ fn bind_boxed_spread_args(
                 let missing = ctx.builder.create_named_block("spread.arity.missing", Vec::new());
                 conditional(ctx, ready.value, ok, missing);
                 ctx.builder.position_at_end(missing);
-                let line = ctx.call_site_span.unwrap_or(span).line;
-                let file = ctx.source_path().unwrap_or("unknown").to_string();
+                let site = ctx.call_site_span.unwrap_or(span);
+                let (line, file) = (site.line, ctx.source_path_at(site));
                 let text = |text: String| Expr::new(ExprKind::StringLiteral(text), span);
                 let concat = |left: Expr, right: Expr| Expr::new(ExprKind::BinaryOp {
                     left: Box::new(left), op: BinOp::Concat, right: Box::new(right),
@@ -380,6 +402,15 @@ fn bind_boxed_spread_args(
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
     }
+    if let Some(rest) = &state.rest {
+        if crate::func_args::sig_has_hidden_argc_param(sig) {
+            operands.push(ctx.load_local(&state.actual, Some(span)).value);
+        }
+        let value = ctx.load_local(rest, Some(span));
+        let ty = variadic_array_type(sig);
+        let effects = Op::mixed_unbox_effects(&ty);
+        operands.push(ctx.emit_owned_value(Op::MixedUnbox, vec![value.value], None, ty, effects, Some(span)).value);
+    }
     // Owner records form a stack, so retire them in reverse order of their publication.
     for slot in string_slots.into_iter().flatten().rev() {
         retire_slot(ctx, &slot, span);
@@ -387,7 +418,7 @@ fn bind_boxed_spread_args(
     for slot in &state.slots {
         retire_slot(ctx, slot, span);
     }
-    if let Some(collector) = &state.collector {
+    for collector in state.rest.iter().chain(&state.collector) {
         retire_slot(ctx, collector, span);
     }
     match &state.surplus {
@@ -543,6 +574,8 @@ fn internal_arity_message(
     given: &str,
     span: Span,
 ) -> Expr {
+    let (required, stated) = crate::reflection_prelude::arity::stated_arity(callee, required, Some(max));
+    let max = stated.unwrap_or(max);
     let bound = if too_few { required } else { max };
     let relation = match (required == max, too_few) {
         (true, _) => "exactly",
@@ -708,6 +741,9 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         set_flag(ctx, unknown, state.span);
         set_flag(ctx, &state.named, state.span);
         branch(ctx, done);
+    } else if let Some(rest) = &state.rest {
+        bind_unknown_name(ctx, state, rest, key, &value_slot);
+        branch(ctx, done);
     } else {
         let message = Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
@@ -750,6 +786,27 @@ fn bind_named(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Spre
     ctx.builder.position_at_end(done);
 }
 
+/// Adds an argument whose name matches no parameter to the callee's `...$rest`, under that name.
+fn bind_unknown_name(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, rest: &str, key: Expr, value: &str) {
+    let variable = |name: &str| Expr::new(ExprKind::Variable(name.to_string()), state.span);
+    let given = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("array_key_exists"), args: vec![key.clone(), variable(rest)],
+    }, state.span));
+    let zero = emit_i64_at_span(ctx, 0, state.span);
+    let free = compare_ints(ctx, given.value, zero.value, CmpPredicate::Eq, state.span);
+    let concat = super::enum_argument_guards::concat;
+    let message = concat(
+        concat(Expr::string_lit("Named parameter $"), key.clone(), state.span),
+        Expr::string_lit(" overwrites previous argument"),
+        state.span,
+    );
+    require_expression(ctx, free, "Error", message, state.span);
+    crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(StmtKind::ArrayAssign {
+        array: rest.to_string(), index: key, value: variable(value),
+    }, state.span));
+    set_flag(ctx, &state.named, state.span);
+}
+
 /// Binds by iteration order rather than numeric key and counts surplus positional arguments.
 fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, value: &str) {
     let named = ctx.load_local(&state.named, Some(state.span));
@@ -769,7 +826,12 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
-    if let Some(collector) = state.collector.as_ref().or(state.surplus.as_ref()) {
+    if let Some(rest) = &state.rest {
+        crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(StmtKind::ArrayPush {
+            array: rest.clone(),
+            value: Expr::new(ExprKind::Variable(value.to_string()), state.span),
+        }, state.span));
+    } else if let Some(collector) = state.collector.as_ref().or(state.surplus.as_ref()) {
         let array = ctx.load_local(collector, Some(state.span));
         let value = ctx.load_local(value, Some(state.span));
         ctx.emit_void(Op::ArrayPush, vec![array.value, value.value], None,
@@ -786,7 +848,7 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
 
 /// Tracks PHP's argument extent, including default-filled gaps before named parameters.
 fn extend_actual_count(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, extent: LoweredValue) {
-    if state.collector.is_none() { return; }
+    if state.collector.is_none() && state.rest.is_none() { return; }
     let current = ctx.load_local(&state.actual, Some(state.span));
     let greater = compare_ints(ctx, extent.value, current.value, CmpPredicate::Sgt, state.span);
     let update = ctx.builder.create_named_block("spread.count.update", Vec::new());

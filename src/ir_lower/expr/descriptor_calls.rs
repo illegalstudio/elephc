@@ -277,15 +277,17 @@ pub(super) fn lower_first_class_callable_expr_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    let reflectable = static_callable_binding_for_expr(ctx, callee)
+        .is_some_and(|target| super::callable_resolution::creates_reflectable_generator(ctx, &target));
     match &callee.kind {
-        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) if !reflectable => {
             if builtin_callable_needs_runtime_arity(name, args) { return None; }
             Some(lower_function_call(ctx, name, args, expr))
         }
-        ExprKind::FirstClassCallable(CallableTarget::StaticMethod { receiver, method }) => {
+        ExprKind::FirstClassCallable(CallableTarget::StaticMethod { receiver, method }) if !reflectable => {
             Some(lower_static_method_call(ctx, receiver, method, args, expr))
         }
-        ExprKind::FirstClassCallable(target @ CallableTarget::Method { .. }) => {
+        ExprKind::FirstClassCallable(target) => {
             let signature = static_callable_binding_for_expr(ctx, callee)
                 .and_then(|target| signature_for_static_callable_binding(ctx, target));
             let callable = lower_first_class_callable(ctx, target, callee);

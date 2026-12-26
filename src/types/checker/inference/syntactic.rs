@@ -399,6 +399,8 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             "ptr_sizeof" | "ptr_get" | "__elephc_ptr_get" | "ptr_read8" | "ptr_read32" => PhpType::Int,
             _ => PhpType::Int,
         },
+        // A class chosen at run time hands back a boxed object, never the `_ => Int` below.
+        ExprKind::NewDynamic { .. } => PhpType::Mixed,
         ExprKind::NullCoalesce { value, default } => {
             let left_ty = infer_expr_type_syntactic(value);
             // A default that never yields (`throw`, `exit`) is not a null arm.

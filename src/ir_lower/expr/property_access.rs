@@ -59,7 +59,7 @@ pub(super) fn is_opaque_property_object(ctx: &LoweringContext<'_, '_>, ty: &PhpT
 }
 
 /// Uses the existing Mixed property ladders for bare-object and interface storage.
-fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
+pub(crate) fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
     let ty = ctx.builder.value_php_type(object.value);
     if is_opaque_property_object(ctx, &ty) { ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span)) }
     else { object }
@@ -537,7 +537,10 @@ pub(crate) fn lower_ref_assign_array_elem(
         lower_ref_assign_call(ctx, target, &call, span);
         return;
     }
-    let prepared_array = prepare_addressable_ref_array_receiver(ctx, array);
+    let (prepared_array, parents) = match prepare_addressable_ref_array_receiver(ctx, array) {
+        Some((receiver, parents)) => (Some(receiver), parents),
+        None => (None, Vec::new()),
+    };
     let array = prepared_array.as_ref().unwrap_or(array);
     crate::ir_lower::stmt::promote_by_ref_foreach_source(ctx, array, true);
     let array_value = lower_expr(ctx, array);
@@ -579,6 +582,15 @@ pub(crate) fn lower_ref_assign_array_elem(
     {
         crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(span));
     }
+    // The target holds its own lease on the final cell, so the parents' aliases end here. The
+    // records stay published meanwhile: a release can run a destructor that throws.
+    for parent in parents.iter().rev() {
+        ctx.release_ref_cell_owner(parent, Some(span));
+    }
+    for parent in parents.iter().rev() {
+        let owner = ctx.ref_cell_owner_slot(parent).expect("published alias owner");
+        unregister_owned_call_operand(ctx, owner, span);
+    }
 }
 
 /// Reifies a static property, stable declared property, or nested element as a local receiver.
@@ -586,11 +598,14 @@ pub(crate) fn lower_ref_assign_array_elem(
 /// Element reference lowering can only republish COW or growth through `ReceiverPlace` when its
 /// receiver comes from a local or ref-cell slot. Each synthetic alias names the original storage,
 /// and recursively normalizing element parents to hash storage gives every level a managed cell.
-pub(crate) fn prepare_addressable_ref_array_receiver(
+/// Also returns the aliases that own a cell, published for unwinding; the caller retires them.
+fn prepare_addressable_ref_array_receiver(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
-) -> Option<Expr> {
-    prepare_addressable_ref_array_receiver_impl(ctx, source, None)
+) -> Option<(Expr, Vec<String>)> {
+    let mut aliases = Vec::new();
+    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, false, &mut aliases)?;
+    Some((receiver, aliases))
 }
 
 /// Prepares a nested ref-argument receiver and records its managed expression aliases.
@@ -599,15 +614,34 @@ pub(crate) fn prepare_scoped_addressable_ref_array_receiver(
     source: &Expr,
 ) -> Option<(Expr, Vec<String>)> {
     let mut aliases = Vec::new();
-    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, Some(&mut aliases))?;
+    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, true, &mut aliases)?;
     Some((receiver, aliases))
+}
+
+/// Publishes a receiver alias that owns its cell, in the call's ledger or as a bare unwind record.
+fn publish_ref_receiver_alias(
+    ctx: &mut LoweringContext<'_, '_>,
+    alias: &str,
+    call_scoped: bool,
+    aliases: &mut Vec<String>,
+    span: Span,
+) {
+    let published = if call_scoped {
+        publish_scoped_ref_receiver_alias(ctx, alias, span)
+    } else {
+        ctx.ref_cell_owner_slot(alias).map(|owner| register_owned_call_operand(ctx, owner, span)).is_some()
+    };
+    if published {
+        aliases.push(alias.to_string());
+    }
 }
 
 /// Creates reference-bound aliases for nested array receivers, preserving COW and optional call-scoped leases.
 fn prepare_addressable_ref_array_receiver_impl(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
-    mut scoped_aliases: Option<&mut Vec<String>>,
+    call_scoped: bool,
+    aliases: &mut Vec<String>,
 ) -> Option<Expr> {
     match &source.kind {
         ExprKind::Variable(_) => Some(source.clone()),
@@ -620,11 +654,7 @@ fn prepare_addressable_ref_array_receiver_impl(
             // reference. Detach an exact PHP array zval before the child promotion can update it
             // in place, while stores through the ref-bound local still publish into the property.
             crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         ExprKind::StaticPropertyAccess { .. } => {
@@ -634,19 +664,15 @@ fn prepare_addressable_ref_array_receiver_impl(
             // alias so an earlier by-value copy keeps its own cell while nested writes publish
             // the detached cell back into the process-lifetime static slot.
             crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         ExprKind::ArrayAccess { array, index } => {
-            let call_scoped = scoped_aliases.is_some();
             let parent = prepare_addressable_ref_array_receiver_impl(
                 ctx,
                 array,
-                scoped_aliases.as_deref_mut(),
+                call_scoped,
+                aliases,
             )?;
             let element = Expr::new(
                 ExprKind::ArrayAccess {
@@ -665,11 +691,7 @@ fn prepare_addressable_ref_array_receiver_impl(
             if !call_scoped {
                 crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
             }
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         _ => None,
@@ -927,7 +949,8 @@ fn property_result_type(
         // An interface has no properties, so a read the checker accepted on one went through a
         // narrowing (`if ($answer instanceof Shape)`). Codegen dispatches it on the runtime
         // class, which hands back a boxed result, as for an untyped receiver.
-        if ctx.interfaces.contains_key(normalized) {
+        // A bare `object` names no class at all.
+        if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
             return PhpType::Mixed;
         }
         return fallback_expr_type(expr);
@@ -1655,7 +1678,9 @@ pub(super) fn dynamic_property_get_result_type(
         return property_get_result_type(ctx, object, name, Op::DynamicPropGet, expr);
     }
     let object_ty = ctx.builder.value_php_type(object);
-    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        || is_opaque_property_object(ctx, &object_ty)
+    {
         return PhpType::Mixed;
     }
     let Some((class_name, nullable)) = singular_object_class(&object_ty) else {

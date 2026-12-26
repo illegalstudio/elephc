@@ -231,7 +231,10 @@ pub(super) fn property_name_immediate<'a>(
 
 /// Resolves an instruction class-name immediate into the module data pool.
 pub(super) fn class_name_immediate<'a>(ctx: &'a FunctionContext<'_>, inst: &Instruction) -> Result<&'a str> {
-    let data = expect_data(inst)?;
+    let data = match inst.immediate {
+        Some(Immediate::FixedClass(data)) => data,
+        _ => expect_data(inst)?,
+    };
     ctx.module
         .data
         .class_names

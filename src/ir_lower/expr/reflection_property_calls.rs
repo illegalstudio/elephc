@@ -17,6 +17,9 @@ pub(super) fn lower_reflection_property_value_call(
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let object_expr = object_expr?;
     match php_symbol_key(method).as_str() {
         "getvalue" => {
@@ -402,20 +405,26 @@ pub(super) fn reflection_property_any_instance_target(
     object_expr: &Expr,
 ) -> Option<(String, String, PhpType)> {
     let (class_name, property) = reflection_property_reflected_target(ctx, object_expr)?;
+    let property_ty = instance_property_type(ctx, &class_name, &property)?;
+    Some((class_name, property, property_ty))
+}
+
+/// Returns the storage type of an instance property seen from its declaring class.
+pub(super) fn instance_property_type(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<PhpType> {
     let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
     if class_info
         .static_properties
         .iter()
-        .any(|(name, _)| name == &property)
+        .any(|(name, _)| name == property)
     {
         return None;
     }
-    let (_, (_, property_ty)) = class_info.visible_property(&property)?;
-    Some((
-        class_name,
-        property,
-        normalize_value_php_type(crate::types::eir_value_php_type(property_ty)),
-    ))
+    let (_, (_, property_ty)) = class_info.visible_property(property)?;
+    Some(normalize_value_php_type(crate::types::eir_value_php_type(property_ty)))
 }
 
 /// Resolves an inline `ReflectionProperty` target for a static property.
@@ -434,6 +443,9 @@ pub(super) fn reflection_property_reflected_target(
     ctx: &LoweringContext<'_, '_>,
     object_expr: &Expr,
 ) -> Option<(String, String)> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     reflection_property_constructor_target(ctx, object_expr)
         .or_else(|| reflection_property_class_get_property_target(ctx, object_expr))
         .or_else(|| reflection_property_class_get_properties_index_target(ctx, object_expr))
@@ -450,6 +462,9 @@ pub(super) fn reflection_method_reflected_target(
     ctx: &LoweringContext<'_, '_>,
     object_expr: &Expr,
 ) -> Option<(String, String)> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     reflection_method_constructor_target(ctx, object_expr)
         .or_else(|| reflection_method_class_get_constructor_target(ctx, object_expr))
         .or_else(|| reflection_method_class_get_method_target(ctx, object_expr))
@@ -467,6 +482,9 @@ pub(super) fn reflection_function_reflected_target(
     ctx: &LoweringContext<'_, '_>,
     object_expr: &Expr,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     reflection_function_constructor_target(ctx, object_expr).or_else(|| {
         let ExprKind::Variable(name) = &object_expr.kind else {
             return None;

@@ -879,6 +879,7 @@ fn transplant_callee_body(
     }
     for local in &callee.locals {
         host.locals[local_map[&local.id].as_raw() as usize].is_reference_argument_owner = local.is_reference_argument_owner;
+        host.locals[local_map[&local.id].as_raw() as usize].is_constructed_object = local.is_constructed_object;
         host.locals[local_map[&local.id].as_raw() as usize].ref_cell_owner =
             local.ref_cell_owner.map(|owner| local_map[&owner]);
     }

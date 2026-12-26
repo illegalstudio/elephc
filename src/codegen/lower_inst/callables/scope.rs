@@ -14,10 +14,18 @@ pub(super) fn factory_method_visible(
     ctx: &FunctionContext<'_>, visibility: Option<&Visibility>, declaring: &str,
     method: &str, is_static: bool, scoped: bool,
 ) -> bool {
+    method_visible_from(ctx, visibility, declaring, method, is_static, ctx.lexical_class().filter(|_| scoped))
+}
+
+/// Returns whether code in class `scope`, or outside any class, can access a method.
+pub(super) fn method_visible_from(
+    ctx: &FunctionContext<'_>, visibility: Option<&Visibility>, declaring: &str,
+    method: &str, is_static: bool, scope: Option<&str>,
+) -> bool {
     match visibility {
         Some(Visibility::Public) => true,
-        Some(Visibility::Private) if scoped => ctx.lexical_class() == Some(declaring),
-        Some(Visibility::Protected) if scoped => {
+        Some(Visibility::Private) => scope == Some(declaring),
+        Some(Visibility::Protected) if scope.is_some() => {
             let mut root = declaring;
             while let Some(parent) = ctx.module.class_infos.get(root).and_then(|info| info.parent.as_deref()) {
                 let Some(info) = ctx.module.class_infos.get(parent) else { break; };
@@ -26,7 +34,7 @@ pub(super) fn factory_method_visible(
                 if !matches!(visibility, Some(Visibility::Public | Visibility::Protected)) { break; }
                 root = parent;
             }
-            ctx.lexical_class().is_some_and(|scope|
+            scope.is_some_and(|scope|
                 super::super::method_dispatch::class_is_same_or_subclass(ctx, scope, root)
                     || super::super::method_dispatch::class_is_same_or_subclass(ctx, root, scope))
         }

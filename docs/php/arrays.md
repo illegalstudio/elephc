@@ -396,8 +396,11 @@ array(1) {
 After `unset($first)` the cell has a single owner and the marker disappears,
 matching PHP.
 
-Current limits: a reference element must name a variable. Referencing another
-container place (`[&$items[0]]`, `[&$object->prop]`), `$GLOBALS`, and a bare reference after a
+A reference element may also name an element of a local array (`[&$items[0]]`), and
+`$array['k'] = &$items[0]` accepts the same source.
+
+Current limits: referencing a property or something inside one (`[&$object->prop]`),
+`$GLOBALS`, and a bare reference after a
 spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
 Writing a reference into a declared object property (`$object->value = &$value`) is
 supported: it replaces the property's old reference binding with the source local's cell.

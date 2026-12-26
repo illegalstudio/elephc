@@ -22,6 +22,7 @@ pub(crate) use builtin_spl_exceptions::SPL_EXCEPTION_HIERARCHY;
 /// builtin_stdclass
 pub(crate) mod builtin_stdclass;
 mod builtin_types;
+pub(crate) use builtin_types::usage_names_reflection;
 mod builtin_user_filter;
 pub(crate) mod builtins;
 mod callables;
@@ -386,6 +387,9 @@ pub(crate) struct Checker {
     /// literal it returns names a function the runtime callable dispatch must know, like a
     /// literal bound to a declared `callable` parameter (see `declared_callable_names`).
     pub current_return_declares_callable: bool,
+    /// Whether the body currently being checked declares a return type. Without one, callers
+    /// read the result in the storage its `return` statements are inferred to have.
+    pub current_return_is_declared: bool,
     /// Nesting depth of closure bodies currently being type-checked. A non-zero
     /// depth means `$this` is allowed even outside a class method: such a
     /// closure can be bound to an object later via `Closure::bind` / `bindTo`.
@@ -492,7 +496,7 @@ pub(crate) struct Checker {
     /// Once set, unknown local reads are treated as dynamic `Mixed` values because
     /// eval fragments can create caller-scope variables at runtime.
     pub eval_barrier_active: bool,
-    /// Whether any checked `eval()` can select an AOT callable through the runtime registry.
+    /// Whether `eval()` or a name known only at run time can select an AOT callable.
     ///
     /// Function resolution can encounter eval while the selected function itself is still in
     /// flight, so the driver repeats the idempotent variadic-container promotion after all free

@@ -65,6 +65,8 @@ const STRING_TAG: u8 = 1;
 const FLOAT_TAG: u8 = 2;
 /// The runtime tag carrying a PHP object payload.
 pub(in crate::codegen) const OBJECT_TAG: u8 = 6;
+/// The runtime tag carrying a closure descriptor.
+const CLOSURE_TAG: u8 = 10;
 /// The runtime tag carrying a PHP bool payload.
 pub(in crate::codegen) const BOOL_TAG: u8 = 3;
 
@@ -817,8 +819,9 @@ fn emit_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot, 
 fn property_diagnostic_suffix(slot: &PropertySlot) -> String {
     let reference = if slot.reference_declaration.is_some() { "reference held by " } else { "" };
     let declared = slot.reference_declaration.as_ref().unwrap_or(&slot.php_type);
-    format!(" to {reference}property {}::${} of type {}",
-        slot.class_name, slot.property, php_type_name(declared))
+    // Callable storage stands for a declared `Closure`: PHP has no `callable` property type.
+    let declared = if *declared == PhpType::Callable { "Closure".to_string() } else { php_type_name(declared) };
+    format!(" to {reference}property {}::${} of type {declared}", slot.class_name, slot.property)
 }
 
 /// Throws the property `TypeError` for a bool source, naming it BY VALUE.
@@ -901,6 +904,7 @@ fn plan_tag_actions(
             Some(object_actions(ctx, std::slice::from_ref(class_name)))
         }
         PhpType::Union(members) => union_actions(ctx, members, &slot.php_type)?,
+        PhpType::Callable => Some(closure_actions()),
         _ => None,
     })
 }
@@ -952,6 +956,15 @@ fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
         }),
         _ => TagAction::Reject,
     }))
+}
+
+/// A `Closure` property accepts only a closure. PHP has no `callable` property type, so callable
+/// storage always stands for a declared `Closure`.
+fn closure_actions() -> Vec<TagAction> {
+    actions_for(|tag| match tag {
+        CLOSURE_TAG => TagAction::Accept,
+        _ => TagAction::Reject,
+    })
 }
 
 /// A slot whose declared type is PHP `null` accepts only null.
@@ -1237,11 +1250,6 @@ fn classify_member(member: &PhpType) -> Option<MemberKind> {
 #[cfg(test)]
 fn types_the_guard_does_not_model() -> Vec<(PhpType, &'static str)> {
     vec![
-        (
-            PhpType::Callable,
-            "`callable` is not a legal PHP property type and the checker already refuses it with \
-             `Property C::$p cannot use type callable`, so there is no assignment to guard",
-        ),
         (
             PhpType::Pointer(None),
             "`ptr<T>` is an elephc systems extension whose slot holds a raw address; its \

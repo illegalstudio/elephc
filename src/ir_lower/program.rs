@@ -88,6 +88,8 @@ pub(crate) fn lower(
     web: bool,
 ) -> Result<Module, LoweringError> {
     crate::compiler_stack::with_compiler_stack(|| {
+        let named = super::anonymous_class_names::apply(program, check_result, source_path);
+        let check_result = named.as_ref().unwrap_or(check_result);
         let _param_lines = super::expr::install_param_decl_lines(program, &check_result.classes);
         lower_on_compiler_stack(program, check_result, target, source_path, web)
     })
@@ -103,6 +105,7 @@ fn lower_on_compiler_stack(
 ) -> Result<Module, LoweringError> {
     crate::ir_lower::expr::clear_descendant_cache();
     super::diagnostics::begin_collection();
+    super::reflection_metadata::reset_closures(program);
     // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
     // address one, so lowering refuses instead of reading or writing a detached projection.
     if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
@@ -131,11 +134,12 @@ fn lower_on_compiler_stack(
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may
     // name the entry file through a symlink, and a diagnostic must not report that spelling.
-    module.source_paths = crate::span::Span::registered_source_paths()
+    module.set_source_paths(crate::span::Span::registered_source_paths()
         .into_iter()
         .map(|(id, path)| (id, crate::source::canonical_source_path(Path::new(&path))))
-        .collect();
+        .collect());
     module.web = web;
+    module.reflection_prelude = crate::reflection_prelude::active();
     let constants = crate::codegen::collect_constants(program, target);
     let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
     module.user_defined_constants = constants
@@ -182,6 +186,13 @@ fn lower_on_compiler_stack(
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
+    super::reflection_metadata::lower_placeholders(
+        program,
+        &mut module,
+        check_result,
+        &constants,
+        &fiber_return_sigs,
+    );
     function::lower_eval_native_default_helpers(
         &mut module,
         check_result,

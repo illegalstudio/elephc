@@ -40,7 +40,7 @@ fn record(e: &mut Emitter) {
     abi::emit_branch_if_equal_wide(e, "__rt_gc_proof_record_kind");
     op(e, "cmp w9, #2", "cmp r10d, 2", "bound the ordinary graph allocation kinds");
     op(e, "b.lo __rt_gc_proof_record_done", "jb __rt_gc_proof_record_done", "ignore scalar storage without outgoing graph ownership");
-    op(e, "cmp w9, #5", "cmp r10d, 5", "exclude unrelated native resource representations");
+    op(e, "cmp w9, #6", "cmp r10d, 6", "exclude unrelated native resource representations");
     op(e, "b.hi __rt_gc_proof_record_done", "ja __rt_gc_proof_record_done", "keep unsupported shapes on ordinary collection paths");
     e.label("__rt_gc_proof_record_kind");
     op(e, "ldr x9, [x0, #-8]", "bts DWORD PTR [rax - 8], 20", "claim temporary discovery membership without owning the value");

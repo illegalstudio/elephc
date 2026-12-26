@@ -138,7 +138,7 @@ pub(super) fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jnz __rt_gc_collect_cycles_root_next");                // skip unnecessary classification of a reachable child
     emitter.instruction("mov rcx, r11");                                        // preserve the full kind word while isolating the low-byte heap kind tag
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte heap kind tag for candidate dispatch
-    emitter.instruction("cmp rcx, 5");                                          // is this candidate within the array/hash/object/mixed range?
+    emitter.instruction("cmp rcx, 6");                                          // is this candidate within the array to Throwable range?
     emitter.instruction("jbe __rt_gc_collect_cycles_root_known");               // accept existing container candidates
     emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_root_candidate_ready");      // select callable traversal or ownership dispatch
@@ -186,7 +186,7 @@ pub(super) fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("and r10, 0xff");                                       // isolate the source heap kind tag for outgoing-edge dispatch
     emitter.instruction("cmp r10, 2");                                          // is this source at least an indexed array?
     emitter.instruction("jb __rt_gc_collect_cycles_count_next");                // strings and raw buffers contribute no outgoing cycle edges
-    emitter.instruction("cmp r10, 5");                                          // is this source within the array/hash/object/mixed range?
+    emitter.instruction("cmp r10, 6");                                          // is this source within the array to Throwable range?
     emitter.instruction("jbe __rt_gc_collect_cycles_count_known");              // accept the existing container kind range
     emitter.instruction(&format!("cmp r10, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_count_callable");            // select callable traversal or ownership dispatch
@@ -430,7 +430,7 @@ pub(super) fn emit_gc_collect_cycles_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("and rcx, 0xff");                                       // isolate the low-byte heap kind tag for free-pass dispatch
     emitter.instruction("cmp rcx, 2");                                          // is this block at least an indexed array?
     emitter.instruction("jb __rt_gc_collect_cycles_free_next");                 // strings and raw buffers are outside the cycle collector set
-    emitter.instruction("cmp rcx, 5");                                          // is this block within the array/hash/object/mixed range?
+    emitter.instruction("cmp rcx, 6");                                          // is this block within the array to Throwable range?
     emitter.instruction("jbe __rt_gc_collect_cycles_free_known");               // accept existing container candidates
     emitter.instruction(&format!("cmp rcx, {CALLABLE_HEAP_KIND}"));             // callable descriptors own graph captures
     emitter.instruction("je __rt_gc_collect_cycles_free_candidate_ready");      // select callable traversal or ownership dispatch

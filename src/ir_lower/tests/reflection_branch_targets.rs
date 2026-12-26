@@ -50,9 +50,8 @@ conflictingReflectionTargets($argc > 1);
 siblingReflectionTargets($argc > 1);
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let module = super::lower_source_at_for_target(
-            source, std::path::Path::new("main.php"), std::path::Path::new("."),
-            crate::codegen::platform::Target::parse(target).unwrap(),
+        let module = super::lower_source_with_checker_reflection(
+            source, crate::codegen::platform::Target::parse(target).unwrap(),
         );
         for (name, expected) in [
             ("unchangedReflectionTarget", vec!["BranchReflectedA::value"]),
@@ -75,7 +74,7 @@ siblingReflectionTargets($argc > 1);
 
 /// A reflected target is rooted before the RHS call and retired after its value is stored.
 fn verify_reflection_target_leases(target: &str) {
-    let module = super::lower_source_at_for_target(r#"<?php
+    let module = super::lower_source_with_checker_reflection(r#"<?php
 class ReflectionTargetLease { public string $value = ''; }
 function reflectionLeaseValue(): string { return 'value'; }
 function assignReflectionLease(): void {
@@ -87,7 +86,7 @@ function initializedReflectionLease(): bool {
     return $property->isInitialized(new ReflectionTargetLease());
 }
 assignReflectionLease(); echo initializedReflectionLease();
-"#, std::path::Path::new("main.php"), std::path::Path::new("."),
+"#,
         crate::codegen::platform::Target::parse(target).unwrap());
     let setter = module.functions.iter().find(|function| function.name == "assignReflectionLease").unwrap();
     let store = setter.instructions.iter().position(|inst| inst.op == Op::PropSet

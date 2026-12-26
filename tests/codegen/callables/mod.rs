@@ -25,6 +25,7 @@ mod property_callable_metadata;
 mod expr_calls;
 mod func_args;
 mod language_features;
+mod magic_callables;
 mod constants_and_system;
 mod core_reflection;
 mod core_hook_introspection;

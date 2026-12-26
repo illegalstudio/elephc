@@ -34,6 +34,35 @@ pub(super) fn reject_invalid_at_call_site(
     reject_invalid_binding(ctx, class, method, signature, args, span, true)
 }
 
+/// Throws PHP's `ArgumentCountError` when these arguments cannot fit an engine method, and returns
+/// whether they do not.
+pub(super) fn reject_engine_arity(
+    ctx: &mut LoweringContext<'_, '_>, class: &str, method: &str,
+    signature: &FunctionSig, args: &[Expr], span: Span,
+) -> bool {
+    let Some(message) = engine_arity_error(ctx, class, method, signature, args, span) else {
+        return false;
+    };
+    let error = MethodArgumentError {
+        exception_class: "ArgumentCountError", message, guard_supplied_arguments: false,
+    };
+    terminate_method_argument_error(ctx, args, None, error, span);
+    true
+}
+
+/// Returns the message [`reject_engine_arity`] throws, or `None` when the count fits or `class`
+/// is not a reflector.
+pub(super) fn engine_arity_error(
+    ctx: &LoweringContext<'_, '_>, class: &str, method: &str,
+    signature: &FunctionSig, args: &[Expr], span: Span,
+) -> Option<String> {
+    let callee = format!("{class}::{method}");
+    crate::reflection_prelude::engine_method(&callee)?;
+    crate::reflection_prelude::arity::binding_error(
+        &callee, signature, args, span, &assoc_spread_sources(ctx, args),
+    )
+}
+
 /// Shared body of `reject_invalid()` and `reject_invalid_at_call_site()`.
 fn reject_invalid_binding(
     ctx: &mut LoweringContext<'_, '_>, class: &str, method: &str,

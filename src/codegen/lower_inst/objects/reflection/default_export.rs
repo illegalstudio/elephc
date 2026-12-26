@@ -53,6 +53,25 @@ pub(super) fn reflection_parameter_default_export(
     }
 }
 
+/// The class name of an exporter whose `self` names no class yet.
+const UNBOUND: &str = "";
+
+/// Returns the dump text of a default that must be exported from its written expression.
+///
+/// `class` is absent when `self` and `parent` keep their written words, as in a trait.
+pub(crate) fn reflection_default_text(
+    class: Option<&str>,
+    info: Option<&crate::types::ClassInfo>,
+    default: &Expr,
+) -> Option<String> {
+    let literal = matches!(
+        default.kind,
+        ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::BoolLiteral(_)
+            | ExprKind::StringLiteral(_) | ExprKind::Null
+    );
+    (!literal).then(|| reflection_parameter_default_export(class.unwrap_or(UNBOUND), info, default, true)).flatten()
+}
+
 /// The class scope a default is written in, which `self::class` and `parent::class` resolve against.
 struct DefaultExporter<'a> {
     current_class: &'a str,
@@ -78,6 +97,13 @@ impl DefaultExporter<'_> {
             // later would fail. Builtin and user references use the same resolved spelling.
             ExprKind::ConstRef(name) => Some(reflection_dump_text(name.as_str().trim_start_matches('\\'))),
             ExprKind::Negate(inner) => Some(format!("-{}", self.export(inner)?)),
+            ExprKind::BinaryOp { op, left, right } => self.export_binary(op, left, right),
+            ExprKind::Ternary { condition, then_expr, else_expr } => Some(format!(
+                "{} ? {} : {}",
+                self.export_operand(condition, 100)?,
+                self.export_operand(then_expr, 101)?,
+                self.export_operand(else_expr, 101)?,
+            )),
             ExprKind::ScopedConstantAccess { receiver, name } => {
                 let receiver = match receiver {
                     // PHP marks the class fully qualified only when resolving it changed the
@@ -158,6 +184,62 @@ impl DefaultExporter<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Exports a binary operation with the parentheses `zend_ast_export_ex()` prints.
+    fn export_binary(&self, op: &BinOp, left: &Expr, right: &Expr) -> Option<String> {
+        let (text, left_limit, right_limit) = match op {
+            BinOp::Pow => ("**", 251, 250),
+            BinOp::Mul => ("*", 210, 211),
+            BinOp::Div => ("/", 210, 211),
+            BinOp::Mod => ("%", 210, 211),
+            BinOp::Add => ("+", 200, 201),
+            BinOp::Sub => ("-", 200, 201),
+            BinOp::ShiftLeft => ("<<", 190, 191),
+            BinOp::ShiftRight => (">>", 190, 191),
+            BinOp::Concat => (".", 185, 186),
+            BinOp::Lt => ("<", 181, 181),
+            BinOp::LtEq => ("<=", 181, 181),
+            BinOp::Gt => (">", 181, 181),
+            BinOp::GtEq => (">=", 181, 181),
+            BinOp::Eq => ("==", 171, 171),
+            BinOp::NotEq => ("!=", 171, 171),
+            BinOp::StrictEq => ("===", 171, 171),
+            BinOp::StrictNotEq => ("!==", 171, 171),
+            BinOp::Spaceship => ("<=>", 181, 181),
+            BinOp::BitAnd => ("&", 160, 161),
+            BinOp::BitXor => ("^", 150, 151),
+            BinOp::BitOr => ("|", 140, 141),
+            BinOp::And => ("&&", 130, 131),
+            BinOp::Or => ("||", 120, 121),
+            _ => return None,
+        };
+        Some(format!("{} {text} {}", self.export_operand(left, left_limit)?, self.export_operand(right, right_limit)?))
+    }
+
+    /// Exports an operand, parenthesized when it binds less tightly than `limit`.
+    fn export_operand(&self, expr: &Expr, limit: u32) -> Option<String> {
+        let text = self.export(expr)?;
+        let own = match &expr.kind {
+            ExprKind::BinaryOp { op, .. } => match op {
+                BinOp::Pow => 250,
+                BinOp::Mul | BinOp::Div | BinOp::Mod => 210,
+                BinOp::Add | BinOp::Sub => 200,
+                BinOp::ShiftLeft | BinOp::ShiftRight => 190,
+                BinOp::Concat => 185,
+                BinOp::Lt | BinOp::LtEq | BinOp::Gt | BinOp::GtEq | BinOp::Spaceship => 180,
+                BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq => 170,
+                BinOp::BitAnd => 160,
+                BinOp::BitXor => 150,
+                BinOp::BitOr => 140,
+                BinOp::And => 130,
+                BinOp::Or => 120,
+                _ => 0,
+            },
+            ExprKind::Ternary { .. } => 100,
+            _ => u32::MAX,
+        };
+        Some(if own < limit { format!("({text})") } else { text })
     }
 
     /// Returns whether PHP folds this expression to a value at compile time.

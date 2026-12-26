@@ -850,6 +850,14 @@ pub(crate) fn emit_runtime_data_fixed(
         crate::codegen_support::runtime::object_handle_index_slots(heap_size) * 8,
         target,
     ));
+    // One owned array per object handle, for the exceptions whose frames `getTrace()` can return.
+    // See `runtime::exceptions::throwable_frames`.
+    out.push_str(&comm_directive(
+        "_throwable_frames",
+        crate::codegen_support::runtime::object_handle_free_slots(heap_size) * 8,
+        target,
+    ));
+    out.push_str(&comm_directive("_throwable_frames_live", 8, target));
     out.push_str(&comm_directive(
         "_obj_handle_free",
         crate::codegen_support::runtime::object_handle_free_slots(heap_size) * 4,
@@ -2370,6 +2378,8 @@ fn emit_builtin_callable_data(target: Target) -> String {
         ));
     }
     out.push_str(".p2align 3\n");
+    out.push_str(".globl _callable_callstatic_name\n_callable_callstatic_name:\n");
+    out.push_str("    .ascii \"__callStatic\"\n");
     out.push_str(".globl _callable_invoke_name\n_callable_invoke_name:\n");
     out.push_str("    .ascii \"__invoke\"\n");
     out.push_str(".p2align 3\n");

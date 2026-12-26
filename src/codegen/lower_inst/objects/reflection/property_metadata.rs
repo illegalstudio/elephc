@@ -20,7 +20,7 @@ pub(super) fn reflection_property_metadata(
     let Some(property_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionProperty")?;
+    let reflected_class = const_string_or_object_class(ctx, class_operand, "ReflectionProperty")?;
     let property_name = const_required_string_operand(ctx, property_operand, "ReflectionProperty")?;
     Ok(resolve_reflection_class(ctx, &reflected_class)
         .and_then(|(_, info)| {
@@ -35,8 +35,19 @@ pub(super) fn reflection_property_metadata(
                 member_flags,
                 type_metadata.as_ref(),
             );
+            let doc_comment = declaring_class_name.as_deref().and_then(|declaring| {
+                ctx.module
+                    .doc_comments
+                    .get(&format!(
+                        "property:{}::{}",
+                        php_symbol_key(declaring),
+                        php_symbol_key(&property_name)
+                    ))
+                    .cloned()
+            });
             Some(ReflectionOwnerMetadata {
                 rendered_to_string: None,
+                doc_comment,
                 reflected_name: Some(property_name.clone()),
                 attr_names: info
                     .property_attribute_names
@@ -68,6 +79,7 @@ pub(super) fn reflection_property_metadata(
                 backing_value: None,
                 is_enum_case: false,
                 parameter_members: Vec::new(),
+                static_variables: Vec::new(),
                 type_metadata,
                 property_default_value: reflection_property_default_value(ctx, info, &property_name),
                 required_parameter_count: 0,
@@ -82,6 +94,10 @@ pub(super) fn reflection_property_metadata(
                 is_enum: false,
                 is_readonly: false,
                 is_anonymous: false,
+                is_closure: false,
+                extension: None,
+                zend_extension: None,
+                extension_name: None,
                 is_instantiable: false,
                 is_cloneable: false,
                 is_iterable: false,

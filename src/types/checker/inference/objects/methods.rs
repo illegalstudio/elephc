@@ -407,6 +407,9 @@ impl Checker {
         object: &Expr,
         method: &str,
     ) -> Option<PhpType> {
+        if crate::reflection_prelude::active() {
+            return None;
+        }
         let ExprKind::Variable(name) = &object.kind else {
             return None;
         };
@@ -870,12 +873,16 @@ impl Checker {
                 // It is resolved here, one round before its instantiation exists.
                 return Ok(return_ty);
             } else {
+                // `ReflectionType` declares nothing its subclasses add, and callers rarely narrow it.
+                let engine_method =
+                    crate::reflection_prelude::engine_method(&format!("{class_name}::{method}")).is_some();
                 // Internal classes keep the diagnostic, except the `ArrayIterator` family:
                 // its synthesized bodies use ordinary dispatch, and `getIterator()` hands it out
                 // for subclasses that add methods (`$o->getIterator()->label()`).
-                if self.allow_undefined_method_calls
-                    && (!self.classes.get(class_name).is_some_and(|info| info.is_internal)
-                        || self.is_array_iterator_family(class_name))
+                if engine_method
+                    || self.allow_undefined_method_calls
+                        && (!self.classes.get(class_name).is_some_and(|info| info.is_internal)
+                            || self.is_array_iterator_family(class_name))
                 {
                     let descendants = self.class_and_descendants(class_name);
                     let method_override = descendants.iter().any(|descendant| {
@@ -1291,6 +1298,11 @@ impl Checker {
         env: &TypeEnv,
         allow_by_ref_spread: bool,
     ) -> Result<PhpType, CompileError> {
+        if let Some(access) = crate::types::parent_hooks::plain_parent_access(
+            &self.classes, self.current_class.as_deref(), receiver, method, args, expr.span,
+        ) {
+            return self.infer_type(&access, env);
+        }
         let named_class = match receiver.written_class_receiver() {
             StaticReceiver::Named(name) => Some(name.as_str().to_string()),
             StaticReceiver::Self_ | StaticReceiver::Static => self.current_class.clone(),
@@ -1586,6 +1598,18 @@ impl Checker {
                         class_name,
                     )?;
                 }
+            } else if let Some(callee) = class_info
+                .methods
+                .contains_key(&method_key)
+                .then(|| self.declared_engine_method(&format!("{class_name}::{method}")))
+                .flatten()
+            {
+                self.record_engine_call_error(
+                    expr.span,
+                    "Error",
+                    format!("Non-static method {callee}() cannot be called statically"),
+                );
+                return Ok(PhpType::Mixed);
             } else if class_info.methods.contains_key(&method_key) {
                 return Err(CompileError::new(
                     expr.span,

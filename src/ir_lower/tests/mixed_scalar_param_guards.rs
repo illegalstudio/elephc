@@ -219,7 +219,7 @@ fn ops_in(module: &crate::ir::Module, name: &str, op: Op) -> usize {
 /// while typed arguments keep the single dynamic-new instruction and emit no check.
 #[test]
 fn dynamic_construction_guards_only_runtime_typed_scalar_arguments() {
-    let module = super::lower_source(
+    let module = super::lower_source_with_checker_reflection(
         r#"<?php
 class A { function __construct(string $s) {} }
 class B extends A { function __construct(string $t) {} }
@@ -228,6 +228,7 @@ function newMixed(string $c, mixed $v) { return new $c($v); }
 function newTyped(string $c, string $v, int $i) { return [new $c($v), new $c($i)]; }
 newMixed("A", "a"); newTyped("A", "a", 1);
 "#,
+        crate::codegen::platform::Target::detect_host(),
     );
     assert_eq!(ops_in(&module, "newTyped", Op::ScalarParamGuard), 0);
     assert_eq!(ops_in(&module, "newTyped", Op::ObjectNew), 0);
@@ -246,7 +247,7 @@ newMixed("A", "a"); newTyped("A", "a", 1);
 /// subclass with a `string` constructor parameter.
 #[test]
 fn dynamic_construction_leaves_reflection_subclasses_to_the_generic_path() {
-    let module = super::lower_source(
+    let module = super::lower_source_with_checker_reflection(
         r#"<?php
 class Target {}
 class Plain { function __construct(string $s) {} }
@@ -256,6 +257,7 @@ class Named extends ReflectionClass {
 function newMixed(string $c, mixed $v) { return new $c($v); }
 echo (new Named(Target::class))->getName(), get_class(newMixed("Plain", "a"));
 "#,
+        crate::codegen::platform::Target::detect_host(),
     );
     assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 1, "Plain is still checked");
     assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 1, "Named keeps the generic dispatch");

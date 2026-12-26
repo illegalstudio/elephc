@@ -84,6 +84,8 @@ pub struct PropertyHooks {
     pub get_by_ref: bool,
     /// Whether the original hook bodies explicitly access this property's backing value.
     pub uses_backing_slot: bool,
+    /// The type a `set(Type $value)` hook writes itself, when it differs from none at all.
+    pub set_type: Option<TypeExpr>,
 }
 
 impl PropertyHooks {

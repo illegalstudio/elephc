@@ -35,6 +35,7 @@ mod rethrow_current;
 mod ref_cell_release;
 mod previous;
 mod throw_current;
+mod throwable_frames;
 mod throwable_trace;
 mod uncaught_report;
 
@@ -60,6 +61,7 @@ pub use previous::emit_throwable_previous;
 #[cfg(test)]
 pub use throw_current::emit_throw_current;
 pub use throw_current::emit_throw_current_for;
+pub(crate) use throwable_frames::{emit_throwable_frames, emit_throwable_frames_entry};
 pub use throwable_trace::emit_throwable_trace;
 pub use uncaught_report::emit_report_uncaught_exception;
 pub use fatal_route::emit_fatal_route;

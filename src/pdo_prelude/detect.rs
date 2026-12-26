@@ -116,6 +116,7 @@ fn type_refs_pdo(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Float
         | TypeExpr::Bool
         | TypeExpr::False
+        | TypeExpr::True
         | TypeExpr::Str
         | TypeExpr::Void
         | TypeExpr::Never
@@ -359,8 +360,7 @@ fn expr_refs_pdo(expr: &Expr) -> bool {
 fn stmt_refs_pdo(stmt: &Stmt) -> bool {
     match &stmt.kind {
         // Statements with no class-name position and no child expr/stmt.
-        StmtKind::RefAssign { .. }
-        | StmtKind::IncludeOnceMark { .. }
+        StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -380,7 +380,7 @@ fn stmt_refs_pdo(stmt: &Stmt) -> bool {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs_pdo(expr)
         }
-        StmtKind::Assign { value, .. } => expr_refs_pdo(value),
+        StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => expr_refs_pdo(value),
         StmtKind::If {
             condition,
             then_body,

@@ -77,8 +77,10 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
     checker.program_names_unserialize = scanned_names_unserialize;
     if can_hydrate {
         widen_untyped_properties_for_hydration(checker);
+    } else if crate::reflection_prelude::writes_properties() {
+        widen_untyped_instance_properties(checker);
     }
-    if program_calls_eval {
+    if program_calls_eval || crate::reflection_prelude::writes_properties() {
         widen_untyped_static_properties_for_eval(checker);
     }
     let mut updates = Vec::new();
@@ -228,6 +230,11 @@ struct DefineFacts {
 /// hydrate.
 fn widen_untyped_properties_for_hydration(checker: &mut Checker) {
     checker.program_can_hydrate_objects = true;
+    widen_untyped_instance_properties(checker);
+}
+
+/// Gives every untyped, non-reference instance property of a user class boxed `Mixed` storage.
+fn widen_untyped_instance_properties(checker: &mut Checker) {
     let mut widen = Vec::new();
     for (class_name, class) in &checker.classes {
         if class.is_internal {
@@ -264,7 +271,8 @@ fn widen_untyped_properties_for_hydration(checker: &mut Checker) {
 /// Evaluated code can assign any value to a compiled static property (`A::$s = null` over
 /// `public static $s = 8`), and an int slot stores that null as `0`. Like instance properties
 /// under hydration, the slot has a writer of unknown type, so it gets the representation of
-/// `public static mixed $s`. Declared static properties keep their type and its checks.
+/// `public static mixed $s`. `ReflectionProperty::setValue()` is the same kind of writer.
+/// Declared static properties keep their type and its checks.
 fn widen_untyped_static_properties_for_eval(checker: &mut Checker) {
     let internal: HashSet<String> = checker
         .classes

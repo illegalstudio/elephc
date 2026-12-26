@@ -111,6 +111,7 @@ fn stmt_contains_yield(stmt: &Stmt) -> bool {
         }
         StmtKind::Echo(e) | StmtKind::ExprStmt(e) | StmtKind::Throw(e) => expr_contains_yield(e),
         StmtKind::Assign { value, .. }
+        | StmtKind::RefAssign { source: value, .. }
         | StmtKind::TypedAssign { value, .. }
         | StmtKind::ConstDecl { value, .. }
         | StmtKind::ListUnpack { value, .. }
