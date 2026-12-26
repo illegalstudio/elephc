@@ -150,7 +150,8 @@ echo $values[2]; // 9
 ```
 
 A closure parameter typed `mixed` (or left untyped, which is `mixed`) accepts any value,
-and a closure whose body is `return $param;` infers a `mixed` return type. This lets
+and a closure whose body is `return $param;` infers a `mixed` return type. A closure whose
+body is `return $param["key"];` returns the element with its own type. This lets
 `array_map()` and the other callback built-ins run over heterogeneous arrays whose elements
 have different types:
 

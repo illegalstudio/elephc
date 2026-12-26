@@ -553,7 +553,20 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
     }?;
-    if let Some((class_name, _)) = singular_object_class(&array_ty) {
+    element_read_type_of_receiver(ctx, &array_ty)
+}
+
+/// Returns the PHP value shape an element read yields from a receiver of type `array_ty`, or
+/// `None` when that type has no readable element.
+///
+/// Shared by the merge and literal predictor above, which types the receiver from the body
+/// being lowered, and by the return type of a closure whose body is `return $x[...];`
+/// (`crate::ir_lower::function`), which types it from the closure's captures and parameters.
+pub(in crate::ir_lower) fn element_read_type_of_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    array_ty: &PhpType,
+) -> Option<PhpType> {
+    if let Some((class_name, _)) = singular_object_class(array_ty) {
         return array_access_offset_get_return_type(ctx, class_name);
     }
     match array_ty.codegen_repr() {

@@ -3068,6 +3068,9 @@ fn direct_closure_return_expr_type(
         | ExprKind::ExprCall { .. }
         | ExprKind::Pipe { .. }
         | ExprKind::NullsafeDynamicMethodCall { .. } => return PhpType::Mixed,
+        ExprKind::ArrayAccess { array, .. } => {
+            return direct_closure_return_element_type(array, captures, params, ctx);
+        }
         _ => {}
     }
     // An array literal returned directly is stamped with this inferred type and its elements
@@ -3183,6 +3186,39 @@ fn direct_closure_return_expr_type(
         }
     }
     crate::types::checker::infer_expr_type_syntactic(expr)
+}
+
+/// Returns the type of an element read of `array` returned directly from a closure.
+///
+/// `return $r["b"];` took the syntactic `Int` default, so a string or float element came back
+/// cast to int. The element is typed from its receiver when the receiver's type comes from
+/// recorded metadata: a capture or parameter, a property, a call, or a nested read of one.
+/// Every other receiver (a cast, a literal, an array union, a merge) may carry an `array<int>`
+/// that is only a syntactic guess, and reading its real element as a raw integer returned a
+/// string's address, so those reads are a boxed `Mixed`, which holds any element.
+fn direct_closure_return_element_type(
+    array: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> PhpType {
+    match &array.kind {
+        ExprKind::ErrorSuppress(inner) => {
+            direct_closure_return_element_type(inner, captures, params, ctx)
+        }
+        ExprKind::Variable(_)
+        | ExprKind::ArrayAccess { .. }
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::This
+        | ExprKind::FunctionCall { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::StaticMethodCall { .. } => {
+            let receiver_ty = direct_closure_return_expr_type(array, captures, params, ctx);
+            crate::ir_lower::expr::element_read_type_of_receiver(ctx, &receiver_ty)
+                .unwrap_or(PhpType::Mixed)
+        }
+        _ => PhpType::Mixed,
+    }
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys
