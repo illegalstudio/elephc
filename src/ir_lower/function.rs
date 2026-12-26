@@ -211,6 +211,27 @@ fn merged_global_write_names(module: &Module, body: &[Stmt]) -> std::collections
     names
 }
 
+/// Gives a function or method the exact `array` view of its variadic collector when the checker
+/// typed its body with one. `key` is the name the checker selected it by.
+///
+/// A caller may unpack an array of unknown values into such a collector, so a declared element
+/// type is checked on entry.
+fn install_exact_collector(function: &mut Function, key: &str, signature: &FunctionSig) {
+    let Some(index) = crate::types::signatures::variadic_param_index(signature) else {
+        return;
+    };
+    if !super::exact_collectors::contains_callable(key)
+        || signature.params[index].1 != crate::types::signatures::descriptor_variadic_container()
+    {
+        return;
+    }
+    function.flags.boxes_variadic_collector = true;
+    function.variadic_entry_element =
+        crate::types::signatures::variadic_source_element_type_expr(signature)
+            .map(crate::ir_lower::context::type_expr_to_php_type)
+            .filter(|element| !element.declares_callable() && *element != PhpType::Mixed);
+}
+
 /// Lowers one user-defined function declaration into an EIR function.
 pub(crate) fn lower_user_function(
     name: &str,
@@ -279,6 +300,7 @@ pub(crate) fn lower_user_function(
         body,
         signature.is_generator,
     );
+    install_exact_collector(&mut function, name, signature);
     let closures = lower_body_into_function(
         &mut function,
         None,
@@ -426,6 +448,8 @@ pub(crate) fn lower_class_method(
         body,
         signature.is_generator,
     );
+    let method_key = crate::names::php_symbol_key(method_name);
+    install_exact_collector(&mut function, &format!("{class_name}::{method_key}"), &signature);
     let closures = lower_body_into_function(
         &mut function,
         None,
@@ -1854,7 +1878,7 @@ fn lower_closure_function_with_signature(
     );
     function.lexical_class = parent.current_class.clone();
     function.callable_default = callable_default;
-    function.closure_variadic_element = collector.element;
+    function.variadic_entry_element = collector.element;
     function.display_name = parent.take_closure_display_name(name);
     function.flags = FunctionFlags {
         is_closure: true,
@@ -2041,11 +2065,11 @@ fn lower_body_into_function(
     // Reuse full lowering so reference/collector validation and exception cleanup stay shared.
     let mut eager_validators = Vec::new();
     if function.flags.is_generator && function.signature.as_ref().is_some_and(|signature|
-        function.closure_variadic_element.is_some()
+        function.variadic_entry_element.is_some()
             || super::object_boundaries::needs_parameter_guards(signature, classes, interfaces)) {
         // A closure's declared scalar variadic is converted here, before the call returns. The
         // constructor captures the collector this function returns in place of the argument.
-        let converted = function.closure_variadic_element.as_ref()
+        let converted = function.variadic_entry_element.as_ref()
             .and_then(|_| function.signature.as_ref()?.variadic.clone());
         let validator_return = if converted.is_some() { PhpType::Mixed } else { PhpType::Void };
         let validator_body = converted.map(|name| {
@@ -2063,8 +2087,8 @@ fn lower_body_into_function(
         // Converting an exact `array` keeps a list a list, which a body that reads the raw
         // collector relies on.
         validator.flags.boxes_variadic_collector = function.flags.boxes_variadic_collector
-            || function.closure_variadic_element.is_some();
-        validator.closure_variadic_element = function.closure_variadic_element.clone();
+            || function.variadic_entry_element.is_some();
+        validator.variadic_entry_element = function.variadic_entry_element.clone();
         validator.signature = function.signature.clone();
         if let Some(signature) = &mut validator.signature {
             signature.is_generator = false;
@@ -2164,7 +2188,7 @@ fn lower_body_into_function(
         .flatten();
     // Hidden ABI parameters take no PHP argument position; a closure has no other leading ones.
     // A generator's collector arrives converted by its eager validator.
-    let scalar_collector = function.closure_variadic_element.clone().filter(|_| !eager_parameters)
+    let typed_collector = function.variadic_entry_element.clone().filter(|_| !eager_parameters)
         .and_then(|element| {
         let signature = function.signature.as_ref()?;
         let index = crate::types::signatures::variadic_param_index(signature)?;
@@ -2307,8 +2331,8 @@ fn lower_body_into_function(
                 );
             }
         }
-        if let Some((display, position, name, element)) = &scalar_collector {
-            crate::ir_lower::expr::bind_declared_scalar_variadic_entry(
+        if let Some((display, position, name, element)) = &typed_collector {
+            crate::ir_lower::expr::bind_declared_variadic_entry(
                 ctx, display, *position, name, element,
             );
         }

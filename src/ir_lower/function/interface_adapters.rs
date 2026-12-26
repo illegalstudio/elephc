@@ -100,6 +100,11 @@ pub(super) fn lower_interface_adapter(
     function.signature = Some(signature.clone());
     function.flags.is_internal = true;
     function.flags.by_ref_return = signature.by_ref_return;
+    // The forwarded tail may be a hash behind `array<mixed>`; the exact view keeps its names.
+    function.flags.boxes_variadic_collector = crate::types::signatures::has_by_value_collector(&signature)
+        && crate::types::signatures::variadic_param_index(&signature).is_some_and(|index| {
+            signature.params[index].1 == crate::types::signatures::descriptor_variadic_container()
+        });
     let closures = lower_body_into_function(
         &mut function, None, &mut module.data, &body,
         env_from_signature(&signature, module.web), TypeEnv::new(),

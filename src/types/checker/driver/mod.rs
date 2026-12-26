@@ -97,35 +97,36 @@ use declaration_metadata::{
 /// any `try`, is checked once: a top-level guarded call is in no callee summary, and a `try`
 /// sees its own guarded calls through the sites recorded so far in the same pass.
 ///
-/// A program with variadic closures that some call may hand string keys is checked again with
-/// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
+/// A program with variadics that some call may hand string keys is checked again with
+/// those callables' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<(Checker, TypeEnv), CompileError> {
-    super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
-        check_types_to_guard_fixpoint(program, target, options, generics, keyed_closures)
-    })
+    let (checker, result) = super::callables::keyed_closure_tail::check_with_keyed_closures(|exact| {
+        check_types_to_guard_fixpoint(program, target, options, generics, exact)
+    });
+    result.map(|global_env| (checker, global_env))
 }
 
-/// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
+/// Runs checker passes for one choice of `exact_collectors` until the runtime scalar-parameter
 /// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
-    keyed_closures: &HashSet<crate::span::Span>,
-) -> Result<(Checker, TypeEnv), CompileError> {
+    exact_collectors: &crate::types::ExactCollectors,
+) -> (Checker, Result<TypeEnv, CompileError>) {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
-        checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.exact_collectors = exact_collectors.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
@@ -133,7 +134,7 @@ fn check_types_to_guard_fixpoint(
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
             continue;
         }
-        return result.map(|global_env| (checker, global_env));
+        return (checker, result);
     }
 }
 

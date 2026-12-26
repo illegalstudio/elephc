@@ -680,7 +680,7 @@ fn emit_generator_function(
     let guard_symbol = module.closures.iter().find(|helper| helper.name == guard_name)
         .map(|helper| function_symbol(&helper.name));
     // The validator of a closure's scalar variadic returns the converted collector.
-    let converted = function.closure_variadic_element.as_ref()
+    let converted = function.variadic_entry_element.as_ref()
         .and_then(|_| function.params.iter().position(|param| param.variadic));
     emit_generator_constructor(
         emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref(), converted,

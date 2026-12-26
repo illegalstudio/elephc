@@ -408,6 +408,9 @@ impl Checker {
             .flatten()
             .chain(decl.variadic_type.iter())
             .any(crate::parser::ast::TypeExpr::declares_callable);
+        // The hidden actual-count slot follows the visible parameters in `decl.params`, and no
+        // argument binds it: tail arguments start right after the last visible parameter.
+        let visible_param_count = crate::types::call_args::regular_param_count(&normalization_sig);
         let mut param_types = Vec::new();
         let mut arg_idx = 0;
         for arg in args {
@@ -416,7 +419,7 @@ impl Checker {
             }
             let ty = self.infer_type(arg, caller_env)?;
             if let ExprKind::Spread(_) = &arg.kind {
-                for i in arg_idx..decl.params.len() {
+                for i in arg_idx..visible_param_count {
                     if let Some(type_ann) = decl.param_types.get(i).and_then(|t| t.as_ref()) {
                         let declared_ty = self.resolve_declared_param_storage_hint(
                             type_ann,
@@ -485,8 +488,8 @@ impl Checker {
                         param_types.push((decl.params[i].clone(), ty.clone()));
                     }
                 }
-                arg_idx = decl.params.len();
-            } else if arg_idx < decl.params.len() {
+                arg_idx = arg_idx.max(visible_param_count);
+            } else if arg_idx < visible_param_count {
                 let supplied_reference = decl.ref_params.get(arg_idx).copied().unwrap_or(false)
                     && !defaults.get(arg_idx).copied().unwrap_or(false);
                 let can_widen_by_ref_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
@@ -786,7 +789,7 @@ impl Checker {
             }
         }
 
-        for i in arg_idx..decl.params.len() {
+        for i in arg_idx.min(visible_param_count)..decl.params.len() {
             if let Some(default_expr) = &decl.defaults[i] {
                 let deferred_scope_error =
                     crate::types::deferred_defaults::deferred_error_message(default_expr).is_some();
@@ -848,13 +851,14 @@ impl Checker {
                     decl.span,
                     &format!("Variadic parameter ${}", vp),
                 )?;
-                param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
+                let container = self.declared_variadic_container(name, elem_ty, &plan, caller_env);
+                param_types.push((vp.clone(), container));
             } else {
                 // Every collected argument decides the storage, not only the first: a body
                 // compiled for the first one's type reads the others as raw words of it. A call
                 // that collects nothing leaves the `int` placeholder for a later call to replace.
                 let container =
-                    match self.variadic_tail_container(&plan, caller_env)? {
+                    match self.variadic_tail_container(name, &plan, caller_env)? {
                         Some(container) => {
                             self.param_specialization_seen
                                 .insert((name.to_string(), decl.params.len()));

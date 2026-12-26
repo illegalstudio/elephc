@@ -334,22 +334,29 @@ pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
     scalar_element_member(ty).is_some()
 }
 
-/// Converts every element a closure's `T ...$name` collected to the declared scalar, on entry.
+/// Checks every element a `T ...$name` collected on entry, and converts it to a declared scalar.
+///
+/// A declared type without a runtime predicate leaves the elements unchecked.
 ///
 /// The collector's storage is `array<mixed>` whoever fills it, so an `int` passed to
 /// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`; the
-/// closure's own file decides whether `strict_types` applies.
-pub(crate) fn bind_declared_scalar_variadic_entry(
+/// callee's own file decides whether `strict_types` applies.
+pub(crate) fn bind_declared_variadic_entry(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,
     first_position: usize,
     name: &str,
     element_type: &PhpType,
 ) {
+    let span = Span::synthetic();
     let Some(scalar) = scalar_element_member(element_type) else {
+        if accepts_type(element_type, &Expr::new(ExprKind::Null, span), span).is_some() {
+            check_variadic_elements(ctx, function, first_position, name, element_type, |element, _| {
+                (accepts_type(element_type, element, span).expect("probed above"), None)
+            });
+        }
         return;
     };
-    let span = Span::synthetic();
     // Writing through a runtime key turns a raw `array<mixed>` local into a hash, which every
     // reader of the raw collector would then take for a list. An exact `array` keeps its layout.
     let raw_type = Some(ctx.local_type(name)).filter(|ty| !ty.is_php_array());
@@ -358,7 +365,7 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
         let raw = ctx.load_local(name, Some(span));
         let boxed = ctx.box_value_as_mixed(raw, PhpType::Mixed, Some(span));
         ctx.store_local(&exact, boxed, PhpType::php_array(), Some(span));
-        bind_declared_scalar_variadic_entry(ctx, function, first_position, &exact, element_type);
+        bind_declared_variadic_entry(ctx, function, first_position, &exact, element_type);
         let converted = ctx.load_local(&exact, Some(span));
         let payload = ctx.emit_owned_value(
             Op::MixedUnbox, vec![converted.value], None, raw_type.clone(),
