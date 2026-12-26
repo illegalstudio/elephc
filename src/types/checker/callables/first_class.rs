@@ -543,7 +543,9 @@ impl Checker {
     /// keeps the fixed point reachable.
     ///
     /// An instance callable runs the receiver's runtime class, and an ordinary virtual call can
-    /// reach the same bodies, so every override and declaration of the method moves together.
+    /// reach the same bodies, so every class in the method's family moves together. Interfaces
+    /// keep their declared container: a call through one reaches a promoted implementation
+    /// through its generated interface method adapter.
     pub(crate) fn promote_descriptor_variadic_container_for_method(
         &mut self,
         class_name: &str,
@@ -559,11 +561,9 @@ impl Checker {
                 &folded,
             );
             for name in family {
-                let class_sig =
-                    self.classes.get_mut(&name).and_then(|info| info.methods.get_mut(&folded));
-                let interface_sig =
-                    self.interfaces.get_mut(&name).and_then(|info| info.methods.get_mut(&folded));
-                for sig in class_sig.into_iter().chain(interface_sig) {
+                if let Some(sig) =
+                    self.classes.get_mut(&name).and_then(|info| info.methods.get_mut(&folded))
+                {
                     crate::types::signatures::promote_variadic_to_descriptor_container(sig);
                 }
             }

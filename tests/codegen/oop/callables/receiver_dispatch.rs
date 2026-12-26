@@ -244,3 +244,31 @@ for ($i = 0; $i < 3; $i++) {
         out.stderr
     );
 }
+
+/// Verifies one variadic method runs both as an interface-typed callable that receives named
+/// extras and through ordinary interface and parent calls, which keep the declared container.
+#[test]
+fn test_method_callable_variadic_shares_method_with_interface_calls() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function v(int $a, int ...$x): string; }
+class A implements I { function v(int $a, int ...$x): string { return "a$a" . json_encode($x); } }
+class B implements I { function v(int $a, int ...$x): string { $s = "b$a"; foreach ($x as $k => $n) { $s .= ",$k=$n"; } return $s; } }
+class C extends A { function v(int $a, int ...$x): string { return "c" . count($x) . parent::v($a, ...$x); } }
+function plain(I $i) { return $i->v(1, 2, 3); }
+function named(I $i) { $f = $i->v(...); return $f(1, k: 5); }
+function call(I $i) { $f = $i->v(...); return $f(1, 2, 3) . " " . call_user_func_array($i->v(...), [4, 5]); }
+function parent_typed(A $a) { return $a->v(7, 8) . " " . ($a->v(...))(7, 8); }
+foreach ([new A, new B, new C] as $o) { echo plain($o), " ", call($o), "\n"; }
+echo parent_typed(new A), " ", parent_typed(new C), " ", named(new A), " ", named(new B), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"a1[2,3] a1[2,3] a4[5]
+b1,0=2,1=3 b1,0=2,1=3 b4,0=5
+c2a1[2,3] c2a1[2,3] c1a4[5]
+a7[8] a7[8] c1a7[8] c1a7[8] a1{"k":5} b1,k=5
+"#
+    );
+}
