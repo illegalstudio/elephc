@@ -465,7 +465,7 @@ fn recursive_iterator_iterator_advance_self_first_body() -> Vec<Stmt> {
         ),
         assign_stmt(
             "hasChildren",
-            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
+            method_call(this_expr(), "callHasChildren", Vec::new()),
         ),
         assign_stmt(
             "canDescend",
@@ -486,7 +486,7 @@ fn recursive_iterator_iterator_advance_self_first_body() -> Vec<Stmt> {
         if_stmt(
             var_expr("canDescend"),
             vec![
-                assign_stmt("child", method_call(var_expr("iterator"), "getChildren", Vec::new())),
+                assign_stmt("child", method_call(this_expr(), "callGetChildren", Vec::new())),
                 if_stmt(
                     not_expr(function_call("is_null", vec![var_expr("child")])),
                     recursive_iterator_iterator_descend_current_child_body(int_expr(2)),
@@ -516,7 +516,7 @@ fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<St
         ),
         assign_stmt(
             "hasChildren",
-            method_call(var_expr("iterator"), "hasChildren", Vec::new()),
+            method_call(this_expr(), "callHasChildren", Vec::new()),
         ),
         assign_stmt(
             "canDescend",
@@ -537,7 +537,7 @@ fn recursive_iterator_iterator_advance_children_first_or_leaves_body() -> Vec<St
         if_stmt(
             var_expr("canDescend"),
             vec![
-                assign_stmt("child", method_call(var_expr("iterator"), "getChildren", Vec::new())),
+                assign_stmt("child", method_call(this_expr(), "callGetChildren", Vec::new())),
                 if_stmt(
                     not_expr(function_call("is_null", vec![var_expr("child")])),
                     recursive_iterator_iterator_non_self_child_body(),

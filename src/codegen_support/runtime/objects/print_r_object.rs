@@ -161,6 +161,21 @@ pub fn emit_print_r_object(emitter: &mut Emitter) {
     emitter.label("__rt_pr_obj_sfx_write");
     emitter.instruction("bl __rt_pr_write");                                    // write the header suffix
 
+    // -- SplFixedArray renders its element storage as an indexed body, not its properties --
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("ldr x9, [x9]");                                        // load the runtime class id
+    abi::emit_symbol_address(emitter, "x10", "_spl_fixed_array_class_id");      // resolve the SplFixedArray class id
+    emitter.instruction("ldr x10, [x10]");                                      // load the SplFixedArray class id
+    emitter.instruction("cmp x9, x10");                                         // is this exactly a SplFixedArray?
+    emitter.instruction("b.ne __rt_pr_obj_generic");                            // other classes walk their properties
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction(&format!("ldr x0, [x0, #{}]", crate::codegen_support::runtime::spl::SPL_FIXED_STORAGE_OFFSET)); // load the element storage
+    emitter.instruction("ldr x1, [sp, #8]");                                     // base indent → walker argument
+    emitter.instruction("ldp x29, x30, [sp, #80]");                              // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                    // release the object-walk frame
+    emitter.instruction("b __rt_print_r_indexed");                              // render the elements as an indexed body
+    emitter.label("__rt_pr_obj_generic");
+
     // -- a revisited instance renders ` *RECURSION*` instead of a body --
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("bl __rt_vd_seen_find");                                // is this object already on the walk stack?
@@ -338,6 +353,21 @@ fn emit_print_r_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 13");                                         // len(" Enum:string\n") = 13
     emitter.label("__rt_pr_obj_sfx_write_x86");
     emitter.instruction("call __rt_pr_write");                                  // write the header suffix
+
+    // SplFixedArray renders its element storage as an indexed body, not its properties.
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("mov r9, QWORD PTR [r9]");                             // load the runtime class id
+    abi::emit_symbol_address(emitter, "r10", "_spl_fixed_array_class_id");      // resolve the SplFixedArray class id
+    emitter.instruction("mov r10, QWORD PTR [r10]");                           // load the SplFixedArray class id
+    emitter.instruction("cmp r9, r10");                                         // is this exactly a SplFixedArray?
+    emitter.instruction("jne __rt_pr_obj_generic_x86");                        // other classes walk their properties
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                       // reload the object pointer
+    emitter.instruction(&format!("mov rdi, QWORD PTR [rdi + {}]", crate::codegen_support::runtime::spl::SPL_FIXED_STORAGE_OFFSET)); // load the element storage
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // base indent → walker argument
+    emitter.instruction("add rsp, 80");                                       // release the object-walk frame
+    emitter.instruction("pop rbp");                                             // restore caller frame pointer
+    emitter.instruction("jmp __rt_print_r_indexed");                           // render the elements as an indexed body
+    emitter.label("__rt_pr_obj_generic_x86");
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
     emitter.instruction("call __rt_vd_seen_find");                              // is this object already on the walk stack?
