@@ -430,6 +430,14 @@ const EVAL_GLOBAL_SCOPE_LOCAL_NAME: &str = "__eir_eval_global_scope";
 const EVAL_ARGC_LOCAL_NAME: &str = "argc";
 const EVAL_ARGV_LOCAL_NAME: &str = "argv";
 
+/// The by-reference bindings of a function body at one point of its lowering.
+#[derive(Clone)]
+pub(crate) struct RefBindings {
+    bound: HashSet<String>,
+    owners: HashMap<String, LocalSlotId>,
+    superglobals: HashSet<String>,
+}
+
 /// Mutable state for one function body while it is lowered.
 pub(crate) struct LoweringContext<'m, 'f> {
     pub builder: Builder<'f>,
@@ -1927,6 +1935,60 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && !self.is_ref_bound_local(name)
     }
 
+    /// Captures which names are bound by reference, to lower each branch arm from the same state.
+    pub(crate) fn ref_bindings_snapshot(&self) -> RefBindings {
+        RefBindings {
+            bound: self.ref_bound_locals.clone(),
+            owners: self.ref_cell_owner_locals.clone(),
+            superglobals: self.superglobal_aliases.clone(),
+        }
+    }
+
+    /// Gives the next branch the by-reference bindings captured before the split.
+    ///
+    /// What an earlier branch bound stays: whether a local is a reference cell is a MAY fact of
+    /// the whole frame, and its hidden owner slot is one per variable. Only what that branch
+    /// removed with `unset()` comes back.
+    pub(crate) fn restore_ref_bindings(&mut self, split: RefBindings) {
+        self.ref_bound_locals.extend(split.bound);
+        self.ref_cell_owner_locals.extend(split.owners);
+        self.superglobal_aliases.extend(split.superglobals);
+    }
+
+    /// Joins the paths that reach the point after a branch: a binding stays gone only when
+    /// some path reaching it removed it with `unset()`.
+    pub(crate) fn join_ref_bindings(&mut self, split: RefBindings, ends: Vec<RefBindings>) {
+        /// Lists the bindings from before the split that some path removed.
+        fn removed<'a>(
+            split: impl Iterator<Item = &'a String>,
+            kept_by_every_path: impl Fn(&String) -> bool,
+        ) -> Vec<String> {
+            split.filter(|name| !kept_by_every_path(name)).cloned().collect()
+        }
+        let gone_bound = removed(split.bound.iter(), |name| {
+            ends.iter().all(|end| end.bound.contains(name))
+        });
+        let gone_owners = removed(split.owners.keys(), |name| {
+            ends.iter().all(|end| end.owners.contains_key(name))
+        });
+        let gone_superglobals = removed(split.superglobals.iter(), |name| {
+            ends.iter().all(|end| end.superglobals.contains(name))
+        });
+        self.restore_ref_bindings(split);
+        for end in ends {
+            self.restore_ref_bindings(end);
+        }
+        for name in gone_bound {
+            self.ref_bound_locals.remove(&name);
+        }
+        for name in gone_owners {
+            self.ref_cell_owner_locals.remove(&name);
+        }
+        for name in gone_superglobals {
+            self.superglobal_aliases.remove(&name);
+        }
+    }
+
     /// Records that a local currently aliases by-reference storage.
     pub(crate) fn mark_ref_bound_local(&mut self, name: &str) {
         self.ref_bound_locals.insert(name.to_string());
@@ -2925,7 +2987,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns true when a variable read should be sourced from the eval scope handle.
-    fn should_load_from_eval_scope(&self, name: &str) -> bool {
+    pub(crate) fn should_load_from_eval_scope(&self, name: &str) -> bool {
         let Some(scope_param) = &self.eval_scope_read_param else {
             return false;
         };
@@ -4468,6 +4530,18 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Binds one local name to the same ref-cell pointer as another local.
     pub(crate) fn alias_local_ref_cell(&mut self, target: &str, source: &str, span: Option<Span>) {
         if target == source {
+            return;
+        }
+        // A boxed request superglobal's hash moves with its cell, so the alias names the cell
+        // itself and reads it like any boxed reference.
+        if self.web && crate::superglobals::is_boxed_superglobal(source) {
+            let global = self.intern_global_name(source);
+            let address = self.emit_value(
+                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+                PhpType::Pointer(Some("mixed".to_string())),
+                Op::LoadGlobalRefCell.default_effects(), span,
+            );
+            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
             return;
         }
         let superglobal_alias = crate::superglobals::is_superglobal(source)

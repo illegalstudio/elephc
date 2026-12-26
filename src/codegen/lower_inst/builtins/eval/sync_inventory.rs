@@ -147,7 +147,7 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
     if crate::names::define_value_global_constant(name).is_some() {
         return None;
     }
-    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
+    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_hash_superglobal(name);
     let mut inferred = None;
     for function in ctx
         .module

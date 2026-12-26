@@ -72,6 +72,7 @@ pub fn emit_local_ref_cell_release(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_cleanup_invoke");
     emitter.label("__rt_local_ref_cell_release_free");
     abi::load_at_offset(emitter, result, CELL);
+    abi::emit_call_label(emitter, "__rt_reference_sources_release"); // a typed cell's source list dies with it
     abi::emit_call_label(emitter, "__rt_heap_free");
     abi::load_at_offset(emitter, result, THROWN);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_local_ref_cell_release_return");

@@ -238,7 +238,13 @@ pub(super) fn store_mixed_scope_cell_to_global(
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
     let rejected = ctx.next_label("eval_global_reload_rejected");
-    scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
+    // A boxed superglobal still only holds an array, as its hash-typed form does.
+    let guarded = if ctx.module.web && crate::superglobals::is_boxed_superglobal(&global.name) {
+        crate::superglobals::superglobal_type()
+    } else {
+        ty.clone()
+    };
+    scope_reload_checks::guard_heap_replacement(ctx, &guarded, &global.name, pending_throw, &rejected);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);

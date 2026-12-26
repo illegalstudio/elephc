@@ -34,7 +34,10 @@
 //! - Place types are resolved statically (no IR is emitted before the decision), so a shape
 //!   this module cannot resolve falls through to the pre-existing lowering unchanged.
 
-use crate::ir::{Immediate, Op, PhpTypePredicate, RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
+mod superglobal_alias;
+mod unknown_receiver;
+
+use crate::ir::{BlockId, Immediate, Op, PhpTypePredicate, RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
 use crate::names::Name;
 use crate::parser::ast::{Expr, ExprKind};
@@ -66,19 +69,61 @@ struct RefPlacePlan {
     place_label: String,
     /// Pre-call snapshot taken at the argument's source position, for typed property places.
     snapshot: Option<String>,
+    /// The receiver's class is only known at run time (see `unknown_receiver`).
+    unknown_receiver: bool,
+    /// The temporary may alias the property's own cell, so it only drops its lease.
+    binds_cell: bool,
+    /// Local that is true when the bound value came from `__get`, so it is never written back.
+    magic_read: Option<String>,
 }
 
 /// One rewritten call: arguments that now name hidden locals plus the write-back plans.
 pub(super) struct RefPlaceRewrite {
     pub(super) args: Vec<Expr>,
     plans: Vec<RefPlacePlan>,
+    /// Handler writing the places back when the call throws (see `unknown_receiver`).
+    guard: Option<BlockId>,
 }
 
-/// Selects an owned exact-Mixed physical slot whose ordinary PHP binding can cross a native call.
-pub(super) fn live_mixed_property_argument(
+/// Returns true when a slot is stored the way the parameter's cell is read: the parameter's own
+/// type, or the one-member union that boxes an object for a by-reference object parameter.
+fn stores_parameter_shape(stored: &PhpType, expected: &PhpType) -> bool {
+    // A `mixed` parameter reads any boxed slot in place.
+    if *expected == PhpType::Mixed && stored.codegen_repr() == PhpType::Mixed {
+        return true;
+    }
+    match (stored, expected) {
+        (PhpType::Union(members), PhpType::Object(_)) => members.len() == 1 && members[0] == *expected,
+        (PhpType::Object(_), PhpType::Object(_)) => false,
+        _ => stored == expected,
+    }
+}
+
+/// Selects an owned physical slot of exactly the parameter's type, whose ordinary PHP binding
+/// can cross a native call, so both sides read and write the property itself.
+pub(super) fn live_property_argument(
     ctx: &LoweringContext<'_, '_>, arg: &Expr, expected: &PhpType,
 ) -> bool {
-    if *expected != PhpType::Mixed { return false; }
+    // A live write is only checked where the property's cell can check it, so unions of
+    // several types keep the copy that validates on the way back.
+    if *expected != PhpType::Mixed
+        && !matches!(expected, PhpType::Object(class) if !class.is_empty())
+        && !crate::types::param_binding::property_cell_can_check(expected)
+    {
+        return false;
+    }
+    // `eval()` can redeclare what `static::` names, and no live reference reaches that storage.
+    if matches!(
+        &arg.kind,
+        ExprKind::StaticPropertyAccess { receiver: crate::parser::ast::StaticReceiver::Static, .. }
+    ) && crate::ir_lower::program_eval::contains_eval()
+    {
+        return false;
+    }
+    if let ExprKind::StaticPropertyAccess { receiver, property } = &arg.kind {
+        return static_property_slot_type(ctx, receiver, property)
+            .is_some_and(|ty| stores_parameter_shape(&ty, expected));
+    }
     let ExprKind::PropertyAccess { object, property } = &arg.kind else { return false; };
     let Some(class_name) = place_object_class_name(ctx, object) else { return false; };
     let Some(info) = ctx.classes.get(class_name.as_str()) else { return false; };
@@ -95,7 +140,7 @@ pub(super) fn live_mixed_property_argument(
         }
         _ => return false,
     };
-    info.properties.get(index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)
+    info.properties.get(index).is_some_and(|(_, ty)| stores_parameter_shape(ty, expected))
         && info.property_slot_owns_reference(index)
         && !metadata.is_internal && !metadata.readonly_properties.contains(property)
         && metadata.property_hooks.get(property).is_none_or(|hooks| !hooks.any())
@@ -131,6 +176,7 @@ fn rewrite_property_ref_args(
     }
     let mut call_args = args.to_vec();
     let mut plans = Vec::new();
+    let mut rebound = false;
     let variadic_by_ref = sig
         .variadic
         .as_ref()
@@ -164,9 +210,60 @@ fn rewrite_property_ref_args(
         if super::call_arg_coercion::is_native_selection_reference_argument(ctx, place_arg) {
             continue;
         }
-        if live_arguments && regular_reference && live_mixed_property_argument(ctx, place_arg, &expected_ty) {
+        if is_typed_global_receiver(ctx, place_arg) {
+            rebound |= evaluate_earlier_arguments(ctx, sig, &mut call_args, index);
+        }
+        let typed_receiver = typed_global_receiver_place(ctx, place_arg);
+        if let Some(place) = &typed_receiver {
+            call_args[index] = renamed_argument(arg, place.clone());
+            rebound = true;
+        }
+        let place_arg = typed_receiver.as_ref().unwrap_or(place_arg);
+        if live_arguments && regular_reference && live_property_argument(ctx, place_arg, &expected_ty) {
             continue;
         }
+        // A by-reference `__get` hands the callee the reference it returns, not a copy. Where the
+        // object may hold a dynamic property of the name, that is only known at run time.
+        let mut boxed_receiver_place = None;
+        if let ExprKind::PropertyAccess { object, property } = &place_arg.kind {
+            let magic_class = (expected_ty.codegen_repr() == PhpType::Mixed)
+                .then(|| place_object_class_name(ctx, object))
+                .flatten()
+                .filter(|class| unknown_receiver::uses_by_ref_getter(ctx, class, property));
+            if let Some(class) = magic_class {
+                let may_hold_dynamic = ctx.classes.get(&class).is_some_and(|info| {
+                    info.dynamic_property_hash_is_name_addressable()
+                        && info.visible_property_index(property).is_none()
+                });
+                evaluate_earlier_arguments(ctx, sig, &mut call_args, index);
+                if may_hold_dynamic {
+                    // The run-time binding reads a boxed receiver, like one of unknown class.
+                    let value = lower_expr(ctx, object);
+                    let value = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(object.span));
+                    let receiver = ctx.declare_synthetic_php_local(PhpType::Mixed);
+                    ctx.store_local(&receiver, value, PhpType::Mixed, Some(object.span));
+                    let receiver = Expr::new(ExprKind::Variable(receiver), object.span);
+                    boxed_receiver_place = Some(Expr::new(
+                        ExprKind::PropertyAccess {
+                            object: Box::new(receiver),
+                            property: property.clone(),
+                        },
+                        place_arg.span,
+                    ));
+                } else {
+                    let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+                    unknown_receiver::bind_getter_reference(
+                        ctx, &temp, object, property, place_arg.span,
+                    );
+                    let temp = Expr::new(ExprKind::Variable(temp), place_arg.span);
+                    call_args[index] = renamed_argument(arg, temp);
+                    rebound = true;
+                    continue;
+                }
+            }
+        }
+        let getter_or_dynamic = boxed_receiver_place.is_some();
+        let place_arg = boxed_receiver_place.as_ref().unwrap_or(place_arg);
         let typed_element = typed_property_element_place(ctx, place_arg, &expected_ty);
         if element_needs_write_back_refusal(ctx, place_arg, &expected_ty) {
             // The write-back cannot validate a pointer word or a hash of containers/objects.
@@ -178,6 +275,24 @@ fn rewrite_property_ref_args(
             );
             continue;
         }
+        // A global's value lives in its symbol, not in the frame slot declared under the same
+        // name, so a boxed by-reference parameter binds that storage.
+        if let ExprKind::Variable(name) = &place_arg.kind {
+            if expected_ty.codegen_repr() == PhpType::Mixed
+                && !crate::superglobals::is_superglobal(name)
+            {
+                // Earlier arguments may unset or rebind the global, so they run first.
+                if ctx.local_uses_global_storage(name) {
+                    rebound |= evaluate_earlier_arguments(ctx, sig, &mut call_args, index);
+                }
+                if let Some(alias) = ctx.stage_global_reference_alias(name, Some(place_arg.span)) {
+                    let alias = Expr::new(ExprKind::Variable(alias), place_arg.span);
+                    call_args[index] = renamed_argument(arg, alias);
+                    rebound = true;
+                    continue;
+                }
+            }
+        }
         match &place_arg.kind {
             // `stabilize_place` retains a nested receiver in a synthetic local, so the
             // rewrite targets the same object PHP resolved when it bound the reference.
@@ -186,9 +301,31 @@ fn rewrite_property_ref_args(
             ExprKind::Variable(name)
                 if is_request_superglobal(ctx, name)
                     || (ctx.web && ctx.superglobal_aliases.contains(name)) => {}
+            // A static local cannot be promoted to the boxed cell a widened parameter reads.
+            ExprKind::Variable(name)
+                if super::call_arg_coercion::widened_reference_param_type(&expected_ty)
+                    && ctx.has_local_slot(name)
+                    && !ctx.local_uses_global_storage(name)
+                    && !ctx.is_ref_bound_local(name)
+                    && !ctx.local_can_own_reference_cell(name) => {}
             _ => continue,
         }
-        let Some(place_ty) = static_place_type(ctx, place_arg) else {
+        // A request superglobal whose storage already has the parameter's shape is bound
+        // itself, so the callee and every other reader see one array during the call.
+        if let ExprKind::Variable(name) = &place_arg.kind {
+            if let Some(temp) = bind_superglobal_argument(ctx, name, &expected_ty, place_arg.span) {
+                let temp = Expr::new(ExprKind::Variable(temp), place_arg.span);
+                call_args[index] = renamed_argument(arg, temp);
+                rebound = true;
+                continue;
+            }
+        }
+        let unknown_receiver = getter_or_dynamic
+            || (expected_ty.codegen_repr() == PhpType::Mixed
+                && unknown_receiver::is_unknown_receiver_property(ctx, place_arg));
+        let Some(place_ty) = static_place_type(ctx, place_arg)
+            .or_else(|| unknown_receiver.then_some(PhpType::Mixed))
+        else {
             continue;
         };
         // A superglobal bound to several parameters is one variable to the callee: every
@@ -215,7 +352,18 @@ fn rewrite_property_ref_args(
         if !accepted {
             continue;
         }
-        let place = stabilize_place(ctx, place_arg);
+        // A `mixed &` parameter binds the property's live cell, so the receiver is resolved
+        // here, after the arguments before it.
+        let binds_cell = unknown_receiver && expected_ty == PhpType::Mixed;
+        // The receiver is resolved below, ahead of the call, so what comes before it goes first.
+        if unknown_receiver || place_runs_code(place_arg) {
+            rebound |= evaluate_earlier_arguments(ctx, sig, &mut call_args, index);
+        }
+        let place = if unknown_receiver {
+            stabilize_property_receiver_place(ctx, place_arg)
+        } else {
+            stabilize_place(ctx, place_arg)
+        };
         let property_place = matches!(
             place.kind,
             ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. }
@@ -255,20 +403,45 @@ fn rewrite_property_ref_args(
         // elements keep their own container write-back path.
         let temp_type = if promoted { PhpType::Mixed } else { value_type.clone() };
         let temp = ctx.declare_synthetic_php_local(temp_type.clone());
-        if promoted {
-            ctx.promote_local_mixed_ref_cell(&temp, Some(place_arg.span));
-        } else if property_place {
-            if let Some(type_code) =
-                crate::types::param_binding::property_ref_type_code(&value_type)
-            {
-                let suffix = format!(
-                    " to reference held by property {} of type {}",
-                    place_label,
-                    crate::types::diagnostic_names::php_type_name(&value_type),
+        // Recorded before anything runs: a getter may create the property it was asked for.
+        let magic_read = unknown_receiver
+            .then(|| unknown_receiver::record_magic_read(ctx, &place))
+            .flatten();
+        // Arguments that name one property of one object are one reference in PHP.
+        let earlier: Vec<(Expr, String)> = match &place.kind {
+            ExprKind::PropertyAccess { property, .. } if promoted => plans
+                .iter()
+                .filter_map(|plan: &RefPlacePlan| match &plan.place.kind {
+                    ExprKind::PropertyAccess { object, property: other }
+                        if plan.promoted && other == property =>
+                    {
+                        Some((object.as_ref().clone(), plan.temp.clone()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        unknown_receiver::bind_shared(ctx, &temp, &place, &earlier, place_arg.span, |ctx| {
+            if binds_cell {
+                unknown_receiver::bind_property_cell(
+                    ctx, &temp, &place, magic_read.as_deref(), place_arg.span,
                 );
-                ctx.promote_local_property_ref_cell(&temp, &suffix, type_code, Some(place_arg.span));
+            } else if promoted {
+                ctx.promote_local_mixed_ref_cell(&temp, Some(place_arg.span));
+            } else if property_place {
+                if let Some(type_code) =
+                    crate::types::param_binding::property_ref_type_code(&value_type)
+                {
+                    let suffix = format!(
+                        " to reference held by property {} of type {}",
+                        place_label,
+                        crate::types::diagnostic_names::php_type_name(&value_type),
+                    );
+                    ctx.promote_local_property_ref_cell(&temp, &suffix, type_code, Some(place_arg.span));
+                }
             }
-        }
+        });
         // The snapshot and the hidden reference value are taken at THIS argument's source
         // position, not while planning the call: `g(noise(), $box->n)` must observe the
         // mutation `noise()` performed before the reference binds.
@@ -276,7 +449,11 @@ fn rewrite_property_ref_args(
         let prelude = vec![crate::parser::ast::Stmt::new(
             crate::parser::ast::StmtKind::Assign {
                 name: snapshot.clone(),
-                value: place.clone(),
+                value: if unknown_receiver {
+                    unknown_receiver::quiet_read(ctx, &place, &temp, magic_read.as_deref())
+                } else {
+                    place.clone()
+                },
             },
             place_arg.span,
         )];
@@ -305,14 +482,28 @@ fn rewrite_property_ref_args(
             temp_type: value_type,
             promoted,
             snapshot: Some(snapshot),
+            unknown_receiver,
+            binds_cell,
+            magic_read,
         });
     }
-    if plans.is_empty() {
+    if plans.is_empty() && !rebound {
         return None;
     }
+    // A property without a cell of its own is only written after the call, so a throwing
+    // callee needs the same write-back PHP's live reference gives it.
+    let writes_on_throw = |plan: &RefPlacePlan| {
+        plan.unknown_receiver || matches!(plan.place.kind, ExprKind::Variable(_))
+    };
+    let guard = plans.iter().any(writes_on_throw).then(|| {
+        let handler = ctx.builder.create_named_block("ref.writeback.catch", Vec::new());
+        handler_op(ctx, Op::TryPushHandler, handler, args[0].span);
+        handler
+    });
     Some(RefPlaceRewrite {
         args: call_args,
         plans,
+        guard,
     })
 }
 
@@ -341,6 +532,36 @@ fn superglobal_argument_name(ctx: &LoweringContext<'_, '_>, place: &Expr) -> Opt
         }
         _ => None,
     }
+}
+
+/// Aliases a hidden local to the storage of a `--web` request superglobal when a by-reference
+/// parameter of type `expected` can read it in place, and returns that local's name.
+///
+/// A boxed parameter takes the whole cell of a boxed superglobal, and a hash parameter the
+/// symbol of a superglobal that holds its hash. Any other pair keeps the copy.
+fn bind_superglobal_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    expected: &PhpType,
+    span: crate::span::Span,
+) -> Option<String> {
+    if !is_request_superglobal(ctx, name) {
+        return None;
+    }
+    let boxed = crate::superglobals::is_boxed_superglobal(name);
+    let (payload, pointer) = match expected.codegen_repr() {
+        PhpType::Mixed if boxed => (PhpType::Mixed, Some("mixed".to_string())),
+        shape if !boxed && shape == crate::superglobals::superglobal_type() => (shape, None),
+        _ => return None,
+    };
+    let temp = ctx.declare_synthetic_php_local(payload.clone());
+    let global = ctx.intern_global_name(name);
+    let address = ctx.emit_value(
+        Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+        PhpType::Pointer(pointer), Op::LoadGlobalRefCell.default_effects(), Some(span),
+    );
+    ctx.bind_local_ref_cell_ptr(&temp, address, payload, Some(span));
+    Some(temp)
 }
 
 /// Returns whether a call argument, named or positional, is the variable `name`.
@@ -532,13 +753,53 @@ fn write_place_back(ctx: &mut LoweringContext<'_, '_>, place: &Expr, value: &Exp
     }
 }
 
-/// Writes every rewritten place back and retires the hidden temporary.
+/// Writes every rewritten place back and retires the hidden temporary, on the exceptional path
+/// too when the rewrite installed a handler around the call.
 pub(super) fn finish_ref_place_rewrite(
     ctx: &mut LoweringContext<'_, '_>,
     rewrite: RefPlaceRewrite,
     span: crate::span::Span,
 ) {
-    for plan in rewrite.plans {
+    let Some(handler) = rewrite.guard else {
+        write_back_plans(ctx, &rewrite.plans, span);
+        return;
+    };
+    let done = ctx.builder.create_named_block("ref.writeback.done", Vec::new());
+    handler_op(ctx, Op::TryPopHandler, handler, span);
+    write_back_plans(ctx, &rewrite.plans, span);
+    super::merge_temps::branch_to(ctx, done);
+    ctx.builder.position_at_end(handler);
+    ctx.clear_static_callable_locals();
+    handler_op(ctx, Op::TryPopHandler, handler, span);
+    let exception_type = PhpType::Object("Throwable".to_string());
+    let exception = ctx.emit_owned_value(
+        Op::CatchBind, Vec::new(), None, exception_type.clone(),
+        Op::CatchBind.default_effects(), Some(span),
+    );
+    let slot = ctx.declare_owned_hidden_temp(exception_type.clone());
+    ctx.store_local(&slot, exception, exception_type, Some(span));
+    write_back_plans(ctx, &rewrite.plans, span);
+    let exception = super::take_owned_temp(ctx, &slot, span);
+    ctx.builder.terminate(Terminator::Throw { value: exception.value });
+    ctx.builder.position_at_end(done);
+    ctx.clear_static_callable_locals();
+}
+
+/// Pushes or pops the runtime handler around a call whose places need the write-back.
+fn handler_op(
+    ctx: &mut LoweringContext<'_, '_>, op: Op, handler: BlockId, span: crate::span::Span,
+) {
+    let target = Some(Immediate::I64(i64::from(handler.as_raw())));
+    ctx.emit_void(op, Vec::new(), target, op.default_effects(), Some(span));
+}
+
+/// Writes each place back from its hidden temporary and releases the temporary.
+fn write_back_plans(
+    ctx: &mut LoweringContext<'_, '_>,
+    plans: &[RefPlacePlan],
+    span: crate::span::Span,
+) {
+    for plan in plans {
         // The callee wrote through a boxed ref cell. Narrow it back to the property's
         // declared storage before the ordinary assignment runs.
         // A nullable-int element is stored as a boxed Mixed cell, so once the guard admitted
@@ -553,7 +814,7 @@ pub(super) fn finish_ref_place_rewrite(
         let next = needs_guard
             .then(|| ctx.builder.create_named_block("ref.writeback.next", vec![]));
         if needs_guard {
-            guard_typed_writeback(ctx, &plan, span);
+            guard_typed_writeback(ctx, plan, span);
         }
         let writeback = if needs_typed_local {
             let temp_value = ctx.load_local(&plan.temp, Some(span));
@@ -568,7 +829,12 @@ pub(super) fn finish_ref_place_rewrite(
         let value_name = writeback.as_deref().unwrap_or(&plan.temp);
         let value = Expr::new(ExprKind::Variable(value_name.to_string()), plan.place.span);
         let release_writeback = |ctx: &mut LoweringContext<'_, '_>| {
-            release_plan_local(ctx, &plan.temp, &plan.temp_type, span);
+            if plan.binds_cell || (plan.unknown_receiver && plan.promoted) {
+                // Releasing the slot would empty a cell the property or another argument shares.
+                ctx.release_ref_cell_owner(&plan.temp, Some(span));
+            } else {
+                release_plan_local(ctx, &plan.temp, &plan.temp_type, span);
+            }
             if let Some(writeback) = &writeback {
                 release_plan_local(ctx, writeback, &plan.temp_type, span);
             }
@@ -581,9 +847,14 @@ pub(super) fn finish_ref_place_rewrite(
             // the property while the hidden reference temp was live. PHP's real reference
             // keeps that later write; only write the temp back when the property still holds
             // the value observed when the reference bound.
-            let unchanged = Expr::new(
+            let current = if plan.unknown_receiver {
+                unknown_receiver::quiet_read(ctx, &plan.place, &plan.temp, plan.magic_read.as_deref())
+            } else {
+                plan.place.clone()
+            };
+            let mut unchanged = Expr::new(
                 ExprKind::BinaryOp {
-                    left: Box::new(plan.place.clone()),
+                    left: Box::new(current),
                     op: crate::parser::ast::BinOp::StrictEq,
                     right: Box::new(Expr::new(
                         ExprKind::Variable(snapshot.clone()),
@@ -592,6 +863,9 @@ pub(super) fn finish_ref_place_rewrite(
                 },
                 plan.place.span,
             );
+            if plan.unknown_receiver {
+                unchanged = unknown_receiver::exclude_magic_reads(unchanged, plan.magic_read.as_deref());
+            }
             let condition = lower_expr(ctx, &unchanged).value;
             let write = ctx.builder.create_named_block("ref.writeback.unchanged", vec![]);
             let skip = ctx.builder.create_named_block("ref.writeback.changed", vec![]);
@@ -884,6 +1158,9 @@ pub(super) fn lower_builtin_ref_place_call(
     if !sig.ref_params.iter().any(|is_ref| *is_ref) {
         return None;
     }
+    if let Some(result) = superglobal_alias::lower_superglobal_alias_ref_call(ctx, name, &sig, args, expr) {
+        return Some(result);
+    }
     if let Some(result) = array_push::lower_live_array_push_place(ctx, name, &sig, args, expr) {
         return Some(result);
     }
@@ -967,6 +1244,9 @@ pub(super) fn lower_builtin_ref_place_call(
             temp_type: value_type,
             promoted: false,
             snapshot: None,
+            unknown_receiver: false,
+            binds_cell: false,
+            magic_read: None,
         });
     }
     // Every rewritten argument now names a plain local (directly, or as the value of the named
@@ -1256,7 +1536,7 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
             let class_name = place_object_class_name(ctx, object)?;
             let class_info = ctx.classes.get(class_name.as_str())?;
             if let Some((_, (_, property_ty))) = class_info.visible_property(property) {
-                return Some(normalize_value_php_type(property_ty.clone()));
+                return Some(normalize_value_php_type(unboxed_object_slot(property_ty)));
             }
             // An undeclared property on a class that permits dynamic properties has no
             // static layout. Its live Mixed cell can still be read, mutated through a
@@ -1268,10 +1548,7 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
         ExprKind::StaticPropertyAccess { receiver, property } => {
             // Class metadata retains the declared PHP array shape; the ordinary
             // value-result query has already collapsed that shape to Mixed.
-            let class_name = super::static_receiver_class_name(ctx, receiver)?;
-            ctx.classes.get(class_name.as_str())?.static_properties.iter()
-                .find(|(name, _)| name == property)
-                .map(|(_, ty)| ty.clone())
+            static_property_slot_type(ctx, receiver, property).map(|ty| unboxed_object_slot(&ty))
         }
         ExprKind::ArrayAccess { array, .. } => {
             match static_place_type(ctx, array)?.codegen_repr() {
@@ -1281,6 +1558,153 @@ pub(super) fn static_place_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> O
             }
         }
         _ => None,
+    }
+}
+
+/// Returns true for `$global->property` whose global holds an object of a known class.
+fn is_typed_global_receiver(ctx: &LoweringContext<'_, '_>, place: &Expr) -> bool {
+    typed_global_receiver_class(ctx, place).is_some()
+}
+
+/// Returns the class the checker gave the global receiver of a `$global->property` place.
+fn typed_global_receiver_class(ctx: &LoweringContext<'_, '_>, place: &Expr) -> Option<PhpType> {
+    let ExprKind::PropertyAccess { object, property } = &place.kind else { return None; };
+    let ExprKind::Variable(name) = &object.kind else { return None; };
+    if !ctx.local_uses_global_storage(name) || ctx.local_type(name).codegen_repr() != PhpType::Mixed {
+        return None;
+    }
+    let target = ctx.top_level_env.get(name).cloned()?;
+    let PhpType::Object(class) = &target else { return None; };
+    ctx.classes.get(class.trim_start_matches('\\'))?.visible_property(property)?;
+    Some(target)
+}
+
+/// Evaluates what the arguments before `index` evaluate, when the rewrite is about to run code
+/// for `index` ahead of the call or an earlier argument could assign what `index` reads: by-value
+/// arguments go to hidden locals, and by-reference places keep the object and key they name now.
+fn evaluate_earlier_arguments(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    call_args: &mut [Expr],
+    index: usize,
+) -> bool {
+    let value_of = |arg: &Expr| match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value.as_ref().clone(),
+        _ => arg.clone(),
+    };
+    let may_run_code = |arg: &Expr| {
+        !matches!(
+            value_of(arg).kind,
+            ExprKind::Variable(_)
+                | ExprKind::IntLiteral(_)
+                | ExprKind::FloatLiteral(_)
+                | ExprKind::StringLiteral(_)
+                | ExprKind::BoolLiteral(_)
+                | ExprKind::Null
+        )
+    };
+    if !call_args[..index].iter().any(may_run_code) && !place_runs_code(&value_of(&call_args[index])) {
+        return false;
+    }
+    let mut changed = false;
+    for earlier in 0..index {
+        let arg = call_args[earlier].clone();
+        // A spread cannot be split here.
+        if matches!(arg.kind, ExprKind::Spread(_)) {
+            continue;
+        }
+        let variadic_reference = earlier >= crate::types::call_args::regular_param_count(sig)
+            && crate::types::signatures::variadic_param_index(sig)
+                .and_then(|variadic| sig.ref_params.get(variadic))
+                .copied()
+                .unwrap_or(false);
+        // By-reference arguments stay places, on the receiver and key they have at this point.
+        if ref_param_binding(sig, earlier, &arg).is_some() || variadic_reference {
+            let place = value_of(&arg);
+            let stable = match &place.kind {
+                ExprKind::PropertyAccess { .. } => stabilize_property_receiver_place(ctx, &place),
+                ExprKind::ArrayAccess { .. } => stabilize_place(ctx, &place),
+                _ => continue,
+            };
+            call_args[earlier] = renamed_argument(&arg, stable);
+            changed = true;
+            continue;
+        }
+        let value = value_of(&arg);
+        let lowered = lower_expr(ctx, &value);
+        // The store takes its own owner of the value and retires a temporary one.
+        let ty = ctx.builder.value_php_type(lowered.value);
+        let temp = ctx.declare_synthetic_php_local(ty.clone());
+        ctx.store_local(&temp, lowered, ty, Some(value.span));
+        call_args[earlier] = renamed_argument(&arg, Expr::new(ExprKind::Variable(temp), value.span));
+        changed = true;
+    }
+    changed
+}
+
+/// Returns true when resolving a place calls code: its receiver or key is not already a value.
+fn place_runs_code(place: &Expr) -> bool {
+    let settled = |expr: &Expr| {
+        matches!(
+            expr.kind,
+            ExprKind::Variable(_)
+                | ExprKind::This
+                | ExprKind::IntLiteral(_)
+                | ExprKind::StringLiteral(_)
+        )
+    };
+    match &place.kind {
+        ExprKind::PropertyAccess { object, .. } => !settled(object),
+        ExprKind::ArrayAccess { array, index } => {
+            !settled(index) || (!settled(array) && place_runs_code(array))
+        }
+        _ => false,
+    }
+}
+
+/// Rebinds `$global->property` to a typed local holding the same object.
+///
+/// Program globals are stored as boxed cells, which hides the class that fixes the
+/// property's layout. The class the checker gave the global is checked at runtime.
+fn typed_global_receiver_place(ctx: &mut LoweringContext<'_, '_>, place: &Expr) -> Option<Expr> {
+    let target = typed_global_receiver_class(ctx, place)?;
+    let ExprKind::PropertyAccess { object, property } = &place.kind else { return None; };
+    let ExprKind::Variable(name) = &object.kind else { return None; };
+    let value = lower_expr(ctx, object);
+    // The global read lends its box; the check below releases the reference it is given.
+    let value = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(object.span));
+    let value = crate::ir_lower::object_boundaries::coerce_reference_store(
+        ctx, name, value, &target, Some(object.span),
+    );
+    let temp = ctx.declare_synthetic_php_local(target.clone());
+    ctx.store_local(&temp, value, target, Some(object.span));
+    Some(Expr::new(
+        ExprKind::PropertyAccess {
+            object: Box::new(Expr::new(ExprKind::Variable(temp), object.span)),
+            property: property.clone(),
+        },
+        place.span,
+    ))
+}
+
+/// Returns the type a static property's slot is stored as.
+fn static_property_slot_type(
+    ctx: &LoweringContext<'_, '_>, receiver: &crate::parser::ast::StaticReceiver, property: &str,
+) -> Option<PhpType> {
+    let class_name = super::static_receiver_class_name(ctx, receiver)?;
+    ctx.classes.get(class_name.as_str())?.static_properties.iter()
+        .find(|(name, _)| name == property)
+        .map(|(_, ty)| ty.clone())
+}
+
+/// Returns the PHP type of a slot, undoing the one-member union that stores an object boxed:
+/// a call that copies the property moves the object, not the box.
+fn unboxed_object_slot(ty: &PhpType) -> PhpType {
+    match ty {
+        PhpType::Union(members) if matches!(members.as_slice(), [PhpType::Object(_)]) => {
+            members[0].clone()
+        }
+        _ => ty.clone(),
     }
 }
 

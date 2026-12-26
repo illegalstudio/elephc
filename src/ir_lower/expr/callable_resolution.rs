@@ -254,6 +254,15 @@ pub(super) fn lower_static_callable_call(
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
             let sig = ctx.user_function_call_signature(&function_name);
+            // A callable string binds a by-reference property or global as a direct call does.
+            if let Some(rewrite) = sig.as_ref().and_then(|signature| {
+                ref_place_args::rewrite_direct_function_property_ref_args(ctx, signature, callback_args)
+            }) {
+                let target = StaticCallableBinding::UserFunction(function_name);
+                let result = lower_static_callable_call(ctx, target, &rewrite.args, expr);
+                ref_place_args::finish_ref_place_rewrite(ctx, rewrite, expr.span);
+                return result;
+            }
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -620,6 +629,9 @@ pub(super) fn lower_static_callable_call(
             // A callable value's method selection is not tracked here.
             let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
+            ctx.call_argument_evaluation_scopes.last_mut()
+                .expect("call evaluation scope was just opened")
+                .live_property_reference_arguments = !callback_args.iter().any(is_spread_arg);
             let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
             ctx.call_guard_dispatch = previous_dispatch;

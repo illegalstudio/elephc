@@ -9,6 +9,7 @@
 //! - Every store writes the slot's high word (the string length, or zero), which clears the
 //!   uninitialized marker a typed property without a default starts with.
 
+use crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_PREFIX;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
@@ -47,6 +48,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add x6, x6, #1");                                      // next byte
     emitter.instruction("b __rt_obj_store_prop_cmp");                           // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    // -- a shared cell's value must satisfy the property it is about to bind, as PHP checks --
+    emitter.instruction("ldrb w10, [x3, #-8]");                                 // heap kind of the incoming value
+    emitter.instruction("cmp w10, #8");                                         // is it a reference cell?
+    emitter.instruction("b.eq __rt_obj_store_prop_ref_check");                  // check it against the declaration first
+    emitter.label("__rt_obj_store_prop_bind");
     emitter.instruction("str x30, [sp, #-16]!");                                // keep the return address across the reference adapter
     emitter.instruction("bl __rt_unser_prop_cell");                             // bind a reference cell or copy its value
     emitter.instruction("ldr x30, [sp], #16");                                  // restore the return address
@@ -84,6 +90,12 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     // -- PHP widens an accepted int into a `float`/`?float` slot; retag the owned box --
     emitter.instruction("ldr x12, [x10, #24]");                                 // widen-int-to-float flag
     emitter.instruction("cbz x12, __rt_obj_store_prop_no_widen");               // most slots keep the parsed type
+    emitter.instruction("mov x15, x3");                                         // value box to check
+    emitter.instruction("str x30, [sp, #-16]!");                                // keep the return address across the check
+    emitter.instruction("bl __rt_unser_check_class");                           // does an object satisfy the named class?
+    emitter.instruction("ldr x30, [sp], #16");                                  // restore the return address
+    emitter.instruction("cbz x4, __rt_obj_store_prop_type_error");              // another class: raise PHP's TypeError
+    emitter.instruction("tbz x12, #0, __rt_obj_store_prop_no_widen");           // only a float declaration widens
     emitter.instruction("cmp x11, #0");                                         // is the boxed value an int?
     emitter.instruction("b.ne __rt_obj_store_prop_no_widen");                   // only an int widens
     emitter.instruction("ldr x9, [x3, #8]");                                    // integer payload
@@ -292,6 +304,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("str x0, [x4]");                                        // publish the possibly grown hash
     emitter.instruction("ldp x29, x30, [sp], #96");                             // close the frame
     emitter.instruction("ret");                                                 // property stored in the dynamic-property hash
+    emit_reference_check(emitter);
     emitter.label("__rt_obj_store_prop_ignore");
     emitter.instruction("mov x0, x3");                                          // hand the ignored value box to the context owner
     emitter.instruction("b __rt_unserialize_defer_data");                       // keep the unclaimed value alive until the decode completes
@@ -328,6 +341,84 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("ldp x19, x20, [sp, #16]");                             // restore the temporaries
     emitter.instruction("ldp x29, x30, [sp], #48");                             // close the conversion frame
     emitter.instruction("ret");                                                 // return the converted array
+}
+
+/// Emits the out-of-line check a shared reference cell passes before a typed property binds it.
+///
+/// Branches back to `__rt_obj_store_prop_bind`, or releases the cell reference the property
+/// took and raises the hydration `TypeError`.
+fn emit_reference_check(emitter: &mut Emitter) {
+    emitter.label("__rt_obj_store_prop_ref_check");
+    emitter.instruction("ldr x10, [x14, #24]");                                 // row value tag and storage flags
+    emitter.instruction("and x10, x10, #255");                                  // value tag of the slot
+    emitter.instruction(&format!("cmp x10, #{NULL_ONLY_PROPERTY_TAG}"));        // does the slot store nothing?
+    emitter.instruction("b.eq __rt_obj_store_prop_bind");                       // there is no declaration to check
+    emitter.instruction("ldr x15, [x3]");                                       // value box the cell holds
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_class_serpdiag_ptrs");
+    emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // diagnostic rows for this class
+    emitter.instruction("mov x11, #32");                                        // diagnostic row stride
+    emitter.instruction("madd x10, x13, x11, x10");                             // row of this property
+    emitter.instruction("ldr x12, [x10, #16]");                                 // accepted boxed value tags
+    emitter.instruction("ldr x11, [x15]");                                      // shared value tag
+    emitter.instruction("mov x4, #1");                                          // probe bit
+    emitter.instruction("lsl x4, x4, x11");                                     // tag bit
+    emitter.instruction("tst x12, x4");                                         // is the tag accepted?
+    emitter.instruction("b.ne __rt_obj_store_prop_ref_accepted");               // yes
+    emitter.instruction(&format!("tst x12, #{SERPROP_FALSE_ONLY_BIT}"));        // does the type admit only `false` of the booleans?
+    emitter.instruction("b.eq __rt_obj_store_prop_ref_refused");                // no: refuse the value
+    emitter.instruction("cmp x11, #3");                                         // is it a bool?
+    emitter.instruction("b.ne __rt_obj_store_prop_ref_refused");                // only a bool can be `false`
+    emitter.instruction("ldr x4, [x15, #8]");                                   // bool payload
+    emitter.instruction("cbnz x4, __rt_obj_store_prop_ref_refused");            // `true` is not `false`
+    emitter.label("__rt_obj_store_prop_ref_accepted");
+    emitter.instruction("ldr x12, [x10, #24]");                                 // widen-int-to-float flag
+    emitter.instruction("cbz x12, __rt_obj_store_prop_bind");                   // the value keeps its type
+    emitter.instruction("str x30, [sp, #-16]!");                                // keep the return address across the check
+    emitter.instruction("bl __rt_unser_check_class");                           // does an object satisfy the named class?
+    emitter.instruction("ldr x30, [sp], #16");                                  // restore the return address
+    emitter.instruction("cbz x4, __rt_obj_store_prop_ref_refused");             // another class: refuse the value
+    emitter.instruction("tbz x12, #0, __rt_obj_store_prop_bind");               // only a float declaration widens
+    emitter.instruction("cbnz x11, __rt_obj_store_prop_bind");                  // only an int widens
+    emitter.instruction("ldr x4, [x3, #48]");                                   // first property already holding the cell
+    emitter.instruction("cbnz x4, __rt_obj_store_prop_ref_converted");          // PHP refuses to convert its value
+    emitter.instruction("ldr x4, [x15, #8]");                                   // integer payload
+    emitter.instruction("scvtf d0, x4");                                        // convert to float
+    emitter.instruction("str d0, [x15, #8]");                                   // widen the shared value in place
+    emitter.instruction("mov x4, #2");                                          // runtime tag 2 = float
+    emitter.instruction("str x4, [x15]");                                       // retag the shared value
+    emitter.instruction("b __rt_obj_store_prop_bind");                          // bind the property
+    emitter.label("__rt_obj_store_prop_ref_converted");
+    emitter.instruction("sub sp, sp, #48");                                     // keep the box, the cell and the message text
+    emitter.instruction("stp x15, x3, [sp]");                                   // value box and its cell
+    emitter.instruction("mov x0, x4");                                          // the first source
+    emitter.instruction("mov x1, x10");                                         // this property's diagnostic row
+    emitter.instruction("bl __rt_reference_widen_suffix");                      // describe both properties
+    emitter.instruction("stp x1, x2, [sp, #16]");                               // keep the message suffix
+    emitter.instruction("ldr x0, [sp]");                                        // the error path releases one reference to the box
+    emitter.instruction("bl __rt_incref");                                      // give it one; the cell keeps its own
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the cell reference this property took
+    emitter.instruction("bl __rt_decref_any");                                  // the property never binds, so release it
+    emitter.instruction("ldr x7, [sp]");                                        // box for the helper to release
+    emitter.instruction("ldp x4, x5, [sp, #16]");                               // message suffix
+    emitter.instruction("add sp, sp, #48");                                     // release the spills
+    emitter.instruction("mov x0, #0");                                          // the refused value is an int
+    emitter.instruction("ldr x1, [x7, #8]");                                    // its payload
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_reference_widen_prefix");
+    emitter.instruction(&format!("mov x3, #{}", REFERENCE_WIDEN_PREFIX.len())); // prefix byte length
+    emitter.instruction("mov x6, #0");                                          // no bool to spell
+    emitter.instruction("b __rt_unser_throw_property_type_error");              // raise PHP's TypeError
+    emitter.label("__rt_obj_store_prop_ref_refused");
+    emitter.instruction("sub sp, sp, #32");                                     // keep the registers the error path reads
+    emitter.instruction("stp x9, x13, [sp]");                                   // class id and row index
+    emitter.instruction("stp x15, x3, [sp, #16]");                              // rejected value box and its cell
+    emitter.instruction("mov x0, x15");                                         // the error path releases one reference to the box
+    emitter.instruction("bl __rt_incref");                                      // give it one; the cell keeps its own
+    emitter.instruction("ldr x0, [sp, #24]");                                   // the cell reference this property took
+    emitter.instruction("bl __rt_decref_any");                                  // the property never binds, so release it
+    emitter.instruction("ldp x9, x13, [sp]");                                   // restore the class id and row index
+    emitter.instruction("ldr x3, [sp, #16]");                                   // restore the rejected box
+    emitter.instruction("add sp, sp, #32");                                     // release the spills
+    emitter.instruction("b __rt_obj_store_prop_type_error");                    // raise PHP's TypeError
 }
 
 /// Emits the AArch64 leaf key parser `__rt_unser_key`.

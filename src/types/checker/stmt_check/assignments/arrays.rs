@@ -35,6 +35,7 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
     checker.record_reference_alias_root(inner);
     checker.record_ref_assign_alias_root(inner);
     checker.active_ref_params.insert(name.clone());
+    checker.binds_element_references = true;
 }
 
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.

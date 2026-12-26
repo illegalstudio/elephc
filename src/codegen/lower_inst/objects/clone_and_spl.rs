@@ -43,7 +43,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
                 CodegenIrError::unsupported(format!("unknown class {}", class_name))
             })?;
         let retained_offsets = cloned_property_retain_offsets(class_info);
-        let owned_reference_property_offsets = owned_reference_property_offsets(class_info);
+        let owned_reference_property_offsets = owned_reference_property_offsets(ctx.module, class_info);
         (
             class_info.class_id,
             class_info.properties.len(),

@@ -204,7 +204,10 @@ answer `false`, where PHP answers `''` and `'EGPCS'`.
   body (e.g. a JSON payload). An empty body returns `false`.
 
 A superglobal can be aliased (`$session = &$_SESSION`) and passed to a by-reference parameter
-in any scope: writes through the alias or the parameter reach the superglobal. Putting such a
+in any scope: writes through the alias or the parameter reach the superglobal. While a typed
+(`array` or `mixed`) by-reference parameter holds it, every read of the superglobal sees the
+parameter's writes, including when an `=&` alias of it also goes to an array function taking its
+argument by reference (`sort($session)`). A superglobal only holds an array. Putting such a
 reference inside an array or a property (`['s' => &$_SESSION]`) still stores a copy, as it does
 for any other global variable.
 

@@ -88,6 +88,29 @@ pub(super) fn lower_arg_with_signature(
     value
 }
 
+/// Binds a hidden alias to the program-global cell behind a `global` variable passed by
+/// reference from a function, so the callee reads and writes the global itself.
+///
+/// Returns `None` when the argument is not such a variable or the parameter does not take the
+/// boxed cell the global symbol holds.
+fn global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) -> Option<String> {
+    let ExprKind::Variable(name) = &arg.kind else { return None; };
+    if ctx.in_main
+        || !ctx.local_uses_global_storage(name)
+        || ctx.should_load_from_eval_scope(name)
+        || ctx.global_alias_type(name) != PhpType::Mixed
+        // By-reference object parameters take the boxed cell too.
+        || !matches!(sig.params.get(index)?.1.codegen_repr(), PhpType::Mixed | PhpType::Object(_))
+    {
+        return None;
+    }
+    let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+    ctx.alias_local_ref_cell(&alias, name, Some(arg.span));
+    Some(alias)
+}
+
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
 fn lower_signature_argument(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
@@ -97,16 +120,36 @@ fn lower_signature_argument(
         && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
             scope.live_property_reference_arguments && scope.expression_depth == ctx.expression_depth)
         && sig.params.get(index).is_some_and(|(_, ty)|
-            super::ref_place_args::live_mixed_property_argument(ctx, arg, ty))
+            super::ref_place_args::live_property_argument(ctx, arg, ty))
     {
-        let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
-        let owner = ctx.declare_ref_cell_owner(&alias, PhpType::Mixed);
-        ctx.builder.mark_reference_argument_owner(owner);
-        // Receiver cleanup can throw after the cell binds, including into a same-frame catch.
-        publish_scoped_ref_receiver_alias(ctx, &alias, arg.span);
-        lower_ref_assign_property(ctx, &alias, arg, arg.span);
+        // A by-reference object parameter reads a boxed cell, which is how the slot stores it.
+        let cell_ty = match &sig.params[index].1 {
+            ty @ PhpType::Object(_) => PhpType::Union(vec![ty.clone()]),
+            ty => ty.clone(),
+        };
+        let alias = ctx.declare_synthetic_php_local(cell_ty.clone());
+        if matches!(arg.kind, ExprKind::StaticPropertyAccess { .. }) {
+            // The static symbol is the storage itself and outlives the call.
+            lower_ref_assign_static_property(ctx, &alias, arg, arg.span);
+        } else {
+            let owner = ctx.declare_ref_cell_owner(&alias, cell_ty);
+            ctx.builder.mark_reference_argument_owner(owner);
+            // Receiver cleanup can throw after the cell binds, including into a same-frame catch.
+            publish_scoped_ref_receiver_alias(ctx, &alias, arg.span);
+            lower_ref_assign_property(ctx, &alias, arg, arg.span);
+        }
         let variable = Expr::new(ExprKind::Variable(alias), arg.span);
         return lower_arg_with_signature(ctx, sig, index, &variable);
+    }
+    // Builtins mutate a global through their own write-back; only compiled callees need the cell.
+    if sig.ref_params.get(index).copied().unwrap_or(false)
+        && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
+            scope.live_property_reference_arguments && scope.expression_depth == ctx.expression_depth)
+    {
+        if let Some(alias) = global_reference_argument(ctx, sig, index, arg) {
+            let variable = Expr::new(ExprKind::Variable(alias), arg.span);
+            return lower_arg_with_signature(ctx, sig, index, &variable);
+        }
     }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && is_native_selection_reference_argument(ctx, arg)
@@ -345,7 +388,7 @@ fn lower_signature_argument(
                 .local_slots
                 .get(name)
                 .is_none_or(|slot| !ctx.slot_is_initialized(*slot));
-            if uninitialized && !ctx.local_uses_global_storage(name) {
+            if uninitialized && ctx.local_can_own_reference_cell(name) {
                 let null = crate::ir_lower::expr::scalar_literals::lower_boxed_null(ctx, arg);
                 ctx.store_local(name, null, PhpType::Mixed, Some(arg.span));
                 ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
@@ -749,7 +792,7 @@ fn promote_boxed_reference_local_argument(
         || !sig
             .params
             .get(index)
-            .is_some_and(|(_, ty)| boxed_reference_param_type(ty))
+            .is_some_and(|(_, ty)| boxed_reference_param_type(ty) || widened_reference_param_type(ty))
     {
         return;
     }
@@ -757,6 +800,7 @@ fn promote_boxed_reference_local_argument(
         return;
     };
     if !ctx.boxed_reference_promotion_is_authorized(name, arg.span)
+        && !widened_reference_param_type(&sig.params[index].1)
         && ctx.local_type(name) != PhpType::Mixed
         && !constructor_argument_owns_mixed_reference(ctx, index)
     {
@@ -768,6 +812,15 @@ fn promote_boxed_reference_local_argument(
 
         ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
     }
+}
+
+/// Returns true for a shape only `boxed_property_type` builds: a declared type the checker
+/// widened after it had visited the calls, so no call site was authorized. The callee must still
+/// write the caller's own local, also when it throws.
+pub(super) fn widened_reference_param_type(ty: &PhpType) -> bool {
+    let PhpType::Union(members) = ty else { return false; };
+    members.len() == 1
+        || members.iter().filter(|member| matches!(member, PhpType::Void)).count() > 1
 }
 
 /// Gives a whole local the inline nullable tagged cell a `?int &$v` parameter binds.

@@ -143,3 +143,21 @@ function nextTicket(): int
     return $counter;
 }
 echo nextTicket(), ", ", nextTicket(), "\n"; // 101, 102
+
+// --- A typed property bound to a reference parameter is written in place ---
+class Tally
+{
+    public int $total = 0;
+}
+function refill(mixed &$value): void
+{
+    try {
+        $value = "nope";         // refused here, like PHP
+    } catch (TypeError $error) {
+        echo "refused\n";
+    }
+    $value = "41";               // converted to int(41) at once
+}
+$tally = new Tally();
+refill($tally->total);
+echo $tally->total, "\n";        // 41

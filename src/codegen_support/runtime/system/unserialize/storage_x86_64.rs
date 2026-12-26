@@ -9,6 +9,7 @@
 //! - Every store writes the slot's high word (the string length, or zero), which clears the
 //!   uninitialized marker a typed property without a default starts with.
 
+use crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_PREFIX;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::UNSER_PROPERTY_ASSIGN_PREFIX;
 use crate::codegen_support::sentinels::{
@@ -61,6 +62,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add r8, 1");                                           // next byte
     emitter.instruction("jmp __rt_obj_store_prop_cmp");                         // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    // -- a shared cell's value must satisfy the property it is about to bind, as PHP checks --
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // incoming value
+    emitter.instruction("cmp BYTE PTR [rsi - 8], 8");                           // is it a reference cell?
+    emitter.instruction("je __rt_obj_store_prop_ref_check");                    // check it against the declaration first
+    emitter.label("__rt_obj_store_prop_bind");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // object pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // value box or reference cell
     emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // matched property row
@@ -104,6 +110,11 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     // -- PHP widens an accepted int into a `float`/`?float` slot; retag the owned box --
     emitter.instruction("cmp QWORD PTR [r10 + 24], 0");                         // widen-int-to-float flag
     emitter.instruction("je __rt_obj_store_prop_no_widen");                     // most slots keep the parsed type
+    emitter.instruction("call __rt_unser_check_class");                         // does an object satisfy the named class?
+    emitter.instruction("test r8, r8");                                         // check result
+    emitter.instruction("jz __rt_obj_store_prop_type_error");                   // another class: refuse the value
+    emitter.instruction("test QWORD PTR [r10 + 24], 1");                        // does the declaration widen an int?
+    emitter.instruction("jz __rt_obj_store_prop_no_widen");                     // only a float declaration widens
     emitter.instruction("test rax, rax");                                       // is the boxed value an int?
     emitter.instruction("jnz __rt_obj_store_prop_no_widen");                    // only an int widens
     emitter.instruction("mov r8, QWORD PTR [r9 + 8]");                          // integer payload
@@ -342,6 +353,7 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 96");                                         // deallocate the store frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the caller
+    emit_reference_check(emitter);
 
     // -- __rt_hash_to_indexed_array(rdi=hash) -> rax=indexed array: rebuild a parsed
     // hash (boxed-Mixed values) as a native value_type-7 indexed array. --
@@ -378,6 +390,88 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 32");                                         // close the conversion frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the converted array
+}
+
+/// Emits the out-of-line check a shared reference cell passes before a typed property binds it.
+///
+/// Branches back to `__rt_obj_store_prop_bind`, or releases the cell reference the property
+/// took and raises the hydration `TypeError`.
+fn emit_reference_check(emitter: &mut Emitter) {
+    emitter.label("__rt_obj_store_prop_ref_check");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // matched property row
+    emitter.instruction("mov rax, QWORD PTR [rax + 24]");                       // row value tag and storage flags
+    emitter.instruction("and rax, 255");                                        // value tag of the slot
+    emitter.instruction(&format!("cmp rax, {NULL_ONLY_PROPERTY_TAG}"));         // does the slot store nothing?
+    emitter.instruction("je __rt_obj_store_prop_bind");                         // there is no declaration to check
+    emitter.instruction("mov r9, QWORD PTR [rsi]");                             // value box the cell holds
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // object pointer
+    emitter.instruction("mov rax, QWORD PTR [rax]");                            // class id
+    emitter.instruction("lea r10, [rip + _class_serpdiag_ptrs]");               // diagnostic pointer table
+    emitter.instruction("mov r10, QWORD PTR [r10 + rax * 8]");                  // diagnostic rows for this class
+    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // row index
+    emitter.instruction("imul rax, rax, 32");                                   // diagnostic row stride
+    emitter.instruction("add r10, rax");                                        // row of this property
+    emitter.instruction("mov r11, QWORD PTR [r10 + 16]");                       // accepted boxed value tags
+    emitter.instruction("mov rax, QWORD PTR [r9]");                             // shared value tag
+    emitter.instruction("mov rcx, rax");                                        // shift count
+    emitter.instruction("mov r8, 1");                                           // probe bit
+    emitter.instruction("shl r8, cl");                                          // tag bit
+    emitter.instruction("test r11, r8");                                        // is the tag accepted?
+    emitter.instruction("jnz __rt_obj_store_prop_ref_accepted");                // yes
+    emitter.instruction(&format!("test r11, {SERPROP_FALSE_ONLY_BIT}"));        // does the type admit only `false` of the booleans?
+    emitter.instruction("jz __rt_obj_store_prop_ref_refused");                  // no: refuse the value
+    emitter.instruction("cmp rax, 3");                                          // is it a bool?
+    emitter.instruction("jne __rt_obj_store_prop_ref_refused");                 // only a bool can be `false`
+    emitter.instruction("cmp QWORD PTR [r9 + 8], 0");                           // bool payload
+    emitter.instruction("jne __rt_obj_store_prop_ref_refused");                 // `true` is not `false`
+    emitter.label("__rt_obj_store_prop_ref_accepted");
+    emitter.instruction("cmp QWORD PTR [r10 + 24], 0");                         // widen-int-to-float flag
+    emitter.instruction("je __rt_obj_store_prop_bind");                         // the value keeps its type
+    emitter.instruction("call __rt_unser_check_class");                         // does an object satisfy the named class?
+    emitter.instruction("test r8, r8");                                         // check result
+    emitter.instruction("jz __rt_obj_store_prop_ref_refused");                  // another class: refuse the value
+    emitter.instruction("test QWORD PTR [r10 + 24], 1");                        // does the declaration widen an int?
+    emitter.instruction("jz __rt_obj_store_prop_bind");                         // only a float declaration widens
+    emitter.instruction("test rax, rax");                                       // is it an int?
+    emitter.instruction("jnz __rt_obj_store_prop_bind");                        // only an int widens
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // the shared cell
+    emitter.instruction("cmp QWORD PTR [rax + 48], 0");                         // does a property already hold it?
+    emitter.instruction("jne __rt_obj_store_prop_ref_converted");               // PHP refuses to convert its value
+    emitter.instruction("cvtsi2sd xmm0, QWORD PTR [r9 + 8]");                   // convert to float
+    emitter.instruction("movsd QWORD PTR [r9 + 8], xmm0");                      // widen the shared value in place
+    emitter.instruction("mov QWORD PTR [r9], 2");                               // retag the shared value
+    emitter.instruction("jmp __rt_obj_store_prop_bind");                        // bind the property
+    emitter.label("__rt_obj_store_prop_ref_converted");
+    emitter.instruction("sub rsp, 32");                                         // keep the box and the message text
+    emitter.instruction("mov QWORD PTR [rsp], r9");                             // value box
+    emitter.instruction("mov rdi, QWORD PTR [rax + 48]");                       // the first source
+    emitter.instruction("mov rsi, r10");                                        // this property's diagnostic row
+    emitter.instruction("call __rt_reference_widen_suffix");                    // describe both properties
+    emitter.instruction("mov QWORD PTR [rsp + 8], rax");                        // keep the message suffix
+    emitter.instruction("mov QWORD PTR [rsp + 16], rdx");                       // and its length
+    emitter.instruction("mov rax, QWORD PTR [rsp]");                            // the error path releases one reference to the box
+    emitter.instruction("call __rt_incref");                                    // give it one; the cell keeps its own
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // the cell reference this property took
+    emitter.instruction("call __rt_decref_any");                                // the property never binds, so release it
+    emitter.instruction("mov r11, QWORD PTR [rsp]");                            // box for the helper to release
+    emitter.instruction("mov r8, QWORD PTR [rsp + 8]");                         // message suffix
+    emitter.instruction("mov r9, QWORD PTR [rsp + 16]");                        // and its length
+    emitter.instruction("xor eax, eax");                                        // the refused value is an int
+    emitter.instruction("mov rdi, QWORD PTR [r11 + 8]");                        // its payload
+    crate::codegen_support::abi::emit_symbol_address(emitter, "rsi", "_reference_widen_prefix");
+    emitter.instruction(&format!("mov rdx, {}", REFERENCE_WIDEN_PREFIX.len())); // prefix byte length
+    emitter.instruction("xor r10d, r10d");                                      // no bool to spell
+    emitter.instruction("add rsp, 128");                                        // drop the spills and the store frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("jmp __rt_unser_throw_property_type_error");            // raise PHP's TypeError
+    emitter.label("__rt_obj_store_prop_ref_refused");
+    emitter.instruction("mov rax, r9");                                         // the error path releases one reference to the box
+    emitter.instruction("call __rt_incref");                                    // give it one; the cell keeps its own
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // the cell reference this property took
+    emitter.instruction("mov r9, QWORD PTR [rax]");                             // rejected value box
+    emitter.instruction("mov QWORD PTR [rbp - 32], r9");                        // the error path reports and releases this box
+    emitter.instruction("call __rt_decref_any");                                // the property never binds, so release the cell reference
+    emitter.instruction("jmp __rt_obj_store_prop_type_error");                  // raise PHP's TypeError
 }
 
 /// Emits the x86_64 leaf key parser `__rt_unser_key`.

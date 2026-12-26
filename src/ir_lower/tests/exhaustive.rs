@@ -135,6 +135,7 @@ fn dummy_check_result() -> CheckResult {
         program_can_hydrate_objects: false,
         program_names_unserialize: false,
         program_names_output_observer: false,
+        widened_ref_param_types: Vec::new(),
         native_defined_constants: Default::default(),
         define_storage: Default::default(),
         define_types: Default::default(),

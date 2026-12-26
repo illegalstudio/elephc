@@ -1055,6 +1055,11 @@ of widened:
   receiver and its other aliases are untouched. Rejecting every `Mixed` receiver instead
   would break the compatible classes that reach the same function.
 
+A `mixed` by-reference parameter that receives a property from a receiver of no single known
+class binds through `LoadPropRefCellOrNull` instead: a class storing a boxed reference cell
+hands it over, and any other receiver (`stdClass`, a dynamic property) gets a fresh cell whose
+value is written back after the call. A receiver that is not an object throws first.
+
 Compatibility is representation, not identity: two object classes share one pointer
 layout and are interchangeable here, while container element layouts are part of the
 payload and are compared recursively.

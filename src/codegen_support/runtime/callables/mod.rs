@@ -16,12 +16,14 @@ mod descriptor_release;
 mod invoke_owned_args;
 mod invoker_exit;
 mod named_parameter_errors;
+mod param_by_ref;
 
 pub(crate) use invoker_exit::{
     emit_invoker_exits, invoker_exit_arg_regs, INVOKER_EXIT_ESCAPE, INVOKER_EXIT_MAX_OWNERS,
     INVOKER_EXIT_NORMAL,
 };
 pub(crate) use closure_bind::emit_closure_bind;
+pub(crate) use param_by_ref::emit_callable_param_by_ref;
 pub(crate) use closure_copy::{emit_callable_closure_copy, emit_callable_closure_from_owned};
 pub(crate) use descriptor_release::emit_callable_descriptor_release;
 pub(crate) use function_exists::emit_function_exists_lookup;

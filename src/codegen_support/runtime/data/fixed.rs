@@ -147,6 +147,7 @@ pub(crate) fn emit_runtime_data_fixed(
             message.replace('\n', "\\n"),
         ));
     }
+    out.push_str(".globl _superglobal_array_msg\n_superglobal_array_msg:\n    .ascii \"Fatal error: a request superglobal can only hold an array\\n\"\n");
     out.push_str(".globl _unser_depth_msg\n_unser_depth_msg:\n    .ascii \"Fatal error: maximum unserialize depth exceeded\\n\"\n");
     out.push_str(&comm_directive("_unser_allowed_mode", 8, target));
     out.push_str(&comm_directive("_unser_allowed_list", 8, target));
@@ -253,6 +254,15 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _unser_property_assign_prefix\n_unser_property_assign_prefix:\n    .ascii {UNSER_PROPERTY_ASSIGN_PREFIX:?}\n"
     ));
+    for (symbol, text) in [
+        ("_reference_source_and", crate::codegen_support::runtime::reference_cells::REFERENCE_SOURCE_AND),
+        ("_reference_source_conflict", crate::codegen_support::runtime::reference_cells::REFERENCE_SOURCE_CONFLICT),
+        ("_reference_widen_prefix", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_PREFIX),
+        ("_reference_widen_held", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_HELD),
+        ("_reference_widen_against", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_AGAINST),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
+    }
     out.push_str(".globl _incomplete_class_name\n_incomplete_class_name:\n    .ascii \"__PHP_Incomplete_Class\"\n");
     // `{pointer, length}` rows naming a rejected SPL offset's type, the shape of
     // `_class_name_entries`; see `runtime::spl::offset_convert`.
@@ -636,6 +646,9 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!("    .quad _ctype_prefix_{kind}\n    .quad {}\n", prefix.len()));
     }
     out.push_str(&comm_directive("_exc_value", 8, target));
+    out.push_str(&comm_directive("_reference_strict_store", 8, target));
+    out.push_str(&comm_directive("_reference_guard_release", 8, target));
+    out.push_str(&comm_directive("_reference_multi_cell", 8, target));
     out.push_str(&comm_directive("_fiber_current", 8, target));
     out.push_str(&comm_directive("_magic_set_guard_head", 8, target));
     out.push_str(&comm_directive("_fiber_main_saved_sp", 8, target));

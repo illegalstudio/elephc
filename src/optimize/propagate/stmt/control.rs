@@ -152,9 +152,13 @@ pub(super) fn propagate_foreach_stmt(
         // Writes through the by-ref value var mutate the array without a
         // visible local write — including after the loop, through the value
         // var's lingering alias to the last element — so the array root must
-        // never carry a fact again. The value var itself needs no mark: its
-        // own value facts stay accurate. (`safe_foreach_env` already removed
-        // the root's current fact from the loop environment.)
+        // never carry a fact again. (`safe_foreach_env` already removed the
+        // root's current fact from the loop environment.) The value var needs
+        // no mark unless an element can be a typed property's cell, where a
+        // write converts the value or throws.
+        if super::typed_shared_cells() {
+            super::mark_reference_volatile(&value_var);
+        }
         if let Some(root) = lvalue_root(&array) {
             super::mark_reference_volatile(root);
         }

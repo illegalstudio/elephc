@@ -955,11 +955,15 @@ identity is preserved. This is the same machinery used to persist `Phar` global 
 
 `unserialize()` also rebuilds PHP references from `R:<index>;`: the value at that index and the
 place holding the `R:` share one reference, so a write through either is seen by both. This works
-for array entries, `stdClass` properties and untyped or `mixed` properties, including an object
-that references itself from its own properties, and `serialize()` writes the `R:` again. A typed
-property receives a copy of the value. `unset()` of a bound property removes that property and
-leaves the other places their value. A repeated array key or property name replaces the earlier
-binding instead of writing through it, as in PHP.
+for array entries, `stdClass` properties and declared or undeclared properties, including an
+object that references itself from its own properties, and `serialize()` writes the `R:` again. A
+typed property keeps its type on the shared reference: a value of another type is refused while
+the data is read, and a later write through any alias converts or throws `TypeError` as PHP does.
+A `readonly`, hooked or asymmetric-visibility property receives a copy of the value instead. A program that calls
+`unserialize()` stores its typed properties boxed, which makes reading and writing them slower.
+`unset()` of a bound property removes that property and leaves the other places their value. A
+repeated array key or property name replaces the earlier binding instead of writing through it,
+as in PHP.
 
 **Limitations:** the deprecated `Serializable` interface (`C:` wire form) is not supported.
 

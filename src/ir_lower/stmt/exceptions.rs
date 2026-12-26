@@ -8,6 +8,7 @@
 //! - Preserves statement ordering, CFG shape, EIR effects, and ownership contracts.
 
 use super::*;
+use crate::ir_lower::context::RefBindings;
 
 /// Lowers a throwing statement into a terminator.
 pub(super) fn lower_throw(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) {
@@ -78,6 +79,9 @@ pub(super) fn lower_try_catch(
     // `try` is nested in; recording the depth is what tells `terminate_throw` which loops it
     // really leaves (issue #690).
     ctx.push_try_loop_depth();
+    // The handler and each `catch` start with the bindings the `try` started with.
+    let split_ref_bindings = ctx.ref_bindings_snapshot();
+    let mut ends = Vec::new();
     lower_block(ctx, try_body);
     ctx.pop_try_loop_depth();
     pop_finally_frame_if_active(ctx, depth);
@@ -85,12 +89,16 @@ pub(super) fn lower_try_catch(
         emit_try_pop_handler(ctx, handler_token, span);
         branch_to(ctx, after_block);
         after_reachable = true;
+        ends.push(ctx.ref_bindings_snapshot());
     }
 
     ctx.builder.position_at_end(handler_block);
     ctx.clear_static_callable_locals();
+    ctx.restore_ref_bindings(split_ref_bindings.clone());
     emit_try_pop_handler(ctx, handler_token, span);
-    after_reachable |= lower_catch_dispatch(ctx, catches, after_block, span);
+    after_reachable |=
+        lower_catch_dispatch(ctx, catches, after_block, &split_ref_bindings, &mut ends, span);
+    ctx.join_ref_bindings(split_ref_bindings, ends);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -153,6 +161,9 @@ pub(super) fn lower_try_catch_finally(
     );
     // See the twin in `lower_try_catch`: the handler is active for this body only.
     ctx.push_try_loop_depth();
+    // Every copy of the finalizer and each `catch` start with the bindings the `try` started with.
+    let split_ref_bindings = ctx.ref_bindings_snapshot();
+    let mut ends = Vec::new();
     lower_block(ctx, try_body);
     ctx.pop_try_loop_depth();
     pop_finally_frame_if_active(ctx, depth);
@@ -167,6 +178,7 @@ pub(super) fn lower_try_catch_finally(
         if !ctx.builder.insertion_block_is_terminated() {
             branch_to(ctx, after_block);
             after_reachable = true;
+            ends.push(ctx.ref_bindings_snapshot());
         }
     }
 
@@ -174,9 +186,12 @@ pub(super) fn lower_try_catch_finally(
     ctx.restore_local_types(handler_types);
     ctx.restore_initialized_slots(handler_initialized);
     ctx.clear_static_callable_locals();
+    ctx.restore_ref_bindings(split_ref_bindings.clone());
     emit_try_pop_handler(ctx, handler_token, span);
-    after_reachable |=
-        lower_catch_dispatch_with_finally(ctx, catches, after_block, finally_body, span);
+    after_reachable |= lower_catch_dispatch_with_finally(
+        ctx, catches, after_block, finally_body, &split_ref_bindings, &mut ends, span,
+    );
+    ctx.join_ref_bindings(split_ref_bindings, ends);
     ctx.builder.position_at_end(after_block);
     if !after_reachable {
         ctx.builder.terminate(Terminator::Unreachable);
@@ -200,6 +215,8 @@ pub(super) fn lower_catch_dispatch(
     ctx: &mut LoweringContext<'_, '_>,
     catches: &[CatchClause],
     after_block: BlockId,
+    split_ref_bindings: &RefBindings,
+    ends: &mut Vec<RefBindings>,
     span: Span,
 ) -> bool {
     let mut after_reachable = false;
@@ -208,6 +225,7 @@ pub(super) fn lower_catch_dispatch(
     for catch in catches {
         ctx.restore_local_types(dispatch_types.clone());
         ctx.restore_initialized_slots(dispatch_initialized.clone());
+        ctx.restore_ref_bindings(split_ref_bindings.clone());
         let catch_body = ctx.builder.create_named_block("try.catch_body", Vec::new());
         let next_catch = ctx.builder.create_named_block("try.catch_next", Vec::new());
         lower_catch_match(ctx, catch, catch_body, next_catch, span);
@@ -217,6 +235,7 @@ pub(super) fn lower_catch_dispatch(
         if !ctx.builder.insertion_block_is_terminated() {
             branch_to(ctx, after_block);
             after_reachable = true;
+            ends.push(ctx.ref_bindings_snapshot());
         }
         ctx.clear_static_callable_locals();
         ctx.builder.position_at_end(next_catch);
@@ -236,6 +255,8 @@ pub(super) fn lower_catch_dispatch_with_finally(
     catches: &[CatchClause],
     after_block: BlockId,
     finally_body: &[Stmt],
+    split_ref_bindings: &RefBindings,
+    ends: &mut Vec<RefBindings>,
     span: Span,
 ) -> bool {
     let mut after_reachable = false;
@@ -244,6 +265,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
     for catch in catches {
         ctx.restore_local_types(dispatch_types.clone());
         ctx.restore_initialized_slots(dispatch_initialized.clone());
+        ctx.restore_ref_bindings(split_ref_bindings.clone());
         let catch_body = ctx.builder.create_named_block("try.catch_body", Vec::new());
         let next_catch = ctx.builder.create_named_block("try.catch_next", Vec::new());
         lower_catch_match(ctx, catch, catch_body, next_catch, span);
@@ -287,12 +309,14 @@ pub(super) fn lower_catch_dispatch_with_finally(
             if !ctx.builder.insertion_block_is_terminated() {
                 branch_to(ctx, after_block);
                 after_reachable = true;
+                ends.push(ctx.ref_bindings_snapshot());
             }
         }
         ctx.clear_static_callable_locals();
         ctx.builder.position_at_end(body_handler);
         ctx.restore_local_types(unwind_types);
         ctx.restore_initialized_slots(unwind_initialized);
+        ctx.restore_ref_bindings(split_ref_bindings.clone());
         emit_try_pop_handler(ctx, body_token, span);
         lower_finally_with_pending_exception(ctx, finally_body, span);
         ctx.clear_static_callable_locals();
@@ -302,6 +326,7 @@ pub(super) fn lower_catch_dispatch_with_finally(
     // No catch matched: the finalizer runs with the exception pending, then rethrows it.
     ctx.restore_local_types(dispatch_types);
     ctx.restore_initialized_slots(dispatch_initialized);
+    ctx.restore_ref_bindings(split_ref_bindings.clone());
     lower_finally_with_pending_exception(ctx, finally_body, span);
     after_reachable
 }

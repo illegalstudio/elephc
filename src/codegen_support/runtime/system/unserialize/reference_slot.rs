@@ -15,6 +15,7 @@
 //! - The registry owns one cell reference until the context completes; each container
 //!   that binds the cell takes its own.
 
+use crate::codegen_support::runtime::property_ref_cells::PROPERTY_REFERENCE_CELL_FLAG;
 use crate::codegen_support::sentinels::{
     SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, SERPROP_REFERENCE_PROPERTY_FLAG,
 };
@@ -22,6 +23,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits `__rt_unser_at_slot`, `__rt_unser_publish_object` and `__rt_unser_prop_cell`.
 pub(super) fn emit(emitter: &mut Emitter) {
+    super::constrained_cell::emit(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
             emit_at_slot_aarch64(emitter);
@@ -78,13 +80,7 @@ fn emit_at_slot_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x12, x13, [x11]");                                 // record the container
     emitter.instruction("ldp x12, x13, [sp, #56]");                             // key words
     emitter.instruction("stp x12, x13, [x11, #16]");                            // record the key
-    abi::emit_symbol_address(emitter, "x11", "_unser_values_ptr");
-    emitter.instruction("ldr x11, [x11]");                                      // current values buffer
-    emitter.instruction("ldr x12, [x11, x10, lsl #3]");                         // did the preflight mark this index?
-    emitter.instruction("cmp x12, #1");                                         // 1 is the R: target mark
-    emitter.instruction("b.ne __rt_unser_at_slot_plain");                       // nothing shares this value
-    emitter.instruction("mov x0, #7");                                          // the cell owns a boxed Mixed value
-    emitter.instruction("bl __rt_reference_cell_new");                          // allocate the shared cell
+    emitter.instruction("bl __rt_unser_cell_new");                              // allocate a cell that can take a property type
     emitter.instruction("str x0, [sp, #32]");                                   // keep the cell
     emitter.instruction("bl __rt_unserialize_defer_data");                      // the registry owns the first reference
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the cell
@@ -243,13 +239,7 @@ fn emit_at_slot_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r10 + 16], r11");                       // record it
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // key high word
     emitter.instruction("mov QWORD PTR [r10 + 24], r11");                       // record it
-    emitter.instruction("mov r9, QWORD PTR [rbp - 32]");                        // reload the index
-    abi::emit_symbol_address(emitter, "r10", "_unser_values_ptr");
-    emitter.instruction("mov r10, QWORD PTR [r10]");                            // current values buffer
-    emitter.instruction("cmp QWORD PTR [r10 + r9 * 8], 1");                     // did the preflight mark this index?
-    emitter.instruction("jne __rt_unser_at_slot_plain");                        // nothing shares this value
-    emitter.instruction("mov rdi, 7");                                          // the cell owns a boxed Mixed value
-    emitter.instruction("call __rt_reference_cell_new");                        // allocate the shared cell
+    emitter.instruction("call __rt_unser_cell_new");                            // allocate a cell that can take a property type
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // keep the cell
     emitter.instruction("call __rt_unserialize_defer_data");                    // the registry owns the first reference
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the cell
@@ -421,7 +411,17 @@ fn emit_prop_cell_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("tst x10, #{SERPROP_REFERENCE_PROPERTY_FLAG}")); // can this slot hold a reference?
     emitter.instruction("b.eq __rt_unser_prop_cell_inline");                    // inline storage never binds
     emitter.instruction(&format!("tst x10, #{SERPROP_MIXED_REFERENCE_PROPERTY_FLAG}")); // is it an unconstrained Mixed slot?
-    emitter.instruction("b.eq __rt_unser_prop_cell_inline");                    // typed cells, unions included, are type checked
+    emitter.instruction("b.ne __rt_unser_prop_cell_slot");                      // anything may be shared with it
+    emitter.instruction("and x10, x10, #255");                                  // value tag of the slot
+    emitter.instruction("cmp x10, #7");                                         // does it hold a boxed value?
+    emitter.instruction("b.ne __rt_unser_prop_cell_inline");                    // raw cells never bind
+    emitter.instruction("ldr x11, [x14, #16]");                                 // property byte offset
+    emitter.instruction("ldr x11, [x0, x11]");                                  // cell the slot holds now
+    emitter.instruction("cbz x11, __rt_unser_prop_cell_inline");                // no cell to carry its type
+    emitter.instruction("ldr x11, [x11, #-8]");                                 // cell header
+    emitter.instruction(&format!("tst x11, #{PROPERTY_REFERENCE_CELL_FLAG}"));  // does the cell record the declared type?
+    emitter.instruction("b.eq __rt_unser_prop_cell_inline");                    // an unrecorded typed slot takes a checked copy
+    emitter.label("__rt_unser_prop_cell_slot");
     emitter.instruction("ldr x11, [x14, #16]");                                 // property byte offset
     emitter.instruction("add x11, x0, x11");                                    // address of the slot
     emitter.instruction("str x11, [sp, #56]");                                  // keep it
@@ -436,8 +436,7 @@ fn emit_prop_cell_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr w10, [x12, #-12]");                                // owners of the current cell
     emitter.instruction("cmp w10, #1");                                         // is it shared?
     emitter.instruction("b.ls __rt_unser_prop_cell_keep");                      // a private cell takes the value as usual
-    emitter.instruction("mov x0, #7");                                          // the new cell owns a boxed Mixed value
-    emitter.instruction("bl __rt_reference_cell_new");                          // allocate it
+    emitter.instruction("bl __rt_unser_cell_new");                              // allocate a cell that can take a property type
     emitter.instruction("ldr x3, [sp, #48]");                                   // reload the parsed box
     emitter.instruction("str x3, [x0]");                                        // move it into the cell
     emitter.instruction("str x0, [sp, #48]");                                   // the cell is now the incoming value
@@ -448,6 +447,12 @@ fn emit_prop_cell_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_unser_prop_cell_bind");
     emitter.instruction("ldr x0, [sp, #64]");                                   // cell being replaced
     emitter.instruction("cbz x0, __rt_unser_prop_cell_store");                  // nothing to retire
+    emitter.instruction("ldr x1, [sp]");                                        // the object holding the property
+    emitter.instruction("ldr x2, [sp, #48]");                                   // the new cell
+    emitter.instruction("ldr x3, [sp]");                                        // the same object takes the source
+    emitter.instruction("ldr x4, [sp, #56]");                                   // address of the slot
+    emitter.instruction("sub x4, x4, x1");                                      // as an offset into the object
+    emitter.instruction("bl __rt_reference_source_transfer");                   // record the property as a source of the new cell
     emitter.instruction("ldr x0, [sp, #48]");                                   // the new cell
     emitter.instruction("bl __rt_unser_note_rebind");                           // later R: naming this property reads it
     emitter.label("__rt_unser_prop_cell_release");
@@ -497,11 +502,22 @@ fn emit_prop_cell_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish the frame
     emitter.instruction("sub rsp, 32");                                         // value, slot and old-cell spills
     emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // keep the incoming value
+    emitter.instruction("mov QWORD PTR [rbp - 32], rdi");                       // keep the object
     emitter.instruction("mov rax, QWORD PTR [rdx + 24]");                       // row value tag and storage flags
     emitter.instruction(&format!("test rax, {SERPROP_REFERENCE_PROPERTY_FLAG}")); // can this slot hold a reference?
     emitter.instruction("jz __rt_unser_prop_cell_inline");                      // inline storage never binds
     emitter.instruction(&format!("test rax, {SERPROP_MIXED_REFERENCE_PROPERTY_FLAG}")); // is it an unconstrained Mixed slot?
-    emitter.instruction("jz __rt_unser_prop_cell_inline");                      // typed cells, unions included, are type checked
+    emitter.instruction("jnz __rt_unser_prop_cell_slot");                       // anything may be shared with it
+    emitter.instruction("and rax, 255");                                        // value tag of the slot
+    emitter.instruction("cmp rax, 7");                                          // does it hold a boxed value?
+    emitter.instruction("jne __rt_unser_prop_cell_inline");                     // raw cells never bind
+    emitter.instruction("mov r8, QWORD PTR [rdx + 16]");                        // property byte offset
+    emitter.instruction("mov r8, QWORD PTR [rdi + r8]");                        // cell the slot holds now
+    emitter.instruction("test r8, r8");                                         // is there a cell to carry its type?
+    emitter.instruction("jz __rt_unser_prop_cell_inline");                      // no
+    emitter.instruction(&format!("test QWORD PTR [r8 - 8], {PROPERTY_REFERENCE_CELL_FLAG}")); // does the cell record the declared type?
+    emitter.instruction("jz __rt_unser_prop_cell_inline");                      // an unrecorded typed slot takes a checked copy
+    emitter.label("__rt_unser_prop_cell_slot");
     emitter.instruction("mov r8, QWORD PTR [rdx + 16]");                        // property byte offset
     emitter.instruction("lea r8, [rdi + r8]");                                  // address of the slot
     emitter.instruction("mov QWORD PTR [rbp - 16], r8");                        // keep it
@@ -515,8 +531,7 @@ fn emit_prop_cell_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_unser_prop_cell_keep");                        // no
     emitter.instruction("cmp DWORD PTR [r9 - 12], 1");                          // is it shared?
     emitter.instruction("jbe __rt_unser_prop_cell_keep");                       // a private cell takes the value as usual
-    emitter.instruction("mov rdi, 7");                                          // the new cell owns a boxed Mixed value
-    emitter.instruction("call __rt_reference_cell_new");                        // allocate it
+    emitter.instruction("call __rt_unser_cell_new");                            // allocate a cell that can take a property type
     emitter.instruction("mov r8, QWORD PTR [rbp - 8]");                         // reload the parsed box
     emitter.instruction("mov QWORD PTR [rax], r8");                             // move it into the cell
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // the cell is now the incoming value
@@ -528,6 +543,12 @@ fn emit_prop_cell_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // cell being replaced
     emitter.instruction("test rdi, rdi");                                       // is there one to retire?
     emitter.instruction("jz __rt_unser_prop_cell_store");                       // no
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // the object holding the property
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 8]");                        // the new cell
+    emitter.instruction("mov rcx, rsi");                                        // the same object takes the source
+    emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // address of the slot
+    emitter.instruction("sub r8, rsi");                                         // as an offset into the object
+    emitter.instruction("call __rt_reference_source_transfer");                 // record the property as a source of the new cell
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // the new cell
     emitter.instruction("call __rt_unser_note_rebind");                         // later R: naming this property reads it
     emitter.label("__rt_unser_prop_cell_release");
