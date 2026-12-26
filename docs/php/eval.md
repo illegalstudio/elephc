@@ -157,9 +157,30 @@ copy. `use (&$x)` captures write through the shared source variable, so eval
 writes are visible to the outer scope after the closure runs.
 
 Top-level eval fragments can see CLI `$argc` and `$argv`. `global $name` can
-alias compiler-known program-global storage, and `global $argc` / `global
+alias compiler-known program-global storage (a literal `eval('...')` counts as
+naming its globals, so they are always shared), and `global $argc` / `global
 $argv` inside function eval fragments alias the CLI argument globals. Unsetting
 such a local alias removes the alias without unsetting the global value.
+
+`$GLOBALS['name']` reads, writes, unsets and references the program's global,
+with literal keys and with keys computed at run time (`$GLOBALS[$n] = 1`),
+from fragments in functions, methods, closures and at the top level. A computed
+key in a literal fragment makes the compiler share every top-level variable.
+Two cases cannot reach the program's global, and throw an `Error` instead of
+using a copy:
+
+- Source known only at run time (`eval($code)`), running inside a function,
+  names a top-level variable that no compiled code shares. Mention it in
+  compiled code, for example with `global $name;` in a function.
+- Compiled code calls a function, method or closure that an earlier fragment
+  declared, and that code uses `$GLOBALS`. Calls made from within a fragment
+  work.
+
+A native function called by a fragment sees the globals as they were before the
+fragment started, and the fragment does not see that function's global writes
+until it ends. `$GLOBALS` as a whole (`count($GLOBALS)`, `foreach ($GLOBALS as
+...)`) is not available inside fragments, and `$GLOBALS[] = ...` makes the
+fragment invalid.
 
 Superglobals (`$_SERVER`, `$_ENV`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`,
 `$_REQUEST`, `$_SESSION`) resolve through the global scope from every fragment,

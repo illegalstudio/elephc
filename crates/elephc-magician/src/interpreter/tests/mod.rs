@@ -90,6 +90,7 @@ mod nested_dimension_unset;
 mod static_members;
 mod static_dimension_writes;
 mod generics;
+mod globals_access;
 mod support;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod repl;

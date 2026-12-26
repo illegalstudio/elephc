@@ -89,7 +89,7 @@ pub(crate) fn lower_main(
         PhpType::Void,
     );
     function.flags.is_main = true;
-    let mut all_global_var_names = collect_global_var_names(program);
+    let mut all_global_var_names = crate::global_decls::collect_program_global_names(program);
     all_global_var_names.extend(method_global_names.iter().cloned());
     let mut function_global_names =
         crate::ir_lower::program::collect_function_global_names(program);

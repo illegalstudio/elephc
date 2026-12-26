@@ -107,6 +107,12 @@ pub(in crate::interpreter) fn set_scope_cell(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
     let name = name.into();
+    if let Some(global) = crate::eval_ir::globals_entry_name(&name) {
+        if let Err(status) = require_reachable_globals(global, context, values) {
+            if ownership == ScopeCellOwnership::Owned { let _ = eval_release_value(context, values, cell); }
+            return Err(status);
+        }
+    }
     if let Err(status) = validate_generic_local_contracts(scope, &name, cell, context, values) {
         if ownership == ScopeCellOwnership::Owned { let _ = eval_release_value(context, values, cell); }
         return Err(status);
@@ -287,6 +293,16 @@ pub(in crate::interpreter) fn unset_scope_cell(
     name: impl Into<String>,
 ) -> Option<RuntimeCellHandle> {
     let name = name.into();
+    if crate::eval_ir::is_globals_variable(&name) {
+        // `unset($GLOBALS['x'])` removes the global itself, not a local alias of it.
+        let global_name = scope.global_alias_target(&name)?.to_string();
+        note_superglobal_unset(&global_name);
+        let global = context.global_scope_ptr()?;
+        if global == scope as *mut ElephcEvalScope {
+            return scope.unset_respecting_references(global_name);
+        }
+        return unsafe { global.as_mut() }?.unset_respecting_references(global_name);
+    }
     if scope.is_global_alias(&name) {
         scope.clear_global_alias(&name);
         return scope.unset_respecting_references(name);
@@ -296,6 +312,71 @@ pub(in crate::interpreter) fn unset_scope_cell(
         return unsafe { global.as_mut() }?.unset_respecting_references(name);
     }
     scope.unset_respecting_references(name)
+}
+
+/// Refuses an access to the global `name` through `$GLOBALS` that cannot reach the program's own.
+///
+/// Compiled code keeps a top-level variable in main's frame when nothing visible to the compiler
+/// shares it. A fragment whose source is known only at run time can still name it from a function.
+///
+/// Compiled code can call a function, method or closure an earlier fragment declared. The eval
+/// global scope is then a stale copy, or already freed: nothing carries a write back to the
+/// program's globals, so the access must fail instead of losing it.
+fn require_reachable_globals(
+    name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if context.in_eval_execution() {
+        let global = context.global_scope_ptr();
+        // The frame that installed the scope is alive while its `eval()` call executes.
+        if global.and_then(|global| unsafe { global.as_ref() })
+            .is_some_and(|global| global.is_unreachable_global(name))
+        {
+            let message = format!(
+                "$GLOBALS['{name}'] is not shared with this eval() call; name it in compiled code, \
+                 for example with `global ${name};`",
+            );
+            return throwables::eval_throw_error(&message, context, values);
+        }
+        return Ok(());
+    }
+    throwables::eval_throw_error(
+        "$GLOBALS is not available in code declared by eval() when compiled code calls it",
+        context,
+        values,
+    )
+}
+
+/// Evaluates a `$GLOBALS` key to the name of the global it selects.
+pub(in crate::interpreter) fn eval_globals_key(
+    key: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    let name = eval_dynamic_member_name(key, context, scope, values)?;
+    require_reachable_globals(&name, context, values)?;
+    Ok(name)
+}
+
+/// Evaluates a `$GLOBALS` key to the variable that stands for the element.
+pub(in crate::interpreter) fn eval_globals_entry_variable(
+    key: &EvalExpr,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<EvalExpr, EvalStatus> {
+    let name = eval_globals_key(key, context, scope, values)?;
+    Ok(EvalExpr::LoadVar(crate::eval_ir::globals_entry_variable(&name)))
+}
+
+/// Builds PHP's warning for a read of an undefined variable or `$GLOBALS` element.
+pub(in crate::interpreter) fn undefined_variable_warning(name: &str) -> String {
+    match crate::eval_ir::globals_entry_name(name) {
+        Some(global) => format!("Warning: Undefined global variable ${global}\n"),
+        None => format!("Warning: Undefined variable ${name}\n"),
+    }
 }
 
 /// Marks variables as aliases to the context global scope for later reads/writes.

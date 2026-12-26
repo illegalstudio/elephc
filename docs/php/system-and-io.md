@@ -191,7 +191,8 @@ program-global symbols are selected by compile-time name. Nested element writes,
 appends, compound assignments and `unset()` through a literal key
 (`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
 listed by `get_defined_vars()`, matching its special engine role rather than a
-normal variable.
+normal variable. Inside `eval()`, computed keys are resolved at run time; see
+[Eval](eval.md).
 
 ### `getopt()`
 

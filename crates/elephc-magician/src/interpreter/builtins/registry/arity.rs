@@ -225,7 +225,7 @@ pub(in crate::interpreter) fn eval_check_builtin_source_arity(
         .enumerate()
         .filter(|(position, arg)| {
             let by_ref = spec.is_some_and(|spec| spec.param_is_by_ref(*position));
-            !(by_ref && matches!(arg.value(), EvalExpr::LoadVar(_)))
+            !(by_ref && matches!(arg.value(), EvalExpr::LoadVar(_) | EvalExpr::GlobalsEntry { .. }))
         })
         .map(|(_, arg)| arg.value())
         .collect::<Vec<_>>();

@@ -329,7 +329,7 @@ fn global_written_symbol(name: &str) -> String {
 }
 
 /// Emits a write of `value` to a program global's written marker.
-fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
+pub(super) fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
     let marker = global_written_symbol(name);
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, value);

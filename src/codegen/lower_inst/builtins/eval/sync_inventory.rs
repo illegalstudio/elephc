@@ -331,7 +331,9 @@ fn flush_eval_global_scope_with_mask(
         emit_owned_eval_scope_value(ctx.emitter, &global.ty);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
-        emit_eval_global_scope_set(ctx, global, EVAL_SCOPE_FLAG_OWNED);
+        emit_eval_global_scope_set(
+            ctx, global, EVAL_SCOPE_FLAG_OWNED | EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT,
+        );
         if let Some(skip) = skip {
             ctx.emitter.label(&skip);
         }

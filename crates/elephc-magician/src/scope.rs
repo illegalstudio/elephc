@@ -146,6 +146,8 @@ pub struct ElephcEvalScope {
     native_detached_names: HashSet<String>,
     aot_visible_names: HashSet<String>,
     global_aliases: HashMap<String, String>,
+    /// Newline-separated names of program variables this global scope holds no storage for.
+    unreachable_globals: &'static str,
     reference_targets: HashMap<String, EvalReferenceTarget>,
     generation: u64,
 }
@@ -160,6 +162,7 @@ impl ElephcEvalScope {
             native_detached_names: HashSet::new(),
             aot_visible_names: HashSet::new(),
             global_aliases: HashMap::new(),
+            unreachable_globals: "",
             reference_targets: HashMap::new(),
             generation: 0,
         }
@@ -498,6 +501,16 @@ impl ElephcEvalScope {
         self.global_aliases.insert(name.into(), global_name.into());
     }
 
+    /// Records the program variables a `$GLOBALS` access through this global scope cannot reach.
+    pub fn set_unreachable_globals(&mut self, names: &'static str) {
+        self.unreachable_globals = names;
+    }
+
+    /// Returns whether `name` is a program variable this global scope holds no storage for.
+    pub fn is_unreachable_global(&self, name: &str) -> bool {
+        self.unreachable_globals.split('\n').any(|candidate| !name.is_empty() && candidate == name)
+    }
+
     /// Removes a variable's global alias marker after local `unset()`.
     pub fn clear_global_alias(&mut self, name: &str) {
         self.global_aliases.remove(name);
@@ -508,9 +521,10 @@ impl ElephcEvalScope {
         self.global_aliases.contains_key(name)
     }
 
-    /// Returns the target global name for a local alias.
-    pub fn global_alias_target(&self, name: &str) -> Option<&str> {
-        self.global_aliases.get(name).map(String::as_str)
+    /// Returns the target global name for a local alias or a `$GLOBALS` element variable.
+    pub fn global_alias_target<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        crate::eval_ir::globals_entry_name(name)
+            .or_else(|| self.global_aliases.get(name).map(String::as_str))
     }
 
     /// Returns the names of entries dirtied since the last synchronization.

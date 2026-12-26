@@ -108,14 +108,19 @@ fn eval_source_call_argument(
     context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
+    let resolved = match argument.value() {
+        EvalExpr::GlobalsEntry { key, alias: None } => Some(eval_globals_entry_variable(key, context, scope, values)?),
+        _ => None,
+    };
+    let source = resolved.as_ref().unwrap_or(argument.value());
     if modes.persistent_native_reference(argument.name(), position) {
-        if let EvalExpr::LoadVar(name) = argument.value() {
+        if let EvalExpr::LoadVar(name) = source {
             if let Some(reference) = eval_persistent_variable_reference(name, context, scope, values)? {
                 return Ok((reference.borrowed(), Some(EvalReferenceTarget::Cell { cell: reference.borrowed() })));
             }
         }
     }
-    eval_call_arg_value_with_mode(argument.value(), modes.by_reference(argument.name(), position), context, scope, values)
+    eval_call_arg_value_with_mode(source, modes.by_reference(argument.name(), position), context, scope, values)
 }
 
 /// Resolves a reference receiver once and retires metadata belonging only to an intermediate hop.

@@ -156,7 +156,7 @@ fn check_types_pass(
     // program-global. Shared with EIR lowering's `all_global_var_names` so the two sides cannot
     // drift — see `crate::global_decls`, whose preamble also records the measured reason the veto
     // must NOT see further than lowering does.
-    checker.program_global_names = crate::global_decls::collect_global_var_names(program);
+    checker.program_global_names = crate::global_decls::collect_program_global_names(program);
     // Which functions a callback can reach without a visible call, known before any body is
     // walked for the same reason: a callable parameter's record must account for every
     // caller, and a caller can sit textually after the body it feeds.

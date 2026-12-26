@@ -41,6 +41,27 @@ pub unsafe extern "C" fn __elephc_eval_scope_native_type_v1(
     }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
 }
 
+/// Names the program variables that a function frame's global scope has no storage for.
+///
+/// # Safety
+/// `scope` must be live, and `names_ptr` must be a UTF-8 range that is valid for the whole program,
+/// holding newline-separated variable names.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_scope_set_unreachable_globals(
+    scope: *mut ElephcEvalScope, names_ptr: *const u8, names_len: u64,
+) -> i32 {
+    std::panic::catch_unwind(|| unsafe {
+        let Some(scope) = scope.as_mut() else { return EvalStatus::RuntimeFatal.code(); };
+        let Ok(len) = usize::try_from(names_len) else { return EvalStatus::RuntimeFatal.code(); };
+        if names_ptr.is_null() { return EvalStatus::RuntimeFatal.code(); }
+        let Ok(names) = std::str::from_utf8(std::slice::from_raw_parts(names_ptr, len)) else {
+            return EvalStatus::RuntimeFatal.code();
+        };
+        scope.set_unreachable_globals(names);
+        EvalStatus::Ok.code()
+    }).unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
+}
+
 /// Allocates a materialized activation scope handle for generated code.
 #[no_mangle]
 pub extern "C" fn __elephc_eval_scope_new() -> *mut ElephcEvalScope {

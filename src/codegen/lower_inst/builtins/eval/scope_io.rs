@@ -207,19 +207,35 @@ fn reload_eval_global_scope_with_mask(
         emit_eval_global_scope_get(ctx, global);
         let missing = ctx.next_label("eval_global_reload_missing");
         let done = ctx.next_label("eval_global_reload_done");
+        // A native function the fragment called may have written this global: an entry eval left
+        // alone is an older snapshot and must not overwrite it.
+        emit_branch_if_scope_entry_clean(ctx, &done);
         emit_branch_if_scope_entry_missing(ctx, &missing);
         let result_reg = abi::int_result_reg(ctx.emitter);
         abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 0);
         store_mixed_scope_cell_to_global(ctx, global, pending_throw)?;
+        emit_eval_global_written(ctx, global, true);
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&missing);
         store_missing_scope_entry_to_global(ctx, global, pending_throw)?;
+        emit_eval_global_written(ctx, global, false);
         ctx.emitter.label(&done);
         if let Some(unaccessed) = unaccessed {
             ctx.emitter.label(&unaccessed);
         }
     }
     Ok(())
+}
+
+/// Records whether a reloaded global is defined, for `$GLOBALS` reads and projections.
+///
+/// Superglobals keep no marker: their storage is populated outside `StoreGlobal`.
+fn emit_eval_global_written(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal, written: bool) {
+    if !crate::superglobals::is_superglobal(&global.name) {
+        crate::codegen::lower_inst::globals_constants::emit_global_written_marker(
+            ctx, &global.name, i64::from(written),
+        );
+    }
 }
 
 /// Reloads synchronized program globals from the local eval scope after EIR eval AOT.

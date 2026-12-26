@@ -240,9 +240,18 @@ fn eval_expr_with_result_ownership(
             if let Some(value) = visible_scope_cell(context, scope, name) {
                 if own_result { copy_scope_value(value, context, values) } else { Ok(value) }
             } else {
-                values.warning(&format!("Warning: Undefined variable ${name}\n"))?;
+                values.warning(&undefined_variable_warning(name))?;
                 values.null()
             }
+        }
+        EvalExpr::GlobalsEntry { key, alias: None } => {
+            let variable = eval_globals_entry_variable(key, context, scope, values)?;
+            eval_expr_with_result_ownership(&variable, context, scope, values, own_result)
+        }
+        EvalExpr::GlobalsEntry { key, alias: Some(alias) } => {
+            let global_name = eval_globals_key(key, context, scope, values)?;
+            scope.mark_global_alias_to(alias.clone(), global_name);
+            values.null()
         }
         EvalExpr::Assign { name, value } => {
             let value = eval_owned_expr(value, context, scope, values)?;
@@ -374,7 +383,14 @@ fn eval_expr_with_result_ownership(
             })
         }),
         EvalExpr::NullCoalesce { value, default } => {
-            let value = if let EvalExpr::LoadVar(name) = value.as_ref() {
+            let resolved = match value.as_ref() {
+                EvalExpr::GlobalsEntry { key, alias: None } => {
+                    Some(eval_globals_entry_variable(key, context, scope, values)?)
+                }
+                _ => None,
+            };
+            let value = resolved.as_ref().unwrap_or(value);
+            let value = if let EvalExpr::LoadVar(name) = value {
                 match visible_scope_cell(context, scope, name) {
                     Some(value) if own_result => copy_scope_value(value, context, values)?,
                     Some(value) => value,

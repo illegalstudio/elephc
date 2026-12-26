@@ -38,6 +38,7 @@ mod tests {
         ("tokens", include_str!("../lexer/token.rs")),
         ("namespace-imports", include_str!("../parser/state.rs")),
         ("expressions", include_str!("../eval_ir/expressions.rs")),
+        ("globals", include_str!("../eval_ir/globals.rs")),
         ("interfaces", include_str!("../eval_ir/interfaces.rs")),
         ("methods", include_str!("../eval_ir/methods.rs")),
         ("program", include_str!("../eval_ir/program.rs")),
@@ -115,7 +116,8 @@ mod tests {
     /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
     /// the by-reference return flag of eval functions and closures.
     /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
-    const RECORDED_FINGERPRINT: u64 = 5241366233980699535;
+    /// BUMPED TO 39: `EvalExpr::GlobalsEntry` and the variable names of `$GLOBALS` elements.
+    const RECORDED_FINGERPRINT: u64 = 4573508201006978809;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///
