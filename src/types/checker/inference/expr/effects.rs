@@ -48,6 +48,15 @@ impl Checker {
         env: &mut TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let result = match &expr.kind {
+            // `@` suppresses undefined-variable diagnostics: php reads the operand as null.
+            ExprKind::ErrorSuppress(inner) => {
+                let saved = self.eval_barrier_active;
+                self.eval_barrier_active = true;
+                let inner_result = self.infer_type_with_assignment_effects(inner, env);
+                self.eval_barrier_active = saved;
+                inner_result?;
+                self.infer_type(expr, env)
+            }
             ExprKind::Variable(name) if self.eval_barrier_active && !env.contains_key(name) => {
                 env.insert(name.clone(), PhpType::Mixed);
                 Ok(PhpType::Mixed)

@@ -56,7 +56,14 @@ impl Checker {
                 self.infer_type(inner, env)?;
                 Ok(PhpType::Bool)
             }
-            ExprKind::ErrorSuppress(inner) => self.infer_type(inner, env),
+            ExprKind::ErrorSuppress(inner) => {
+                // `@` suppresses the undefined-variable diagnostic: php reads it as null.
+                let saved = self.eval_barrier_active;
+                self.eval_barrier_active = true;
+                let result = self.infer_type(inner, env);
+                self.eval_barrier_active = saved;
+                result
+            }
             ExprKind::Print(inner) => {
                 self.infer_type(inner, env)?;
                 Ok(PhpType::Int)
