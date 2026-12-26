@@ -16,8 +16,11 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_fill_keys",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayFillKeys,
+    semantics: crate::builtins::semantics::with_argument_lowering(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayFillKeys),
+        crate::builtins::semantics::BuiltinArgumentLowering::ExactArrayLocal(
+            crate::builtins::semantics::ExactArrayOp::FillKeys,
+        ),
     ),
 }
 
@@ -29,6 +32,9 @@ builtin! {
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let keys_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let val_ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
+    if crate::types::checker::builtins::is_exact_array_local(cx.args, &keys_ty) {
+        return Ok(PhpType::php_array());
+    }
     let key_elem = match keys_ty {
         PhpType::Array(elem) => *elem,
         _ => {

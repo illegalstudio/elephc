@@ -213,3 +213,15 @@ function wrapCallback(callable $method): Closure {
 }
 $wrappedDouble = wrapCallback($double);
 echo "Wrapped double(21): ", $wrappedDouble(21), "\n";
+
+// A method callable binds the class the object really has, not the declared one.
+class Shape {
+    public function name(): string { return "shape"; }
+}
+class Circle extends Shape {
+    public function name(): string { return "circle"; }
+}
+function namer(Shape $shape): Closure {
+    return $shape->name(...);
+}
+echo "Named by runtime class: ", namer(new Circle())(), "\n";

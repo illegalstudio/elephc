@@ -62,6 +62,7 @@ mod method_call_review;
 mod erased_xml_presence;
 mod ordinary_prefix_storage;
 mod scalar_parameter_owners;
+mod overridden_method_callables;
 mod mixed_scalar_param_guards;
 mod str_nul_guard;
 mod global_return_owners;

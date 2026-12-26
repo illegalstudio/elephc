@@ -180,18 +180,21 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
     prefix && optional_tail
 }
 
-/// Requires an EIR unpack/rebox boundary for a by-value typed collector promoted to Mixed.
-/// Unchanged collectors retain their direct ABI; reference collectors cannot be rebuilt.
+/// Requires an EIR unpack/rebox boundary for a by-value typed collector promoted to Mixed, or
+/// for an equal Mixed collector whose implementation alone takes the actual argument count.
+/// Other unchanged collectors retain their direct ABI; reference collectors cannot be rebuilt.
 fn has_promoted_variadic_transport(
     caller: &FunctionSig, physical: &FunctionSig, source: &[usize], target: &[usize],
 ) -> bool {
     let (Some(&source), Some(&target)) = (source.last(), target.last()) else { return false; };
+    let gains_count = crate::func_args::sig_has_hidden_argc_param(physical)
+        && !crate::func_args::sig_has_hidden_argc_param(caller);
     caller.variadic.as_deref() == Some(caller.params[source].0.as_str())
         && physical.variadic.as_deref() == Some(physical.params[target].0.as_str())
         && !caller.ref_params.get(source).copied().unwrap_or(false)
         && !physical.ref_params.get(target).copied().unwrap_or(false)
         && matches!(&caller.params[source].1, PhpType::Array(element)
-            if element.codegen_repr() != PhpType::Mixed)
+            if element.codegen_repr() != PhpType::Mixed || gains_count)
         && matches!(&physical.params[target].1, PhpType::Array(element)
             if element.codegen_repr() == PhpType::Mixed)
 }
@@ -749,6 +752,10 @@ mod tests {
         physical.ref_params.insert(1, false);
         physical.declared_params.insert(1, false);
         assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::OptionalDefaults));
+        // A keyed contract already shares the storage; the actual count still needs the call.
+        let mut keyed = source.clone();
+        keyed.params[1].1 = PhpType::Array(Box::new(PhpType::Mixed));
+        assert_eq!(plan_method_abi(&keyed, &physical), Ok(MethodAbiPlan::OptionalDefaults));
         physical.ref_params[2] = true;
         assert!(plan_method_abi(&source, &physical).is_err());
         physical.ref_params[2] = false;

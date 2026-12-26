@@ -290,6 +290,8 @@ fn emit_called_class_static_method_descriptor(
 }
 
 /// Emits a runtime descriptor for receiver-bound `object::method` first-class callables.
+///
+/// The receiver's runtime class selects the method, so each override gets its own descriptor.
 pub(super) fn emit_instance_method_first_class_callable(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -345,47 +347,100 @@ pub(super) fn emit_instance_method_first_class_callable(
     // Start needs its dedicated argument array; state predicates need a hidden state operand.
     let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
         .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
+    let has_base = class_method_body_exists(ctx, &impl_class, &method_key) || has_descriptor_wrapper;
+    let overrides = method_overrides(ctx, &normalized_class, &method_key);
+    if !has_base && overrides.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "instance first-class callable '{}' without emitted method body",
             target
         )));
     }
-    let receiver_ty = PhpType::Object(normalized_class.clone());
-    let captures = vec![("receiver".to_string(), receiver_ty.clone(), false)];
-    let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig)?;
-    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
-        ctx.module, &impl_class, &method_key, false,
-    );
-    let invoker_label = emit_runtime_callable_invoker_in_class(
-        ctx, &sig, &captures, owns_string_return, true, Some(&impl_class),
-    );
-    let declared_name = format!(
-        "{}::{}",
-        impl_class,
-        super::callables::declared_method_name(ctx, &impl_class, &normalized_class, &method_key, method_name),
-    );
-    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
-        ctx.data,
-        &entry_label,
-        Some(&declared_name),
-        callable_descriptor::CALLABLE_DESC_KIND_FIRST_CLASS,
-        Some(&sig),
-        &captures,
-        &[],
-        callable_descriptor::CallableDescriptorInvocation::method(
-            callable_descriptor::CallableDescriptorShape::InstanceMethod,
-            Some(normalized_class),
-            method_name,
-        ),
-        Some(&invoker_label),
-    );
-    emit_runtime_descriptor_with_receiver_capture(ctx, &descriptor_label, receiver, &receiver_ty)?;
+    // Templates are emitted before the class dispatch: they contain their own wrapper code.
+    let mut override_labels = Vec::with_capacity(overrides.len());
+    let mut override_templates = Vec::with_capacity(overrides.len());
+    for selected in &overrides {
+        let template = emit_instance_method_descriptor_template(
+            ctx, &selected.impl_class, &selected.impl_class, &method_key, method_name, &selected.sig,
+        )?;
+        override_templates.push((template, PhpType::Object(selected.impl_class.clone())));
+        override_labels.push(ctx.next_label("callable_override"));
+    }
+    let base_template = if has_base {
+        Some(emit_instance_method_descriptor_template(
+            ctx, &normalized_class, &impl_class, &method_key, method_name, &sig,
+        )?)
+    } else {
+        None
+    };
+    let done_label = ctx.next_label("callable_override_done");
+    if !overrides.is_empty() {
+        emit_branch_to_selected_override(ctx, receiver, &overrides, &override_labels)?;
+    }
+    if let Some(template) = base_template {
+        let receiver_ty = PhpType::Object(normalized_class.clone());
+        emit_runtime_descriptor_with_receiver_capture(ctx, &template, receiver, &receiver_ty)?;
+        if !overrides.is_empty() {
+            abi::emit_jump(ctx.emitter, &done_label);
+        }
+    } else {
+        // Every instantiable compiled subclass branched away above.
+        exceptions::emit_error(
+            ctx, &format!("Cannot call abstract method {normalized_class}::{method_name}()"),
+        );
+    }
+    for ((template, receiver_ty), label) in override_templates.iter().zip(&override_labels) {
+        ctx.emitter.label(label);
+        emit_runtime_descriptor_with_receiver_capture(ctx, template, receiver, receiver_ty)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    if !overrides.is_empty() {
+        ctx.emitter.label(&done_label);
+    }
     // `$o->m(...)` is a Closure in PHP and consumes an object handle. The acquire
     // sits here rather than inside the shared descriptor helper because that helper
     // also builds the internal adapter for calling an `__invoke`-able object, and
     // `$obj()` creates no Closure in PHP.
     crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter);
     Ok(true)
+}
+
+/// Emits the static descriptor template of one instance method for a captured receiver.
+fn emit_instance_method_descriptor_template(
+    ctx: &mut FunctionContext<'_>,
+    class_name: &str,
+    impl_class: &str,
+    method_key: &str,
+    method_name: &str,
+    sig: &FunctionSig,
+) -> Result<String> {
+    let receiver_ty = PhpType::Object(class_name.to_string());
+    let captures = vec![("receiver".to_string(), receiver_ty, false)];
+    let entry_label =
+        emit_instance_method_descriptor_entry_wrapper(ctx, impl_class, method_key, sig)?;
+    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
+        ctx.module, impl_class, method_key, false,
+    );
+    let invoker_label = emit_runtime_callable_invoker_in_class(
+        ctx, sig, &captures, owns_string_return, true, Some(impl_class),
+    );
+    let declared_name = format!(
+        "{}::{}",
+        impl_class,
+        super::callables::declared_method_name(ctx, impl_class, class_name, method_key, method_name),
+    );
+    Ok(callable_descriptor::static_descriptor_with_optional_invoker_meta(
+        ctx.data,
+        &entry_label,
+        Some(&declared_name),
+        callable_descriptor::CALLABLE_DESC_KIND_FIRST_CLASS,
+        Some(sig),
+        &captures,
+        &[],
+        callable_descriptor::CallableDescriptorInvocation::method(
+            callable_descriptor::CallableDescriptorShape::InstanceMethod,
+            Some(class_name.to_string()),
+            method_name,
+        ),
+        Some(&invoker_label),
+    ))
 }

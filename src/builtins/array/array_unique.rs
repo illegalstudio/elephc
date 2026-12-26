@@ -20,8 +20,11 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_unique",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArrayUnique,
+    semantics: crate::builtins::semantics::with_argument_lowering(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArrayUnique),
+        crate::builtins::semantics::BuiltinArgumentLowering::ExactArrayLocal(
+            crate::builtins::semantics::ExactArrayOp::Unique,
+        ),
     ),
 }
 
@@ -37,6 +40,9 @@ builtin! {
 /// inferred it once for side effects, and arity is pre-validated.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    if crate::types::checker::builtins::is_exact_array_local(cx.args, &ty) {
+        return Ok(PhpType::php_array());
+    }
     match ty {
         PhpType::Array(elem) => Ok(PhpType::AssocArray {
             key: Box::new(PhpType::Int),

@@ -249,6 +249,11 @@ impl Checker {
                             .and_then(|p| p.get(method.params.len()))
                             .map(|(_, t)| t.clone())
                             .unwrap_or(fallback_ty);
+                        // A call may hand this collector a hash, so the body reads it as PHP's
+                        // exact `array`; see `callables::keyed_method_tail`.
+                        let ty = if self.keyed_collectors.methods
+                            .contains(&format!("{}::{}", class.name, method_key))
+                        { PhpType::php_array() } else { ty };
                         method_env.insert(variadic_name.clone(), ty);
                     }
                     if method_key == "__construct" {
