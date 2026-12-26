@@ -3,6 +3,7 @@
 // An override may append trailing optional parameters to the method it replaces.
 // Callers typed against the narrower parent or interface still reach the override,
 // which then sees its own defaults for the parameters they did not pass.
+// It may also make a required parameter optional for callers that know the override.
 
 interface EventDispatcher {
     public function dispatch(object $event);
@@ -50,3 +51,19 @@ $dispatcher->dispatch($event, "user.created");
 echo implode(", ", $event->log) . "\n";
 
 echo fold(new Unicode("HeLLo")) . " " . (new Unicode("HeLLo"))->folded(false)->value . "\n";
+
+interface Repeater {
+    public function repeat(string $text, int $times): string;
+}
+
+final class Stutter implements Repeater {
+    public function repeat(string $text, int $times = 2): string {
+        return str_repeat($text, $times);
+    }
+}
+
+function thrice(Repeater $repeater): string {
+    return $repeater->repeat("ha", 3);
+}
+
+echo thrice(new Stutter()) . " " . (new Stutter())->repeat("ha") . "\n";

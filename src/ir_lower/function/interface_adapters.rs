@@ -48,6 +48,14 @@ pub(super) fn lower_interface_adapter(
     let span = Span::dummy();
     let receiver_name = crate::names::generated_local_name("__elephc_interface_receiver");
     let mut signature = caller.clone();
+    let physical = module.class_infos.get(owner).and_then(|info| info.methods.get(method));
+    let forwards_collector = physical.is_some_and(|physical| shares_source_collector(caller, physical));
+    let forwarded_collector = crate::ir_lower::expr::forwarded_collector_local();
+    if forwards_collector {
+        let index = crate::types::signatures::variadic_param_index(caller).expect("shared collector exists");
+        signature.params[index].0 = forwarded_collector.clone();
+        signature.variadic = Some(forwarded_collector.clone());
+    }
     signature.params.insert(0, (receiver_name.clone(), PhpType::Object(owner.to_string())));
     signature.param_type_exprs.insert(0, None);
     signature.param_attributes.insert(0, Vec::new());
@@ -61,6 +69,9 @@ pub(super) fn lower_interface_adapter(
             .map(|(name, _)| {
                 let value = Expr::new(ExprKind::Variable(name.clone()), span);
                 if caller.variadic.as_deref() != Some(name.as_str()) { return value; }
+                let value = if forwards_collector {
+                    Expr::new(ExprKind::Variable(forwarded_collector.clone()), span)
+                } else { value };
                 let value = if crate::func_args::sig_collects_optional_arg_count(caller) {
                     Expr::new(ExprKind::FunctionCall {
                         name: crate::names::Name::unqualified("array_slice"),
@@ -71,22 +82,51 @@ pub(super) fn lower_interface_adapter(
             }).collect(),
     }, span);
     let mut body = adapter_return_body(caller, call.clone(), span);
-    if crate::func_args::sig_collects_optional_arg_count(caller) {
-        let count = Expr::new(ExprKind::ArrayAccess {
+    // The caller already filled its own defaults. When it also says how many arguments were
+    // really passed, forward only those, so the callee applies its defaults and counts right.
+    let actual_count = if crate::func_args::sig_collects_optional_arg_count(caller) {
+        Some(Expr::new(ExprKind::ArrayAccess {
             array: Box::new(Expr::new(ExprKind::Variable(crate::func_args::HIDDEN_ARGS_PARAM.into()), span)),
             index: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
-        }, span);
+        }, span))
+    } else if crate::func_args::sig_has_hidden_argc_param(caller)
+        && caller.params.iter().zip(&caller.defaults).any(|((name, _), default)| {
+            default.is_some() && name != crate::func_args::HIDDEN_ARGC_PARAM
+        })
+    {
+        Some(Expr::new(ExprKind::Variable(crate::func_args::HIDDEN_ARGC_PARAM.into()), span))
+    } else { None };
+    if let Some(count) = actual_count {
         let ExprKind::MethodCall { args, .. } = &call.kind else { unreachable!() };
-        let regular = crate::types::call_args::regular_param_count(caller);
+        // Every counting signature ends in a variadic, which `args` forwards as its last spread.
+        let regular = args.len() - 1;
         let mut branches = Vec::new();
         for supplied in 0..=regular {
-            let condition = Expr::new(ExprKind::BinaryOp {
-                left: Box::new(count.clone()), op: crate::parser::ast::BinOp::Eq,
-                right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
+            let equals = |left: Expr, right: usize| Expr::new(ExprKind::BinaryOp {
+                left: Box::new(left), op: crate::parser::ast::BinOp::Eq,
+                right: Box::new(Expr::new(ExprKind::IntLiteral(right as i64), span)),
             }, span);
+            let mut condition = equals(count.clone(), supplied);
             let mut supplied_call = call.clone();
             let ExprKind::MethodCall { args: forwarded, .. } = &mut supplied_call.kind else { unreachable!() };
             *forwarded = args[..supplied].to_vec();
+            // The count covers positions only: a source variadic may still hold unknown named
+            // arguments (`f(7, extra: 9)`). Forward them, or keep the full call when the
+            // collector has to be unpacked, which would bind them to the shortened positions.
+            if forwards_collector {
+                forwarded.extend(args.last().cloned());
+            } else if let Some(variadic) = caller.variadic.as_ref()
+                .filter(|_| !crate::func_args::sig_collects_surplus_args(caller))
+            {
+                let named = Expr::new(ExprKind::FunctionCall {
+                    name: crate::names::Name::unqualified("count"),
+                    args: vec![Expr::new(ExprKind::Variable(variadic.clone()), span)],
+                }, span);
+                condition = Expr::new(ExprKind::BinaryOp {
+                    left: Box::new(condition), op: crate::parser::ast::BinOp::And,
+                    right: Box::new(equals(named, 0)),
+                }, span);
+            }
             branches.push((condition, adapter_return_body(caller, supplied_call, span)));
         }
         let (condition, then_body) = branches.remove(0);
@@ -138,6 +178,28 @@ pub(super) fn lower_interface_adapter(
     );
     debug_assert!(closures.is_empty(), "interface defaults must not create closures");
     function
+}
+
+/// Returns whether `physical` can receive `caller`'s source variadic collector whole: the same
+/// position, by-value elements that keep their storage or become boxed, and a hidden actual count
+/// on both sides or neither. Boxing goes through `Op::ArrayToMixed`, which also takes a collector
+/// that named arguments turned into a hash.
+fn shares_source_collector(caller: &FunctionSig, physical: &FunctionSig) -> bool {
+    use crate::func_args::{sig_collects_surplus_args, sig_has_hidden_argc_param};
+    let (Some(from), Some(to)) = (
+        crate::types::signatures::variadic_param_index(caller), crate::types::signatures::variadic_param_index(physical),
+    ) else { return false; };
+    let boxes_elements = matches!(
+        (caller.params[from].1.codegen_repr(), physical.params[to].1.codegen_repr()),
+        (PhpType::Array(_), PhpType::Array(element)) if element.codegen_repr() == PhpType::Mixed
+    );
+    from == to
+        && !sig_collects_surplus_args(caller)
+        && !sig_collects_surplus_args(physical)
+        && sig_has_hidden_argc_param(caller) == sig_has_hidden_argc_param(physical)
+        && !caller.ref_params.get(from).copied().unwrap_or(false)
+        && !physical.ref_params.get(to).copied().unwrap_or(false)
+        && (boxes_elements || caller.params[from].1.reference_payload_compatible(&physical.params[to].1))
 }
 
 /// Returns one concrete call through the adapter's existing value or managed-reference contract.

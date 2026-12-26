@@ -319,6 +319,35 @@ impl SourceVisibleShape {
             && self.has_defaults.iter().skip(inherited.param_count).all(|default| *default)
     }
 
+    /// Returns whether every inherited optional position is still optional here.
+    ///
+    /// Required positions may gain a default; an optional one may never lose it, because a
+    /// caller compiled against `inherited` can already omit it.
+    fn keeps_inherited_defaults(&self, inherited: &Self) -> bool {
+        inherited.has_defaults.iter().zip(&self.has_defaults)
+            .all(|(inherited, own)| *own || !*inherited)
+    }
+
+    /// Returns whether this shape gives a default to a parameter `inherited` requires, while
+    /// keeping every inherited default. Positions appended after `inherited` are ignored.
+    fn makes_inherited_parameters_optional(&self, inherited: &Self) -> bool {
+        self.keeps_inherited_defaults(inherited)
+            && inherited.has_defaults.iter().zip(&self.has_defaults)
+                .any(|(inherited, own)| *own && !*inherited)
+    }
+
+    /// Returns the first newly optional declared parameter that rejects part of the type
+    /// `inherited` declares for it (`int $a = 3` over `string $a`, `int|string` over `mixed`).
+    fn narrowed_optional_parameter(&self, inherited: &Self) -> Option<usize> {
+        (0..self.has_defaults.len().min(inherited.has_defaults.len())).find(|&index| {
+            self.has_defaults[index]
+                && !inherited.has_defaults[index]
+                && self.declared_params[index]
+                && inherited.declared_params[index]
+                && drops_declared_type(&self.param_types[index], &inherited.param_types[index])
+        })
+    }
+
     /// Keeps only the first `count` source positions, for comparing an inherited prefix.
     fn truncated(mut self, count: usize) -> Self {
         self.param_count = self.param_count.min(count);
@@ -364,12 +393,42 @@ impl SourceVisibleShape {
     }
 }
 
+/// Returns whether declaring `own` over an inherited `required` drops some accepted type.
+///
+/// Compares scalar, null and `mixed` members exactly as PHP's parameter contravariance does. A
+/// compound or class member is only refused by an `own` made of scalars: relating two classes
+/// here could reject valid code, because the class under construction is not registered yet.
+fn drops_declared_type(own: &PhpType, required: &PhpType) -> bool {
+    /// Flattens a union into its members; any other type is its own single member.
+    fn members(ty: &PhpType) -> Vec<&PhpType> {
+        match ty {
+            PhpType::Union(types) => types.iter().flat_map(members).collect(),
+            _ => vec![ty],
+        }
+    }
+    let is_scalar = |ty: &PhpType| matches!(
+        ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False | PhpType::Void
+    );
+    let own = members(own);
+    if own.contains(&&PhpType::Mixed) {
+        return false;
+    }
+    members(required).into_iter().any(|member| match member {
+        PhpType::Mixed => true,
+        PhpType::False => !own.iter().any(|ty| matches!(ty, PhpType::False | PhpType::Bool)),
+        member if is_scalar(member) => !own.contains(&member),
+        _ => own.iter().all(|ty| is_scalar(ty)),
+    })
+}
+
 /// How far an implementation may widen the caller-visible parameter shape it replaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ParameterWidening {
-    /// The parameter shape must match exactly (static methods, combined interface parents).
+    /// No adapter can bridge the two frames (static methods, magic methods), so the parameter
+    /// count must match, and a required parameter may become optional only where the caller's
+    /// frame is unchanged (`optional_parameters_share_abi`).
     Exact,
-    /// The inherited positions must match exactly; trailing optional parameters may follow.
+    /// Required parameters may become optional, and trailing optional parameters may follow.
     ///
     /// Instance overrides and interface implementations admit this because every caller
     /// compiled against the narrower contract reaches the implementation through an EIR adapter
@@ -381,17 +440,55 @@ pub(crate) enum ParameterWidening {
     CallShape,
 }
 
-/// Returns whether `child_sig` widens `parent_sig` by appending optional parameters only.
+/// Returns whether `child_sig` widens `parent_sig` by appending optional parameters.
 ///
-/// This is the shape `ParameterWidening::TrailingOptional` admits, and the shape for which an
-/// instance override retires the inherited vtable slot in favour of a wider one.
+/// `ParameterWidening::TrailingOptional` admits this shape, and an instance override with it
+/// retires the inherited vtable slot in favour of a wider one.
 pub(crate) fn appends_optional_parameters(child_sig: &FunctionSig, parent_sig: &FunctionSig) -> bool {
     SourceVisibleShape::of(child_sig).appends_optional_parameters(&SourceVisibleShape::of(parent_sig))
 }
 
+/// Returns whether `child_sig` gives a default to a parameter `parent_sig` requires.
+pub(crate) fn makes_inherited_parameters_optional(
+    child_sig: &FunctionSig, parent_sig: &FunctionSig,
+) -> bool {
+    SourceVisibleShape::of(child_sig)
+        .makes_inherited_parameters_optional(&SourceVisibleShape::of(parent_sig))
+}
+
+/// Returns whether a caller compiled against `parent_sig` can enter `child_sig` directly even
+/// though `child_sig` makes some of the inherited parameters optional.
+///
+/// The caller always passes those parameters, so the defaults are never needed; only the frame
+/// has to agree. Each newly optional parameter must have the same settled storage on both
+/// sides (an undeclared one takes its storage from the default or from call sites, unless it is
+/// already `Mixed`), and the generated `func_args` slots must be the same: a surplus collector
+/// starts with the actual argument count only when the signature has optional parameters.
+pub(crate) fn optional_parameters_share_abi(
+    child_sig: &FunctionSig, parent_sig: &FunctionSig,
+) -> bool {
+    use crate::func_args::{
+        sig_collects_optional_arg_count, sig_collects_surplus_args, sig_has_hidden_argc_param,
+    };
+    let child = SourceVisibleShape::of(child_sig);
+    let parent = SourceVisibleShape::of(parent_sig);
+    child.param_count == parent.param_count
+        && sig_collects_surplus_args(child_sig) == sig_collects_surplus_args(parent_sig)
+        && sig_collects_optional_arg_count(child_sig) == sig_collects_optional_arg_count(parent_sig)
+        && sig_has_hidden_argc_param(child_sig) == sig_has_hidden_argc_param(parent_sig)
+        && (0..child.has_defaults.len().min(parent.has_defaults.len()))
+            .filter(|&index| child.has_defaults[index] != parent.has_defaults[index])
+            .all(|index| {
+                let storage = child.param_types[index].codegen_repr();
+                storage == parent.param_types[index].codegen_repr()
+                    && (storage == PhpType::Mixed
+                        || (child.declared_params[index] && parent.declared_params[index]))
+            })
+}
+
 /// Returns the parameter widening an override or implementation of `method` may apply.
 ///
-/// Magic methods keep their exact shape: the runtime and PHP itself fix their arity.
+/// Magic methods keep their parameter count: the runtime and PHP itself fix their arity.
 pub(crate) fn method_parameter_widening(method: &str, is_static: bool) -> ParameterWidening {
     if is_static || method.starts_with("__") {
         ParameterWidening::Exact
@@ -422,14 +519,19 @@ pub(crate) fn validate_signature_compatibility(
 ) -> Result<(), CompileError> {
     let child = SourceVisibleShape::of(child_sig);
     let parent = SourceVisibleShape::of(parent_sig);
-    // An appended optional tail is bridged by an EIR adapter that calls the child through its
-    // own signature, so the child's generated `func_args` slots never meet the parent's callers.
+    let makes_optional = child.makes_inherited_parameters_optional(&parent);
+    let appends_optional = widening == ParameterWidening::TrailingOptional
+        && child.appends_optional_parameters(&parent);
+    // An appended optional tail, or an inherited parameter that became optional, is bridged by
+    // an EIR adapter that calls the child through its own signature, so the child's generated
+    // `func_args` slots never meet the parent's callers.
     // The adapter can only forward what the parent's caller passed, though, and that caller
     // fills the parent's omitted defaults itself: a counting child behind an optional inherited
     // prefix would then see those defaults as passed arguments, so it keeps the exact rule
     // unless the parent's ABI carries the actual argument count too.
-    let appends_optional = widening == ParameterWidening::TrailingOptional
-        && child.appends_optional_parameters(&parent)
+    // Source variadics are never bridged across a difference in generated slots.
+    let bridges_generated_abi = widening == ParameterWidening::TrailingOptional
+        && (appends_optional || (makes_optional && parent.variadic.is_none()))
         && !(crate::func_args::sig_collects_surplus_args(child_sig)
             && !crate::func_args::sig_collects_surplus_args(parent_sig)
             && parent.has_defaults.iter().any(|default| *default));
@@ -438,7 +540,7 @@ pub(crate) fn validate_signature_compatibility(
     // inherited signature that does not carry it cannot dispatch to a body that does.
     // Report that directly instead of the generic parameter-count mismatch, which names a
     // parameter the source never wrote.
-    if compare_generated_abi && widening != ParameterWidening::CallShape && !appends_optional
+    if compare_generated_abi && widening != ParameterWidening::CallShape && !bridges_generated_abi
         && (crate::func_args::sig_collects_surplus_args(child_sig)
             != crate::func_args::sig_collects_surplus_args(parent_sig)
             || crate::func_args::sig_has_hidden_argc_param(child_sig)
@@ -501,11 +603,30 @@ pub(crate) fn validate_signature_compatibility(
         }
     }
 
-    if child.has_defaults != parent.has_defaults {
+    // PHP lets a required parameter become optional, never the reverse. Without an adapter the
+    // caller must be able to enter the child's frame as it is.
+    let same_layout = child.has_defaults == parent.has_defaults;
+    let admits_defaults = makes_optional
+        && (widening == ParameterWidening::TrailingOptional
+            || optional_parameters_share_abi(child_sig, parent_sig));
+    if !same_layout && !admits_defaults {
         return Err(CompileError::new(
             span,
             &format!(
                 "Cannot change optional parameter layout when {} {}: {}::{}",
+                context, kind, owner_name, method_name
+            ),
+        ));
+    }
+
+    // A bridged parameter is converted from the parent's storage, so a type that does not accept
+    // everything the parent accepts would misread the caller's value instead of failing.
+    if let Some(index) = child.narrowed_optional_parameter(&parent) {
+        return Err(CompileError::new(
+            span,
+            &format!(
+                "Cannot narrow parameter ${} from {} to {} when {} {}: {}::{}",
+                child.param_names[index], parent.param_types[index], child.param_types[index],
                 context, kind, owner_name, method_name
             ),
         ));
@@ -521,7 +642,7 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    if child.required_param_count() != parent.required_param_count() {
+    if child.required_param_count() > parent.required_param_count() {
         return Err(CompileError::new(
             span,
             &format!(
