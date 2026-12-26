@@ -1,10 +1,13 @@
 //! Purpose: inspect Rust syntax that cannot be classified by spelling alone.
-//! Called from: scripts/audit_memoir_boundary.py, with production sources on stdin.
+//! Called from: the checkout and mutation audits.
 //! Key details: this separate tool has no dependency edge to the compiler or runtime.
 
 use quote::ToTokens;
-use std::io::{self, Read};
-use syn::{visit::{self, Visit}, Expr, UseTree};
+
+use syn::{
+    visit::{self, Visit},
+    Expr, UseTree,
+};
 
 /// Evaluates only side-effect-free predicates known at compile time in release builds.
 fn constant(expr: &Expr) -> Option<bool> {
@@ -15,12 +18,19 @@ fn constant(expr: &Expr) -> Option<bool> {
         },
         Expr::Paren(e) => constant(&e.expr),
         Expr::Unary(e) if matches!(e.op, syn::UnOp::Not(_)) => constant(&e.expr).map(|v| !v),
-        Expr::Macro(e) if e.mac.path.is_ident("cfg") &&
-            matches!(e.mac.tokens.to_string().as_str(), "test" | "debug_assertions") => Some(false),
+        Expr::Macro(e)
+            if e.mac.path.is_ident("cfg")
+                && matches!(e.mac.tokens.to_string().as_str(), "test" | "debug_assertions") =>
+        {
+            Some(false)
+        }
         Expr::Binary(e) => {
             use syn::BinOp::*;
             let value = |x: &Expr| match x {
-                Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse::<u128>().ok(),
+                Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Int(n),
+                    ..
+                }) => n.base10_parse::<u128>().ok(),
                 _ => None,
             };
             match e.op {
@@ -45,9 +55,18 @@ fn hidden_import(tree: &UseTree, protected: bool, mem: bool) -> bool {
     let protected_name = |s: &str| matches!(s, "reference_count" | "fd_tables" | "owned_bytes");
     match tree {
         UseTree::Group(g) => g.items.iter().any(|t| hidden_import(t, protected, mem)),
-        UseTree::Path(p) => hidden_import(&p.tree, protected || protected_name(&p.ident.to_string()), p.ident == "mem"),
-        UseTree::Rename(r) => protected || protected_name(&r.ident.to_string()) || (mem && r.ident == "forget"),
-        UseTree::Name(n) => (protected && n.ident != "self" && n.ident.to_string().starts_with(char::is_lowercase)) || (mem && n.ident == "forget"),
+        UseTree::Path(p) => hidden_import(
+            &p.tree,
+            protected || protected_name(&p.ident.to_string()),
+            p.ident == "mem",
+        ),
+        UseTree::Rename(r) => {
+            protected || protected_name(&r.ident.to_string()) || (mem && r.ident == "forget")
+        }
+        UseTree::Name(n) => {
+            (protected && n.ident != "self" && n.ident.to_string().starts_with(char::is_lowercase))
+                || (mem && n.ident == "forget")
+        }
         UseTree::Glob(_) => protected,
     }
 }
@@ -68,16 +87,61 @@ impl OwnershipCalls {
     /// Recognize operation names in both qualified calls and method syntax.
     fn record(&mut self, ident: &syn::Ident) {
         let name = ident.to_string();
-        let owner = name.split('_').any(|p| matches!(p, "owner" | "owners" | "held" | "scan" | "body"
-            | "bytes" | "native" | "runtime" | "cell" | "cells" | "pending" | "result" | "pin"
-            | "resource" | "reference" | "buffer" | "exception" | "slot" | "handle"));
-        if ["begin_body", "end_body", "dead_slot", "emit_descriptor",
-            "release", "retain", "retire", "cleanup", "publish", "emit_transfer", "emit_close",
-            "emit_detach", "emit_reader", "incref", "decref", "emit_adopt", "emit_allocate",
-            "emit_jump", "emit_call_label", "unwind", "replace_highlight", "clear_highlights"]
-            .iter().any(|marker| name == *marker || name.ends_with(&format!("_{marker}"))
+        let owner = name.split('_').any(|p| {
+            matches!(
+                p,
+                "owner"
+                    | "owners"
+                    | "held"
+                    | "scan"
+                    | "body"
+                    | "bytes"
+                    | "native"
+                    | "runtime"
+                    | "cell"
+                    | "cells"
+                    | "pending"
+                    | "result"
+                    | "pin"
+                    | "resource"
+                    | "reference"
+                    | "buffer"
+                    | "exception"
+                    | "slot"
+                    | "handle"
+            )
+        });
+        if [
+            "begin_body",
+            "end_body",
+            "dead_slot",
+            "emit_descriptor",
+            "release",
+            "retain",
+            "retire",
+            "cleanup",
+            "publish",
+            "emit_transfer",
+            "emit_close",
+            "emit_detach",
+            "emit_reader",
+            "incref",
+            "decref",
+            "emit_adopt",
+            "emit_allocate",
+            "emit_jump",
+            "emit_call_label",
+            "unwind",
+            "replace_highlight",
+            "clear_highlights",
+        ]
+        .iter()
+        .any(|marker| {
+            name == *marker
+                || name.ends_with(&format!("_{marker}"))
                 || name.starts_with(&format!("{marker}_")) && (marker.starts_with("emit_") || owner)
-                || name.starts_with("emit_") && name.split('_').any(|p| p == *marker)) {
+                || name.starts_with("emit_") && name.split('_').any(|p| p == *marker)
+        }) {
             self.0.push(format!("unreachable ownership operation {name}"));
         }
     }
@@ -104,13 +168,17 @@ impl<'ast> Visit<'ast> for OwnershipCalls {
 impl Audit {
     /// A computed raw lvalue can also be the destination of compound assignment.
     fn check_write(&mut self, left: &Expr) {
-        if !self.magician || self.unsafe_depth == 0 { return; }
+        if !self.magician || self.unsafe_depth == 0 {
+            return;
+        }
         if let Expr::Unary(u) = unparen(left) {
-            if matches!(u.op, syn::UnOp::Deref(_)) && match unparen(&u.expr) {
-                Expr::Cast(_) | Expr::Call(_) => true,
-                Expr::MethodCall(m) => m.method != "borrow_mut",
-                _ => false,
-            } {
+            if matches!(u.op, syn::UnOp::Deref(_))
+                && match unparen(&u.expr) {
+                    Expr::Cast(_) | Expr::Call(_) => true,
+                    Expr::MethodCall(m) => m.method != "borrow_mut",
+                    _ => false,
+                }
+            {
                 self.issues.push("computed pointer write outside Memoir".into());
             }
         }
@@ -155,7 +223,9 @@ impl<'ast> Visit<'ast> for Uses<'_> {
 
     /// Dropping the value does not invoke it.
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
-        if !discarded(call) { visit::visit_expr_call(self, call); }
+        if !discarded(call) {
+            visit::visit_expr_call(self, call);
+        }
     }
 }
 
@@ -179,13 +249,19 @@ fn exits(expr: &Expr) -> bool {
 
 /// Indirect calls cannot be accounted for by the host operand inventory.
 fn counted(path: &syn::Path) -> bool {
-    path.segments.iter().rev().nth(1).is_some_and(|s| s.ident == "reference_count")
+    path.segments
+        .iter()
+        .rev()
+        .nth(1)
+        .is_some_and(|s| s.ident == "reference_count")
 }
 
 /// Keep test-only helpers out of production policy, retaining their item attributes.
 fn test_only(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|a| a.path().is_ident("test") ||
-        (a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|id| id == "test")))
+    attrs.iter().any(|a| {
+        a.path().is_ident("test")
+            || (a.path().is_ident("cfg") && a.parse_args::<syn::Ident>().is_ok_and(|id| id == "test"))
+    })
 }
 
 impl<'ast> Visit<'ast> for Audit {
@@ -201,16 +277,22 @@ impl<'ast> Visit<'ast> for Audit {
 
     /// Test modules often model raw foreign callbacks.
     fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
-        if !test_only(&m.attrs) { visit::visit_item_mod(self, m); }
+        if !test_only(&m.attrs) {
+            visit::visit_item_mod(self, m);
+        }
     }
 
     /// Cover nested imports and grouped renames without scanning comments or strings.
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-        if self.fd_adapter && item.to_token_stream().to_string() == "pub (crate) use elephc_memoir :: buffers :: fd_tables :: * ;" {
+        if self.fd_adapter
+            && item.to_token_stream().to_string()
+                == "pub (crate) use elephc_memoir :: buffers :: fd_tables :: * ;"
+        {
             return;
         }
         if hidden_import(&item.tree, false, false) {
-            self.issues.push(format!("hidden memory operation in {}", item.to_token_stream()));
+            self.issues
+                .push(format!("hidden memory operation in {}", item.to_token_stream()));
         }
     }
 
@@ -225,17 +307,27 @@ impl<'ast> Visit<'ast> for Audit {
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match expr {
             Expr::If(e) => match constant(&e.cond) {
-                Some(true) => if let Some((_, other)) = &e.else_branch { self.dead(other); },
+                Some(true) => {
+                    if let Some((_, other)) = &e.else_branch {
+                        self.dead(other);
+                    }
+                }
                 Some(false) => self.dead_block(&e.then_branch),
                 None => (),
             },
             Expr::ForLoop(e) => {
                 if let Expr::Range(r) = unparen(&e.expr) {
                     let number = |x: &Expr| match unparen(x) {
-                        Expr::Lit(syn::ExprLit { lit: syn::Lit::Int(n), .. }) => n.base10_parse::<u128>().ok(),
+                        Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Int(n),
+                            ..
+                        }) => n.base10_parse::<u128>().ok(),
                         _ => None,
                     };
-                    if let (Some(a), Some(b)) = (r.start.as_deref().and_then(number), r.end.as_deref().and_then(number)) {
+                    if let (Some(a), Some(b)) = (
+                        r.start.as_deref().and_then(number),
+                        r.end.as_deref().and_then(number),
+                    ) {
                         if a > b || a == b && matches!(r.limits, syn::RangeLimits::HalfOpen(_)) {
                             self.dead_block(&e.body);
                         }
@@ -243,34 +335,65 @@ impl<'ast> Visit<'ast> for Audit {
                 }
             }
             Expr::While(e) if constant(&e.cond) == Some(false) => self.dead_block(&e.body),
-            Expr::Binary(e) if matches!(e.op, syn::BinOp::And(_)) && constant(&e.left) == Some(false)
-                || matches!(e.op, syn::BinOp::Or(_)) && constant(&e.left) == Some(true) => self.dead(&e.right),
+            Expr::Binary(e)
+                if matches!(e.op, syn::BinOp::And(_)) && constant(&e.left) == Some(false)
+                    || matches!(e.op, syn::BinOp::Or(_)) && constant(&e.left) == Some(true) =>
+            {
+                self.dead(&e.right)
+            }
             Expr::Call(e) if discarded(e) => {
                 for arg in &e.args {
-                    if let Expr::Closure(c) = unparen(arg) { self.dead(&c.body); }
+                    if let Expr::Closure(c) = unparen(arg) {
+                        self.dead(&c.body);
+                    }
                 }
             }
             Expr::Call(e) if matches!(&*e.func, Expr::Path(p) if counted(&p.path)) => {
-                for arg in &e.args { self.visit_expr(arg); }
+                for arg in &e.args {
+                    self.visit_expr(arg);
+                }
                 return;
             }
-            Expr::Path(e) if counted(&e.path) => self.issues.push("indirect reference count operation".into()),
-            Expr::Path(e) if self.magician && e.path.segments.iter()
-                .any(|s| s.ident == "forget" || s.ident == "ManuallyDrop" || s.ident == "leak") => {
-                self.issues.push("discarding a native owner outside Memoir".into());
+            Expr::Path(e) if counted(&e.path) => {
+                self.issues.push("indirect reference count operation".into())
+            }
+            Expr::Path(e)
+                if self.magician
+                    && e.path
+                        .segments
+                        .iter()
+                        .any(|s| s.ident == "forget" || s.ident == "ManuallyDrop" || s.ident == "leak") =>
+            {
+                self.issues
+                    .push("discarding a native owner outside Memoir".into());
             }
             Expr::MethodCall(e) if self.magician && e.method == "leak" => {
                 self.issues.push("leaking storage outside Memoir".into());
             }
-            Expr::MethodCall(e) if self.magician && self.unsafe_depth > 0 && e.method == "clone_from"
-                && matches!(unparen(&e.receiver), Expr::Reference(r) if matches!(unparen(&r.expr), Expr::Unary(_))) => {
+            Expr::MethodCall(e)
+                if self.magician
+                    && self.unsafe_depth > 0
+                    && e.method == "clone_from"
+                    && matches!(unparen(&e.receiver), Expr::Reference(r) if matches!(unparen(&r.expr), Expr::Unary(_))) =>
+            {
                 self.issues.push("clone through raw lvalue outside Memoir".into());
             }
             Expr::Assign(e) => self.check_write(&e.left),
             Expr::Binary(e) => {
                 use syn::BinOp::*;
-                if matches!(e.op, AddAssign(_) | SubAssign(_) | MulAssign(_) | DivAssign(_) | RemAssign(_)
-                    | BitXorAssign(_) | BitAndAssign(_) | BitOrAssign(_) | ShlAssign(_) | ShrAssign(_)) {
+                if matches!(
+                    e.op,
+                    AddAssign(_)
+                        | SubAssign(_)
+                        | MulAssign(_)
+                        | DivAssign(_)
+                        | RemAssign(_)
+                        | BitXorAssign(_)
+                        | BitAndAssign(_)
+                        | BitOrAssign(_)
+                        | ShlAssign(_)
+                        | ShrAssign(_)
+                ) {
                     self.check_write(&e.left);
                 }
             }
@@ -296,8 +419,10 @@ impl<'ast> Visit<'ast> for Audit {
         for (i, stmt) in block.stmts.iter().enumerate() {
             if matches!(stmt, syn::Stmt::Expr(e, _) if exits(e)) {
                 let mut calls = OwnershipCalls(Vec::new());
-                for next in &block.stmts[i+1..] {
-                    if !matches!(next, syn::Stmt::Item(_)) { calls.visit_stmt(next); }
+                for next in &block.stmts[i + 1..] {
+                    if !matches!(next, syn::Stmt::Item(_)) {
+                        calls.visit_stmt(next);
+                    }
                 }
                 self.issues.extend(calls.0);
                 break;
@@ -306,7 +431,9 @@ impl<'ast> Visit<'ast> for Audit {
                 if let (syn::Pat::Ident(id), Some(init)) = (&local.pat, &local.init) {
                     if let Expr::Closure(c) = unparen(&init.expr) {
                         let mut uses = Uses(&id.ident, false);
-                        for next in &block.stmts[i+1..] { uses.visit_stmt(next); }
+                        for next in &block.stmts[i + 1..] {
+                            uses.visit_stmt(next);
+                        }
                         if !uses.1 {
                             self.dead(&c.body);
                         }
@@ -318,24 +445,16 @@ impl<'ast> Visit<'ast> for Audit {
     }
 }
 
-/// Accepts pairs of NUL-delimited paths and sources so mutation tests never touch the checkout.
-fn main() {
-    let mut input = String::new();
-    io::stdin().read_to_string(&mut input).unwrap();
-    let mut fields = input.split_terminator('\0');
-    while let Some(path) = fields.next() {
-        let source = fields.next().expect("missing Rust source");
-        let mut audit = Audit {
-            fd_adapter: path == "src/codegen_support/fd_tables.rs",
-            magician: path.starts_with("crates/elephc-magician/"),
-            ..Audit::default()
-        };
-        match syn::parse_file(source) {
-            Ok(file) => audit.visit_file(&file),
-            Err(error) => audit.issues.push(format!("cannot parse Rust source: {error}")),
-        }
-        for issue in audit.issues {
-            println!("{path}\t{issue}");
-        }
+/// Parse in memory so tests and checkout validation use identical AST visitors.
+pub fn check(path: &str, source: &str) -> Vec<String> {
+    let mut audit = Audit {
+        fd_adapter: path == "src/codegen_support/fd_tables.rs",
+        magician: path.starts_with("crates/elephc-magician/"),
+        ..Audit::default()
+    };
+    match syn::parse_file(source) {
+        Ok(file) => audit.visit_file(&file),
+        Err(error) => audit.issues.push(format!("cannot parse Rust source: {error}")),
     }
+    audit.issues
 }

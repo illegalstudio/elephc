@@ -343,14 +343,14 @@ The existing web reset and object clone fingerprints cover the reused emitters.
 
 ## Boundary gates
 
-Run `python3 -B scripts/audit_memoir_boundary.py` from the workspace to audit Cargo
-metadata and Rust source. It checks the compiler's `codegen` edge, Magician's
+Run `cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml`
+from the workspace to audit Cargo metadata and Rust source. It checks the compiler's `codegen` edge, Magician's
 `runtime` edge and the optional libc dependency. It rejects other workspace
 production consumers, native outputs and build hooks, PHP/EIR semantic types,
 and native export/link attributes. It also checks the codegen module's unsafe
 policy. Cargo dependency aliases, target-specific entries and indirect workspace
 consumers are checked. Build and dev consumers remain host tools. Pass
-`--magician-archive PATH` to verify that a built bridge defines the eval registry
+`-- --magician-archive PATH` to verify that a built bridge defines the eval registry
 and excludes the compiler emitters. The compiled CLI/bridge-catalog test checks generated-program
 capabilities, the public capability report and archive registration against the
 live catalog.

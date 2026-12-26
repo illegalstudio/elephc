@@ -249,15 +249,25 @@ extents at compile time. It also owns the two-word include result, the persisten
 highlight directive rows, the scan destructor, held exceptions and temporary
 buffers on normal and exceptional exits.
 
-The audit invokes the standalone Rust parser in `scripts/ci/memoir-ast` using
-its own locked Cargo manifest. It checks imports, indirect reference-count
-operations, discarded closures, constant branches and computed pointer writes
-in Magician. The tool runs on the host
-and adds no dependency to compiled PHP programs. It does not expand macros,
-resolve types or prove reachability across functions.
+The standalone Rust tool in `scripts/ci/memoir-audit` uses a separate Cargo
+workspace and lockfile. It runs only on the host. Its `contracts.json` catalog
+pairs consumer paths with typed requirements. Duplicate consumers and unknown
+fields fail the audit. The scanner preserves byte offsets for diagnostics and
+`syn` visits complete Rust files to check imports, indirect reference-count
+operations, discarded closures, constant branches and computed pointer writes.
+It does not expand macros, resolve types or prove reachability across functions.
+
 When changing a lifetime, review each affected backend and exit before
-updating the corresponding row. Run `python3 -B -m unittest scripts.ci.test_memoir_boundary`
-and `python3 -B scripts/audit_memoir_boundary.py`. The mutation tests remove
+updating the corresponding row. Run both commands from the workspace root.
+
+```bash
+cargo test --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+```
+
+Pass `-- --archive-only --magician-archive PATH` to the second command to
+inspect a built Magician archive. Repeat `--magician-archive` for another variant.
+The mutation tests remove
 or disable individual calls and substitute operands in memory. Executable heap
 tests still check the paths taken at runtime. Select assembly fingerprint tests
 from the compiled library test list so the web and eval helpers in `src/codegen/`

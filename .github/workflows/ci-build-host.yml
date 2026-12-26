@@ -133,8 +133,8 @@ jobs:
 
       - name: Audit Memoir feature boundary
         run: |
-          python3 -B -m unittest scripts.ci.test_memoir_boundary
-          python3 -B scripts/audit_memoir_boundary.py
+          cargo test --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
 
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
@@ -257,7 +257,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml -- --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
@@ -636,8 +636,8 @@ jobs:
 
       - name: Audit Memoir feature boundary
         run: |
-          python3 -B -m unittest scripts.ci.test_memoir_boundary
-          python3 -B scripts/audit_memoir_boundary.py
+          cargo test --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
 
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
@@ -756,7 +756,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml -- --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
@@ -1129,8 +1129,8 @@ jobs:
 
       - name: Audit Memoir feature boundary
         run: |
-          python3 -B -m unittest scripts.ci.test_memoir_boundary
-          python3 -B scripts/audit_memoir_boundary.py
+          cargo test --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
 
       - name: Cache Rust build state
         # Dependencies only (registry, git checkouts, and the dependency
@@ -1249,7 +1249,7 @@ jobs:
             --target-dir target/elephc-magician-curl-test-build
           cp target/elephc-magician-curl-test-build/debug/libelephc_magician.a \
             target/debug/libelephc_magician_curl.a
-          python3 -B scripts/audit_memoir_boundary.py --archive-only \
+          cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml -- --archive-only \
             --magician-archive target/debug/libelephc_magician.a \
             --magician-archive target/debug/libelephc_magician_curl.a
 
