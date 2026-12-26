@@ -80,8 +80,9 @@ pub struct Function {
     pub lexical_class: Option<String>,
     /// Normalized expression evaluated by this native callable-default helper, if any.
     pub callable_default: Option<crate::parser::ast::Expr>,
-    /// Scalar (or nullable scalar) a closure declares for each variadic element. Its callers
-    /// fill `array<mixed>` storage unconverted, so the body converts the elements on entry.
+    /// Scalar (or nullable scalar) declared for each variadic element of a closure, or of a
+    /// function or method whose collector may hold string keys. Callers fill `array<mixed>`
+    /// storage unconverted, so the body converts the elements on entry.
     pub closure_variadic_element: Option<PhpType>,
     pub flags: FunctionFlags,
     /// PHP-visible label of a closure (`{closure:<context>:<line>}`), when it differs from `name`.

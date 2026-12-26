@@ -1,5 +1,6 @@
 //! Purpose:
-//! Materializes runtime unpack streams for fixed signatures and hidden argument collectors.
+//! Materializes runtime unpack streams for fixed signatures, hidden argument collectors and
+//! the by-value variadics of user callees.
 //!
 //! Called from:
 //! - Shared signature-based argument lowering and statically selected builtin callable targets.
@@ -17,9 +18,12 @@
 //!   rooted slots across later evaluation and throws.
 //! - A variadic builtin collects its surplus values like a hidden collector, but reports unknown
 //!   names and missing arguments with PHP's internal-function errors.
+//! - A source variadic is bound only when the checker gave the callee a collector that can hold
+//!   string keys (`dynamic_variadic_spreads`), which also checks the collected elements.
 //! - Logical read nullability does not make a native unpack source use this boxed binder.
 
 use super::*;
+use super::dynamic_variadic_spreads::{self as variadic, SourceVariadic};
 
 /// Tracks runtime parameter occupancy separately from the next positional argument index.
 struct SpreadBindings {
@@ -34,6 +38,8 @@ struct SpreadBindings {
     surplus: Option<String>,
     /// Set while binding a variadic builtin: whether an unpacked name matched no parameter.
     builtin_unknown: Option<String>,
+    /// Where a source-declared variadic collects the arguments past the fixed parameters.
+    source_variadic: Option<SourceVariadic>,
     span: Span,
 }
 
@@ -66,8 +72,45 @@ pub(super) fn lower_user_call_args(
     if let Some(operands) = sig.and_then(|sig| bind_boxed_spread_args(ctx, sig, args, name, false, SpreadCallee::User)) {
         return operands;
     }
+    if let Some(sig) = sig {
+        refuse_unbound_variadic_unpack(ctx, sig, args, name);
+    }
     ctx.scalar_guards_unrecorded = unrecorded;
     lower_args_with_signature(ctx, sig, args)
+}
+
+/// Reports a run-time unpack that starts before a source variadic the binder cannot fill.
+///
+/// The checker keeps a typed collector for a body that does not compile with a plain `array`
+/// (`types::checker::callables::keyed_closure_tail`). The other lowerings would pass the whole
+/// source as the first parameter, or drop its extra names.
+fn refuse_unbound_variadic_unpack(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    name: &str,
+) {
+    let callee = match (name, ctx.call_description.as_deref()) {
+        ("", Some(description)) => description,
+        ("", None) => return,
+        (name, _) => name,
+    };
+    let Some(collector) = sig.variadic.as_deref() else { return };
+    if crate::func_args::sig_collects_surplus_args(sig)
+        || sig.ref_params.iter().any(|by_ref| *by_ref)
+        || super::scalar_param_guards::is_internal_class_callee(ctx, callee)
+    {
+        return;
+    }
+    if fills_fixed_parameters_unproven(ctx, sig, args)
+        && plan_run_time_unpack(ctx, sig, args, true).is_some()
+    {
+        let message = format!(
+            "Unpacking an array that is only bound at run time into {callee}() is not \
+             supported: its variadic parameter ${collector} cannot hold string keys here",
+        );
+        crate::ir_lower::diagnostics::refuse(ctx.call_site_span.unwrap_or(args[0].span), &message);
+    }
 }
 
 /// Lowers unpack sources for by-value fixed signatures and compiler-owned surplus collectors.
@@ -109,30 +152,91 @@ fn unpacks_at_run_time(
     args: &[Expr],
     preserve_values: bool,
     user_callee: bool,
+    keyed_variadic: bool,
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
-    !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
+    !(sig.variadic.is_some() && !hidden && !keyed_variadic || sig.ref_params.iter().any(|by_ref| *by_ref)
         || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
-        || crate::func_args::sig_has_hidden_argc_param(sig)
-        || !args.iter().any(|arg| match &arg.kind {
-            ExprKind::Spread(source) => {
-                hidden || preserve_values
-                    || spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
-                    || nested_spread_assoc_literal(source)
-            }
-            _ => false,
-        }))
+        || crate::func_args::sig_has_hidden_argc_param(sig) && !keyed_variadic
+        || !args.iter().any(|arg| {
+            is_spread_arg(arg) && (hidden || preserve_values) || unpacks_run_time_keys(ctx, arg)
+        }) && !(keyed_variadic && fills_fixed_parameters_unproven(ctx, sig, args)))
 }
 
-/// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
-/// callee's parameters.
-pub(super) fn binds_user_call_at_run_time(
+/// Returns true when an unpack that may fill a fixed parameter has a source the signature-ordered
+/// lowerings cannot read as a list. They expand a keyed literal themselves.
+fn fills_fixed_parameters_unproven(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
     args: &[Expr],
 ) -> bool {
-    unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+    let fixed = crate::types::call_args::regular_param_count(sig);
+    args.iter().take(fixed).any(|arg| match &arg.kind {
+        ExprKind::Spread(source) => {
+            !matches!(source.kind, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_))
+                && indexed_spread_source_type(ctx, source).is_none()
+        }
+        _ => false,
+    })
+}
+
+/// Returns true for an unpack whose source has keys and values only known at run time.
+fn unpacks_run_time_keys(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::Spread(source) => {
+            spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
+                || nested_spread_assoc_literal(source)
+                || crate::types::call_args::literal_unpacks_value(source)
+        }
+        _ => false,
+    }
+}
+
+/// Returns whether `arg` unpacks a source that is not provably a list.
+fn may_unpack_names(ctx: &LoweringContext<'_, '_>, arg: &Expr) -> bool {
+    match &arg.kind {
+        ExprKind::Spread(source) => unpacks_run_time_keys(ctx, arg)
+            || !matches!(source.kind, ExprKind::ArrayLiteral(_))
+                && indexed_spread_source_type(ctx, source).is_none(),
+        _ => false,
+    }
+}
+
+/// Returns whether every unpacked source is provably a list, which the signature-ordered
+/// lowerings bind by position.
+pub(super) fn unpacks_only_lists(ctx: &LoweringContext<'_, '_>, args: &[Expr]) -> bool {
+    !args.iter().any(|arg| may_unpack_names(ctx, arg))
+}
+
+/// Plans a call this binder may handle, or `None` when its argument list is invalid.
+///
+/// The planner takes an unpacked source for a list unless told otherwise, and would then refuse
+/// `f(...$names, a: 5)` because the list fills `$a` too. The binder finds a parameter bound
+/// twice while it walks the source.
+fn plan_run_time_unpack(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    keyed_variadic: bool,
+) -> Option<crate::types::call_args::CallArgPlan> {
+    let may_hold_names = args.iter().map(|arg| may_unpack_names(ctx, arg)).collect::<Vec<_>>();
+    crate::types::call_args::plan_call_args_with_regular_param_count_and_assoc_spreads(
+        sig, args, args.first()?.span, crate::types::call_args::regular_param_count(sig),
+        false, keyed_variadic, &may_hold_names,
+    ).ok()
+}
+
+/// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
+/// parameters of `callee`, a method spelled as `ctx.call_description` would name it.
+pub(super) fn binds_user_call_at_run_time(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    callee: &str,
+) -> bool {
+    let keyed = variadic::collects_run_time_keys(ctx, sig, "", Some(callee));
+    unpacks_at_run_time(ctx, sig, args, false, true, keyed)
+        && plan_run_time_unpack(ctx, sig, args, keyed).is_some()
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -146,15 +250,17 @@ fn bind_boxed_spread_args(
 ) -> Option<Vec<ValueId>> {
     let user_callee = callee == SpreadCallee::User;
     let variadic_builtin = callee == SpreadCallee::VariadicBuiltin;
-    if !unpacks_at_run_time(ctx, sig, args, preserve_values, user_callee) {
+    let keyed_variadic = user_callee
+        && variadic::collects_run_time_keys(ctx, sig, builtin, ctx.call_description.as_deref());
+    if !unpacks_at_run_time(ctx, sig, args, preserve_values, user_callee, keyed_variadic) {
         return None;
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let plan = plan_run_time_unpack(ctx, sig, args, keyed_variadic)?;
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
-    let surplus = (!hidden).then(|| initialize_owned_slot(
+    let surplus = (!hidden && !keyed_variadic).then(|| initialize_owned_slot(
         ctx,
         PhpType::Array(Box::new(PhpType::Mixed)),
         &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
@@ -172,6 +278,7 @@ fn bind_boxed_spread_args(
         builtin_unknown: variadic_builtin.then(|| {
             initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
         }),
+        source_variadic: keyed_variadic.then(|| SourceVariadic::publish(ctx, span)),
         span,
     };
     for _ in 0..crate::types::call_args::regular_param_count(sig) {
@@ -195,10 +302,17 @@ fn bind_boxed_spread_args(
                 source
             }
             ExprKind::NamedArg { name, value } => {
-                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name)
-                    .expect("shared planner validated fixed named argument");
+                let index = crate::types::call_args::named_param_index(sig, state.slots.len(), name);
                 let value = root_value(ctx, value);
-                bind_named(ctx, sig, &state, index, &value);
+                match (index, &state.source_variadic) {
+                    (Some(index), _) => bind_named(ctx, sig, &state, index, &value),
+                    (None, Some(collector)) => {
+                        let key = Expr::new(ExprKind::StringLiteral(name.clone()), span);
+                        collector.bind_name(ctx, &key, &value, span);
+                        set_flag(ctx, &state.named, span);
+                    }
+                    (None, None) => unreachable!("shared planner validated fixed named argument"),
+                }
                 value
             }
             _ => {
@@ -215,7 +329,7 @@ fn bind_boxed_spread_args(
         .rposition(Option::is_none).map_or(0, |last| last + 1);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
-    if !hidden && (!user_callee || internal_method.is_some()) {
+    if !hidden && !keyed_variadic && (!user_callee || internal_method.is_some()) {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
@@ -240,7 +354,7 @@ fn bind_boxed_spread_args(
     let check_in_order = user_callee || !hidden && !preserve_values;
     let mut converted: Vec<Option<ValueId>> = vec![None; state.slots.len()];
     let mut object_checked = vec![false; state.slots.len()];
-    let mut string_slots: Vec<Option<String>> = vec![None; state.slots.len()];
+    let mut converted_slots: Vec<Option<String>> = vec![None; state.slots.len()];
     let bound = check_in_order.then(|| emit_unpassed_parameter_checks(ctx, sig, &state, required, span));
     if let (true, Some(bound)) = (user_callee, &bound) {
         fill_skipped_defaults(ctx, sig, &state, required, bound);
@@ -318,9 +432,17 @@ fn bind_boxed_spread_args(
                 object_checked[index] = true;
             } else {
                 let guard_span = ctx.call_site_span.unwrap_or(span);
-                super::call_arg_coercion::check_boxed_slot_union_param(
+                if let Some(bound) = super::call_arg_coercion::check_boxed_slot_union_param(
                     ctx, sig, index, value, user_callee, guard_span,
-                );
+                ) {
+                    let ty = ctx.builder.value_php_type(bound.value);
+                    if bound.ir_type == IrType::TaggedScalar {
+                        converted[index] = Some(bound.value);
+                    } else {
+                        converted_slots[index] = Some(root_converted(ctx, ty, bound, span));
+                    }
+                    continue;
+                }
             }
             let source = super::scalar_param_guards::GuardSource::Unrecorded;
             if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source).is_some() {
@@ -334,22 +456,23 @@ fn bind_boxed_spread_args(
                     // ahead of a later parameter's TypeError. The string is rooted in its own
                     // slot, so a later throw releases it.
                     let string = coerce_to_string_at_span(ctx, value, Some(guard_span));
-                    let string_slot = ctx.declare_hidden_temp(PhpType::Str);
-                    store_value_into_temp(ctx, &string_slot, PhpType::Str, string, span);
-                    register_owned_call_operand(ctx, ctx.local_slots[&string_slot], span);
-                    string_slots[index] = Some(string_slot);
+                    converted_slots[index] = Some(root_converted(ctx, PhpType::Str, string, span));
                 }
             }
         }
     }
-    if string_slots.iter().any(Option::is_some) {
+    if let Some(collector) = &state.source_variadic {
+        // PHP binds the variadic last, so a fixed parameter's error comes first.
+        collector.merge_and_check(ctx, sig, builtin, state.slots.len(), span);
+    }
+    if converted_slots.iter().any(Option::is_some) {
         // A converted `Stringable` is no longer an operand, so releasing it can run a destructor
         // that throws. Release it here, while every slot is still published: the release clears
         // each slot first, so the unwinder still owns the converted strings and the bound
         // values, and the retirements below release nothing that can throw before the operands
         // are published.
-        for (index, string_slot) in string_slots.iter().enumerate() {
-            if string_slot.is_some() {
+        for (index, converted_slot) in converted_slots.iter().enumerate() {
+            if converted_slot.is_some() {
                 release_slot_keeping_owner(ctx, &state.slots[index], span);
             }
         }
@@ -360,7 +483,7 @@ fn bind_boxed_spread_args(
             operands.push(value);
             continue;
         }
-        let slot = string_slots[index].as_ref().unwrap_or(slot);
+        let slot = converted_slots[index].as_ref().unwrap_or(slot);
         let value = ctx.load_local(slot, Some(span));
         let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
@@ -380,12 +503,21 @@ fn bind_boxed_spread_args(
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
     }
+    if let Some(collector) = &state.source_variadic {
+        if crate::func_args::sig_has_hidden_argc_param(sig) {
+            operands.push(ctx.load_local(&state.actual, Some(span)).value);
+        }
+        operands.push(collector.operand(ctx, span).value);
+    }
     // Owner records form a stack, so retire them in reverse order of their publication.
-    for slot in string_slots.into_iter().flatten().rev() {
+    for slot in converted_slots.into_iter().flatten().rev() {
         retire_slot(ctx, &slot, span);
     }
     for slot in &state.slots {
         retire_slot(ctx, slot, span);
+    }
+    if let Some(collector) = &state.source_variadic {
+        collector.retire(ctx, span);
     }
     if let Some(collector) = &state.collector {
         retire_slot(ctx, collector, span);
@@ -580,7 +712,7 @@ fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.
-fn initialize_owned_slot(
+pub(super) fn initialize_owned_slot(
     ctx: &mut LoweringContext<'_, '_>,
     ty: PhpType,
     expr: &Expr,
@@ -598,7 +730,7 @@ fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) 
 }
 
 /// Retires one published temporary after all consumers have acquired their own references.
-fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     retire_owned_call_operand(ctx, ctx.local_slots[slot], span);
 }
 
@@ -617,6 +749,16 @@ fn retire_slot_after_call(ctx: &mut LoweringContext<'_, '_>, name: &str, span: S
         }
         _ => retire_owned_call_operand(ctx, slot, span),
     }
+}
+
+/// Publishes an argument the binder converted in a slot of its own, so a later throw releases it.
+fn root_converted(
+    ctx: &mut LoweringContext<'_, '_>, ty: PhpType, value: LoweredValue, span: Span,
+) -> String {
+    let slot = ctx.declare_hidden_temp(ty.clone());
+    store_value_into_temp(ctx, &slot, ty, value, span);
+    register_owned_call_operand(ctx, ctx.local_slots[&slot], span);
+    slot
 }
 
 /// Releases a published temporary early, leaving its (now empty) owner record for `retire_slot`.
@@ -708,6 +850,10 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         set_flag(ctx, unknown, state.span);
         set_flag(ctx, &state.named, state.span);
         branch(ctx, done);
+    } else if let Some(collector) = &state.source_variadic {
+        collector.bind_name(ctx, &key, &value_slot, state.span);
+        set_flag(ctx, &state.named, state.span);
+        branch(ctx, done);
     } else {
         let message = Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
@@ -775,6 +921,9 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
         ctx.emit_void(Op::ArrayPush, vec![array.value, value.value], None,
             Op::ArrayPush.default_effects(), Some(state.span));
     }
+    if let Some(collector) = &state.source_variadic {
+        collector.bind_positional(ctx, value, state.span);
+    }
     branch(ctx, done);
     ctx.builder.position_at_end(done);
     let one = emit_i64_at_span(ctx, 1, state.span);
@@ -786,7 +935,7 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
 
 /// Tracks PHP's argument extent, including default-filled gaps before named parameters.
 fn extend_actual_count(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, extent: LoweredValue) {
-    if state.collector.is_none() { return; }
+    if state.collector.is_none() && state.source_variadic.is_none() { return; }
     let current = ctx.load_local(&state.actual, Some(state.span));
     let greater = compare_ints(ctx, extent.value, current.value, CmpPredicate::Sgt, state.span);
     let update = ctx.builder.create_named_block("spread.count.update", Vec::new());
@@ -817,12 +966,12 @@ fn compare_ints(ctx: &mut LoweringContext<'_, '_>, left: ValueId, right: ValueId
 }
 
 /// Throws a catchable PHP exception when a runtime argument constraint is false.
-fn require(ctx: &mut LoweringContext<'_, '_>, valid: LoweredValue, class: &str, message: &str, span: Span) {
+pub(super) fn require(ctx: &mut LoweringContext<'_, '_>, valid: LoweredValue, class: &str, message: &str, span: Span) {
     require_expression(ctx, valid, class, Expr::new(ExprKind::StringLiteral(message.to_string()), span), span);
 }
 
 /// Throws like [`require`] with a message computed at run time, only on the failing path.
-fn require_expression(ctx: &mut LoweringContext<'_, '_>, valid: LoweredValue, class: &str, message: Expr, span: Span) {
+pub(super) fn require_expression(ctx: &mut LoweringContext<'_, '_>, valid: LoweredValue, class: &str, message: Expr, span: Span) {
     let ok = ctx.builder.create_named_block("spread.guard.ok", Vec::new());
     let invalid = ctx.builder.create_named_block("spread.guard.invalid", Vec::new());
     conditional(ctx, valid.value, ok, invalid);

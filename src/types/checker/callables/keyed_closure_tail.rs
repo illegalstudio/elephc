@@ -1,5 +1,6 @@
 //! Purpose:
-//! Decides which closures read their by-value variadic collector as PHP's exact `array`.
+//! Decides which closures read their by-value variadic collector as PHP's exact `array`, and
+//! repeats the whole-program check until that choice covers functions and methods too.
 //! `array<mixed>` is the collector's ABI storage, but a call that passes string keys fills it
 //! with a hash, while the builtin lowerings read `array<mixed>` as an indexed list.
 //!
@@ -14,8 +15,9 @@
 //!   candidate once any call in the program may pass string keys to a callable value.
 //! - Some builtins refuse an exact `array` at compile time. A closure whose exact view makes the
 //!   program fail to check keeps `array<mixed>`, so no accepted program is refused.
+//! - `keyed_callable_tail` lists the functions and methods, whose direct callers are known.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
@@ -28,39 +30,89 @@ use super::super::Checker;
 /// The outcome of one whole-program check.
 type Checked = Result<(Checker, TypeEnv), CompileError>;
 
+/// The declarations whose by-value variadic collector a check reads as PHP's exact `array`.
+#[derive(Clone, Default)]
+pub(crate) struct KeyedCollectors {
+    /// Closures, by the span of their expression.
+    pub(crate) closures: HashSet<Span>,
+    /// Functions and methods, by the key `keyed_callable_tail` describes.
+    pub(crate) callables: HashSet<String>,
+}
+
+/// One closure, or one group of functions or methods that must share its collector storage.
+enum KeyedItem {
+    Callables(BTreeSet<String>),
+    Closure(Span),
+}
+
+impl KeyedCollectors {
+    /// Adds the declarations of `item`.
+    fn add(&mut self, item: &KeyedItem) {
+        match item {
+            KeyedItem::Closure(span) => {
+                self.closures.insert(*span);
+            }
+            KeyedItem::Callables(keys) => self.callables.extend(keys.iter().cloned()),
+        }
+    }
+
+    /// Returns whether every declaration of `item` is already included.
+    fn includes(&self, item: &KeyedItem) -> bool {
+        match item {
+            KeyedItem::Closure(span) => self.closures.contains(span),
+            KeyedItem::Callables(keys) => keys.iter().all(|key| self.callables.contains(key)),
+        }
+    }
+}
+
+/// Lists the declarations a finished check wants on the exact view, in a stable order.
+fn wanted_items(checker: &Checker) -> Vec<KeyedItem> {
+    let mut items: Vec<KeyedItem> =
+        checker.runtime_unpack_families().into_iter().map(KeyedItem::Callables).collect();
+    if checker.callable_value_may_receive_names {
+        let mut spans: Vec<Span> = checker.variadic_closures.iter().copied().collect();
+        spans.sort_by_key(|span| (span.source_id(), span.line, span.col));
+        items.extend(spans.into_iter().map(KeyedItem::Closure));
+    }
+    items
+}
+
 /// Checks a program, then checks it again with the exact-`array` body view installed for the
-/// closures that may receive string keys.
+/// closures, functions and methods whose collector may receive string keys.
 ///
-/// `check` runs one whole-program check with the given closures on the exact view. The first
-/// run is authoritative: its errors are reported, and it answers whenever no call may pass a
-/// string key to a closure. When all candidates together are refused, each is added on its own
+/// `check` runs one whole-program check with the given declarations on the exact view. The
+/// first run is authoritative: its errors are reported, and it answers whenever no collector
+/// may receive a string key. When all candidates together are refused, each is added on its own
 /// so that one body using a list-only builtin does not cost the others their correct view.
-pub(crate) fn check_with_keyed_closures(check: impl Fn(&HashSet<Span>) -> Checked) -> Checked {
-    let base = check(&HashSet::new())?;
-    if !base.0.callable_value_may_receive_names || base.0.variadic_closures.is_empty() {
-        return Ok(base);
-    }
-    let candidates = base.0.variadic_closures.clone();
-    if let Ok(exact) = check(&candidates) {
-        return Ok(exact);
-    }
-    if candidates.len() == 1 {
-        return Ok(base);
-    }
-    let mut ordered: Vec<Span> = candidates.into_iter().collect();
-    ordered.sort_by_key(|span| (span.source_id(), span.line, span.col));
-    let mut best = base;
-    let mut kept = HashSet::new();
-    for span in ordered {
-        kept.insert(span);
-        match check(&kept) {
-            Ok(exact) => best = exact,
-            Err(_) => {
-                kept.remove(&span);
+/// An exact collector can itself be unpacked into another callee, so the search repeats until a
+/// check wants nothing new; every round installs or refuses a declaration, which bounds it.
+pub(crate) fn check_with_keyed_collectors(check: impl Fn(&KeyedCollectors) -> Checked) -> Checked {
+    let mut keyed = KeyedCollectors::default();
+    let mut best = check(&keyed)?;
+    let mut refused = KeyedCollectors::default();
+    loop {
+        let candidates: Vec<KeyedItem> = wanted_items(&best.0).into_iter()
+            .filter(|item| !keyed.includes(item) && !refused.includes(item))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(best);
+        }
+        let mut together = keyed.clone();
+        candidates.iter().for_each(|item| together.add(item));
+        if let Ok(exact) = check(&together) {
+            (best, keyed) = (exact, together);
+            continue;
+        }
+        for item in &candidates {
+            let mut alone = keyed.clone();
+            alone.add(item);
+            // The combined check just refused a single candidate; asking again changes nothing.
+            match (candidates.len() > 1).then(|| check(&alone)) {
+                Some(Ok(exact)) => (best, keyed) = (exact, alone),
+                _ => refused.add(item),
             }
         }
     }
-    Ok(best)
 }
 
 impl Checker {

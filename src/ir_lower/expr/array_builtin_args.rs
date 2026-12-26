@@ -1197,6 +1197,11 @@ pub(super) fn lower_count_args(
                 let boxed_ty = PhpType::Union(vec![PhpType::Object(class_name.clone()), PhpType::Void]);
                 operands[0] = ctx.box_value_as_mixed(lowered, boxed_ty, span).value;
             }
+        } else if ctx.builder.value_php_type(first) == PhpType::Iterable {
+            // An array in either layout or an object: the boxed path reads which one it is.
+            let lowered = lowered_value_from_id(ctx, first);
+            let span = pruned.first().map(|arg| arg.span);
+            operands[0] = ctx.box_value_as_mixed(lowered, PhpType::Mixed, span).value;
         }
     }
     // Named and spread plans re-materialize the optional `mode` default even

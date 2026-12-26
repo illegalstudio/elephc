@@ -98,3 +98,25 @@ echo "\n";
 $row = ["Ada", 36];
 printf("%s is %d\n", ...$row);
 var_dump(...$row);
+
+// Unpack an array whose keys are only known at run time: it fills the fixed parameters first,
+// and names that match no parameter become string keys of the variadic
+function score(string $player, int ...$points): string {
+    $parts = [];
+    foreach ($points as $label => $value) {
+        $parts[] = is_string($label) ? "$label:$value" : "$value";
+    }
+    return $player . " " . array_sum($points) . " (" . implode(", ", $parts) . ")";
+}
+
+function forward(array $args): string {
+    return score(...$args);
+}
+
+echo forward(["Ada", 10, 5, "bonus" => 3]) . "\n";
+
+try {
+    echo forward(["Bob", 10, "none"]) . "\n";
+} catch (TypeError $e) {
+    echo "refused a score that is not a number\n";
+}

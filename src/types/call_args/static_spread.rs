@@ -423,3 +423,15 @@ mod tests {
         assert!(expanded.origins == vec![ExpandedArgOrigin::Source]);
     }
 }
+
+/// Returns whether `source` is a list literal that unpacks something other than another such
+/// literal (`[1, ...$rest]`), so its length and keys are only known once it is built.
+pub(crate) fn literal_unpacks_value(source: &Expr) -> bool {
+    let ExprKind::ArrayLiteral(items) = &source.kind else { return false };
+    items.iter().any(|item| match &item.kind {
+        ExprKind::Spread(inner) => {
+            !matches!(inner.kind, ExprKind::ArrayLiteral(_)) || literal_unpacks_value(inner)
+        }
+        _ => false,
+    })
+}

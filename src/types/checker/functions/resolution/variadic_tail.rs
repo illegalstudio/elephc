@@ -79,7 +79,8 @@ impl Checker {
         let Some(index) = crate::types::signatures::variadic_param_index(sig) else {
             return Ok(None);
         };
-        if sig.ref_params.get(index).copied().unwrap_or(false) {
+        // A keyed collector already holds whatever a call can pass.
+        if sig.ref_params.get(index).copied().unwrap_or(false) || self.has_keyed_collector(name) {
             return Ok(None);
         }
         let stored = &sig.params[index].1;

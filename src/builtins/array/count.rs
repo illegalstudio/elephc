@@ -54,7 +54,7 @@ fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
 
 /// Validates the argument type and returns `Int`.
 ///
-/// Accepts Array, AssocArray, Mixed (heterogeneous arrays), a Union with at least one
+/// Accepts Array, AssocArray, Mixed (heterogeneous arrays), Iterable, a Union with at least one
 /// array or object member, or an Object. Arity
 /// enforcement (1 or 2 arguments) is handled by the registry's `check_arity`; `$mode`'s
 /// value range is a runtime `ValueError`, not a compile-time error, exactly like PHP.
@@ -71,7 +71,10 @@ fn effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
 pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     match &ty {
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed => Ok(PhpType::Int),
+        // An `iterable` is an array, or a `Traversable` checked at run time like any object.
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Iterable => {
+            Ok(PhpType::Int)
+        }
         PhpType::Union(members) if members.iter().any(|member|
             union_member_is_countable_array(member) || matches!(member, PhpType::Object(_))) => {
             Ok(PhpType::Int)

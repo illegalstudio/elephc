@@ -39,6 +39,11 @@ impl Checker {
         decl: &FnDecl,
         mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        if self.has_keyed_collector(name) {
+            // An unpacked `array` may fill it with string keys, whatever this call passes.
+            param_types[decl.params.len()].1 =
+                crate::types::signatures::descriptor_variadic_container();
+        }
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
@@ -75,6 +80,9 @@ impl Checker {
         let mut local_env: TypeEnv = HashMap::new();
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
+        }
+        if let Some(collector) = decl.variadic.as_ref().filter(|_| self.has_keyed_collector(name)) {
+            local_env.insert(collector.clone(), PhpType::php_array());
         }
         // Seed the request superglobals so a function body can read/write
         // `$_SERVER`/`$_GET`/`$_POST` without a `global` declaration. `or_insert`

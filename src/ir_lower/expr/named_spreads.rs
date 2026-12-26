@@ -35,11 +35,25 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
 ) -> LoweredValue {
     let value_ty = variadic_tail_value_type(sig);
     let prefix_tail_len = prefix_len.saturating_sub(regular_param_count);
-    let named_tail_len = plan
-        .source_values
-        .iter()
+    // Every value is read and bound before the collector exists.
+    let mut tail = Vec::new();
+    for prefix_idx in regular_param_count..prefix_len {
+        let expr = spread_element_expr_for_ir(prefix_temp, prefix_idx, None, false, span);
+        let value = lower_expr(ctx, &expr);
+        tail.push((root_evaluated_call_argument(ctx, value, span), span));
+    }
+    let named_sources = plan.source_values.iter()
         .filter(|source| source.source_index() >= first_named_pos && source.param_idx().is_none())
-        .count();
+        .collect::<Vec<_>>();
+    for source in &named_sources {
+        let value = source_values[source.source_index()]
+            .expect("named spread variadic source was not evaluated");
+        tail.push((lowered_value_from_id(ctx, value), source.expr().span));
+    }
+    super::union_param_binding::bind_variadic_tail(ctx, sig, &mut tail, |position| {
+        position.checked_sub(prefix_tail_len).is_some_and(|named| named_sources[named].key().is_some())
+    });
+    let mut tail = tail.into_iter().map(|(value, _)| value);
     let hash_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(value_ty.clone()),
@@ -47,18 +61,17 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
     let hash = ctx.emit_value(
         Op::HashNew,
         Vec::new(),
-        Some(Immediate::Capacity((prefix_tail_len + named_tail_len) as u32)),
+        Some(Immediate::Capacity((prefix_tail_len + named_sources.len()) as u32)),
         hash_ty,
         Op::HashNew.default_effects(),
         Some(span),
     );
     let array_ty = PhpType::Array(Box::new(value_ty.clone()));
     let mut next_positional_key = 0usize;
-    for prefix_idx in regular_param_count..prefix_len {
+    for _ in 0..prefix_tail_len {
         let key = emit_i64_at_span(ctx, next_positional_key as i64, span);
         next_positional_key += 1;
-        let expr = spread_element_expr_for_ir(prefix_temp, prefix_idx, None, false, span);
-        let value = lower_expr(ctx, &expr);
+        let value = tail.next().expect("one value per collected prefix element");
         let value = coerce_variadic_tail_value(ctx, value, &array_ty, span);
         ctx.emit_void(
             Op::HashSet,
@@ -68,10 +81,7 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
             Some(span),
         );
     }
-    for source in &plan.source_values {
-        if source.source_index() < first_named_pos || source.param_idx().is_some() {
-            continue;
-        }
+    for source in named_sources {
         let key = if let Some(key) = source.key() {
             lower_string_literal(ctx, key, source.expr())
         } else {
@@ -79,9 +89,7 @@ pub(super) fn lower_named_spread_static_variadic_tail_hash(
             next_positional_key += 1;
             key
         };
-        let value = source_values[source.source_index()]
-            .expect("named spread variadic source was not evaluated");
-        let value = lowered_value_from_id(ctx, value);
+        let value = tail.next().expect("one value per named source");
         let value = coerce_variadic_tail_value(ctx, value, &array_ty, source.expr().span);
         ctx.emit_void(
             Op::HashSet,
