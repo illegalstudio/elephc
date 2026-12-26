@@ -1937,6 +1937,198 @@ class Child extends Base {
     assert_eq!(out, "hook:2:1x\nnamed:2y\n");
 }
 
+/// A prelude-provided builtin constructor counts its arguments like any internal function:
+/// `new $c(...)` with surplus arguments throws php's `ArgumentCountError`, also through a user
+/// subclass that inherits the constructor.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_prelude_builtins_throw() {
+    let out = compile_and_run(
+        r#"<?php
+class MyDate extends DateTime {}
+function t(callable $f) { try { $o = $f(); echo get_class($o), " ok\n"; } catch (Throwable $t) { echo get_class($t), ": ", $t->getMessage(), "\n"; } }
+function e7(string $c) { return new $c("m", 3, 1, null, null, null, "extra"); }
+function d3(string $c) { return new $c("now", null, "extra"); }
+t(fn() => e7("ErrorException"));
+t(fn() => d3("DateTime"));
+t(fn() => d3("DateTimeImmutable"));
+t(fn() => d3("MyDate"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: ErrorException::__construct() expects at most 6 arguments, 7 given\nArgumentCountError: DateTime::__construct() expects at most 2 arguments, 3 given\nArgumentCountError: DateTimeImmutable::__construct() expects at most 2 arguments, 3 given\nArgumentCountError: DateTime::__construct() expects at most 2 arguments, 3 given\n"
+    );
+}
+
+/// ErrorException refuses surplus dynamic-new arguments inside its own constructor frame,
+/// so an uncaught failure keeps that frame and its arguments in the stack trace.
+#[test]
+fn test_dynamic_new_surplus_error_exception_preserves_constructor_frame() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+function e7(string $c) { return new $c("m", 3, 1, null, null, null, "extra"); }
+e7("ErrorException");
+"#,
+    );
+    assert!(
+        err.contains(
+            "Fatal error: Uncaught ArgumentCountError: \
+             ErrorException::__construct() expects at most 6 arguments, 7 given"
+        ),
+        "{err}"
+    );
+    assert!(err.contains("ErrorException->__construct("), "{err}");
+    assert!(err.contains("'extra'"), "{err}");
+}
+
+/// A late-static factory under an ErrorException subclass keeps its arity refusal arm.
+#[test]
+fn test_dynamic_new_constrained_factory_reports_builtin_surplus_arity() {
+    let out = compile_and_run(
+        r#"<?php
+class FactoryError extends ErrorException {
+    public static function make() { return new static("m", 3, 1, null, null, null, "extra"); }
+}
+try {
+    FactoryError::make();
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: ErrorException::__construct() expects at most 6 arguments, 7 given\n"
+    );
+}
+
+/// WeakReference's guard-only constructor still throws its direct-instantiation Error for `new $c`.
+#[test]
+fn test_dynamic_new_direct_instantiation_of_weak_reference_throws_guard_error() {
+    let out = compile_and_run(
+        r#"<?php
+function make_ref(string $c) { return new $c(1); }
+try {
+    make_ref("WeakReference");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Direct instantiation of WeakReference is not allowed, use WeakReference::create instead\n"
+    );
+}
+
+/// WeakMap's compiler-only prelude constructor does not expose a PHP arity bound:
+/// `new $c(1, ...)` ignores surplus arguments as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_weak_map_are_ignored() {
+    let out = compile_and_run(
+        r#"<?php
+function accept_map(WeakMap $map): void {}
+function make_map(string $c) { return new $c(1, "extra"); }
+$map = make_map("WeakMap");
+echo get_class($map), ":", count($map), "\n";
+"#,
+    );
+    assert_eq!(out, "WeakMap:0\n");
+}
+
+/// DOMNodeList's compiler-only prelude constructor does not expose a PHP arity bound:
+/// `new $c(1, ...)` ignores surplus arguments as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_dom_node_list_are_ignored() {
+    let out = compile_and_run(
+        r#"<?php
+function accept_list(DOMNodeList $list): void {}
+function make_list(string $c) { return new $c(1, "ignored"); }
+$list = make_list("DOMNodeList");
+echo get_class($list), ":", count($list), "\n";
+"#,
+    );
+    assert_eq!(out, "DOMNodeList:0\n");
+}
+
+/// GdImage's compiler adapter requires a handle, so `new $c()` cannot run it: the missing
+/// argument is refused like any other constructor's instead of answering a handle-less image.
+#[test]
+fn test_dynamic_new_gd_image_without_arguments_is_argument_count_error() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+$keep = imagecreatetruecolor(1, 1);
+function make_image(string $c) { return new $c(); }
+make_image("GdImage");
+echo "unreachable\n";
+"#,
+    );
+    assert!(err.contains("Uncaught ArgumentCountError"), "{err}");
+    assert!(err.contains("GdImage::__construct()"), "{err}");
+}
+
+/// ZipArchive exposes no PHP constructor; its compiler adapter takes a filename, so surplus
+/// arguments to `new $c(...)` are ignored as PHP does.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_zip_archive_are_ignored() {
+    if crate::support::skip_without_zip_native("test_dynamic_new_surplus_arguments_to_zip_archive_are_ignored") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function accept_zip(ZipArchive $zip): void {}
+function make_zip(string $c) { return new $c(1, "ignored"); }
+$zip = make_zip("ZipArchive");
+echo get_class($zip), "\n";
+"#,
+    );
+    assert_eq!(out, "ZipArchive\n");
+}
+
+/// DatePeriod's overloaded PHP constructor reports surplus arguments as a TypeError, not the
+/// generic fixed-arity ArgumentCountError.
+#[test]
+fn test_dynamic_new_surplus_arguments_to_date_period_report_overloaded_type_error() {
+    let out = compile_and_run(
+        r#"<?php
+function make_period(string $c) {
+    $start = new DateTime("2020-01-01");
+    $interval = new DateInterval("P1D");
+    return new $c($start, $interval, 3, 0, "extra");
+}
+try {
+    make_period("DatePeriod");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "TypeError: DatePeriod::__construct() accepts (DateTimeInterface, DateInterval, int [, int]), or (DateTimeInterface, DateInterval, DateTime [, int]), or (string [, int]) as arguments\n"
+    );
+}
+
+/// XMLParser's guard-only constructor still throws its direct-instantiation Error when
+/// `new $c(...)` passes surplus arguments.
+#[test]
+fn test_dynamic_new_direct_instantiation_of_xml_parser_throws_guard_error() {
+    if crate::support::skip_without_xml_native("test_dynamic_new_direct_instantiation_of_xml_parser_throws_guard_error") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function accept_parser(XMLParser $parser): void {}
+function make_parser(string $c) { return new $c(1, "ignored"); }
+try {
+    make_parser("XMLParser");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Cannot directly construct XMLParser, use xml_parser_create() or xml_parser_create_ns() instead\n"
+    );
+}
+
 /// A descendant `__call` does not intercept an inherited method that actually exists.
 #[test]
 fn test_inherited_method_ignores_descendant_call() {

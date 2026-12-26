@@ -773,3 +773,23 @@ echo MYSQLI_NO_DATA, ",", MYSQLI_IS_MARIADB ? "t" : "f", ",", MYSQLI_REFRESH_GRA
         "[8192] Constant MYSQLI_NO_DATA is deprecated since 8.1, as it was unused @6\n100,[8192] Constant MYSQLI_IS_MARIADB is deprecated since 8.2, as it is always false @6\nf,[8192] Constant MYSQLI_REFRESH_GRANT is deprecated since 8.4, as mysqli_refresh() is deprecated @6\n1\n"
     );
 }
+
+/// `new $c(...)` with surplus arguments to mysqli_sql_exception reports the constructor
+/// PHP inherits from Exception, not the prelude adapter's own constructor.
+#[test]
+fn test_mysqli_sql_exception_dynamic_new_surplus_arguments_report_exception_owner() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("m", 0, null, "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+echo (new mysqli_sql_exception("ok"))->getMessage(), "|";
+f("mysqli_sql_exception");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ok|ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\n"
+    );
+}

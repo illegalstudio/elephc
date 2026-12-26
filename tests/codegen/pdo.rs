@@ -6523,3 +6523,23 @@ echo PDO::SQLITE_DETERMINISTIC, ",", \Pdo\Sqlite::SQLITE_OPEN_CREATE, ",", \Pdo\
         "[8192] Constant PDO::SQLITE_DETERMINISTIC is deprecated since 8.5, use Pdo\\Sqlite::DETERMINISTIC instead @6\n2048,[8192] Constant PDO::SQLITE_OPEN_CREATE is deprecated since 8.5, use Pdo\\Sqlite::OPEN_CREATE instead @6\n4,2048\n"
     );
 }
+
+/// `new $c(...)` with surplus arguments to PDOException reports the constructor PHP
+/// inherits from Exception, not the prelude adapter's own constructor.
+#[test]
+fn test_pdo_exception_dynamic_new_surplus_arguments_report_exception_owner() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("m", 0, null, "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+echo (new PDOException("ok"))->getMessage(), "|";
+f("PDOException");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ok|ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\n"
+    );
+}

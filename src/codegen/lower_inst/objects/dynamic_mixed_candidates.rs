@@ -131,6 +131,56 @@ pub(super) fn dynamic_new_uncastable_collector(
     }
 }
 
+/// Returns true when `constructor` declares a real PHP variadic tail that accepts surplus args.
+///
+/// A hidden compiler collector is not a PHP variadic: it still declares a fixed upper bound.
+fn constructor_accepts_surplus_arguments(constructor: &crate::types::FunctionSig) -> bool {
+    constructor.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(constructor)
+}
+
+/// Returns true when the constructor has a PHP-visible variadic parameter.
+///
+/// A compiler-added hidden collector (for `func_num_args()` or backtrace snapshots) is not
+/// visible to PHP and does not make the constructor variadic for arity wording.
+fn constructor_has_visible_variadic(constructor: &crate::types::FunctionSig) -> bool {
+    constructor.variadic.is_some()
+        && !crate::func_args::sig_collects_surplus_args(constructor)
+}
+
+/// Returns true when a builtin constructor must refuse this site's surplus arguments.
+pub(super) fn constructor_rejects_surplus_arguments(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    owner: &str,
+    constructor: &crate::types::FunctionSig,
+    arg_count: usize,
+) -> bool {
+    if constructor_accepts_surplus_arguments(constructor) {
+        return false;
+    }
+    if arg_count <= crate::types::call_args::regular_param_count(constructor) {
+        return false;
+    }
+    let declaring = classes.get(owner)
+        .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
+        .map_or(owner, String::as_str);
+    if constructor_handles_own_surplus_arguments(declaring) {
+        return false;
+    }
+    constructor_is_builtin(classes, owner)
+}
+
+/// Returns true when a prelude constructor implements its own PHP-visible surplus handling.
+fn constructor_handles_own_surplus_arguments(declaring: &str) -> bool {
+    // ErrorException::__construct() throws its own ArgumentCountError guard in a real constructor
+    // frame; refusing it inline in the caller would erase that frame from an uncaught trace.
+    // IntlGregorianCalendar::__construct() emits its own deprecation and "Too many arguments" error.
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "errorexception" | "intlgregoriancalendar"
+    )
+}
+
 /// Classes a `new $c(...)` can NAME but cannot CONSTRUCT at this site's arity, with php's message.
 ///
 /// A static `new C()` that passes too few arguments is a COMPILE error — the checker reports
@@ -199,6 +249,8 @@ pub(super) fn dynamic_new_mixed_refusals(
         let Some(constructor) = constructor_class_info.methods.get(&constructor_key) else {
             continue;
         };
+        let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+            .map_or(constructor_class_name, String::as_str);
         // SAME DEFINITION THE CHECKER USES for a static call — `checker::functions::
         // call_validation` — reusing its `regular_param_count` rather than restating it. Two
         // details make a hand-rolled count wrong, and both would REFUSE A CALL PHP ACCEPTS:
@@ -222,25 +274,34 @@ pub(super) fn dynamic_new_mixed_refusals(
                     line,
                     arg_count,
                     required,
-                    required == regular && constructor.variadic.is_none(),
+                    required == regular && !constructor_has_visible_variadic(constructor),
                 ),
                 kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
         }
         // A builtin constructor counts its arguments like any internal function and refuses
         // surplus ones; a user-declared one ignores them (`dynamic_new_candidate`).
-        if constructor.variadic.is_none()
-            && arg_count > regular
-            && constructor_is_builtin(&ctx.module.class_infos, constructor_class_name)
-        {
-            let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
-                .map_or(constructor_class_name, String::as_str);
+        if constructor_rejects_surplus_arguments(
+            &ctx.module.class_infos,
+            constructor_class_name,
+            constructor,
+            arg_count,
+        ) {
+            let exact = constructor_surplus_arity_is_exact(
+                declaring,
+                required,
+                regular,
+                constructor_has_visible_variadic(constructor),
+            );
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,
-                message: too_many_arguments_message(declaring, arg_count, regular, required == regular),
-                kind: DynamicNewRefusalKind::ArgumentCount,
+                message,
+                kind,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
             continue;
         }
@@ -255,6 +316,7 @@ pub(super) fn dynamic_new_mixed_refusals(
                 class_id: class_info.class_id,
                 message: cannot_coerce_message(constructor_class_name, regular + 1, &element),
                 kind: DynamicNewRefusalKind::TypeError,
+                resets_intl_error: constructor_resets_intl_error(declaring),
             });
         }
     }
@@ -303,6 +365,7 @@ pub(super) fn constructor_visibility_refusal(
         class_id: class_info.class_id,
         message: format!("Call to {label} {owner_name}::__construct() {scope}"),
         kind: DynamicNewRefusalKind::Error,
+        resets_intl_error: false,
     })
 }
 
@@ -339,6 +402,7 @@ pub(super) fn reflection_constructor_visibility_refusal(
                 class_name.trim_start_matches('\\')
             ),
             kind: DynamicNewRefusalKind::Error,
+            resets_intl_error: false,
         });
     }
     Some(DynamicNewRefusal {
@@ -349,14 +413,19 @@ pub(super) fn reflection_constructor_visibility_refusal(
             class_name.trim_start_matches('\\')
         ),
         kind: DynamicNewRefusalKind::Reflection,
+        resets_intl_error: false,
     })
 }
 
-/// Returns every constructor this lexical scope cannot access under one dynamic-factory parent.
-pub(super) fn dynamic_new_visibility_refusals(
+/// Returns constructor refusals for classes under one dynamic-factory parent.
+pub(super) fn dynamic_new_constrained_refusals(
     ctx: &FunctionContext<'_>,
     required_parent: &str,
+    arg_count: usize,
+    line: u32,
+    matched: &[String],
 ) -> Vec<DynamicNewRefusal> {
+    let constructor_key = php_symbol_key("__construct");
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     let mut refusals = Vec::new();
@@ -364,14 +433,101 @@ pub(super) fn dynamic_new_visibility_refusals(
         if class_info.is_abstract
             || ctx.module.enum_infos.contains_key(class_name)
             || !class_is_same_or_descends_from(ctx, class_name, required_parent)
+            || matched.iter().any(|name| name == class_name)
         {
             continue;
         }
         if let Some(refusal) = constructor_visibility_refusal(ctx, class_name, class_info) {
             refusals.push(refusal);
+            continue;
+        }
+        let Some((constructor_class_name, constructor_class_info)) =
+            crate::types::constructor_owner(&ctx.module.class_infos, class_name)
+        else {
+            continue;
+        };
+        let Some(constructor) = constructor_class_info.methods.get(&constructor_key) else {
+            continue;
+        };
+        let declaring = constructor_class_info.method_impl_classes.get(&constructor_key)
+            .map_or(constructor_class_name, String::as_str);
+        let regular = crate::types::call_args::regular_param_count(constructor);
+        let required = constructor
+            .defaults
+            .iter()
+            .take(regular)
+            .filter(|default| default.is_none())
+            .count();
+        if arg_count < required {
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: too_few_arguments_message(
+                    constructor_class_name,
+                    ctx.module.source_path.as_deref().unwrap_or(""),
+                    line,
+                    arg_count,
+                    required,
+                    required == regular && !constructor_has_visible_variadic(constructor),
+                ),
+                kind: DynamicNewRefusalKind::ArgumentCount,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
+            continue;
+        }
+        if constructor_rejects_surplus_arguments(
+            &ctx.module.class_infos,
+            constructor_class_name,
+            constructor,
+            arg_count,
+        ) {
+            let exact = constructor_surplus_arity_is_exact(
+                declaring,
+                required,
+                regular,
+                constructor_has_visible_variadic(constructor),
+            );
+            let (kind, message) = surplus_argument_refusal(declaring, arg_count, regular, exact);
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message,
+                kind,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
+            continue;
+        }
+        if let Some(element) = dynamic_new_uncastable_collector(constructor, arg_count) {
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: cannot_coerce_message(constructor_class_name, regular + 1, &element),
+                kind: DynamicNewRefusalKind::TypeError,
+                resets_intl_error: constructor_resets_intl_error(declaring),
+            });
         }
     }
     refusals
+}
+
+/// Whether a builtin constructor's PHP-visible signature has no optional parameter.
+///
+/// The prelude adapters for MessageFormatter and DateTimeZone add defaults that PHP does not have:
+/// MessageFormatter declares both parameters with a null default for its `func_num_args()` guard,
+/// and DateTimeZone supplies a synthetic `'UTC'` default even though PHP requires `$timezone`.
+/// Keep PHP's exact-arity wording instead of reading those adapter defaults as optional PHP
+/// parameters.
+fn constructor_surplus_arity_is_exact(
+    declaring: &str,
+    required: usize,
+    regular: usize,
+    variadic: bool,
+) -> bool {
+    (required == regular && !variadic)
+        || matches!(
+            php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+            "messageformatter" | "datetimezone"
+        )
 }
 
 /// Returns true when `class_name` is `ancestor` or descends from it.
@@ -398,6 +554,7 @@ pub(super) struct DynamicNewRefusal {
     pub(super) class_id: u64,
     pub(super) message: String,
     pub(super) kind: DynamicNewRefusalKind,
+    pub(super) resets_intl_error: bool,
 }
 
 /// The throwable a dynamic-new refusal raises.
@@ -441,6 +598,52 @@ fn too_few_arguments_message(
     )
 }
 
+/// Returns true when a prelude constructor must run without a generic PHP arity bound.
+fn constructor_is_compiler_only(declaring: &str) -> bool {
+    // A PHP-visible constructor gets PHP's arity rules. A compiler-injected constructor is
+    // an implementation adapter: the class exposes no PHP constructor, or the constructor
+    // itself throws the direct-instantiation Error, so it must run without an arity bound.
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "weakmap" | "domnodelist" | "weakreference" | "ziparchive" | "xmlparser"
+            | "ftp\\connection" | "curlhandle" | "curlmultihandle" | "curlsharehandle"
+            | "curlsharepersistenthandle" | "pgsql\\connection" | "pgsql\\result"
+            | "pgsql\\lob" | "pdostatement" | "pdorow" | "gdimage" | "tidynode"
+            // IntlBreakIterator exposes a public zero-parameter constructor only to throw
+            // PHP's "Call to private IntlBreakIterator::__construct()" Error. Refusing
+            // surplus arguments inline would report ArgumentCountError and clear the Intl
+            // error state instead of running that guard.
+            | "intlbreakiterator"
+    )
+}
+
+/// Returns true when the constructor belongs to an Intl class whose prologue resets the global error.
+fn constructor_resets_intl_error(declaring: &str) -> bool {
+    matches!(
+        php_symbol_key(declaring.trim_start_matches('\\')).as_str(),
+        "intlchar"
+            | "locale"
+            | "normalizer"
+            | "intldateformatter"
+            | "transliterator"
+            | "intldatepatterngenerator"
+            | "uconverter"
+            | "spoofchecker"
+            | "intltimezone"
+            | "intliterator"
+            | "intlbreakiterator"
+            | "intlrulebasedbreakiterator"
+            | "intlcodepointbreakiterator"
+            | "intlpartsiterator"
+            | "intlcalendar"
+            | "intlgregoriancalendar"
+            | "collator"
+            | "numberformatter"
+            | "messageformatter"
+            | "resourcebundle"
+    )
+}
+
 /// Whether the constructor `owner` runs is a builtin class's (declared there or inherited from
 /// one by a user subclass that does not redeclare it).
 pub(super) fn constructor_is_builtin(
@@ -450,7 +653,50 @@ pub(super) fn constructor_is_builtin(
     let declaring = classes.get(owner)
         .and_then(|info| info.method_impl_classes.get(&php_symbol_key("__construct")))
         .map_or(owner, String::as_str);
+    if constructor_is_compiler_only(declaring) {
+        return false;
+    }
     known_dynamic_new_builtin_class_names().contains(&declaring)
+        || classes.get(declaring).is_some_and(|info| info.is_internal)
+}
+
+/// Overloaded builtin constructors report a TypeError listing their accepted signatures when
+/// called with surplus arguments, instead of the generic fixed-arity ArgumentCountError.
+fn surplus_argument_refusal(
+    declaring: &str,
+    arg_count: usize,
+    regular: usize,
+    exact: bool,
+) -> (DynamicNewRefusalKind, String) {
+    if php_symbol_key(declaring.trim_start_matches('\\')) == "dateperiod" {
+        return (
+            DynamicNewRefusalKind::TypeError,
+            "DatePeriod::__construct() accepts (DateTimeInterface, DateInterval, int [, int]), \
+             or (DateTimeInterface, DateInterval, DateTime [, int]), or (string [, int]) as arguments"
+                .to_string(),
+        );
+    }
+    (
+        DynamicNewRefusalKind::ArgumentCount,
+        too_many_arguments_message(
+            php_visible_constructor_owner(declaring),
+            arg_count,
+            regular,
+            exact,
+        ),
+    )
+}
+
+/// The class PHP names as the constructor's owner in arity diagnostics.
+///
+/// PDOException and mysqli_sql_exception have no PHP-visible constructor of their own:
+/// PHP inherits Exception::__construct(), so `new $c(...)` with surplus arguments reports
+/// `Exception::__construct() expects ...`, not the prelude adapter's class name.
+fn php_visible_constructor_owner(declaring: &str) -> &str {
+    match php_symbol_key(declaring.trim_start_matches('\\')).as_str() {
+        "pdoexception" | "mysqli_sql_exception" => "Exception",
+        _ => declaring,
+    }
 }
 
 /// php's wording for a builtin constructor the site passes too many arguments to.
