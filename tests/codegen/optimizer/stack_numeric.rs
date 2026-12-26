@@ -214,7 +214,7 @@ sum_echo($argc + 1000);
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm"]);
+    command.args(["--emit-asm", "--source-map"]);
     let output = command.arg(&path).output().unwrap();
     assert!(
         output.status.success(),
@@ -272,7 +272,7 @@ sum_tagged_rhs($argc + 9);
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm"]);
+    command.args(["--emit-asm", "--source-map"]);
     let output = command.arg(&path).output().unwrap();
     assert!(
         output.status.success(),
