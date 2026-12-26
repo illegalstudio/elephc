@@ -48,25 +48,6 @@ pub(crate) fn lower_setlocale_query(ctx: &mut FunctionContext<'_>, inst: &Instru
     store_if_result(ctx, inst)
 }
 
-/// Lowers `__elephc_nl_langinfo(item)` through libc `nl_langinfo`.
-pub(crate) fn lower_nl_langinfo(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count(inst, "__elephc_nl_langinfo", 1)?;
-    let item = expect_operand(inst, 0)?;
-    super::strings::load_as_int(ctx, item, "nl_langinfo item")?;
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.bl_c("nl_langinfo");                                    // read the active locale's information item
-            emit_aarch64_persist_result(ctx, 16);
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the item as the first SysV argument
-            ctx.emitter.bl_c("nl_langinfo");                                    // read the active locale's information item
-            emit_x86_64_persist_result(ctx, 16);
-        }
-    }
-    store_if_result(ctx, inst)
-}
-
 /// Lowers `__elephc_setlocale_set(category, locale)` through libc `setlocale`.
 pub(crate) fn lower_setlocale_set(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "__elephc_setlocale_set", 2)?;

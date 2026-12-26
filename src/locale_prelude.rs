@@ -1,6 +1,5 @@
 //! Purpose:
-//! Injects a real libc-backed `setlocale()` plus `nl_langinfo(CODESET)` for programs
-//! that reference them.
+//! Injects a real libc-backed `setlocale()` for programs that reference it.
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` before name resolution, and the codegen test helper.
@@ -11,14 +10,14 @@
 //! - Every top-level argument is checked against `array|string|null` with weak coercion
 //!   before the first libc call; strict files get the same contract at compile time through
 //!   the checker's prelude strict adapter.
-//! - The `LC_*` and `CODESET` constants are predefined, target-dependent catalog entries;
-//!   the prelude injects only the function declarations.
+//! - The `LC_*` constants are predefined, target-dependent catalog entries; the prelude
+//!   injects only the function declaration. `nl_langinfo()` and `localeconv()` are native
+//!   builtins.
 //! - A global user declaration (including a libc `extern`) wins; a declaration inside a
-//!   named namespace does not hide the global function. Computed `eval()` source keeps both
-//!   functions available.
+//!   named namespace does not hide the global function. Computed `eval()` source keeps the
+//!   function available.
 //! - Built entirely from synthetic AST nodes, never parsed PHP source.
 
-use crate::codegen_support::platform::Platform;
 use crate::opcache_prelude::detect::{program_has_bridge_eval, program_references};
 use crate::parser::ast::{BinOp, CastType, Program, Stmt, StmtKind, TypeExpr};
 use crate::synthetic_class::*;
@@ -170,32 +169,10 @@ fn setlocale_function() -> Stmt {
         .build()
 }
 
-/// Builds `nl_langinfo(int $item): string|false` for one target platform.
-fn nl_langinfo_function(platform: Platform) -> Stmt {
-    let codeset = match platform {
-        Platform::MacOS => 0,
-        Platform::Linux | Platform::Windows => 14,
-    };
-    let body = vec![s_if(
-        e_binop(e_var("item"), BinOp::StrictEq, e_int(codeset)),
-        vec![s_return(e_call(
-            "__elephc_nl_langinfo",
-            vec![e_var("item")],
-        ))],
-        vec![],
-        Some(vec![s_return(e_bool(false))]),
-    )];
-    function("nl_langinfo")
-        .param("item", TypeExpr::Int)
-        .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
-        .body(body)
-        .build()
-}
-
 /// Returns every PHP-visible locale declaration for the prelude parity audit.
 #[cfg(test)]
 pub(crate) fn locale_declarations() -> Program {
-    vec![setlocale_function(), nl_langinfo_function(Platform::Linux)]
+    vec![setlocale_function()]
 }
 
 /// Reports whether the program references the locale surface without a global declaration.
@@ -207,8 +184,6 @@ pub fn program_uses_locale(program: &[Stmt]) -> bool {
     program_has_bridge_eval(program)
         || (program_references(program, "setlocale")
             && !declares_global_locale_function(program, "setlocale"))
-        || (program_references(program, "nl_langinfo")
-            && !declares_global_locale_function(program, "nl_langinfo"))
 }
 
 /// Reports whether a top-level or global-namespace declaration owns `name`.
@@ -232,7 +207,7 @@ fn declares_global_locale_function(program: &[Stmt], name: &str) -> bool {
 }
 
 /// Prepends the real locale surface when the program references it.
-pub fn inject_if_used(program: Program, used: bool, platform: Platform) -> Program {
+pub fn inject_if_used(program: Program, used: bool) -> Program {
     if !used {
         return program;
     }
@@ -242,11 +217,6 @@ pub fn inject_if_used(program: Program, used: bool, platform: Platform) -> Progr
         && !declares_global_locale_function(&program, "setlocale")
     {
         declarations.push(setlocale_function());
-    }
-    if (runtime_eval || program_references(&program, "nl_langinfo"))
-        && !declares_global_locale_function(&program, "nl_langinfo")
-    {
-        declarations.push(nl_langinfo_function(platform));
     }
     declarations.extend(program);
     declarations

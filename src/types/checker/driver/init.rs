@@ -8,7 +8,7 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use crate::types::predefined_constants::{php_type_of, registered_constants};
+use crate::types::predefined_constants::{php_type_of, registered_constants_on};
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::platform::Target;
@@ -34,11 +34,11 @@ impl Checker {
     /// # Returns
     /// A `Checker` instance ready for the program to be loaded into.
     pub(super) fn new(target: Target) -> Self {
-        // Every unconditionally registered constant comes from the shared catalog; only its
+        // Every constant the shared catalog registers for this target comes from it; only its
         // TYPE is declared here, the value is baked per compilation by
         // `codegen_support::prescan::collect_constants`.
         let mut constants = HashMap::new();
-        for constant in registered_constants() {
+        for constant in registered_constants_on(target) {
             constants.insert(constant.name.to_string(), php_type_of(constant.value));
         }
         for (name, _) in pcntl_int_constants(target) {

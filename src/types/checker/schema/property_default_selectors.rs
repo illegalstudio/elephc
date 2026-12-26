@@ -645,13 +645,18 @@ fn unresolved_constant(
 }
 
 /// Returns whether one constant name resolves to a declaration, `define()` or builtin value.
+///
+/// A catalogued name counts only on a target its contract supports: an `nl_langinfo()` item
+/// Apple's libc lacks takes the same lazy `Undefined constant` path as an unknown name there.
 fn constant_resolves(
     name: &str, checker: &Checker, globals: &HashMap<String, Expr>, defines: &HashSet<String>,
 ) -> bool {
     globals.contains_key(name)
         || defines.contains(name)
         || checker.constants.contains_key(name)
-        || elephc_builtin_contract::lookup_constant(name).is_some()
+        || elephc_builtin_contract::lookup_constant(name).is_some_and(|constant| {
+            crate::types::predefined_constants::is_defined_on(constant, checker.target)
+        })
 }
 
 /// Turns every constant name that is still unknown into the lazy error PHP raises on evaluation.

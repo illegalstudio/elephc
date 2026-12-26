@@ -447,6 +447,29 @@ as PHP sees it there. `preg_*` keeps PCRE2's built-in ASCII tables under `C` and
 too, so `ksort()`/`krsort()` with `SORT_LOCALE_STRING` collate under the locale
 `setlocale()` selected; see [arrays](./arrays.md#sorting-an-associative-array).
 
+`localeconv()` and `nl_langinfo()` read the C library's data for the current locale,
+as php-src does. `localeconv(): array` answers php-src's 18 keys in its order: the
+eight formatting strings, the eight `char` fields as integers, then `grouping` and
+`mon_grouping` as lists of their group sizes. A field the locale leaves unset holds
+`CHAR_MAX`: 127, or 255 on linux-aarch64, where `char` is unsigned, as PHP built
+there reports. `nl_langinfo(int $item): string|false` answers libc's string for any
+item the target's C library defines; any other item warns
+`nl_langinfo(): Item 'N' is not valid` and answers `false`. The item constants
+(`ABDAY_1` to `YESEXPR`, `CODESET`, `DECIMAL_POINT`, ...) carry the target libc's
+numbers: glibc's on Linux, Apple's on macOS and iOS. Like PHP built on Apple
+platforms, those targets leave undefined the 19 items Apple's libc lacks: `ERA_YEAR`,
+the 15 monetary items from `INT_CURR_SYMBOL` through `N_SIGN_POSN` except `CRNCYSTR`
+(which Apple's libc has), `DECIMAL_POINT`, `THOUSANDS_SEP` and `GROUPING`. Naming one
+there is the compiler's `Undefined constant` error, and `defined()` answers `false`.
+
+```php
+<?php
+setlocale(LC_ALL, "C");
+echo nl_langinfo(ABMON_1), " ", nl_langinfo(DAY_1), "\n";   // Jan Sunday
+$conv = localeconv();
+echo $conv["decimal_point"], " ", count($conv["grouping"]), "\n"; // . 0
+```
+
 `trim()`, `ltrim()`, and `rtrim()` expand PHP's `start..end` character ranges
 (for example `"a..z"`) using the same rules as `php_charmask()`: only an
 increasing range is expanded, and an invalid range leaves its bytes literal.

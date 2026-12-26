@@ -895,7 +895,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     crate::progress::phase("locale-prelude");
     let phase_started = Instant::now();
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
-    let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
+    let ast = crate::locale_prelude::inject_if_used(ast, locale_used);
     timings.record_since("locale-prelude", phase_started);
 
     // Intl declarations call `pack`, so they must be injected before the pack prelude's

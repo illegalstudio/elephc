@@ -61,7 +61,7 @@ class ContractPipelineTests(unittest.TestCase):
         # The injected preludes and the name-resolver rewrites keep growing, so they are
         # floors, not totals: a Pull Request that adds prelude functions edits nothing
         # here, and a route that silently loses contracts still fails.
-        self.assertGreaterEqual(routes["prelude"], 826)
+        self.assertGreaterEqual(routes["prelude"], 825)
         self.assertGreaterEqual(routes["name-resolver-rewrite"], 54)
 
     def test_pg_socket_preserves_undeclared_return_type(self) -> None:

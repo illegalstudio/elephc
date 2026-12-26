@@ -33,6 +33,7 @@ macro_rules! constant {
             extension: constant!(@flag $($extension)?),
             internal: false,
             deprecation: constant!(@dep $($dep)?),
+            target_support: None,
         }
     };
     (@since $since:ident) => { Some(PhpVersion::$since) };

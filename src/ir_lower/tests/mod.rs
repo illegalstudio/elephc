@@ -344,10 +344,10 @@ fn try_lower_source_at_for_target_with_reachability(
     // locale and Intl preludes, so an example that calls it type-checks here as in the CLI.
     let pack_used = crate::pack_prelude::program_uses_pack(&ast);
     let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
-    // Mirrors `pipeline::compile`: `setlocale()` and `nl_langinfo()` are declared by the locale
-    // prelude ahead of Intl, so an example that calls them type-checks here as in the CLI.
+    // Mirrors `pipeline::compile`: `setlocale()` is declared by the locale prelude ahead of
+    // Intl, so an example that calls it type-checks here as in the CLI.
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
-    let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
+    let ast = crate::locale_prelude::inject_if_used(ast, locale_used);
     // Same position as `pipeline::compile`: Intl declarations call `pack`, so they must be
     // visible before prelude usage scans. The plain CLI profile has no manifest to force the
     // surface, so usage detection selects it exactly as it does for a standalone script.

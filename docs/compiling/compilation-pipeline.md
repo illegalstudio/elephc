@@ -45,7 +45,7 @@ Physical source (.php or .lfc)
   -> ftp-prelude        inject the FTP\Connection class and ftp_* prelude when used
   -> readline-prelude   inject the readline* prelude when used
   -> pack-prelude       inject the pack() prelude when used
-  -> locale-prelude     inject the libc-backed setlocale/nl_langinfo prelude when used
+  -> locale-prelude     inject the libc-backed setlocale() prelude when used
   -> intl-prelude       inject the ICU-backed ext/intl surface when used (forced by --with-intl)
   -> ffi-prelude        inject the FFI, FFI\CData and FFI\CType prelude when used (forced by --with-ffi)
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used

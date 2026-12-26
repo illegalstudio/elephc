@@ -89,9 +89,6 @@ pub(super) fn lower(
         RuntimeFnId::CtypeXdigit => Some({
             crate::codegen::lower_inst::builtins::ctype::lower_ctype_xdigit(ctx, inst)
         }),
-        RuntimeFnId::ElephcNlLanginfo => Some({
-            crate::codegen::lower_inst::builtins::setlocale::lower_nl_langinfo(ctx, inst)
-        }),
         RuntimeFnId::ElephcSetlocaleQuery => Some({
             crate::codegen::lower_inst::builtins::setlocale::lower_setlocale_query(ctx, inst)
         }),

@@ -74,6 +74,7 @@ pub(crate) mod pcntl_signals;
 pub(crate) mod pcntl_handlers;
 pub(crate) mod pointers;
 pub(crate) mod posix;
+pub(crate) mod locale_info;
 pub(crate) mod process_info;
 pub(crate) mod process_title;
 pub(crate) mod syslog;

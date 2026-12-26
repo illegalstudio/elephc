@@ -31,6 +31,30 @@ return $constants["Core"]["NULL"];
     assert_eq!(values.get(result), FakeValue::Null);
 }
 
+/// The standalone inventory lists an `nl_langinfo()` item only where the host's libc has it:
+/// `ERA_YEAR` (absent from Apple's libc) is left out on an Apple host instead of failing the
+/// whole `get_defined_constants()` call, and `ABDAY_1` is listed everywhere.
+#[test]
+fn execute_program_constant_inventory_follows_the_host_libc() {
+    let program = parse_fragment(br#"
+$core = get_defined_constants(true)["Core"];
+$flat = get_defined_constants();
+echo array_key_exists("ABDAY_1", $core) ? "abday:" : "bad:";
+echo array_key_exists("ERA_YEAR", $core) ? "era" : "none", ":";
+echo array_key_exists("ERA_YEAR", $flat) ? "era" : "none", ":";
+echo defined("ERA_YEAR") ? "defined" : "undefined";
+"#).expect("parse host inventory");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    execute_program(&program, &mut scope, &mut values).expect("execute host inventory");
+    let expected = if cfg!(target_vendor = "apple") {
+        "abday:none:none:undefined"
+    } else {
+        "abday:era:era:defined"
+    };
+    assert_eq!(values.output, expected);
+}
+
 /// Flat inventories allocate only their returned hash, never an abandoned user-category hash.
 #[test]
 fn execute_program_flat_constant_inventory_has_no_unused_category() {

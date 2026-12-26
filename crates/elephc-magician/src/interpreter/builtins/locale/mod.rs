@@ -12,12 +12,11 @@
 
 use super::super::*;
 
-mod nl_langinfo;
 mod setlocale;
 
 /// Recognizes the exact PHP locale surface declared by the locale prelude.
 pub(in crate::interpreter) fn eval_locale_builtin_name(name: &str) -> bool {
-    matches!(name, "setlocale" | "nl_langinfo")
+    matches!(name, "setlocale")
 }
 
 /// Reports whether the host compiled the requested locale function.

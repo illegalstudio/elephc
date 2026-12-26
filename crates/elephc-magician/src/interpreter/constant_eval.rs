@@ -198,6 +198,28 @@ fn eval_native_user_constant_element<V: RuntimeValueOps>(
     }
 }
 
+/// Returns the supported-target name of the host Magician is linked into, spelled as a
+/// catalog contract's `target_support` lists it.
+pub(in crate::interpreter) fn host_target_name() -> &'static str {
+    if cfg!(target_os = "ios") {
+        if cfg!(target_abi = "sim") { "ios-sim-arm64" } else { "ios-arm64" }
+    } else if cfg!(target_vendor = "apple") {
+        "macos-aarch64"
+    } else if cfg!(target_arch = "aarch64") {
+        "linux-aarch64"
+    } else {
+        "linux-x86_64"
+    }
+}
+
+/// Returns whether `constant`'s contract makes it available on this host: an
+/// `nl_langinfo()` item Apple's libc lacks is undefined there, as in PHP built on that libc.
+pub(in crate::interpreter) fn constant_defined_on_host(
+    constant: &elephc_builtin_contract::ConstantContract,
+) -> bool {
+    constant.target_support.is_none_or(|targets| targets.contains(&host_target_name()))
+}
+
 /// Materializes one eval-visible predefined constant into a runtime cell.
 pub(in crate::interpreter) fn eval_predefined_constant(
     name: &str,
@@ -291,7 +313,6 @@ fn eval_target_dependent_constant(name: &str) -> Option<EvalPredefinedConstant> 
         "MSG_ENOMSG" => EvalPredefinedConstant::Int(i64::from(libc::ENOMSG)),
         "FNM_NOESCAPE" => EvalPredefinedConstant::Int(EVAL_FNM_NOESCAPE),
         "FNM_PATHNAME" => EvalPredefinedConstant::Int(EVAL_FNM_PATHNAME),
-        "CODESET" => EvalPredefinedConstant::Int(if is_macos { 0 } else { 14 }),
         "LC_ALL" => EvalPredefinedConstant::Int(if is_macos { 0 } else { 6 }),
         "LC_COLLATE" => EvalPredefinedConstant::Int(if is_macos { 1 } else { 3 }),
         "LC_CTYPE" => EvalPredefinedConstant::Int(if is_macos { 2 } else { 0 }),
@@ -383,12 +404,19 @@ mod curl_constant_fallback_tests {
     }
 
     /// Verifies Magician resolves exactly the constants whose catalog eval route says it
-    /// does: every `Implemented` one has a value, every `Unsupported` one has none.
+    /// does: every `Implemented` one has a value, every `Unsupported` one has none, and one
+    /// PHP defines only on other platforms has none on this host.
     #[test]
     fn every_catalogued_constant_has_its_declared_eval_route() {
         use elephc_builtin_contract::{constants, eval_constant_support, BackendSupport};
+        let host = host_target_name();
         for constant in constants() {
             let resolved = eval_predefined_constant_value(constant.name).is_some();
+            // A constant PHP defines only on other platforms stays undefined on this host.
+            if !constant_defined_on_host(constant) {
+                assert!(!resolved, "{} resolves on {host}", constant.name);
+                continue;
+            }
             match eval_constant_support(constant) {
                 BackendSupport::Implemented(elephc_builtin_contract::BackendImplementation::Prelude) => {
                     assert!(!resolved, "{} requires registration by the host", constant.name);

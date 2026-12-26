@@ -54,6 +54,7 @@ mod catalog_curl;
 mod catalog_surfaces;
 mod core_functions;
 mod core_constants;
+mod langinfo_items;
 mod core_attributes;
 mod eval_profile;
 mod id;
@@ -96,6 +97,7 @@ pub use internal_final::{
 };
 pub use core_functions::CORE_FUNCTION_NAMES;
 pub use core_constants::{core_environment_constant, EXECUTABLE_PATH_DEFAULT_KIND};
+pub use langinfo_items::{langinfo_item, langinfo_valid_items, LanginfoItem, GLIBC_TARGETS, LANGINFO_ITEMS};
 pub use core_attributes::{core_attribute_flags, CORE_ATTRIBUTE_CONSTANTS, CORE_ATTRIBUTE_IS_REPEATABLE, CORE_ATTRIBUTE_TARGET_ALL};
 pub use module::PhpModule;
 pub use object_operators::{

@@ -990,7 +990,6 @@ pub enum RuntimeFnId {
     ElephcGmmktimeRaw,
     ElephcMktimeRaw,
     ElephcStrtotimeRaw,
-    ElephcNlLanginfo,
     ElephcSetlocaleQuery,
     ElephcSetlocaleSet,
     Checkdate,
@@ -1053,6 +1052,12 @@ pub enum RuntimeFnId {
     Getrusage,
     /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
     SysGetloadavg,
+    /// `nl_langinfo()`: a boxed copy of libc's answer for one item, or `false` (after PHP's
+    /// warning for an item the target's libc does not define).
+    NlLanginfo,
+    /// `localeconv()`: the current locale's numeric and monetary formatting, boxed as php-src's
+    /// eighteen-entry array.
+    Localeconv,
     /// `time_nanosleep()`: sleeps, boxing `true`, `false` or the time left after a signal
     /// handler interrupted it; the lowering throws the `EINVAL` `ValueError`.
     TimeNanosleep,
@@ -1688,6 +1693,16 @@ impl RuntimeFnId {
                 }
             }
             RuntimeFnId::SysGetloadavg => sig.return_type = PhpType::Mixed,
+            // `nl_langinfo()` binds `$item` like `getrusage()`'s `$mode` and boxes its
+            // `string|false`; `localeconv()` boxes its array.
+            RuntimeFnId::NlLanginfo => {
+                sig.return_type = PhpType::Mixed;
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
+            RuntimeFnId::Localeconv => sig.return_type = PhpType::Mixed,
             // `time_nanosleep()` binds both `int`s and `time_sleep_until()` its `float` the same
             // way; `time_nanosleep()` boxes its `array|bool`.
             RuntimeFnId::TimeNanosleep | RuntimeFnId::TimeSleepUntil => {
@@ -1735,6 +1750,7 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::NlLanginfo
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
@@ -2445,6 +2461,24 @@ impl RuntimeFnId {
             RuntimeFnId::SysGetloadavg => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
+            // `nl_langinfo()` reads the process locale `setlocale()` changes and binds `$item`
+            // like `getrusage()`'s `$mode`; an item the libc does not define warns, which a
+            // user error handler can observe. `localeconv()` reads the same locale.
+            RuntimeFnId::NlLanginfo => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            RuntimeFnId::Localeconv => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::ALLOC_HEAP.bits(),
             ),
             // The sleepers block the process, bind their arguments by PHP's rules (a refused
@@ -3366,6 +3400,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
                 | RuntimeFnId::SysGetloadavg
+                | RuntimeFnId::NlLanginfo
+                | RuntimeFnId::Localeconv
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
@@ -3431,6 +3467,7 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
             | RuntimeFnId::Getmyuid | RuntimeFnId::Getmygid | RuntimeFnId::Getmyinode
             | RuntimeFnId::Getlastmod | RuntimeFnId::GetCurrentUser | RuntimeFnId::SysGetloadavg
+            | RuntimeFnId::Localeconv
             | RuntimeFnId::CliGetProcessTitle
             | RuntimeFnId::Closelog
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
@@ -3457,10 +3494,11 @@ impl RuntimeFnId {
             // highlighters, `getrusage()`'s `int`, `time_nanosleep()`'s two `int`s,
             // `time_sleep_until()`'s `float`, the `string` of `chroot()`,
             // `cli_set_process_title()` and `dir()`, which checks its `?resource` context itself,
-            // and the `string` and `int`s of `openlog()` and `syslog()`), so a dynamically
-            // selected source of any type fits.
+            // the `string` and `int`s of `openlog()` and `syslog()`, and `nl_langinfo()`'s
+            // `int`), so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::Getrusage
+            | RuntimeFnId::NlLanginfo
             | RuntimeFnId::TimeNanosleep
             | RuntimeFnId::TimeSleepUntil
             | RuntimeFnId::Chroot
@@ -3675,7 +3713,6 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::JsonDecode
                 | RuntimeFnId::JsonEncodeStr
-                | RuntimeFnId::ElephcNlLanginfo
                 | RuntimeFnId::ElephcSetlocaleQuery
                 | RuntimeFnId::ElephcSetlocaleSet
         ) {
@@ -4089,7 +4126,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorGetLast
                 // The script identity readers box an integer or `false`, `get_current_user()`
                 // persists a copy of the user name, and `getrusage()` and `sys_getloadavg()`
-                // box a newly built hash or `false`.
+                // box a newly built hash or `false`. `nl_langinfo()` boxes a copy of libc's
+                // string or `false`, `localeconv()` a newly built hash.
+                | RuntimeFnId::NlLanginfo
+                | RuntimeFnId::Localeconv
                 | RuntimeFnId::Getmyuid
                 | RuntimeFnId::Getmygid
                 | RuntimeFnId::Getmyinode
@@ -5083,7 +5123,6 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcGmmktimeRaw => "__elephc_gmmktime_raw",
             RuntimeFnId::ElephcMktimeRaw => "__elephc_mktime_raw",
             RuntimeFnId::ElephcStrtotimeRaw => "__elephc_strtotime_raw",
-            RuntimeFnId::ElephcNlLanginfo => "__elephc_nl_langinfo",
             RuntimeFnId::ElephcSetlocaleQuery => "__elephc_setlocale_query",
             RuntimeFnId::ElephcSetlocaleSet => "__elephc_setlocale_set",
             RuntimeFnId::Checkdate => "checkdate",
@@ -5127,6 +5166,8 @@ impl RuntimeFnId {
             RuntimeFnId::GetCurrentUser => "get_current_user",
             RuntimeFnId::Getrusage => "getrusage",
             RuntimeFnId::SysGetloadavg => "sys_getloadavg",
+            RuntimeFnId::NlLanginfo => "nl_langinfo",
+            RuntimeFnId::Localeconv => "localeconv",
             RuntimeFnId::TimeNanosleep => "time_nanosleep",
             RuntimeFnId::TimeSleepUntil => "time_sleep_until",
             RuntimeFnId::Chroot => "chroot",

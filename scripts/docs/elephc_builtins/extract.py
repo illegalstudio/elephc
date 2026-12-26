@@ -748,11 +748,6 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
     ),
-    "nl_langinfo": (
-        "locale_prelude.rs",
-        "locale",
-        "crates/elephc-builtin-contract/src/catalog_locale.rs",
-    ),
     # `md5_file` and `sha1_file` are `Area::Io` (ext/standard) but are declared by the
     # hash prelude, next to the functions they share their file reading with.
     "md5_file": (
