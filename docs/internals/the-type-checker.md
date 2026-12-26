@@ -1062,6 +1062,7 @@ Large programs (thousands of classes) made several per-member scans of the whole
 - `method_impl_users_index`: the classes whose method table dispatches a given `(implementing class, method, is_static)` to that implementation, to which each checked body's inferred return is copied.
 - `property_sharers_index`: the classes sharing a `(property, declaring class)` slot, retyped together by a constructor argument.
 - `loop_storage_scope_spans`: the loop spans `loop_storage_types` holds for each scope, so re-walking a scope clears only its own loop contracts.
+- `nulled_scalar_locals`: under `--strict-locals`, the scalar type a local held before a `null` store retyped it to `null` or `mixed`, by scope and name. Later stores are still checked against that scalar, so the strict mode keeps its "cannot reassign" error.
 
 Builtin, function and folded-map lookups try the exact key before the case-insensitive scan.
 

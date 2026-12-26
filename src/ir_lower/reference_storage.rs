@@ -286,7 +286,8 @@ fn reads_operands_by_value(op: Op) -> bool {
 
 /// Returns whether a by-reference parameter of type `ty` addresses a raw, unboxed payload.
 ///
-/// `mixed`, plain `array`, unions and objects accept the caller's boxed cell, and a pointer
+/// `mixed`, plain `array`, unions and objects accept the caller's boxed cell. An `iterable`
+/// parameter reads a raw container word, so a boxed cell looked like a `null` there. A pointer
 /// parameter has its own check (`LoweringContext::refuse_pointer_reference_bindings`).
 fn addresses_raw_payload(ty: &PhpType) -> bool {
     matches!(
@@ -299,6 +300,7 @@ fn addresses_raw_payload(ty: &PhpType) -> bool {
             | PhpType::TaggedScalar
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
+            | PhpType::Iterable
     )
 }
 

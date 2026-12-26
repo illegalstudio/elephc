@@ -96,7 +96,11 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
     }
     if ctx.return_type == IrType::Void {
         if let Some(value_expr) = value_expr {
-            lower_expr(ctx, value_expr);
+            let value = lower_expr(ctx, value_expr);
+            // The caller receives no value, so a boxed `null` result ends here.
+            if !ctx.builder.insertion_block_is_terminated() {
+                super::release_expr_statement_result(ctx, value, value_expr.span);
+            }
         }
         terminate_return(ctx, None);
         return;
