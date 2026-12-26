@@ -230,18 +230,44 @@ behaving as they do under PHP-FPM:
   - A `"Location: ..."` header also sets the status to `302`, unless the status
     is already `201`/`3xx` or the third `$response_code` argument overrides it.
   - The third `$response_code` argument, when non-zero, forces the status.
-- **`setcookie(...)` / `setrawcookie(...)`** — emit a `Set-Cookie` header (the
-  classic positional signature `name, value, expires, path, domain, secure,
-  httponly`). `setcookie()` percent-encodes the value; `setrawcookie()` does not.
-  Multiple calls produce multiple `Set-Cookie` headers.
+- **`header_remove(?string $name = null): void`** — removes the pending headers with
+  that name, compared without case, or every pending header when `$name` is omitted
+  or `null`. This includes `Set-Cookie` headers. The status is kept: after
+  `header('Location: /x')`, removing `Location` leaves `302`. A name that contains a
+  colon removes nothing and raises PHP's "Header to delete may not contain colon."
+  warning.
+- **`headers_list(): array`** — returns the pending headers in the order they will be
+  sent, each line spelled as the program wrote it, without trailing whitespace.
+  elephc-web adds no
+  `X-Powered-By` header, so the list is empty until the program sets one. In a
+  program built without `--web`, it is always empty, as in the PHP CLI, and
+  `header_remove()` does nothing.
+- **`headers_sent(&$filename = null, &$line = null): bool`** — tells whether the
+  headers are sent, and writes the file and line of the first output, or `""` and `0`
+  when there is none.
+- **`setcookie(string $name, string $value = "", array|int $expires_or_options = 0,
+  string $path = "", string $domain = "", bool $secure = false, bool $httponly = false): bool`**
+  — adds a `Set-Cookie` header with the value percent-encoded. `setrawcookie()` takes the
+  same arguments and leaves the value alone. An options array accepts `expires`, `path`,
+  `domain`, `secure`, `httponly`, `samesite` and, from PHP 8.5, `partitioned`, in any
+  case. An empty value deletes the cookie. An invalid name, value or option throws PHP's
+  `ValueError`, and the result is `false` once the headers are sent.
+- **`ob_gzhandler(string $data, int $flags): string|false`** — pass it to `ob_start()` to
+  compress the page with `gzip` or `deflate`, whichever the client's `Accept-Encoding`
+  allows first. It adds `Content-Encoding` and `Vary`. Each `ob_flush()` sends the
+  text so far in a form the client can decode at once.
 
-In the default `worker` model, calling `header()` (or `setcookie()`) **after**
-producing output is accepted because the whole response is buffered until the
-handler returns. In `pool` and `request`, output streams immediately: the first
-body byte commits status and headers, and later header/status mutations are
-ignored with PHP-style "headers already sent" diagnostics. `flush()` commits them
-the same way without writing a body, so the client gets the status and headers
-before a slow handler produces output (see `examples/web-flush/`).
+All of these work the same from `eval()` and from compiled code, on the same response.
+
+As in PHP, the first output sends the headers in every model: a later `header()`,
+`header_remove()`, `setcookie()` or `http_response_code()` changes nothing and raises
+PHP's "headers already sent" warning, which names the file and line where the output
+started. `headers_list()` still returns what was sent. Buffer the output with
+`ob_start()` to edit headers later. For output that starts inside an `eval()`,
+the file is PHP's `app.php(12) : eval()'d code`. `flush()` sends the headers the
+same way without writing a body. In `pool` and `request`, the client then gets the status
+and headers before a slow handler produces output (see `examples/web-flush/`); the default
+`worker` model buffers the whole response until the handler returns.
 
 ```php
 <?php
@@ -256,6 +282,17 @@ if (!isset($_GET['id'])) {
 
 `Content-Type` is **not** set automatically — the program chooses it (PHP-FPM
 defaults to `text/html`; elephc-web sets nothing unless you call `header()`).
+
+Remove a header set earlier, and inspect what will be sent:
+
+```php
+<?php
+header('X-Debug: on');
+header('X-Powered-By: elephc');
+header_remove('x-debug');
+$pending = headers_list();   // ["X-Powered-By: elephc"]
+header_remove();             // nothing is left to send
+```
 
 See `examples/web-response/` for a runnable demo.
 
@@ -470,7 +507,8 @@ for the full function reference.
 
 The serve loop, per-request fresh state, request input (`$_SERVER` / `$_GET` /
 `$_POST` / `$_COOKIE` / `$_REQUEST` / `$_ENV` / `$_FILES` / `php://input`),
-response control (`http_response_code()` / `header()` / `setcookie()`), and
+response control (`http_response_code()` / `header()` / `header_remove()` /
+`headers_list()` / `setcookie()`), and
 sessions (`session_start()` / `$_SESSION` / `session_write_close()`) are
 available. The following are not yet available:
 

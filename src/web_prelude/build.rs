@@ -1290,97 +1290,6 @@ fn decl_stmt_bootstrap_35() -> Stmt {
     ])
 }
 
-/// `__elephc_emit_cookie` — transcribed from the PHP form.
-fn decl_fn_elephc_emit_cookie() -> Stmt {
-    function("__elephc_emit_cookie")
-        .param_untyped("name")
-        .param_untyped("value")
-        .param_untyped("expires")
-        .param_untyped("path")
-        .param_untyped("domain")
-        .param_untyped("secure")
-        .param_untyped("httponly")
-        .body(vec![
-            s_assign("c", e_binop(e_binop(e_var("name"), BinOp::Concat, e_str("=")), BinOp::Concat, e_var("value"))),
-            s_if(
-                e_binop(e_var("expires"), BinOp::NotEq, e_int(0)),
-                vec![
-                    s_assign("c", e_binop(e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; expires=")), BinOp::Concat, e_call("gmdate", vec![e_str("D, d-M-Y H:i:s"), e_var("expires")])), BinOp::Concat, e_str(" GMT"))),
-                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; Max-Age=")), BinOp::Concat, e_binop(e_var("expires"), BinOp::Sub, e_call("time", vec![])))),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_binop(e_var("path"), BinOp::StrictNotEq, e_str("")),
-                vec![
-                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; path=")), BinOp::Concat, e_var("path"))),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_binop(e_var("domain"), BinOp::StrictNotEq, e_str("")),
-                vec![
-                    s_assign("c", e_binop(e_binop(e_var("c"), BinOp::Concat, e_str("; domain=")), BinOp::Concat, e_var("domain"))),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_var("secure"),
-                vec![
-                    s_assign("c", e_binop(e_var("c"), BinOp::Concat, e_str("; secure"))),
-                ],
-                vec![],
-                None,
-            ),
-            s_if(
-                e_var("httponly"),
-                vec![
-                    s_assign("c", e_binop(e_var("c"), BinOp::Concat, e_str("; HttpOnly"))),
-                ],
-                vec![],
-                None,
-            ),
-            s_expr(e_call("header", vec![e_binop(e_str("Set-Cookie: "), BinOp::Concat, e_var("c")), e_bool(false)])),
-            s_return(e_bool(true)),
-        ])
-        .build()
-}
-
-/// `setcookie` — transcribed from the PHP form.
-fn decl_fn_setcookie() -> Stmt {
-    function("setcookie")
-        .param_untyped("name")
-        .param_untyped_default("value", e_str(""))
-        .param_untyped_default("expires", e_int(0))
-        .param_untyped_default("path", e_str(""))
-        .param_untyped_default("domain", e_str(""))
-        .param_untyped_default("secure", e_bool(false))
-        .param_untyped_default("httponly", e_bool(false))
-        .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_call("rawurlencode", vec![e_var("value")]), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
-        ])
-        .build()
-}
-
-/// `setrawcookie` — transcribed from the PHP form.
-fn decl_fn_setrawcookie() -> Stmt {
-    function("setrawcookie")
-        .param_untyped("name")
-        .param_untyped_default("value", e_str(""))
-        .param_untyped_default("expires", e_int(0))
-        .param_untyped_default("path", e_str(""))
-        .param_untyped_default("domain", e_str(""))
-        .param_untyped_default("secure", e_bool(false))
-        .param_untyped_default("httponly", e_bool(false))
-        .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_var("value"), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
-        ])
-        .build()
-}
-
 /// `bootstrap 36` — transcribed from the PHP form.
 fn decl_stmt_bootstrap_36() -> Stmt {
     interface("SessionHandlerInterface")
@@ -5603,9 +5512,6 @@ pub(crate) fn web_declarations_with_environment(
             declarations.extend([decl_stmt_bootstrap_34(), decl_stmt_bootstrap_35()]);
         }
         declarations.extend([
-            decl_fn_elephc_emit_cookie(),
-            decl_fn_setcookie(),
-            decl_fn_setrawcookie(),
             decl_stmt_bootstrap_36(),
             decl_stmt_bootstrap_37(),
             decl_stmt_bootstrap_38(),

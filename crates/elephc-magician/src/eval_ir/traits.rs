@@ -144,6 +144,13 @@ impl EvalTrait {
         &self.properties
     }
 
+    /// Records the file that declared this trait on the methods that do not know theirs yet.
+    pub(crate) fn declared_in(&mut self, file: Option<&'static str>) {
+        for method in &mut self.methods {
+            method.declared_in(file);
+        }
+    }
+
     /// Returns public methods declared directly by this eval trait.
     pub fn methods(&self) -> &[EvalClassMethod] {
         &self.methods

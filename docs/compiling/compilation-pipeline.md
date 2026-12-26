@@ -49,6 +49,7 @@ Physical source (.php or .lfc)
   -> intl-prelude       inject the ICU-backed ext/intl surface when used (forced by --with-intl)
   -> ffi-prelude        inject the FFI, FFI\CData and FFI\CType prelude when used (forced by --with-ffi)
   -> dom-html-prelude   inject the DOM HTML fragment-walker prelude when used
+  -> response-prelude   inject requested headers_sent()/cookie/ob_gzhandler() functions
   -> web-prelude        inject the web runtime prelude with --web
   -> version-prelude    inject requested PHP version/SAPI surface functions
   -> pcre-prelude       inject the preg_grep() prelude when used

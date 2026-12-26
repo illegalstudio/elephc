@@ -32,10 +32,13 @@ mod expressions;
 mod switch;
 pub(crate) mod templates;
 mod tokens;
+#[cfg(not(test))]
 mod scope;
+#[cfg(test)]
+pub(crate) mod scope;
 pub(crate) mod writes;
 
-use expressions::{lower_args, lower_bin_op, lower_expression, lower_unary};
+use expressions::{lower_args, lower_bin_op, lower_expression, lower_loop_condition, lower_shape, lower_unary, lower_value};
 use scope::Scope;
 use signatures::lower_function;
 
@@ -99,45 +102,53 @@ pub(crate) fn type_parameter_names(
 }
 
 /// Lowers statements in source order and expands multi-argument echo sequences.
+///
+/// In a fragment that has more than one line, each statement follows its line marker.
 fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, statements: &mut Vec<EvalStmt>) -> Option<()> {
+    let enclosing = scope.line();
     for stmt in ast {
+        let line = i64::from(stmt.span.line);
+        if line > 0 && scope.line().is_some() && !matches!(stmt.kind, StmtKind::Synthetic(_)) {
+            scope.set_line(line);
+            statements.push(EvalStmt::Line(line));
+        }
         let stmt = match stmt.kind {
-            StmtKind::Echo(value) => EvalStmt::Echo(lower_expression(scope, value)?),
-            StmtKind::Return(Some(value)) => EvalStmt::Return(Some(lower_expression(scope, value)?)),
+            StmtKind::Echo(value) => EvalStmt::Echo(lower_value(scope, value)?),
+            StmtKind::Return(Some(value)) => EvalStmt::Return(Some(lower_value(scope, value)?)),
             StmtKind::Return(None) => EvalStmt::Return(None),
             StmtKind::Include { path, once, required } => EvalStmt::Expr(EvalExpr::Include {
-                path: Box::new(lower_expression(scope, path)?), once, required,
+                path: Box::new(lower_value(scope, path)?), once, required,
             }),
             StmtKind::Assign { name, value } => EvalStmt::StoreVar {
                 name: local_name(name)?,
-                value: lower_expression(scope, value)?,
+                value: lower_value(scope, value)?,
             },
             StmtKind::TypedAssign { name, type_expr, value } => {
                 scope.source.uses_native_generics.set(true);
                 EvalStmt::TypedVar {
                     name: local_name(name)?,
                     declared: signatures::lower_optional_type(scope, Some(type_expr))??,
-                    value: lower_expression(scope, value)?,
+                    value: lower_value(scope, value)?,
                 }
             }
             StmtKind::ArrayAssign { array, index, value } => EvalStmt::ArraySetVar {
                 name: local_name(array)?,
-                index: lower_expression(scope, index)?,
-                value: lower_expression(scope, value)?,
+                index: lower_shape(scope, index)?,
+                value: lower_value(scope, value)?,
             },
             StmtKind::ArrayPush { array, value } => EvalStmt::ArrayAppendVar {
                 name: local_name(array)?,
-                value: lower_expression(scope, value)?,
+                value: lower_value(scope, value)?,
             },
             StmtKind::PropertyAssign { object, property, value } => EvalStmt::PropertySet {
                 object: lower_expression(scope, *object)?,
                 property,
-                value: lower_expression(scope, value)?,
+                value: lower_value(scope, value)?,
             },
             StmtKind::StaticPropertyAssign { receiver, property, value } => EvalStmt::StaticPropertySet {
                 class_name: classes::lower_receiver(scope, receiver)?,
                 property,
-                value: lower_expression(scope, value)?,
+                value: lower_value(scope, value)?,
             },
             StmtKind::RefAssign { target, source } => {
                 let ExprKind::Variable(source) = source.kind else { return None };
@@ -147,29 +158,29 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                 let mut else_branch = lower_branch(scope, else_body.unwrap_or_default())?;
                 for (condition, body) in elseif_clauses.into_iter().rev() {
                     else_branch = vec![EvalStmt::If {
-                        condition: lower_expression(scope, condition)?,
+                        condition: lower_value(scope, condition)?,
                         then_branch: lower_branch(scope, body)?,
                         else_branch,
                     }];
                 }
                 EvalStmt::If {
-                    condition: lower_expression(scope, condition)?,
+                    condition: lower_value(scope, condition)?,
                     then_branch: lower_branch(scope, then_body)?,
                     else_branch,
                 }
             }
             StmtKind::While { condition, body } => EvalStmt::While {
-                condition: lower_expression(scope, condition)?,
+                condition: lower_loop_condition(scope, condition)?,
                 body: lower_branch(scope, body)?,
             },
             StmtKind::DoWhile { body, condition } => EvalStmt::DoWhile {
                 body: lower_branch(scope, body)?,
-                condition: lower_expression(scope, condition)?,
+                condition: lower_loop_condition(scope, condition)?,
             },
             StmtKind::For { init, condition, update, body } => EvalStmt::For {
                 init: lower_clause(scope, init)?,
                 condition: match condition {
-                    Some(value) => Some(lower_expression(scope, value)?),
+                    Some(value) => Some(lower_loop_condition(scope, value)?),
                     None => None,
                 },
                 update: lower_clause(scope, update)?,
@@ -177,7 +188,7 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
             },
             StmtKind::Foreach { array, key_var, value_var, value_by_ref: false, body } => {
                 EvalStmt::Foreach {
-                    array: lower_expression(scope, array)?,
+                    array: lower_value(scope, array)?,
                     key_name: key_var,
                     value_name: value_var,
                     body: lower_branch(scope, body)?,
@@ -194,16 +205,16 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
             StmtKind::Global { vars } => EvalStmt::Global { vars },
             StmtKind::StaticVar { name, init } => EvalStmt::StaticVar {
                 name: local_name(name)?,
-                init: lower_expression(scope, init)?,
+                init: scope.without_lines(|| lower_expression(scope, init))?,
             },
-            StmtKind::Throw(value) => EvalStmt::Throw(lower_expression(scope, value)?),
+            StmtKind::Throw(value) => EvalStmt::Throw(lower_value(scope, value)?),
             StmtKind::Try { try_body, catches, finally_body } => EvalStmt::Try {
                 body: lower_branch(scope, try_body)?,
                 catches: catches.into_iter().map(|value| lower_catch(scope, value)).collect::<Option<_>>()?,
                 finally_body: lower_branch(scope, finally_body.unwrap_or_default())?,
             },
             StmtKind::Switch { subject, cases, default } => EvalStmt::Switch {
-                expr: lower_expression(scope, subject)?,
+                expr: lower_value(scope, subject)?,
                 cases: switch::lower_switch_cases(scope, cases, default)?,
             },
             StmtKind::FunctionDecl {
@@ -243,7 +254,7 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
                     lower_unset(scope, args, statements)?;
                     continue;
                 }
-                _ => EvalStmt::Expr(lower_expression(scope, value)?),
+                _ => EvalStmt::Expr(lower_value(scope, value)?),
             },
             StmtKind::Synthetic(group) => {
                 lower_statements(scope, group, statements)?;
@@ -253,6 +264,7 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
         };
         statements.push(stmt);
     }
+    if let Some(line) = enclosing { scope.set_line(line); }
     Some(())
 }
 
@@ -263,7 +275,7 @@ fn lower_statements(scope: &Scope<'_>, ast: impl IntoIterator<Item = Stmt>, stat
 /// An initializer that is not a constant expression makes it invalid too, before any statement
 /// of the fragment runs, as PHP's compile error does.
 fn lower_const_decl(scope: &Scope<'_>, name: String, value: Expr) -> Option<EvalStmt> {
-    let value = lower_expression(scope, value)?;
+    let value = scope.without_lines(|| lower_expression(scope, value))?;
     constant_expressions::is_constant_expression(&value).then(|| EvalStmt::ConstDecl {
         name: scope.qualify(&name),
         value: constant_expressions::mark_property_receivers(value),

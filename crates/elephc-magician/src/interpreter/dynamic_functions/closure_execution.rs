@@ -122,6 +122,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
     // on. The body and its return coercion run under the declaring fragment's mode.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
+    let site = function_site(function);
     let result = binding_result.and_then(|()| {
         if let Some(body) = function.bytecode().cloned() {
             super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
@@ -156,6 +157,7 @@ pub(in crate::interpreter) fn eval_dynamic_function_with_evaluated_args_and_ref_
         ),
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -386,15 +388,20 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
+/// Enters the body of a function or closure: the file that declared it and its first line.
+fn function_site(function: &EvalFunction) -> SiteGuard {
+    let line = function.source_location().map_or(1, |location| location.start_line());
+    SiteGuard::enter(function.source_file(), line)
+}
+
 /// Returns the name PHP gives a closure in diagnostics.
 ///
 /// PHP 8.4 names a closure after where it is declared, `{closure:<file>:<line>}`; earlier
-/// profiles print `{closure}`. Eval records the declaration line but neither the enclosing
-/// function (PHP names a closure declared inside `f` as `{closure:f():<line>}`) nor the eval
-/// site it was declared in, so this uses the current eval site. That is exact for a closure
-/// declared at the top level of the eval fragment calling it.
+/// profiles print `{closure}`. Eval records the declaring file and line but not the enclosing
+/// function, which PHP names instead of the file for a closure declared inside `f`
+/// (`{closure:f():<line>}`).
 fn eval_closure_display_name(function: &EvalFunction, context: &ElephcEvalContext) -> String {
-    let file = context.eval_file_magic();
+    let file = function.source_file().map_or_else(|| context.eval_file_magic(), str::to_string);
     match function.source_location() {
         Some(location)
             if crate::eval_php_profile::eval_php_minor_version() >= 4 && !file.is_empty() =>
@@ -491,6 +498,7 @@ fn eval_closure_with_optional_binding(
     // the mode of the fragment that declared this closure.
     let caller_strict_types = context.strict_types();
     context.set_strict_types(function.strict_types());
+    let site = function_site(function);
     let result = binding_result.and_then(|()| {
         if let Some(body) = function.bytecode().cloned() {
             super::super::bytecode::execute_bound_body(body, context, &mut function_scope, values)
@@ -535,6 +543,7 @@ fn eval_closure_with_optional_binding(
         ),
     };
     context.set_strict_types(caller_strict_types);
+    drop(site);
     let return_result = retain_static_local_return(
         return_result,
         &static_names,
@@ -722,7 +731,8 @@ fn visit_static_var_declarations(
                 }
                 visit_static_var_declarations(finally_body, seen, visitor);
             }
-            EvalStmt::ArrayAppendVar { .. }
+            EvalStmt::Line(_)
+            | EvalStmt::ArrayAppendVar { .. }
             | EvalStmt::ArraySetVar { .. }
             | EvalStmt::DimensionWrite { .. }
             | EvalStmt::Break

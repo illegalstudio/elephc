@@ -351,6 +351,13 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::readline_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::response_prelude::inject_if_used(
+        ast,
+        crate::php_version::PhpVersion::default(),
+        false,
+        &crate::opcache_prelude::AutoloadedFunctions::default(),
+        &mut prelude_inventory,
+    );
     let ast = crate::version_prelude::inject_if_used(
         ast,
         crate::php_version::PhpVersion::default(),

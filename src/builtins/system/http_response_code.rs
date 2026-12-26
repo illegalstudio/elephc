@@ -6,7 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - Pure-data builtin: return type (`Int`) is fully determined by the declaration.
+//! - Pure-data builtin: the declared `int|bool` result is always a fresh boxed cell.
 //! - `arity_error` overrides the default "takes at most 1 argument" message to match
 //!   the legacy phrasing "takes 0 or 1 arguments".
 

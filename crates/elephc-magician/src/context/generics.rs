@@ -22,7 +22,7 @@ impl ElephcEvalContext {
     }
 
     /// Registers a template without publishing an unspecialized runtime declaration.
-    pub(crate) fn define_generic_template(&mut self, template: EvalGenericTemplate) -> bool {
+    pub(crate) fn define_generic_template(&mut self, mut template: EvalGenericTemplate) -> bool {
         let name = template.name.trim_start_matches('\\').to_ascii_lowercase();
         let is_function = matches!(template.prototype.as_ref(), crate::eval_ir::EvalStmt::FunctionDecl { .. });
         let key = format!("{}:{name}", if is_function { "function" } else { "class" });
@@ -30,6 +30,7 @@ impl ElephcEvalContext {
             else { self.resolve_class_like_name(&name).is_some() } {
             return false;
         }
+        template.source_file = crate::diagnostic_site::current_file();
         self.generic_templates.insert(key, template);
         true
     }

@@ -44,6 +44,7 @@ pub use cleanup_frames::emit_exception_cleanup_frames;
 pub use call_operand_owner::emit_cleanup_call_operand_owner;
 pub(crate) use protected::emit as emit_protected;
 pub(crate) use protected::emit_status as emit_protected_status;
+pub(crate) use protected::{emit_status_owning as emit_protected_status_owning, OWNED_BLOCK_SLOT};
 pub use chain::emit_exception_chain;
 pub use cleanup_call::emit_cleanup_invoke;
 pub use cleanup_preserve::emit_cleanup_preserve_exception;

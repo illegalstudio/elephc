@@ -24,6 +24,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
 
     let evaluated = (|| {
         for arg in args {
+            let _site = argument_site(arg);
             if arg.is_spread() {
                 if saw_named {
                     return Err(EvalStatus::RuntimeFatal);

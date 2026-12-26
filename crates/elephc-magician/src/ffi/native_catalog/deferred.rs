@@ -142,7 +142,7 @@ fn numeric_fragment(
         }
         EvalStmt::IncDecVar { name, .. } => proof.binding(name, false),
         EvalStmt::Expr(value) | EvalStmt::Return(Some(value)) => proof.expression(value, 0),
-        EvalStmt::Return(None) => true,
+        EvalStmt::Return(None) | EvalStmt::Line(_) => true,
         _ => false,
     })
 }

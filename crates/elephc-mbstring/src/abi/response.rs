@@ -10,24 +10,42 @@
 //! - Header lists and status codes remain the host's responsibility.
 
 use super::*;
+use crate::state::HEADERS_SENT;
 use std::ffi::c_void;
 use elephc_builtin_contract::mbstring_abi::{ini::MbIniHostV1, output_handler::MbOutputInfoV1};
 
+/// Where the host's response output started; a zero `file_len` means the place is unknown.
+#[repr(C)]
+pub struct ResponseStartV1 { pub file: *const u8, pub file_len: u64, pub line: u64 }
+
+/// Appends PHP's ` by (output started at FILE:LINE)` when the host knows where output started.
+///
+/// # Safety
+/// `start` is null or an aligned record whose file is readable for `file_len` bytes.
+unsafe fn append_start(message: &mut Vec<u8>, start: *const ResponseStartV1) {
+    let Some(start) = (unsafe { start.as_ref() }).filter(|start| !start.file.is_null() && start.file_len != 0) else { return; };
+    message.extend_from_slice(b" by (output started at ");
+    message.extend_from_slice(unsafe { std::slice::from_raw_parts(start.file, start.file_len as usize) });
+    message.extend_from_slice(format!(":{})", start.line).as_bytes());
+}
+
 /// Validates a header, updates accepted MIME state, and returns its owned wire bytes or false.
-/// Origin zero labels header() diagnostics; origin one labels mb_output_handler() diagnostics.
+/// Diagnostics carry no function name, as in PHP, whose SAPI layer raises them. A refusal after
+/// output names the place in `start`, when it is known.
 /// The host forwards successful bytes to its actual header sink before releasing the result.
 ///
 /// # Safety
-/// Input bytes are readable for `length`, with null allowed only for zero. `host` is a complete
+/// Input bytes are readable for `length`, with null allowed only for zero. `start` is null or a
+/// complete record whose file is readable through return. `host` is a complete
 /// immutable V1 diagnostic table whose context and non-unwinding callback live through return.
 /// `out` is aligned writable empty/released result storage with normal mbstring release ownership.
 #[no_mangle]
-pub unsafe extern "C" fn elephc_mbstring_response_header_v1(input: *const u8, length: u64, origin: u32,
+pub unsafe extern "C" fn elephc_mbstring_response_header_v1(input: *const u8, length: u64, start: *const ResponseStartV1,
     host: *const MbIniHostV1, out: *mut MbResultV1) -> i32 {
     if out.is_null() { return 1; }
     unsafe { out.write(MbResultV1::default()); }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        if origin > 1 || length > isize::MAX as u64 || (length != 0 && input.is_null()) { return Err(1); }
+        if length > isize::MAX as u64 || (length != 0 && input.is_null()) { return Err(1); }
         let host = unsafe { host.as_ref() }.ok_or(1)?;
         if host.version != 1 || host.size as usize != std::mem::size_of::<MbIniHostV1>() { return Err(1); }
         let diagnostic = host.diagnostic.ok_or(1)?;
@@ -37,8 +55,8 @@ pub unsafe extern "C" fn elephc_mbstring_response_header_v1(input: *const u8, le
             Ok(Some(bytes)) => Ok(Outcome { bytes, ..Outcome::empty(RESULT_STRING) }),
             Ok(None) => Ok(Outcome::boolean(false)),
             Err(warning) => {
-                let caller = if origin == 0 { "header" } else { "mb_output_handler" };
-                let message = format!("{caller}(): {warning}");
+                let mut message = warning.as_bytes().to_vec();
+                if warning == HEADERS_SENT { unsafe { append_start(&mut message, start) }; }
                 match unsafe { diagnostic(host.context, 2, message.as_ptr(), message.len() as u64) } {
                     0 => Ok(Outcome::boolean(false)), 2 => Err(2), _ => Err(1),
                 }
