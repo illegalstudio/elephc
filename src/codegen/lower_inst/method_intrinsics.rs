@@ -295,25 +295,40 @@ pub(super) fn callback_filter_intrinsic(class_name: &str, method_name: &str) -> 
     }
 }
 
-/// Returns the intrinsic a call on a receiver statically typed `class_name` may use directly.
+/// Returns a runtime-backed intrinsic a method call can bind to directly.
 ///
-/// The intrinsic is the internal class's own implementation. When a user subclass overrides the
-/// method, the receiver may be that subclass, so the caller must dispatch through the vtable.
-pub(super) fn receiver_instance_intrinsic(
-    ctx: &FunctionContext<'_>, class_name: &str, method_name: &str,
+/// The receiver's static class is only a bound, so the call must stay virtual when a compiled
+/// subclass overrides the method. The builtin containers' own bodies are the exception: PHP's
+/// native iterators, serializers and dumps read the storage without consulting overrides.
+pub(super) fn runtime_backed_instance_intrinsic(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+    method_name: &str,
 ) -> Option<IntrinsicCall> {
-    let intrinsic = runtime_backed_instance_intrinsic(class_name, method_name)?;
-    (!crate::types::builtin_classes::user_subclass_overrides_method(
-        class_name, &php_symbol_key(method_name), &ctx.module.class_infos,
-    )).then_some(intrinsic)
+    let class_name = class_name.trim_start_matches('\\');
+    let intrinsic = IntrinsicCall::instance_method(class_name, method_name)?;
+    intrinsic.runtime_helper()?;
+    if !lowers_builtin_container_body(ctx)
+        && crate::types::builtin_classes::descendant_overrides_method(
+            class_name,
+            &php_symbol_key(method_name),
+            &ctx.module.class_infos,
+        )
+    {
+        return None;
+    }
+    Some(intrinsic)
 }
 
-/// Returns a runtime-backed intrinsic for ordinary direct instance-method calls.
-fn runtime_backed_instance_intrinsic(class_name: &str, method_name: &str) -> Option<IntrinsicCall> {
-    let intrinsic =
-        IntrinsicCall::instance_method(class_name.trim_start_matches('\\'), method_name)?;
-    intrinsic.runtime_helper()?;
-    Some(intrinsic)
+/// Returns whether the current function is a synthetic method of a runtime-backed SPL container
+/// or of the iterator over its storage.
+fn lowers_builtin_container_body(ctx: &FunctionContext<'_>) -> bool {
+    ctx.function.name.rsplit_once("::").is_some_and(|(class_name, _)| {
+        matches!(
+            class_name,
+            "SplDoublyLinkedList" | "SplQueue" | "SplStack" | "SplFixedArray" | "InternalIterator"
+        )
+    })
 }
 
 /// Returns a runtime-backed intrinsic for ordinary direct static-method calls.

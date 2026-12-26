@@ -267,42 +267,42 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     }
     emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
-    release_persisted_string_operand(ctx, value, span);
+    if op == Op::RuntimeCall {
+        // An object's `offsetSet()` borrows its argument like any other call.
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    } else {
+        release_persisted_string_operand(ctx, value, span);
+    }
 }
 
 /// Passes a null offset to user ArrayAccess while preserving internal dimension handlers.
+///
+/// The runtime-backed SPL containers take the null offset too: `$list[] = $v` is
+/// `offsetSet(null, $v)` in PHP, which a subclass reached through the container type overrides.
+/// Other internal receivers keep their own append helper unless a subclass overrides `offsetSet()`.
+/// Only a `SplFixedArray` write no override can see stays a bare append, which the backend
+/// rejects with PHP's error.
 fn emit_array_append_operation(
     ctx: &mut LoweringContext<'_, '_>, op: Op, array: LoweredValue,
     value: LoweredValue, span: Span,
 ) {
-    let operands = if op == Op::RuntimeCall {
-        object_append_operands(ctx, array, value)
+    let user_array_access = op == Op::RuntimeCall
+        && matches!(ctx.builder.value_php_type(array.value).codegen_repr(), PhpType::Object(name)
+            if (ctx.interfaces.contains_key(&name)
+                || ctx.classes.get(&name).is_some_and(|info| !info.is_internal)
+                || crate::types::builtin_classes::spl_native_storage_ancestor(&name, ctx.classes)
+                    .is_some()
+                || (!crate::types::builtin_classes::has_native_dimensions(&name, ctx.classes)
+                    && crate::types::builtin_classes::descendant_overrides_method(
+                        &name, "offsetset", ctx.classes)))
+                && !crate::types::builtin_classes::appends_to_native_fixed_array(&name, ctx.classes));
+    let operands = if user_array_access {
+        let null = ctx.builder.emit_const_null();
+        vec![array.value, null, value.value]
     } else {
         vec![array.value, value.value]
     };
     ctx.emit_void(op, operands, None, op.default_effects(), Some(span));
-}
-
-/// Builds the `RuntimeCall` operands of `$object[] = $value`.
-///
-/// PHP calls `offsetSet(null, $value)`. An internal receiver keeps its own append helper, which
-/// has the same effect, unless a user subclass overrides `offsetSet` and may be the runtime class.
-fn object_append_operands(
-    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue,
-) -> Vec<crate::ir::ValueId> {
-    let calls_offset_set = matches!(
-        ctx.builder.value_php_type(array.value).codegen_repr(),
-        PhpType::Object(name) if ctx.interfaces.contains_key(&name)
-            || ctx.classes.get(&name).is_some_and(|info| !info.is_internal)
-            || (!crate::types::builtin_classes::has_native_dimensions(&name, ctx.classes)
-                && crate::types::builtin_classes::user_subclass_overrides_method(
-                    &name, "offsetset", ctx.classes))
-    );
-    if !calls_offset_set {
-        return vec![array.value, value.value];
-    }
-    let null = ctx.builder.emit_const_null();
-    vec![array.value, null, value.value]
 }
 
 /// Extracts an admitted value into a declared builder's scalar or callable element storage.

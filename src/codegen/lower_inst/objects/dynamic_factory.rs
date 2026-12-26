@@ -87,13 +87,6 @@ pub(super) fn dynamic_new_candidate(
     inst: &Instruction,
     allow_non_public_constructor: bool,
 ) -> Result<Option<DynamicNewCandidate>> {
-    if let Some(arg_count) = arg_count {
-        if let Some(candidate) =
-            spl_runtime_storage_dynamic_new_candidate(class_name, class_info, arg_count)
-        {
-            return Ok(Some(candidate));
-        }
-    }
     if class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
         return Ok(None);
     }
@@ -160,7 +153,7 @@ pub(super) fn dynamic_new_candidate(
         let impl_class = constructor_owner
             .and_then(|(_, info)| info.method_impl_classes.get(&constructor_key).cloned())
             .unwrap_or_else(|| owner_name.to_string());
-        if !class_method_already_emitted(ctx, &impl_class, &constructor_key, false) {
+        if !constructor_has_symbol(ctx, &impl_class, &constructor_key) {
             return Ok(None);
         }
         // When a thunk pads the call, the SITE's arity is what gets materialized — the thunk
@@ -250,9 +243,6 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     {
         return Ok(None);
     }
-    if class_name == "SplFixedArray" || is_spl_doubly_linked_list_family(class_name) {
-        return Ok(None);
-    }
     if !(native_factory && class_info.is_abstract)
         && class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
         return Ok(None);
@@ -268,35 +258,6 @@ pub(super) fn dynamic_new_without_constructor_candidate(
         property_initialization,
         constructor_impl: None,
     }))
-}
-
-/// Builds dynamic-new metadata for SPL classes whose storage is runtime-managed.
-pub(super) fn spl_runtime_storage_dynamic_new_candidate(
-    class_name: &str,
-    class_info: &ClassInfo,
-    arg_count: usize,
-) -> Option<DynamicNewCandidate> {
-    if class_name == "SplFixedArray" {
-        if arg_count > 1 {
-            return None;
-        }
-    } else if is_spl_doubly_linked_list_family(class_name) {
-        if arg_count != 0 {
-            return None;
-        }
-    } else {
-        return None;
-    }
-    Some(DynamicNewCandidate {
-        class_name: class_name.to_string(),
-        class_id: class_info.class_id,
-        property_count: class_info.properties.len(),
-        allow_dynamic_properties: class_info.has_property_hash_storage(),
-        uninitialized_marker_offsets: Vec::new(),
-        owned_reference_property_offsets: Vec::new(),
-        property_initialization: PropertyInitialization::Inline(Vec::new()),
-        constructor_impl: None,
-    })
 }
 
 /// Emits the class-string lookup input and calls the shared target-name resolver.

@@ -280,6 +280,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     // SPL runtime-managed containers
     spl::emit_doubly_linked_list_runtime(emitter);
     spl::emit_fixed_array_runtime(emitter);
+    spl::emit_native_storage_runtime(emitter);
     spl::emit_spl_offset_runtime(emitter);
 
     // PHP resource-id registry (its own numbering space, unrelated to object handles)

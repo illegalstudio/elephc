@@ -718,7 +718,7 @@ src/
 │       ├── fibers/            stack allocation/free, context switch, entry trampoline (5 top-level files) + `api/` (4 target-aware public API helper files)
 │       ├── objects/           stdClass, object handles, Mixed property/index autovivification, object-vars/export, destructor dispatch, and new-by-name helpers (22 files)
 │       ├── reference_cells/   Native reference bindings, validation roots, and property lifecycles (15 files)
-│       ├── spl/               SplDoublyLinkedList and SplFixedArray runtime container helpers, including shared PHP offset conversion (4 files)
+│       ├── spl/               SplDoublyLinkedList and SplFixedArray runtime container helpers, including shared native storage and PHP offset conversion (5 files)
 │       ├── generators/        Generator frame layout and fiber-backed coroutine __rt_gen_* helpers (3 files)
 │       └── zval/              Zval bridge packing, unpacking, type, and lifetime helpers (12 files)
 │

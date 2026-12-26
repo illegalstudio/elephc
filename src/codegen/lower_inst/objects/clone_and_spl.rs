@@ -1,5 +1,5 @@
 //! Purpose:
-//! Lowers shallow object clones and runtime-managed SPL constructors.
+//! Lowers shallow object clones and callback-filter iterator construction.
 //!
 //! Called from:
 //! - The object lowering facade and sibling object support modules.
@@ -8,12 +8,6 @@
 //! - Dynamic hashes, callbacks, and runtime-managed payloads preserve ownership rules.
 
 use super::*;
-
-/// `SplDoublyLinkedList::IT_MODE_LIFO`: the LIFO/FIFO iterator-mode bit.
-const SPL_ITER_MODE_LIFO: i64 = 2;
-/// `SPL_DLLIST_IT_FIX`: the internal flag PHP sets on `SplStack`/`SplQueue`, which freezes the
-/// LIFO/FIFO bit and appears in `getIteratorMode()` (a fresh `SplStack` reports 6, `SplQueue` 4).
-const SPL_ITER_MODE_FIX: i64 = 4;
 
 /// Lowers PHP object cloning for fixed-class receivers.
 pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
@@ -58,7 +52,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
     let result_reg = abi::int_result_reg(ctx.emitter);
     ctx.load_value_to_reg(source, result_reg)?;
     abi::emit_push_reg(ctx.emitter, result_reg);
-    emit_object_allocation(
+    emit_object_shell_allocation(
         ctx,
         class_id,
         property_count,
@@ -90,6 +84,13 @@ pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
             dest_reg,
             dynamic_property_hash_offset(property_count),
         );
+    }
+    if class_id_has_spl_native_storage(ctx, class_id) {
+        let clone_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        abi::emit_push_reg(ctx.emitter, dest_reg);
+        abi::emit_reg_move(ctx.emitter, clone_arg, dest_reg);
+        abi::emit_call_label(ctx.emitter, "__rt_spl_storage_separate");
+        abi::emit_pop_reg(ctx.emitter, dest_reg);
     }
     if !owned_reference_property_offsets.is_empty() {
         emit_native_reference_bindings(ctx, dest_reg);
@@ -131,11 +132,6 @@ pub(super) fn lower_stdclass_new(ctx: &mut FunctionContext<'_>, inst: &Instructi
     store_if_result(ctx, inst)
 }
 
-/// Returns true when the class uses the runtime-managed SPL doubly-linked-list payload.
-pub(super) fn is_spl_doubly_linked_list_family(class_name: &str) -> bool {
-    matches!(class_name, "SplDoublyLinkedList" | "SplStack" | "SplQueue")
-}
-
 /// Returns true for object classes whose payload is not the generic declared-property layout.
 pub(super) fn is_runtime_managed_object_clone_class(class_name: &str) -> bool {
     let class_name = class_name.trim_start_matches('\\');
@@ -145,81 +141,6 @@ pub(super) fn is_runtime_managed_object_clone_class(class_name: &str) -> bool {
         || class_name == "CallbackFilterIterator"
         || class_name == "RecursiveCallbackFilterIterator"
         || class_name == "IteratorIterator"
-        || is_spl_doubly_linked_list_family(class_name)
-        || class_name == "SplFixedArray"
-}
-
-/// Lowers `new SplDoublyLinkedList`, `new SplStack`, and `new SplQueue`.
-pub(super) fn lower_spl_doubly_linked_list_new(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    class_name: &str,
-) -> Result<()> {
-    if !inst.operands.is_empty() {
-        return Err(CodegenIrError::unsupported(format!(
-            "{} constructor with {} EIR operands",
-            class_name,
-            inst.operands.len()
-        )));
-    }
-    let class_id = ctx
-        .module
-        .class_infos
-        .get(class_name)
-        .map(|info| info.class_id)
-        .ok_or_else(|| CodegenIrError::unsupported(format!("unknown class {}", class_name)))?;
-    let default_mode = match class_name {
-        "SplStack" => SPL_ITER_MODE_LIFO | SPL_ITER_MODE_FIX,
-        "SplQueue" => SPL_ITER_MODE_FIX,
-        _ => 0,
-    };
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        class_id as i64,
-    );
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 1),
-        default_mode,
-    );
-    abi::emit_call_label(ctx.emitter, "__rt_spl_dll_new");
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `new SplFixedArray($size = 0)` through the runtime-backed payload allocator.
-pub(super) fn lower_spl_fixed_array_new(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.operands.len() > 1 {
-        return Err(CodegenIrError::unsupported(format!(
-            "SplFixedArray constructor with {} EIR operands",
-            inst.operands.len()
-        )));
-    }
-    let class_id = ctx
-        .module
-        .class_infos
-        .get("SplFixedArray")
-        .map(|info| info.class_id)
-        .ok_or_else(|| CodegenIrError::unsupported("unknown class SplFixedArray"))?;
-    if let Some(size) = inst.operands.first().copied() {
-        ctx.load_value_to_result(size)?;
-        abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            class_id as i64,
-        );
-        abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1));
-    } else {
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_arg_reg_name(ctx.emitter.target, 0),
-            class_id as i64,
-        );
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 0);
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_spl_fixed_new");
-    store_if_result(ctx, inst)
 }
 
 /// Lowers `new CallbackFilterIterator($iterator, $callback)` with callable-array capture.

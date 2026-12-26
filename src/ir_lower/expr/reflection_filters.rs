@@ -104,7 +104,15 @@ pub(super) fn reflection_class_property_names_for_filter(
     filter: Option<i64>,
 ) -> Option<Vec<String>> {
     let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
-    let contract = elephc_builtin_contract::lookup_class(class_name);
+    // Compiler storage stays hidden when a user class inherits it from a builtin container.
+    let is_hidden = |name: &String| {
+        let owner = class_info
+            .property_declaring_classes
+            .get(name)
+            .map_or(class_name, String::as_str);
+        elephc_builtin_contract::lookup_class(owner)
+            .is_some_and(|class| class.property_is_hidden(name))
+    };
     Some(
         class_info
             .properties
@@ -114,7 +122,7 @@ pub(super) fn reflection_class_property_names_for_filter(
             .filter(|name| {
                 (!name.starts_with("__elephc_")
                     || !crate::uri_prelude::is_internal_uri_class(class_name))
-                    && contract.is_none_or(|class| !class.property_is_hidden(name))
+                    && !is_hidden(name)
                     && reflection_property_matches_filter(class_info, name, filter)
             })
             .cloned()

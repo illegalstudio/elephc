@@ -7,6 +7,7 @@
 //!
 //! Key details:
 //! - Runtime-backed methods stay bodyless so codegen intrinsics own their behavior.
+//! - The native state lives in hidden private slots, so subclasses inherit it in place.
 //! - Small serialization/debug helpers are synthetic PHP-like method bodies.
 
 use std::collections::HashMap;
@@ -34,7 +35,7 @@ pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
             is_abstract: false,
             is_final: false,
             is_readonly_class: false,
-            properties: Vec::new(),
+            properties: spl_list_storage_properties(),
             methods: spl_doubly_linked_list_methods(),
             attributes: Vec::new(),
             constants: spl_doubly_linked_list_constants(),
@@ -99,7 +100,7 @@ pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
             is_abstract: false,
             is_final: false,
             is_readonly_class: false,
-            properties: Vec::new(),
+            properties: spl_fixed_storage_properties(),
             methods: spl_fixed_array_methods(),
             attributes: Vec::new(),
             constants: Vec::new(),
@@ -126,6 +127,26 @@ pub(super) fn insert_classes(class_map: &mut HashMap<String, FlattenedClass>) {
             trait_aliases: Vec::new(),
         },
     );
+}
+
+/// Builds the hidden native-state slots every list-family object carries.
+///
+/// The slots are ordinary private properties so a subclass inherits them ahead of its own
+/// properties: allocation size, destruction, collection and cloning then follow the generic
+/// object layout. They are untyped, which keeps the uninitialized-property marker and default
+/// initializers away from storage that `__rt_spl_storage_init` fills in, and
+/// `patch_native_storage_types` gives them their physical types.
+fn spl_list_storage_properties() -> Vec<ClassProperty> {
+    vec![
+        storage_property_untyped(SPL_STORAGE_PROPERTY),
+        storage_property_untyped(SPL_ITER_INDEX_PROPERTY),
+        storage_property_untyped(SPL_ITER_MODE_PROPERTY),
+    ]
+}
+
+/// Builds the hidden native-state slot every fixed-array object carries.
+fn spl_fixed_storage_properties() -> Vec<ClassProperty> {
+    vec![storage_property_untyped(SPL_STORAGE_PROPERTY)]
 }
 
 /// Builds the method list for SPL internal iterator.
@@ -294,7 +315,12 @@ fn spl_fixed_array_methods() -> Vec<ClassMethod> {
             vec![param("index", mixed_type())],
             Some(TypeExpr::Void),
         ),
-        method("jsonSerialize", Vec::new(), Some(array_type())),
+        method_with_body(
+            "jsonSerialize",
+            Vec::new(),
+            Some(array_type()),
+            vec![return_stmt(method_call(this_expr(), "toArray", Vec::new()))],
+        ),
     ]
 }
 

@@ -29,12 +29,6 @@ pub(in crate::codegen::lower_inst) fn lower_object_new(ctx: &mut FunctionContext
     if class_name == "IteratorIterator" {
         return lower_iterator_iterator_new(ctx, inst);
     }
-    if is_spl_doubly_linked_list_family(&class_name) {
-        return lower_spl_doubly_linked_list_new(ctx, inst, &class_name);
-    }
-    if class_name == "SplFixedArray" {
-        return lower_spl_fixed_array_new(ctx, inst);
-    }
     if let Some(class_id) = throwable_payload_class_id(ctx, &class_name) {
         return lower_builtin_throwable_new(ctx, inst, &class_name, class_id);
     }
@@ -79,7 +73,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_new(ctx: &mut FunctionContext
             let impl_class = constructor_owner
                 .and_then(|(_, info)| info.method_impl_classes.get(&constructor_key).cloned())
                 .unwrap_or_else(|| owner_name.to_string());
-            if !class_method_already_emitted(ctx, &impl_class, &constructor_key, false) {
+            if !constructor_has_symbol(ctx, &impl_class, &constructor_key) {
                 return Err(CodegenIrError::unsupported(format!(
                     "constructor call to {}::__construct without an emitted EIR method body",
                     impl_class

@@ -12,11 +12,35 @@
 use crate::names::php_symbol_key;
 use crate::types::PhpType;
 
-use super::common::null_expr;
+use super::common::{
+    null_expr, SPL_ITER_INDEX_PROPERTY, SPL_ITER_MODE_PROPERTY, SPL_STORAGE_PROPERTY,
+};
 use super::super::Checker;
+
+/// Gives the hidden native slots of the runtime-backed containers their physical types.
+///
+/// Every class is visited because a user subclass carries its own copy of the inherited slots.
+fn patch_native_storage_types(checker: &mut Checker) {
+    for class_info in checker.classes.values_mut() {
+        for (name, ty) in &mut class_info.properties {
+            if name == SPL_STORAGE_PROPERTY {
+                *ty = PhpType::Array(Box::new(PhpType::Mixed));
+            } else if name == SPL_ITER_INDEX_PROPERTY || name == SPL_ITER_MODE_PROPERTY {
+                *ty = PhpType::Int;
+            }
+        }
+    }
+}
 
 /// Patches builtin SPL storage signatures in the compiler metadata registry.
 pub(super) fn patch_builtin_spl_storage_signatures(checker: &mut Checker) {
+    patch_native_storage_types(checker);
+    // `json_encode()` calls the method through `JsonSerializable`, whose result is a boxed `mixed`.
+    if let Some(class_info) = checker.classes.get_mut("SplFixedArray") {
+        if let Some(sig) = class_info.methods.get_mut(&php_symbol_key("jsonSerialize")) {
+            sig.return_type = PhpType::Mixed;
+        }
+    }
     let return_type = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(PhpType::Mixed),

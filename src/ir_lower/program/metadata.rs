@@ -15,8 +15,11 @@ pub(super) fn reserve_eval_subclass_property_storage(module: &mut Module) {
         return;
     }
     for (name, info) in &mut module.class_infos {
-        // Builtin objects may have custom payloads; their layouts remain authoritative.
-        if elephc_builtin_contract::lookup_class(name).is_none() && !info.is_final {
+        // Builtin objects may have custom payloads; their layouts remain authoritative. The SPL
+        // containers keep their storage in ordinary property slots, so they can take the tail.
+        let layout_is_ordinary = elephc_builtin_contract::lookup_class(name).is_none()
+            || crate::types::builtin_classes::is_spl_native_storage_class(name);
+        if layout_is_ordinary && !info.is_final {
             info.eval_property_storage = true;
         }
     }

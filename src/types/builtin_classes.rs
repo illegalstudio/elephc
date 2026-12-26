@@ -90,26 +90,82 @@ pub(crate) fn has_native_dimensions(name: &str, classes: &HashMap<String, super:
     false
 }
 
-/// Returns whether a user class below `class_name` supplies its own body for `method_key`.
+/// Builtin containers whose elements live in runtime-managed storage behind hidden properties.
+const SPL_NATIVE_STORAGE_CLASSES: [&str; 4] =
+    ["SplDoublyLinkedList", "SplQueue", "SplStack", "SplFixedArray"];
+
+/// Returns whether `name` is itself a builtin container with runtime-managed storage.
+pub(crate) fn is_spl_native_storage_class(name: &str) -> bool {
+    SPL_NATIVE_STORAGE_CLASSES.contains(&name)
+}
+
+/// Returns the nearest builtin container whose native storage `name` carries.
 ///
-/// A receiver typed as an internal class can then hold an object whose method is not the
-/// internal one, so a call through the internal implementation needs runtime dispatch.
-pub(crate) fn user_subclass_overrides_method(
-    class_name: &str, method_key: &str, classes: &HashMap<String, super::ClassInfo>,
+/// The answer is one of `SplDoublyLinkedList`, `SplQueue`, `SplStack` and `SplFixedArray`: the
+/// class itself, or the ancestor a user class extends. Such objects need
+/// `__rt_spl_storage_init` at allocation and `__rt_spl_storage_separate` after a clone.
+pub(crate) fn spl_native_storage_ancestor(
+    name: &str,
+    classes: &HashMap<String, super::ClassInfo>,
+) -> Option<&'static str> {
+    let mut current = Some(name.trim_start_matches('\\'));
+    for _ in 0..=classes.len() {
+        let name = current?;
+        let info = classes.get(name)?;
+        if info.is_internal {
+            let container = SPL_NATIVE_STORAGE_CLASSES
+                .into_iter()
+                .find(|container| *container == name);
+            if container.is_some() {
+                return container;
+            }
+        }
+        current = info.parent.as_deref();
+    }
+    None
+}
+
+/// Returns whether a descendant of `name` runs another body than `name` does for `method_key`.
+pub(crate) fn descendant_overrides_method(
+    name: &str,
+    method_key: &str,
+    classes: &HashMap<String, super::ClassInfo>,
 ) -> bool {
-    let ancestor = class_name.trim_start_matches('\\');
-    classes.iter().any(|(name, info)| {
-        let overrides = !info.is_internal && info.method_impl_classes.get(method_key)
-            .and_then(|owner| classes.get(owner)).is_some_and(|owner| !owner.is_internal);
-        if !overrides || name == ancestor { return false; }
-        let mut current = info.parent.as_deref();
+    let name = name.trim_start_matches('\\');
+    let implementation = |class: &str| {
+        classes.get(class).and_then(|info| info.method_impl_classes.get(method_key))
+    };
+    let inherited = implementation(name);
+    classes.keys().any(|candidate| {
+        if implementation(candidate) == inherited {
+            return false;
+        }
+        let mut current = classes.get(candidate).and_then(|info| info.parent.as_deref());
         for _ in 0..=classes.len() {
-            let Some(parent) = current.map(|parent| parent.trim_start_matches('\\')) else { return false; };
-            if parent == ancestor { return true; }
-            current = classes.get(parent).and_then(|info| info.parent.as_deref());
+            match current.map(|parent| parent.trim_start_matches('\\')) {
+                Some(parent) if parent == name => return true,
+                Some(parent) => current = classes.get(parent).and_then(|info| info.parent.as_deref()),
+                None => return false,
+            }
         }
         false
     })
+}
+
+/// Returns whether `$object[] = $value` always reaches `SplFixedArray`'s own write handler.
+///
+/// PHP then raises "[] operator not supported" instead of calling `offsetSet(null, $value)`,
+/// which it only does for a subclass that overrides `offsetSet()`.
+pub(crate) fn appends_to_native_fixed_array(
+    name: &str,
+    classes: &HashMap<String, super::ClassInfo>,
+) -> bool {
+    spl_native_storage_ancestor(name, classes) == Some("SplFixedArray")
+        && classes
+            .get(name.trim_start_matches('\\'))
+            .and_then(|info| info.method_impl_classes.get("offsetset"))
+            .is_some_and(|class| class == "SplFixedArray")
+        && !descendant_overrides_method(name, "offsetset", classes)
 }
 
 /// Recognizes non-null object sinks which can receive a nullable native XML property read.

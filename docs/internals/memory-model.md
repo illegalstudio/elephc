@@ -235,8 +235,9 @@ protected destructor callback for values that cannot execute PHP cleanup code.
 
 ### Eval subclass property storage
 
-In eval-enabled modules, non-final user classes reserve a GC-visible hash pointer
-after their fixed property slots. Eval-declared subclasses use that hash for
+In eval-enabled modules, non-final user classes, and the SPL containers
+`SplDoublyLinkedList`, `SplQueue`, `SplStack` and `SplFixedArray`, reserve a GC-visible
+hash pointer after their fixed property slots. Eval-declared subclasses use that hash for
 additional fields while retaining the native parent's existing field offsets.
 The runtime layout metadata includes the tail in allocation, cloning, deep release,
 and cycle traversal on every supported target.
@@ -2390,14 +2391,15 @@ suppresses only doomed snapshot child owners; strings and excluded children stil
 release normally. Weak observers, throwing destructors and resurrection keep the
 same lifetime rules as other graph nodes.
 
-`__rt_gc_object_children` combines retained eval edges with native Fiber, Generator
-and SPL owners, plus incomplete-object property hashes. The Fiber walk follows its callable, transfer value, pending
+`__rt_gc_object_children` combines retained eval edges with native Fiber and Generator
+owners, plus incomplete-object property hashes. The Fiber walk follows its callable, transfer value, pending
 throwable, and any owned legacy trailing capture slots. Its visible start arguments,
 caller pointers and saved frame pointers are borrowed and never contribute incoming
 owner counts. Generator start arguments are independently owned boxed values;
 its visitor also follows transfer, pending throwable, last key, last value and return
-value slots. SplDoublyLinkedList, SplStack, SplQueue and SplFixedArray own their
-internal storage array. Incomplete objects use class sentinel `-2` and own one
+value slots. SplDoublyLinkedList, SplStack, SplQueue and SplFixedArray keep their
+storage array in a hidden property slot, so they and their subclasses use the
+ordinary property walk. Incomplete objects use class sentinel `-2` and own one
 property hash at offset 24; their persisted name is a string, excluded from graph
 edges. The visitor requires at least 32 payload bytes for that layout. Class identities and allocation bounds guard native layout
 accesses. Structural work estimates inspect the same slots, and teardown routes

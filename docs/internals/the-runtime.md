@@ -2062,15 +2062,21 @@ These helpers support `stdClass`, `json_decode()` object results, boxed Mixed pr
 
 **Source:** `src/codegen_support/runtime/spl/` (4 files: `fixed_array.rs`, `doubly_linked_list.rs`, `offset_convert.rs`, `mod.rs`)
 
-These helpers back SPL container classes whose PHP surface needs custom runtime storage. `SplDoublyLinkedList` (and its `SplStack` / `SplQueue` subclasses) store a class id, an owned indexed array of boxed `Mixed` cells, an iterator index, and iterator-mode bits. `SplFixedArray` stores a class id and a fixed-size storage array of owned boxed `Mixed` cells (or null for unset/null slots). Mutating methods take ownership of the boxed `Mixed` arguments prepared by call lowering, and resize/overwrite paths release any replaced cell first.
+These helpers back SPL container classes whose PHP surface needs custom runtime storage. `SplDoublyLinkedList` (and its `SplStack` / `SplQueue` subclasses) store a class id, an owned indexed array of boxed `Mixed` cells, an iterator index, and iterator-mode bits. `SplFixedArray` stores a class id and a fixed-size storage array of owned boxed `Mixed` cells (or null for unset/null slots). These words are the first declared property slots of the builtin class (hidden from PHP), so a user subclass inherits them at the same offsets and appends its own properties, and allocation size, release and cycle collection use the ordinary object metadata. `_class_spl_storage` holds one byte per class id: 0 for no container storage, 1 for `SplFixedArray` descendants, and 2 plus the initial iterator mode for the lists. Mutating methods take ownership of the boxed `Mixed` arguments prepared by call lowering, and resize/overwrite paths release any replaced cell first.
 
 `ArrayAccess` offsets for both families funnel through `__rt_spl_offset_convert`, which applies the PHP offset rules of the receiver: a canonical integer string is an index for `SplFixedArray` while the linked-list family weak-coerces any numeric one (mode 0/1/2 selects the family, and mode 2 gives `offsetSet(null)` its own append meaning). A rejected offset answers the receiver's exact `Cannot access offset of type <type>` / `... must be of type ?int` spelling through `__rt_spl_throw_offset_type`; the owned offset box is released before any diagnostic that may dispatch to a user error handler. `_spl_offset_type_rows` and `_spl_fixed_offset_type_prefix` / `_spl_fixed_offset_type_suffix` / `_spl_float_string_prefix` / `_spl_float_string_suffix` hold those spellings and the float-string deprecation words.
+
+### Container storage
+
+| Routine | What it does |
+|---|---|
+| `__rt_spl_storage_init` | Give a freshly allocated container (or subclass) its empty storage array and default iterator mode, from `_class_spl_storage`; other objects pass through |
+| `__rt_spl_storage_separate` | Replace the storage array a clone shares with its source by a shallow copy, and rewind a list |
 
 ### SplDoublyLinkedList / SplStack / SplQueue
 
 | Routine | What it does |
 |---|---|
-| `__rt_spl_dll_new` | Allocate an empty doubly-linked-list object with initial mixed-cell storage |
 | `__rt_spl_dll_push` / `__rt_spl_dll_pop` | Append to / remove from the end |
 | `__rt_spl_dll_unshift` / `__rt_spl_dll_shift` | Prepend to / remove from the front |
 | `__rt_spl_dll_top` / `__rt_spl_dll_bottom` | Peek the last / first element |
@@ -2085,7 +2091,8 @@ These helpers back SPL container classes whose PHP surface needs custom runtime 
 
 | Routine | What it does |
 |---|---|
-| `__rt_spl_fixed_new` | Allocate a fixed-size array object with a zero-initialized mixed-cell storage block |
+| `__rt_spl_fixed_new` | Allocate a fixed array of a given class id and size through `__rt_new_by_class_id` |
+| `__rt_spl_fixed_construct` | `SplFixedArray::__construct()` on an existing object: size empty storage, ignore an already sized one, and throw `ValueError` for a negative size |
 | `__rt_spl_fixed_count` | Return the fixed size |
 | `__rt_spl_fixed_set_size` | Resize storage, releasing dropped cells and zero-filling new slots |
 | `__rt_spl_fixed_offset_exists` / `__rt_spl_fixed_offset_get` / `__rt_spl_fixed_offset_set` / `__rt_spl_fixed_offset_unset` | `ArrayAccess` operations with bounds checking |

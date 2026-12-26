@@ -1937,7 +1937,8 @@ fn emit_object_iterator_method_call(
     let overflow_bytes = abi::materialize_outgoing_args(ctx.emitter, &assignments);
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
-    if let Some((intrinsic, helper)) = IntrinsicCall::instance_method(&target.impl_class, &method_key)
+    if let Some((intrinsic, helper)) =
+        super::runtime_backed_instance_intrinsic(ctx, &target.impl_class, &method_key)
         .and_then(|intrinsic| intrinsic.runtime_helper().map(|helper| (intrinsic, helper)))
     {
         abi::emit_call_label(ctx.emitter, helper);

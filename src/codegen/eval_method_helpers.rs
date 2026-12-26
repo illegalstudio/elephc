@@ -286,7 +286,7 @@ fn collect_class_method_slots(
             .get(method)
             .map(String::as_str)
             .unwrap_or(class_name);
-        let runtime_intrinsic = eval_runtime_backed_instance_method_intrinsic(class_name, method);
+        let runtime_intrinsic = eval_runtime_backed_instance_method_intrinsic(impl_class, method);
         let runtime_helper = runtime_intrinsic.and_then(IntrinsicCall::runtime_helper);
         let entry = match runtime_helper {
             Some(_) => EvalMethodEntry::Raw(sig.clone(), method_symbol(impl_class, method)),
@@ -1508,7 +1508,7 @@ fn emit_aarch64_method_bodies(
             &escape_label,
         );
         if slot.runtime_helper.is_some() {
-            let intrinsic = IntrinsicCall::instance_method(&slot.class_name, &slot.method).unwrap();
+            let intrinsic = IntrinsicCall::instance_method(&slot.impl_class, &slot.method).unwrap();
             super::eval_argument_helpers::emit_consumed_intrinsic_arguments(emitter, intrinsic, &slot.params);
         }
         let receiver_ty = PhpType::Object(slot.class_name.clone());
@@ -1579,7 +1579,7 @@ fn emit_x86_64_method_bodies(
         let escape_label = format!("{}_escape_x", body_label);
         emit_x86_64_method_exception_boundary_push(emitter, METHOD_HELPER_FRAME_SIZE, &escape_label);
         if slot.runtime_helper.is_some() {
-            let intrinsic = IntrinsicCall::instance_method(&slot.class_name, &slot.method).unwrap();
+            let intrinsic = IntrinsicCall::instance_method(&slot.impl_class, &slot.method).unwrap();
             super::eval_argument_helpers::emit_consumed_intrinsic_arguments(emitter, intrinsic, &slot.params);
         }
         let receiver_ty = PhpType::Object(slot.class_name.clone());

@@ -9,8 +9,49 @@
 
 use super::*;
 
-/// Emits allocation, class-id stamping, and declared-property slot initialization.
+/// Allocates a new object: its shell plus the native storage a runtime-backed SPL container,
+/// or a class extending one, owns from the start.
 pub(in crate::codegen::lower_inst) fn emit_object_allocation(
+    ctx: &mut FunctionContext<'_>,
+    class_id: u64,
+    property_count: usize,
+    allow_dynamic_properties: bool,
+    uninitialized_marker_offsets: &[usize],
+    owned_reference_property_offsets: &[(usize, PhpType, bool)],
+) -> Result<()> {
+    emit_object_shell_allocation(
+        ctx,
+        class_id,
+        property_count,
+        allow_dynamic_properties,
+        uninitialized_marker_offsets,
+        owned_reference_property_offsets,
+    )?;
+    if class_id_has_spl_native_storage(ctx, class_id) {
+        let object_reg = abi::int_result_reg(ctx.emitter);
+        let object_arg = abi::int_arg_reg_name(ctx.emitter.target, 0);
+        abi::emit_reg_move(ctx.emitter, object_arg, object_reg);
+        abi::emit_call_label(ctx.emitter, "__rt_spl_storage_init");
+    }
+    Ok(())
+}
+
+/// Returns whether instances of this class carry native SPL container storage.
+pub(super) fn class_id_has_spl_native_storage(ctx: &FunctionContext<'_>, class_id: u64) -> bool {
+    let classes = &ctx.module.class_infos;
+    classes
+        .iter()
+        .find(|(_, info)| info.class_id == class_id)
+        .is_some_and(|(name, _)| {
+            crate::types::builtin_classes::spl_native_storage_ancestor(name, classes).is_some()
+        })
+}
+
+/// Emits allocation, class-id stamping, and declared-property slot initialization.
+///
+/// Native SPL storage is left empty: only `emit_object_allocation` and the clone path, which
+/// copies its source's storage, may call this.
+pub(super) fn emit_object_shell_allocation(
     ctx: &mut FunctionContext<'_>,
     class_id: u64,
     property_count: usize,
