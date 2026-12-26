@@ -1,6 +1,5 @@
 //! Purpose:
-//! Decides the storage of an untyped by-value variadic parameter from the arguments its call
-//! sites collect.
+//! Decides the storage of a by-value variadic parameter from the arguments its call sites collect.
 //!
 //! Called from:
 //! - `crate::types::checker::functions::resolution::{call, specialization, signature}` and the
@@ -12,6 +11,8 @@
 //!   (`string` absorbs `float`) must not decide it.
 //! - The container only widens: `array<T>` → `array<mixed>` → `iterable`, which bounds every
 //!   re-walk of the body.
+//! - A declared element type is a contract. Its collector moves only for a tail that carries
+//!   string keys, because the caller hands such a tail over as a hash.
 //! - A call reached while the callee's body is being walked cannot re-specialize it. Its tail is
 //!   recorded and the body is walked again with the wider container.
 
@@ -20,6 +21,7 @@ use std::collections::HashSet;
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::types::call_args::CallArgPlan;
+use crate::types::signatures::descriptor_variadic_container;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
 use super::super::super::{Checker, FnDecl};
@@ -32,17 +34,18 @@ impl Checker {
     /// (`CallArgPlan::possible_variadic_args`); this only joins their types.
     pub(super) fn variadic_tail_container(
         &mut self,
+        name: &str,
         plan: &CallArgPlan,
         env: &TypeEnv,
     ) -> Result<Option<PhpType>, CompileError> {
         let collected = plan.possible_variadic_args();
-        if variadic_tail_needs_iterable(
-            &collected,
-            env,
-            &self.reference_entry_locals,
-            &self.active_external_ref_bindings,
-        ) {
-            return Ok(Some(PhpType::Iterable));
+        match self.variadic_tail_keys(&collected, false, env) {
+            TailKeys::Named => return Ok(Some(self.keyed_function_container(name))),
+            TailKeys::Opaque => {
+                self.note_keyed_function_collector(name);
+                return Ok(Some(descriptor_variadic_container()));
+            }
+            TailKeys::List => {}
         }
         let mut element: Option<PhpType> = None;
         for arg in &collected {
@@ -63,11 +66,75 @@ impl Checker {
         Ok(element.map(|element| PhpType::Array(Box::new(element))))
     }
 
+    /// Returns the container a declared `T ...$xs` starts with at the function's first call.
+    ///
+    /// A named or keyed tail reaches the callee as a hash, which a body compiled for `array<T>`
+    /// would read as an indexed block. `widened_variadic_container` covers the later calls, but a
+    /// call inside a function body is checked only once, so the first call has to decide as well.
+    /// It starts with the descriptor container (`array<mixed>`), which dispatches on the runtime
+    /// heap kind like `iterable` and, unlike it, still accepts `count($xs)` and `$xs[$key]`.
+    pub(super) fn declared_variadic_container(
+        &mut self,
+        name: &str,
+        element: PhpType,
+        plan: &CallArgPlan,
+        env: &TypeEnv,
+    ) -> PhpType {
+        let typed = element.codegen_repr() != PhpType::Mixed;
+        if self.variadic_tail_keys(&plan.possible_variadic_args(), typed, env) == TailKeys::List {
+            return PhpType::Array(Box::new(element));
+        }
+        self.note_keyed_function_collector(name);
+        descriptor_variadic_container()
+    }
+
+    /// Returns the container a definitely keyed tail moves `name`'s collector to, and notes the
+    /// function as one to check with the exact `array` body view.
+    ///
+    /// That view needs the descriptor container. Until it is installed the collector is an
+    /// `iterable`, which refuses at compile time what would misread a hash.
+    fn keyed_function_container(&mut self, name: &str) -> PhpType {
+        self.note_keyed_function_collector(name);
+        if self.exact_collectors.callables.contains(name) {
+            descriptor_variadic_container()
+        } else {
+            PhpType::Iterable
+        }
+    }
+
+    /// Records that a call may fill `name`'s collector with string keys. A call that names an
+    /// include variant group reaches every variant.
+    fn note_keyed_function_collector(&mut self, name: &str) {
+        let variants = self.function_variant_groups.get(name).cloned().unwrap_or_default();
+        self.keyed_variadic_callables.extend(variants);
+        self.keyed_variadic_callables.insert(name.to_string());
+    }
+
+    /// Classifies the string keys a tail made of the `collected` arguments can carry here.
+    ///
+    /// `typed` tells that the collector stores a concrete element type, which a list of `mixed`
+    /// values does not fit either.
+    fn variadic_tail_keys(&mut self, collected: &[Expr], typed: bool, env: &TypeEnv) -> TailKeys {
+        if variadic_tail_needs_iterable(
+            collected,
+            env,
+            &self.reference_entry_locals,
+            &self.active_external_ref_bindings,
+        ) {
+            return TailKeys::Named;
+        }
+        let opaque = collected.iter().any(|arg| match &arg.kind {
+            ExprKind::Spread(source) => self.unpack_source_is_opaque(source, env, typed),
+            _ => false,
+        });
+        if opaque { TailKeys::Opaque } else { TailKeys::List }
+    }
+
     /// Returns the collector's slot and its wider container when this call does not fit the
     /// stored one, or `None` when the stored container already describes the call.
     ///
     /// A declared element type is a contract and never moves for a disagreeing value; only a
-    /// tail that carries string keys moves its container to `iterable`. The `array<int>`
+    /// tail that carries, or may carry, string keys moves its container. The `array<int>`
     /// placeholder of a function no call has filled yet is replaced once instead of joined.
     pub(super) fn widened_variadic_container(
         &mut self,
@@ -83,13 +150,23 @@ impl Checker {
             return Ok(None);
         }
         let stored = &sig.params[index].1;
-        let Some(incoming) = self.variadic_tail_container(plan, env)? else {
-            return Ok(None);
-        };
         let declared = sig.declared_params.get(index).copied().unwrap_or(false);
-        if declared && incoming != PhpType::Iterable {
-            return Ok(None);
-        }
+        let incoming = if declared {
+            let typed = !matches!(stored, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed);
+            match self.variadic_tail_keys(&plan.possible_variadic_args(), typed, env) {
+                TailKeys::List => return Ok(None),
+                TailKeys::Named => self.keyed_function_container(name),
+                TailKeys::Opaque => {
+                    self.note_keyed_function_collector(name);
+                    descriptor_variadic_container()
+                }
+            }
+        } else {
+            let Some(incoming) = self.variadic_tail_container(name, plan, env)? else {
+                return Ok(None);
+            };
+            incoming
+        };
         let first_tail = self.param_specialization_seen.insert((name.to_string(), index));
         let placeholder = PhpType::Array(Box::new(PhpType::Int));
         let widened = if first_tail && !declared && *stored == placeholder {
@@ -176,6 +253,17 @@ impl Checker {
         }
         Ok(())
     }
+}
+
+/// The string keys a call's variadic tail can carry.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TailKeys {
+    /// Only positional values.
+    List,
+    /// An unpacked source whose static type does not tell a list from a hash.
+    Opaque,
+    /// Named arguments, or an unpacked hash.
+    Named,
 }
 
 /// Maps one collected argument's type to an element type the collector can store.

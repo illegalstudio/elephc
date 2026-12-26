@@ -183,7 +183,7 @@ pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),
@@ -376,18 +376,15 @@ pub(super) fn plain_scalar_guard_param(sig: &FunctionSig, index: usize) -> Optio
         .filter(|declared| !matches!(declared, PhpType::Union(_)))
 }
 
-/// Decides how the check of parameter `index` follows the method PHP selects at run time.
+/// Lists each class the current call can select its method by at run time, with the selected
+/// implementation's `Declaring::method` description and signature, in class-name order.
 ///
-/// `None` leaves the argument unchecked; `Some` with no group checks it as `description`
-/// names it; each group lists the receiver classes whose selected method differs (see
-/// [`GuardDispatch`]). A plain function (no `::`) has no overrides.
-pub(super) fn override_groups(
-    ctx: &LoweringContext<'_, '_>,
+/// The list is empty when the call names what runs (a plain function, `A::m()`, a private
+/// method); `None` means the selection is unknown.
+pub(super) fn dispatched_implementations<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
     description: &str,
-    sig: &FunctionSig,
-    index: usize,
-    declared: &PhpType,
-) -> Option<Vec<OverrideGroup>> {
+) -> Option<Vec<(String, String, &'a FunctionSig)>> {
     if !description.contains("::") {
         return Some(Vec::new());
     }
@@ -396,9 +393,7 @@ pub(super) fn override_groups(
         Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
             (class.trim_start_matches('\\'), *is_static)
         }
-        None => {
-            return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
-        }
+        None => return None,
     };
     let (_, method) = description.rsplit_once("::")?;
     let method_key = crate::names::php_symbol_key(method);
@@ -420,14 +415,7 @@ pub(super) fn override_groups(
     if private {
         return Some(Vec::new());
     }
-    let label = guard_callee_label(ctx, description);
-    let default = OverrideGroup {
-        accept: false,
-        classes: Vec::new(),
-        prefix: guard_message_prefix(&label, sig, index, declared),
-        site: param_decl_site(description, index),
-    };
-    let mut groups: Vec<OverrideGroup> = Vec::new();
+    let mut implementations = Vec::new();
     let mut names = ctx.classes.keys().collect::<Vec<_>>();
     names.sort();
     for name in names {
@@ -443,6 +431,36 @@ pub(super) fn override_groups(
             continue;
         };
         let selected_description = method_guard_description(ctx, name, method, is_static);
+        implementations.push((name.clone(), selected_description, selected));
+    }
+    Some(implementations)
+}
+
+/// Decides how the check of parameter `index` follows the method PHP selects at run time.
+///
+/// `None` leaves the argument unchecked; `Some` with no group checks it as `description`
+/// names it; each group lists the receiver classes whose selected method differs (see
+/// [`GuardDispatch`]). A plain function (no `::`) has no overrides.
+pub(super) fn override_groups(
+    ctx: &LoweringContext<'_, '_>,
+    description: &str,
+    sig: &FunctionSig,
+    index: usize,
+    declared: &PhpType,
+) -> Option<Vec<OverrideGroup>> {
+    if description.contains("::") && ctx.call_guard_dispatch.is_none() {
+        return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
+    }
+    let implementations = dispatched_implementations(ctx, description)?;
+    let label = guard_callee_label(ctx, description);
+    let default = OverrideGroup {
+        accept: false,
+        classes: Vec::new(),
+        prefix: guard_message_prefix(&label, sig, index, declared),
+        site: param_decl_site(description, index),
+    };
+    let mut groups: Vec<OverrideGroup> = Vec::new();
+    for (name, selected_description, selected) in implementations {
         let outcome = match plain_scalar_guard_param(selected, index) {
             // PHP requires an override's parameter to accept everything the overridden one
             // does, so a different guarded scalar cannot occur; stay unchecked if it does.

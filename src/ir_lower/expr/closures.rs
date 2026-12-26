@@ -356,7 +356,7 @@ pub(super) fn lower_closure_with_context(
     let source_is_generator = ctx.closure_generator_spans.contains(&expr.span);
     let by_value_collector = variadic.is_some() && !variadic_by_ref;
     let collector = function::ClosureCollector {
-        boxed: by_value_collector && crate::ir_lower::keyed_variadic_closures::contains(expr.span),
+        boxed: by_value_collector && crate::ir_lower::exact_collectors::contains_closure(expr.span),
         element: match &expr.kind {
             ExprKind::Closure { variadic_type: Some(hint), .. } if by_value_collector => {
                 Some(crate::ir_lower::context::type_expr_to_php_type(hint))

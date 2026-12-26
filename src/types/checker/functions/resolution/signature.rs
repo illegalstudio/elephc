@@ -76,6 +76,9 @@ impl Checker {
         for (pname, pty) in &param_types {
             local_env.insert(pname.clone(), pty.clone());
         }
+        if let (Some(collector), Some((_, storage))) = (&decl.variadic, param_types.last()) {
+            local_env.insert(collector.clone(), self.callable_collector_body_type(name, storage));
+        }
         // Seed the request superglobals so a function body can read/write
         // `$_SERVER`/`$_GET`/`$_POST` without a `global` declaration. `or_insert`
         // never clobbers a parameter that happens to share a superglobal name.
