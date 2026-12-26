@@ -7,7 +7,8 @@
 //!
 //! Key details:
 //! - A call through the parent type reads the parent's return representation, so the override is
-//!   reached through a retired vtable slot whose EIR adapter boxes its result.
+//!   reached through a retired vtable slot whose EIR adapter boxes its result. `static::m()` and
+//!   `static::m(...)` do the same through the static vtable and its source-ABI table.
 //! - Covers foreach over a typed `Iterator` source and direct calls, user `Iterator`s and
 //!   `ArrayIterator` subclasses (also as `ArrayObject` iterator classes), and calls from eval().
 //! - Expected output is copied from PHP 8.5.
@@ -231,9 +232,8 @@ for ($i = 0; $i < $argc; $i++) {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
-/// Verifies an untyped abstract static declaration takes the type its implementations declare,
-/// and that a declared static override keeps an untyped family that already agrees with it
-/// unboxed: a static override has no adapter that would box its result.
+/// Verifies declared and untyped static overrides that all return strings reach a `static::`
+/// caller of an untyped abstract or concrete ancestor.
 #[test]
 fn test_declared_static_override_family_returns_through_late_static_call() {
     let out = compile_and_run(
@@ -253,6 +253,204 @@ var_dump(B::late(), C::late(), P::late(), Q::late(), R::late());
     );
 }
 
+/// Verifies declared static overrides that return in another shape than a `mixed`, untyped or
+/// abstract ancestor keep their values and called class through `static::m()`. Expected output is
+/// copied from PHP.
+#[test]
+fn test_declared_static_return_override_through_late_static_call() {
+    let out = compile_and_run(
+        r#"<?php
+class A { static function s(string $x): mixed { return 1; } static function late() { return static::s("w"); } }
+class B extends A { static function s(string $x): string { return $x; } }
+var_dump(A::late(), B::late());
+class U { static function s(string $x) { return 1; } static function late() { return static::s("w"); } }
+class V extends U { static function s(string $x): string { return $x; } }
+class W extends V { static function s(string $x): string { return $x . static::class; } }
+class X extends W {}
+var_dump(U::late(), V::late(), W::late(), X::late());
+abstract class G { abstract static function s(string $x); static function late() { return static::s("w"); } }
+class G1 extends G { static function s(string $x): string { return $x; } }
+class G2 extends G { static function s(string $x): int { return 5; } }
+class G3 extends G { static function s(string $x): void { } }
+class G4 extends G { static function s(string $x) { return 1.5; } }
+class G5 extends G { static function &s(string $x): string { $q = "r" . $x; return $q; } }
+var_dump(G1::late(), G2::late(), G3::late(), G4::late(), G5::late());
+class M1 { static function v(): mixed { return 1; } static function a() { return static::v(); } }
+class M2 extends M1 { static function v(): int|string { return "u"; } static function b() { return static::v(); } }
+class M3 extends M2 { static function v(): string { return "s"; } static function c() { return static::v(); } }
+class M4 extends M3 { static function v(): string { return "4"; } }
+echo json_encode([M1::a(), M2::a(), M2::b(), M3::a(), M3::b(), M3::c(), M4::a(), M4::b(), M4::c()]), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "int(1)\nstring(1) \"w\"\n\
+         int(1)\nstring(1) \"w\"\nstring(2) \"wW\"\nstring(2) \"wX\"\n\
+         string(1) \"w\"\nint(5)\nNULL\nfloat(1.5)\nstring(2) \"rw\"\n\
+         [1,\"u\",\"u\",\"s\",\"s\",\"s\",\"4\",\"4\",\"4\"]\n"
+    );
+}
+
+/// Verifies the static adapters forward every argument shape: `func_num_args()` collectors and
+/// variadics (the physical table), by-reference, stack-passed and first-class callable calls (the
+/// source-ABI table), generators, interface declarations and `static::` from an instance method.
+/// Expected output is copied from PHP.
+#[test]
+fn test_static_return_override_adapters_forward_every_argument_shape() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+  static function s(string $x): mixed { return 1; }
+  static function n(int ...$x): mixed { return func_num_args(); }
+  static function g($a = 1): mixed { return func_num_args(); }
+  static function r(array &$a): mixed { $a[] = 1; return 0; }
+  static function i(): iterable { return [1]; }
+  static function many(int $a, float $b, string $c, string $d, string $e, int $f, int $g): mixed { return 1; }
+  static function fcc() { return static::s(...); }
+  static function all() { $q = [9]; $z = static::r($q); $l = []; foreach (static::i() as $v) $l[] = $v;
+    return [static::n(1, 2, 3), static::g(), static::g(1, 2, 3), $z, $q, $l, static::many(1, 2.5, "c", "d", "e", 6, 7)]; }
+  function inst() { return [static::s("i"), $this->s("j")]; }
+}
+class B extends A {
+  static function s(string $x): string { return static::class . $x; }
+  static function n(int ...$x): int { return 10 + func_num_args(); }
+  static function g($a = 1): string { return "g" . func_num_args() . $a; }
+  static function r(array &$a): float { $a[] = 2; return 2.5; }
+  static function i(): Generator { yield 7; yield 8; }
+  static function many(int $a, float $b, string $c, string $d, string $e, int $f, int $g): string { return "$a$b$c$d$e$f$g"; }
+}
+class C extends B {}
+echo json_encode([A::fcc()("f"), A::all(), (new A)->inst()]), "\n";
+echo json_encode([B::fcc()("f"), B::all(), (new B)->inst()]), "\n";
+echo json_encode([array_map(C::fcc(), ["m", "n"]), C::all()]), "\n";
+interface I { static function mk(string $x): mixed; }
+abstract class M implements I { static function go() { return static::mk("m"); } static function gc() { return static::mk(...); } }
+class M1 extends M { static function mk(string $x): string { return $x; } }
+class M2 extends M { static function mk(string $x): ?int { return null; } }
+class M3 extends M { static function mk(string $x): bool { return true; } }
+echo json_encode([M1::go(), M2::go(), M3::go(), M1::gc()("x"), M3::gc()("x")]), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"[1,[3,0,3,0,[9,1],[1],1],[1,1]]
+["Bf",[13,"g01","g31",2.5,[9,2],[7,8],"12.5cde67"],["Bi","Bj"]]
+[["Cm","Cn"],[13,"g01","g31",2.5,[9,2],[7,8],"12.5cde67"]]
+["m",null,true,"x",true]
+"#
+    );
+}
+
+/// Verifies the static return adapters release every value they box, also when the override
+/// throws and when the call goes through a first-class callable.
+#[test]
+fn test_static_return_override_adapters_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A {
+    static function s(string $x): mixed { return [$x]; }
+    static function late(string $v) { return static::s($v); }
+    static function made() { return static::s(...); }
+}
+class B extends A { static function s(string $x): string { return $x . "b"; } }
+class C extends A { static function s(string $x): array { return [$x, "c"]; } }
+class D extends A { static function s(string $x): int { throw new Exception($x); } }
+abstract class G { abstract static function s(string $x); static function late(string $v) { return static::s($v); } }
+class G1 extends G { static function s(string $x): string { return str_repeat($x, 2); } }
+class G2 extends G { static function s(string $x): int { return strlen($x); } }
+function size($v): int { return is_array($v) ? count($v) : (is_int($v) ? $v : strlen($v)); }
+$n = 0;
+for ($i = 0; $i < 100; $i++) {
+    $v = "v" . ($i % 10);
+    $n += size(A::late($v)) + size(B::late($v)) + size(C::late($v));
+    $n += size(B::made()($v)) + size(C::made()($v));
+    $n += size(G1::late($v)) + size(G2::late($v));
+    try { $n += size(D::late($v)); } catch (Exception $e) { $n += strlen($e->getMessage()); }
+}
+echo $n, "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "1900\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies declared overrides of one abstract declaration that return in different shapes each
+/// keep their value, for instance methods as well: neither an untyped declaration's guess nor one
+/// override's type may stand for the whole family. Expected output is copied from PHP.
+#[test]
+fn test_abstract_declaration_keeps_a_return_shape_every_override_can_reach() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class A { abstract function s(string $x); function late() { return $this->s("w"); } }
+class B extends A { function s(string $x): string { return $x; } }
+class C extends A { function s(string $x): int { return 5; } }
+var_dump((new B)->late(), (new C)->late());
+abstract class F { abstract function f(); function late() { return $this->f(); } }
+class F1 extends F { function f(): float { return 1.5; } }
+var_dump((new F1)->late());
+abstract class T { abstract function m(): mixed; function late() { return $this->m(); } abstract static function t(): mixed; static function lt() { return static::t(); } }
+class T1 extends T { function m(): string { return "m"; } static function t(): string { return "t"; } }
+class T2 extends T { function m(): int { return 6; } static function t(): int { return 7; } }
+var_dump((new T1)->late(), (new T2)->late(), T1::lt(), T2::lt());
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"w\"\nint(5)\nfloat(1.5)\n\
+         string(1) \"m\"\nint(6)\nstring(1) \"t\"\nint(7)\n"
+    );
+}
+
+/// Verifies every supported target publishes the static adapters in both static tables, and a
+/// source-ABI adapter for the method that counts its arguments.
+#[test]
+fn test_static_return_override_adapters_reach_both_static_tables_on_all_targets() {
+    let dir = make_cli_test_dir("elephc_static_return_override_targets");
+    std::fs::write(
+        dir.join("main.php"),
+        r#"<?php
+class A {
+    static function s(string $x): mixed { return 1; }
+    static function g($a = 1): mixed { return func_num_args(); }
+    static function late() { return [static::s("w"), static::g(1, 2)]; }
+    static function made() { return static::s(...); }
+}
+class B extends A {
+    static function s(string $x): string { return $x; }
+    static function g($a = 1): string { return "g" . func_num_args(); }
+}
+echo json_encode([A::late(), B::late(), B::made()("m")]);
+"#,
+    )
+    .expect("write fixture");
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let mut command = elephc_cli_command(&dir);
+        command.args(["--emit-asm", "--target", target]);
+        if target.starts_with("ios") {
+            command.args(["--emit", "staticlib"]);
+        }
+        let output = command.arg("main.php").output().expect("failed to run elephc CLI");
+        assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
+        let assembly = std::fs::read_to_string(dir.join("main.s")).expect("emitted assembly");
+        let entries: Vec<&str> = assembly
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix(".quad "))
+            .filter(|entry| entry.contains("vtnarrow"))
+            .collect();
+        // `s` has one adapter in both tables; `g` has a physical one and a source-ABI one.
+        assert_eq!(entries.len(), 4, "{target}: {entries:?}");
+        assert_eq!(entries[0], entries[2], "{target}: {entries:?}");
+        assert_ne!(entries[1], entries[3], "{target}: {entries:?}");
+        for entry in entries {
+            let definition = format!("{entry}:");
+            assert!(
+                assembly.lines().any(|line| line.trim_start().starts_with(&definition)),
+                "{target}: {entry} is not defined"
+            );
+        }
+    }
+}
 /// Verifies narrower magic-method and interface-method overrides box through the parent type.
 ///
 /// `__invoke()` and `__get()` keep their exact parameter shape, but an `int` override of a

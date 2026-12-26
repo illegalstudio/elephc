@@ -95,7 +95,8 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
                         .and_then(|name| name.rsplit_once("::")) else {
                         continue;
                     };
-                    let lexical_class = function.name.rsplit_once("::").map(|(class, _)| class);
+                    let lexical_class = function.name.rsplit_once("::").map(|(class, _)| class)
+                        .or(function.lexical_class.as_deref());
                     let class_name = match receiver {
                         "parent" => lexical_class.and_then(|class| module.class_infos.get(class))
                             .and_then(|class| class.parent.as_deref()),

@@ -11,6 +11,7 @@
 //! - Reference results are forwarded through a managed local cell, never as payload values.
 
 use super::*;
+use crate::parser::ast::StaticReceiver;
 use crate::codegen_support::source_method_adapters::{plan_method_abi, MethodAbiPlan};
 
 /// Adds deterministic interface entries that need source-call or return adaptation.
@@ -33,7 +34,7 @@ pub(crate) fn lower_optional_interface_adapters(module: &mut Module) {
     }
     adapters.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, owner, method, caller) in adapters {
-        let function = lower_interface_adapter(module, &name, &owner, &method, &caller);
+        let function = lower_method_adapter(module, &name, &owner, &method, &caller, false);
         module.add_function(function);
     }
 }
@@ -41,42 +42,56 @@ pub(crate) fn lower_optional_interface_adapters(module: &mut Module) {
 /// Lowers one interface-to-concrete call with the interface's explicit parameters.
 ///
 /// `crate::ir_lower::function::narrowed_vtable_adapters` reuses it with a retired class-vtable
-/// slot's signature in place of the interface's.
-pub(super) fn lower_interface_adapter(
+/// slot's signature in place of the interface's. With `is_static` the adapter has the static
+/// method ABI: its first argument is the called-class id, which `self::method()` forwards.
+pub(super) fn lower_method_adapter(
     module: &mut Module, name: &str, owner: &str, method: &str, caller: &FunctionSig,
+    is_static: bool,
 ) -> Function {
     let span = Span::dummy();
-    let receiver_name = crate::names::generated_local_name("__elephc_interface_receiver");
+    let (receiver_name, receiver_type) = if is_static {
+        (crate::names::CALLED_CLASS_ID_LOCAL.to_string(), PhpType::Int)
+    } else {
+        (
+            crate::names::generated_local_name("__elephc_interface_receiver"),
+            PhpType::Object(owner.to_string()),
+        )
+    };
     let mut signature = caller.clone();
-    signature.params.insert(0, (receiver_name.clone(), PhpType::Object(owner.to_string())));
+    signature.params.insert(0, (receiver_name.clone(), receiver_type));
     signature.param_type_exprs.insert(0, None);
     signature.param_attributes.insert(0, Vec::new());
     signature.defaults.insert(0, None);
     signature.ref_params.insert(0, false);
     signature.declared_params.insert(0, true);
-    let call = Expr::new(ExprKind::MethodCall {
-        object: Box::new(Expr::new(ExprKind::Variable(receiver_name), span)),
-        method: method.to_string(),
-        args: caller.params.iter().filter(|(name, _)| name != crate::func_args::HIDDEN_ARGC_PARAM)
-            .map(|(name, _)| {
-                let value = Expr::new(ExprKind::Variable(name.clone()), span);
-                if caller.variadic.as_deref() != Some(name.as_str()) { return value; }
-                let value = if crate::func_args::sig_collects_optional_arg_count(caller) {
-                    Expr::new(ExprKind::FunctionCall {
-                        name: crate::names::Name::unqualified("array_slice"),
-                        args: vec![value, Expr::new(ExprKind::IntLiteral(1), span)],
-                    }, span)
-                } else { value };
-                Expr::new(ExprKind::Spread(Box::new(value)), span)
-            }).collect(),
-    }, span);
-    let mut body = adapter_return_body(caller, call.clone(), span);
+    let args: Vec<Expr> = caller.params.iter().filter(|(name, _)| name != crate::func_args::HIDDEN_ARGC_PARAM)
+        .map(|(name, _)| {
+            let value = Expr::new(ExprKind::Variable(name.clone()), span);
+            if caller.variadic.as_deref() != Some(name.as_str()) { return value; }
+            let value = if crate::func_args::sig_collects_optional_arg_count(caller) {
+                Expr::new(ExprKind::FunctionCall {
+                    name: crate::names::Name::unqualified("array_slice"),
+                    args: vec![value, Expr::new(ExprKind::IntLiteral(1), span)],
+                }, span)
+            } else { value };
+            Expr::new(ExprKind::Spread(Box::new(value)), span)
+        }).collect();
+    let call = |args: Vec<Expr>| {
+        let method = method.to_string();
+        let kind = if is_static {
+            ExprKind::StaticMethodCall { receiver: StaticReceiver::Self_, method, args }
+        } else {
+            let object = Box::new(Expr::new(ExprKind::Variable(receiver_name.clone()), span));
+            ExprKind::MethodCall { object, method, args }
+        };
+        Expr::new(kind, span)
+    };
+    let mut body = adapter_return_body(caller, call(args.clone()), span);
     if crate::func_args::sig_collects_optional_arg_count(caller) {
         let count = Expr::new(ExprKind::ArrayAccess {
             array: Box::new(Expr::new(ExprKind::Variable(crate::func_args::HIDDEN_ARGS_PARAM.into()), span)),
             index: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
         }, span);
-        let ExprKind::MethodCall { args, .. } = &call.kind else { unreachable!() };
         let regular = crate::types::call_args::regular_param_count(caller);
         let mut branches = Vec::new();
         for supplied in 0..=regular {
@@ -84,9 +99,7 @@ pub(super) fn lower_interface_adapter(
                 left: Box::new(count.clone()), op: crate::parser::ast::BinOp::Eq,
                 right: Box::new(Expr::new(ExprKind::IntLiteral(supplied as i64), span)),
             }, span);
-            let mut supplied_call = call.clone();
-            let ExprKind::MethodCall { args: forwarded, .. } = &mut supplied_call.kind else { unreachable!() };
-            *forwarded = args[..supplied].to_vec();
+            let supplied_call = call(args[..supplied].to_vec());
             branches.push((condition, adapter_return_body(caller, supplied_call, span)));
         }
         let (condition, then_body) = branches.remove(0);
@@ -100,6 +113,10 @@ pub(super) fn lower_interface_adapter(
     function.signature = Some(signature.clone());
     function.flags.is_internal = true;
     function.flags.by_ref_return = signature.by_ref_return;
+    if is_static {
+        // The backend resolves `self::` through the lexical class: the adapter's name has none.
+        function.lexical_class = Some(owner.to_string());
+    }
     let closures = lower_body_into_function(
         &mut function, None, &mut module.data, &body,
         env_from_signature(&signature, module.web), TypeEnv::new(),

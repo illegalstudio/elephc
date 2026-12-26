@@ -14,9 +14,8 @@
 //!   family converges on `mixed` regardless of the order bodies are inferred in.
 //! - Instance and static methods form separate families: `static::m()` reads the lexical class's
 //!   return representation through the static vtable as `$this->m()` does through its own.
-//! - A static override has no such adapter, so a static family with a declared, non-`mixed`
-//!   override is never widened: callers would unbox a raw result. Its bodiless untyped
-//!   declarations take the implementations' type when they all share one.
+//! - A bodiless untyped declaration has only a syntactic guess, so any override that travels in
+//!   another shape, declared or not, widens the family.
 //! - Objects share one pointer representation, so object returns of different classes agree.
 
 use crate::parser::ast::Visibility;
@@ -26,91 +25,86 @@ use super::Checker;
 
 impl Checker {
     /// Returns `effective` widened to `mixed` when this untyped method's inferred return travels
-    /// in another shape than an override relative's.
+    /// in another shape than an override relative's, widening the family's other untyped members
+    /// with it.
     ///
-    /// `class_name` implements `method_key`, a static method when `is_static`; `declared` says
-    /// whether it carries a return hint.
-    pub(super) fn unify_untyped_override_return(
+    /// `class_name` implements `method_key`, a static method when `is_static`. A method that
+    /// `keeps_type` (it declares one, or returns by reference) is not widened itself, but it
+    /// widens the family when it overrides an untyped bodiless declaration whose guess it
+    /// contradicts: no body inference would ever correct that guess.
+    pub(super) fn unify_override_return(
+        &mut self,
+        class_name: &str,
+        method_key: &str,
+        is_static: bool,
+        keeps_type: bool,
+        effective: PhpType,
+    ) -> PhpType {
+        if is_engine_discarded_return(method_key) {
+            return effective;
+        }
+        let disagrees = if keeps_type {
+            self.contradicts_bodiless_ancestor(class_name, method_key, is_static, &effective)
+        } else {
+            let family = self.override_family_impls(class_name, method_key, is_static);
+            family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
+                self.classes
+                    .get(owner)
+                    .and_then(|info| family_signature(info, method_key, is_static))
+                    .is_some_and(|sig| {
+                        !sig.by_ref_return && return_shapes_disagree(&sig.return_type, &effective)
+                    })
+            })
+        };
+        if !disagrees {
+            return effective;
+        }
+        self.widen_untyped_override_family(class_name, method_key, is_static);
+        if keeps_type { effective } else { PhpType::Mixed }
+    }
+
+    /// Returns true when an ancestor of `class_name` leaves `method_key` abstract and untyped
+    /// with a guessed return that travels in another shape than `effective`.
+    fn contradicts_bodiless_ancestor(
         &self,
         class_name: &str,
         method_key: &str,
         is_static: bool,
-        declared: bool,
-        effective: PhpType,
-    ) -> PhpType {
-        // The engine discards what a constructor, destructor or `__clone()` returns: the runtime
-        // calls them through the slot and never releases a result, so a boxed `mixed` result
-        // would leak on every object (PHP also forbids any other return type on them).
-        if declared || matches!(method_key, "__construct" | "__destruct" | "__clone") {
-            return effective;
-        }
-        let family = self.override_family_impls(class_name, method_key, is_static);
-        let disagrees = family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
-            self.classes
-                .get(owner)
-                .and_then(|info| family_signature(info, method_key, is_static))
-                .is_some_and(|sig| {
-                    !sig.by_ref_return && return_shapes_disagree(&sig.return_type, &effective)
-                })
-        });
-        if disagrees {
-            PhpType::Mixed
-        } else {
-            effective
-        }
-    }
-
-    /// Settles a static `method_key` family that an override pins to a declared, non-`mixed`
-    /// return type, and returns whether `class_name`'s family is one.
-    ///
-    /// `effective` is the return type of `class_name`'s own body. When every implementation has
-    /// exactly that type, untyped abstract declarations take it in place of their syntactic
-    /// guess, so `static::m()` reads what the implementations return.
-    pub(super) fn settle_declared_static_override_family(
-        &mut self,
-        class_name: &str,
-        method_key: &str,
         effective: &PhpType,
     ) -> bool {
-        let family = self.override_family_impls(class_name, method_key, true);
-        let mut pinned = false;
-        let mut agrees = true;
-        let mut bodiless = Vec::new();
-        for owner in family {
-            let Some(info) = self.classes.get(&owner) else { continue };
-            let Some(sig) = info.static_methods.get(method_key) else { continue };
-            if info.abstract_static_methods.contains(method_key) {
-                if !sig.declared_return && !sig.by_ref_return {
-                    bodiless.push(owner);
-                }
-                continue;
+        let parent_of = |name: &str| self.classes.get(name).and_then(|info| info.parent.clone());
+        let mut current = parent_of(class_name);
+        let mut steps = 0usize;
+        while let Some(name) = current {
+            let Some(info) = self.classes.get(&name) else { break };
+            let bodiless = if is_static {
+                &info.abstract_static_methods
+            } else {
+                &info.abstract_methods
+            };
+            let contradicted = bodiless.contains(method_key)
+                && family_signature(info, method_key, is_static).is_some_and(|sig| {
+                    !sig.declared_return
+                        && !sig.by_ref_return
+                        && return_shapes_disagree(&sig.return_type, effective)
+                });
+            if contradicted {
+                return true;
             }
-            let returned = if owner == class_name { effective } else { &sig.return_type };
-            if *returned == PhpType::Never {
-                continue;
+            steps += 1;
+            if steps > self.classes.len() {
+                break;
             }
-            pinned |= sig.declared_return && returned.codegen_repr() != PhpType::Mixed;
-            agrees &= returned == effective && !sig.by_ref_return;
+            current = parent_of(&name);
         }
-        if pinned && agrees {
-            for name in bodiless {
-                if let Some(sig) = self
-                    .classes
-                    .get_mut(&name)
-                    .and_then(|info| info.static_methods.get_mut(method_key))
-                {
-                    sig.return_type = effective.clone();
-                }
-            }
-        }
-        pinned
+        false
     }
 
     /// Widens every untyped member of `class_name`'s `method_key` family to `mixed`.
     ///
     /// Members the pass never infers, such as an abstract untyped declaration, still carry the
     /// syntactic guess their callers would read, so the whole family moves together.
-    pub(super) fn widen_untyped_override_family(
+    fn widen_untyped_override_family(
         &mut self,
         class_name: &str,
         method_key: &str,
@@ -224,8 +218,17 @@ fn family_signature<'a>(
     }
 }
 
+/// Returns true for the methods whose result the engine discards.
+///
+/// The runtime calls a constructor, destructor or `__clone()` through its slot and never releases
+/// a result, so a boxed `mixed` result would leak on every object (PHP also forbids any other
+/// return type on them).
+pub(super) fn is_engine_discarded_return(method_key: &str) -> bool {
+    matches!(method_key, "__construct" | "__destruct" | "__clone")
+}
+
 /// Returns true when two return types travel in different physical representations.
-fn return_shapes_disagree(left: &PhpType, right: &PhpType) -> bool {
+pub(super) fn return_shapes_disagree(left: &PhpType, right: &PhpType) -> bool {
     let left = left.codegen_repr();
     let right = right.codegen_repr();
     left != right && !matches!((&left, &right), (PhpType::Object(_), PhpType::Object(_)))

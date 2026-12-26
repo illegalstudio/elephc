@@ -1,15 +1,18 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters or
-//! returns its value in a different physical representation than the inherited slot.
+//! Retires an inherited vtable slot when an override appends optional parameters or returns
+//! its value in a different physical representation than the inherited slot. Static methods
+//! have a vtable of their own, whose slots only a different return representation retires.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
 //! Called from:
-//! - `crate::types::checker::schema::classes::methods::apply_instance_method()`.
+//! - `crate::types::checker::schema::classes::methods::apply_instance_method()` and
+//!   `apply_static_method()`.
 //!
 //! Key details:
 //! - The retired slot stays at the ancestor's index, so `assert_inherited_vtable_slots_aligned`
-//!   finds it through `ClassInfo::narrowed_vtable_slots` rather than the method key.
+//!   finds it through `ClassInfo::narrowed_vtable_slots` (or `narrowed_static_vtable_slots`)
+//!   rather than the method key.
 //! - Codegen fills the retired slot with an EIR adapter that calls the override with only the
 //!   ancestor's parameters, letting ordinary call lowering supply the appended defaults, and
 //!   returns through the ancestor's return type, so ordinary return lowering boxes or converts
@@ -22,22 +25,34 @@ use super::state::ClassBuildState;
 
 impl ClassBuildState {
     /// Moves `method_key` to a fresh slot when `child_sig` appends optional parameters to the
-    /// inherited `parent_sig`, keeping the inherited slot reachable under a generated key.
+    /// inherited `parent_sig` or returns in another representation, keeping the inherited slot
+    /// reachable under a generated key.
     ///
-    /// A method without an inherited slot (private, or an instantiated generic) is left alone;
-    /// the caller's ordinary slot allocation then assigns the method key its new slot.
+    /// `is_static` selects the static vtable. A method without an inherited slot (private, or an
+    /// instantiated generic) is left alone; the caller's ordinary slot allocation then assigns
+    /// the method key its new slot.
     pub(super) fn retire_narrower_vtable_slot(
         &mut self,
         method_key: &str,
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
         may_append: bool,
+        is_static: bool,
     ) {
         let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
         if !appends && !return_representation_differs(parent_sig, child_sig) {
             return;
         }
-        let Some(slot) = self.vtable_slots.remove(method_key) else {
+        let (methods, slots, narrowed) = if is_static {
+            (
+                &mut self.static_vtable_methods,
+                &mut self.static_vtable_slots,
+                &mut self.narrowed_static_vtable_slots,
+            )
+        } else {
+            (&mut self.vtable_methods, &mut self.vtable_slots, &mut self.narrowed_vtable_slots)
+        };
+        let Some(slot) = slots.remove(method_key) else {
             return;
         };
         let inherited_param_count = parent_sig
@@ -53,9 +68,9 @@ impl ClassBuildState {
         } else {
             crate::names::narrowed_return_vtable_slot_key(method_key, slot)
         };
-        self.vtable_methods[slot] = key.clone();
-        self.vtable_slots.insert(key.clone(), slot);
-        self.narrowed_vtable_slots.insert(
+        methods[slot] = key.clone();
+        slots.insert(key.clone(), slot);
+        narrowed.insert(
             key,
             NarrowedVtableSlot {
                 method: method_key.to_string(),
@@ -71,7 +86,7 @@ impl ClassBuildState {
 /// keep the slot. By-reference returns keep their own cell protocol and are left alone.
 ///
 /// An undeclared parent return is only inferred, and body inference may still widen it to
-/// `mixed` when the override family disagrees (`Checker::unify_untyped_override_returns`), so
+/// `mixed` when the override family disagrees (`Checker::unify_override_return`), so
 /// its final shape is unknown here. A declared override of it always takes the adapter, which
 /// converts through whatever the parent's final return type turns out to be; an undeclared
 /// override is unified with the parent instead.
