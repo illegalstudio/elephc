@@ -310,6 +310,15 @@ fn check_assign_value_type(
         ty = declared;
     }
     let merged = merge_local_assignment_type(checker, name, &ty, value, span, env, stmt_form);
+    // A `null` counts even when the walk rejects it: a counter an earlier `++` left as
+    // `int|float` refuses it, while the next walk declares the static `mixed` and accepts it.
+    // A static that starts as `null` accepts any value, so its rejected stores count as well.
+    if merged.is_ok() || ty == PhpType::Void || checker.static_starts_null(name) {
+        checker.observe_static_value(name, &ty);
+        if !super::super::narrowing::type_is_definitely_non_null(&ty) {
+            checker.note_static_null_store(name);
+        }
+    }
     if merged.is_ok() {
         // A completed non-null store ends the missing-binding alternative. Keep the physical
         // contract while retracting the null that an earlier conditional binding added.
@@ -443,6 +452,24 @@ pub(super) fn check_ref_assign(
         }
         _ => false,
     };
+    if let ExprKind::Variable(source_name) = &source.kind {
+        if source_name != target && checker.share_local_cell(source_name, source.span, env) {
+            env.insert(source_name.clone(), PhpType::Mixed);
+            checker.boxed_ref_aliased_locals.insert(source_name.clone());
+            target_has_boxed_ref_provenance = true;
+        }
+    }
+    let left_type = env.get(target).cloned();
+    if let ExprKind::Variable(source_name) = &source.kind {
+        if let Some(new) = env.get(source_name).filter(|_| source_name != target) {
+            checker.record_reference_rebind(target, left_type.as_ref(), new, Some(source_name), span);
+        }
+    }
+    match &source.kind {
+        ExprKind::Variable(source_name) if source_name == target => {}
+        ExprKind::Variable(source_name) => checker.alias_static_binding(target, source_name),
+        _ => checker.end_static_binding(target),
+    }
     // `=&` always replaces the target binding. Preserve provenance only when the new source is
     // itself the same managed Mixed cell, never from a prior binding of this name.
     checker.invalidate_boxed_ref_alias_binding(target);
@@ -614,6 +641,13 @@ pub(super) fn check_ref_assign(
     if let Err(error) = result {
         poison_unbound_local(env, target);
         return Err(error);
+    }
+    if !matches!(source.kind, ExprKind::Variable(_)) {
+        // A boxed element cell holds any value, whatever type the element has.
+        let new = if target_has_boxed_ref_provenance { Some(PhpType::Mixed) } else { env.get(target).cloned() };
+        if let Some(new) = new {
+            checker.record_reference_rebind(target, left_type.as_ref(), &new, None, span);
+        }
     }
     if crate::names::append_update_alias_kind(target).is_some() {
         // The parser's writable-cell lease is representation-neutral, not a value snapshot.
@@ -1800,6 +1834,7 @@ pub(super) fn check_list_unpack(
     for var in vars {
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
+        checker.observe_static_value(var, &unpack_ty);
         env.insert(var.clone(), unpack_ty.clone());
         update_list_unpack_callable_metadata(checker, var, value, &unpack_ty);
         checker.reflection_class_targets.remove(var);
@@ -1902,6 +1937,7 @@ pub(super) fn check_global(
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
         checker.active_globals.insert(var.clone());
+        checker.end_static_binding(var);
         if !env.contains_key(var) {
             if let Some(global_ty) = checker.top_level_env.get(var) {
                 env.insert(var.clone(), global_ty.clone());
@@ -1923,7 +1959,8 @@ pub(super) fn check_global(
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
 /// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// Static variables retain their values across function calls, so a type a later statement
+/// stores widens the inferred one (`Checker::static_entry_type`).
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
@@ -1944,6 +1981,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = checker.static_entry_type(name, ty);
     env.insert(name.to_string(), ty);
     Ok(())
 }

@@ -89,13 +89,18 @@ impl Checker {
 
     /// Separates reference volatility from a local's boxed physical representation.
     pub(in crate::types::checker) fn local_binding_is_unaliased(&self, name: &str) -> bool {
+        self.local_binding_has_no_alias(name) && !self.static_local_names.contains(name)
+    }
+
+    /// Tells whether only this name reaches the binding; a static still outlives the call.
+    pub(in crate::types::checker) fn local_binding_has_no_alias(&self, name: &str) -> bool {
         !(self.eval_barrier_active || self.ref_aliased_locals.contains(name)
             || self.by_ref_captured_locals.contains(name)
             || self.reference_element_locals.contains(name)
             || self.boxed_ref_aliased_locals.contains(name)
             || self.active_ref_params.contains(name)
             || self.active_external_ref_bindings.contains(name)
-            || self.active_globals.contains(name) || self.static_local_names.contains(name)
+            || self.active_globals.contains(name)
             || self.top_level_binding_is_program_global(name))
     }
 

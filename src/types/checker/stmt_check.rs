@@ -70,6 +70,7 @@ impl Checker {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);
         }
         self.strict_types = outer_strict_types;
+        self.observe_static_bindings(env);
         result
     }
 
@@ -92,6 +93,12 @@ impl Checker {
             if is_widening {
                 env.insert(capture, widened);
             }
+        }
+        let scope = &self.current_loop_storage_scope;
+        let boxed = self.pending_boxed_locals.extract_if(|(owner, _)| owner == scope).collect::<Vec<_>>();
+        for (_, name) in boxed {
+            env.insert(name.clone(), crate::types::PhpType::Mixed);
+            self.boxed_ref_aliased_locals.insert(name);
         }
         match &stmt.kind {
             StmtKind::Synthetic(stmts) => {

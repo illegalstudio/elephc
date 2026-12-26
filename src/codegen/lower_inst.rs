@@ -83,7 +83,7 @@ pub(in crate::codegen) use literal_parameter_guards::{
     INVOKER_REFUSE_ARGUMENT_HELPER,
 };
 mod scoped_constants;
-mod static_locals;
+pub(in crate::codegen) mod static_locals;
 mod static_properties;
 mod strings;
 mod array_access_runtime;

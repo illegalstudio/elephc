@@ -8,6 +8,7 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
 use super::*;
+use crate::codegen::global_reference_offers::{self, GLOBAL_REFERENCE_OFFERED};
 
 /// Borrows a boxed global symbol slot without promoting an uninitialized function local.
 pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -300,12 +301,24 @@ fn mixed_box_payload_type(source_ty: PhpType, raw_source_ty: PhpType) -> PhpType
 
 /// Lowers an invoker-only by-reference argument marker for descriptor calls.
 pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let slot = expect_local_slot(inst)?;
-    let source_ty = ctx.local_php_type(slot)?.codegen_repr();
     let ref_cell_reg = abi::secondary_scratch_reg(ctx.emitter);
     let marker_tag_reg = abi::tertiary_scratch_reg(ctx.emitter);
     let source_tag_reg = abi::symbol_scratch_reg(ctx.emitter);
-    ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+    let source_ty = if let Some(Immediate::GlobalName(data)) = inst.immediate {
+        // The second word is reserved for the persistent wrapper a callee may install.
+        let name = ctx.global_name_data(data)?.to_string();
+        if ctx.function.flags.is_main {
+            emit_global_reference_offer(ctx, &name);
+        }
+        let symbol = ir_global_symbol(&name);
+        ctx.data.add_comm(symbol.clone(), 16);
+        abi::emit_symbol_address(ctx.emitter, ref_cell_reg, &symbol);
+        PhpType::Mixed
+    } else {
+        let slot = expect_local_slot(inst)?;
+        ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+        ctx.local_php_type(slot)?.codegen_repr()
+    };
     abi::emit_load_int_immediate(
         ctx.emitter,
         marker_tag_reg,
@@ -336,6 +349,9 @@ fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: 
 }
 
 /// Lowers the `global_written` probe into the result register.
+///
+/// The marker is 0 (undefined), 1 (defined) or `GLOBAL_REFERENCE_OFFERED`, which the payload
+/// settles: `unset` left null there, so any other value was stored by the callee.
 pub(super) fn lower_global_written(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -347,8 +363,61 @@ pub(super) fn lower_global_written(
         .ok_or_else(|| CodegenIrError::invalid_module("global_written missing result value"))?;
     let marker = global_written_symbol(&name);
     ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &marker, 0);
+    emit_opaque_reference_payload_probe(ctx, &name);
     ctx.store_result_value(result)
+}
+
+/// Records that top-level code offers an undefined global to a callee of unknown signature.
+///
+/// A function needs no such state: its `global` declaration already marked the name, and only
+/// `unset($GLOBALS[...])` clears it there, after which PHP keeps later stores local.
+fn emit_global_reference_offer(ctx: &mut FunctionContext<'_>, name: &str) {
+    let marker = global_written_symbol(name);
+    ctx.data.add_comm(marker.clone(), 8);
+    let done = ctx.next_label("global_reference_offered");
+    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
+    global_reference_offers::emit_open_offer(ctx.emitter, ctx.data, name, &done);
+    ctx.emitter.label(&done);
+}
+
+/// Resolves an offered marker in the result register to 1 when the global's value is not null.
+fn emit_opaque_reference_payload_probe(ctx: &mut FunctionContext<'_>, name: &str) {
+    let symbol = ir_global_symbol(name);
+    ctx.data.add_comm(symbol.clone(), 8);
+    let done = ctx.next_label("global_written_done");
+    let result = abi::int_result_reg(ctx.emitter);
+    let tag = abi::secondary_scratch_reg(ctx.emitter);
+    // -- keep a marker that already answers the probe --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp x0, #{GLOBAL_REFERENCE_OFFERED}")); // was the name only offered to an opaque callee?
+            ctx.emitter.instruction(&format!("b.ne {done}"));                   // 0 and 1 already answer the probe
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rax, {GLOBAL_REFERENCE_OFFERED}")); // was the name only offered to an opaque callee?
+            ctx.emitter.instruction(&format!("jne {done}"));                    // 0 and 1 already answer the probe
+        }
+    }
+    // -- load the boxed value's tag, or answer 0 when no value was ever stored --
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    abi::emit_load_from_address(ctx.emitter, tag, result, 0);
+    // -- the name is defined unless the value is still the null left by unset --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {tag}, #8"));                 // runtime tag 8 is the null left by unset
+            ctx.emitter.instruction("cset x0, ne");                             // any other payload was stored through a reference
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {tag}, 8"));                  // runtime tag 8 is the null left by unset
+            ctx.emitter.instruction("setne al");                                // any other payload was stored through a reference
+            ctx.emitter.instruction("movzx eax, al");                           // widen the flag into the result register
+        }
+    }
+    ctx.emitter.label(&done);
 }
 
 /// Lowers the `mark_global_written` marker set used by a `global` declaration.

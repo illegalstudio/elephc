@@ -600,6 +600,11 @@ fn test_error_nullable_by_ref_through_call_user_func_array_refused() {
         "<?php function set(?int &$v): void { $v = 3; } $a = 1; call_user_func_array('set', [&$a]);",
         "cannot bind $a through callable descriptor dispatch",
     );
+    // An earlier call resolves the callee, which takes another path to the same refusal.
+    expect_error(
+        "<?php function set(?int &$v): void { $v = 3; } $b = 1; set($b); $a = 1; call_user_func_array('set', [&$a]);",
+        "cannot bind $a through callable descriptor dispatch",
+    );
     // A variable already holding the tagged cell needs no promotion and still works.
     assert!(check_source(
         "<?php function set(?int &$v): void { $v = 3; } ?int $a = null; call_user_func_array('set', [&$a]);"

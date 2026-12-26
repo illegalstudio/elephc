@@ -119,8 +119,9 @@ impl Checker {
             self.method_property_refinements = Some(std::collections::HashSet::new());
             let classes_before_pass = self.classes.clone();
             // A pass that denies a method local the promotable `?int` read view needs another
-            // pass, whose walk then keeps that local's reads `mixed`.
-            let view_denials_before_pass = self.promotable_view_denied.len();
+            // pass, whose walk then keeps that local's reads `mixed`. So does one that widens the
+            // entry type of a method `static`.
+            let facts_before_pass = self.rewalk_facts();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -266,6 +267,9 @@ impl Checker {
                     let loop_storage_scope = format!("{}::{}", class.name, method.name);
                     self.clear_loop_storage_scope(&loop_storage_scope);
                     self.begin_promotable_walk(&loop_storage_scope);
+                    if let Some(name) = method.variadic.as_ref().filter(|_| method.variadic_by_ref) {
+                        self.reference_variadics.insert((loop_storage_scope.clone(), name.clone()));
+                    }
                     let previous_loop_storage_scope = std::mem::replace(
                         &mut self.current_loop_storage_scope,
                         loop_storage_scope,
@@ -334,9 +338,9 @@ impl Checker {
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // A pass that denied a view or widened a static is never the kept one, and it does
+            // not spend the class stability budget: both facts only grow and are bounded.
+            if self.rewalk_facts() != facts_before_pass {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

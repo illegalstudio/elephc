@@ -354,6 +354,28 @@ decides instead: the value is the declared type at the write, or
 `check_array_assign` reports `cannot store … into $map declared as …`. Appends
 keep their widening rule.
 
+### Static locals
+
+**File:** `src/types/checker/static_storage.rs`
+
+A `static` is read on entry with whatever the previous call stored, so its initializer's type is only a first guess: in `static $x = 0; $r = $x; $x = 1.5;` the second call reads a float. The checker compares the static's binding with its recorded entry type after each statement, and with each stored value directly, because merging hides a stored `null`. A value the entry type does not hold widens it (`int` and `float` to `int|float`, an object and `null` to a nullable object, one array shape to the merged one, anything else to `mixed`), and the body is walked again with the wider declaration, through the same repetition that denied promotable views use (`Checker::rewalk_facts_within`). Widenings per static are capped, so the repetition ends. An assignment the ordinary rules reject, such as an `int` static assigned a string, is still a `cannot reassign` error.
+
+A static that starts as `null` and only receives objects of one class gets the nullable object type. It can leave `null` but never return to it, so a null check or a store narrows it to the class (`Checker::static_object_view`) even though another activation may write it in between. An assignment that may store `null` ends that. Any other static keeps its whole entry type after a guard joins, because `local_flow_read_is_stable` excludes statics.
+
+A static can be written under another name. `$a = &$x` and a by-reference capture record that name as an alias of the static (`Checker::static_aliases`), and what it stores is observed for the static. An array element reference (`[&$x]`) makes a scalar static `mixed`, since a write through the array names neither.
+
+Two bindings are left out. After an unconditional `unset`, `=&` or `global` the name no longer refers to the static, so later values are not observed. A static passed to a typed scalar by-reference parameter of its initializer's type (`static $n = 0; inc($n);` with `int &$n`) keeps that type, because the callee addresses the cell as a raw payload.
+
+### Ordinary locals behind a reference
+
+**File:** `src/types/checker/referenced_locals.rs`
+
+The names of one reference cell (`$a = &$x`, a by-reference capture, `[&$x]`) are separate entries of the type environment, so after `$x = 0; $a = &$x; $a = 1.5;` nothing would tell `$x` about the float. The checker reuses the alias tracking of statics: a value stored under any name is observed for the local that owns the cell. When the cell cannot represent it, the local is boxed as `mixed` and the body is walked again. `boxed_reference_promotion_sites` tells lowering where to promote the slot to a boxed cell, and `mark_boxed_reference_locals` gives the name `mixed` frame storage. A by-value scalar parameter is boxed on entry (`boxed_parameter_key`), because a loop can read it above the reference.
+
+A name that `=&` moves to a cell of another type gets a fresh frame slot (`record_reference_rebind`), as `unset($x); $x = &$y;` would. In a branch or loop the slot has to stay, so both cells take one type.
+
+A local passed to a typed scalar by-reference parameter of its own type (`$n = 0; inc($n);` with `int &$n`) keeps an unboxed cell, because the callee addresses the raw payload. Globals and by-reference parameters are left out: their cells belong to other bodies.
+
 ### Element value views
 
 A value can be one type to the checker and a boxed `Mixed` cell to EIR. The

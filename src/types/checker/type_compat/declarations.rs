@@ -299,6 +299,17 @@ impl Checker {
             // the parent's physical property or dimension storage.
             return Ok(());
         }
+        if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+            self.pin_static_reference(name, expected_ty);
+        }
+        // The invoker cannot convert a local the checker boxed for this reference either.
+        if descriptor_invocation && expected_ty.codegen_repr() == PhpType::TaggedScalar {
+            if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+                if self.local_cell_is_boxed(name) {
+                    return Err(descriptor_nullable_int_error(context, name, arg.span));
+                }
+            }
+        }
         // Guards refine the current value, while a reference still addresses the original
         // slot. Coalescing assignments likewise keep nullable parameter storage alive.
         let storage_ty = self.guarded_local_storage_type(arg, env).unwrap_or(actual_ty).clone();
@@ -323,7 +334,13 @@ impl Checker {
             && !property_runtime_guard
             && self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
         {
-            let message = if expected_ty.codegen_repr() == PhpType::TaggedScalar {
+            let boxed_local = match &arg.kind {
+                ExprKind::Variable(name) if self.local_cell_is_boxed(name) => Some(name),
+                _ => None,
+            };
+            let message = if let Some(name) = boxed_local {
+                boxed_local_reference_message(name, context, expected_ty)
+            } else if expected_ty.codegen_repr() == PhpType::TaggedScalar {
                 by_ref_storage_recovery(context, expected_ty)
             } else {
                 format!(
@@ -459,15 +476,7 @@ impl Checker {
                     // call boundary at which lowering could widen the caller's slot to the
                     // parameter's tagged cell, so the invoker can only fatal at run time.
                     if descriptor_invocation {
-                        return Err(CompileError::new(
-                            arg.span,
-                            &format!(
-                                "{context} cannot bind ${name} through callable descriptor \
-                                 dispatch: the invoker has no call boundary at which the variable's \
-                                 slot could become the `?int` cell. Call the target directly, or \
-                                 declare the variable `?int ${name}`"
-                            ),
-                        ));
+                        return Err(descriptor_nullable_int_error(context, name, arg.span));
                     }
                     self.tagged_reference_locals.insert(name.clone());
                     self.tagged_ref_call_arg_spans.insert(place_span);
@@ -1170,4 +1179,35 @@ fn by_ref_storage_recovery(context: &str, expected_ty: &PhpType) -> String {
 fn supports_by_ref_boxed_storage(ty: &PhpType) -> bool {
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar)
         || matches!(ty, PhpType::Void)
+}
+
+/// Refuses a typed by-reference parameter for local `name`, which a reference made boxed.
+///
+/// `context` ends with the parameter (`Function 'f' parameter $a`). The wording is the one EIR
+/// lowering uses for a local that is boxed for another reason, so both read as one rule.
+fn boxed_local_reference_message(name: &str, context: &str, expected_ty: &PhpType) -> String {
+    let param = context.rsplit('$').next().unwrap_or_default();
+    format!(
+        "${name} cannot bind to the `{expected_ty}` by-reference parameter ${param}: the callee \
+         reads and writes a raw `{expected_ty}`, but ${name} is stored as a boxed `mixed` value \
+         in this scope, because a reference to it is shared or stores another type. Declare the \
+         parameter `mixed &${param}`"
+    )
+}
+
+/// Refuses a `?int &` parameter that a callable descriptor would bind to local `name`, whose
+/// storage is not the `?int` cell.
+fn descriptor_nullable_int_error(
+    context: &str,
+    name: &str,
+    span: crate::span::Span,
+) -> CompileError {
+    CompileError::new(
+        span,
+        &format!(
+            "{context} cannot bind ${name} through callable descriptor dispatch: the invoker has \
+             no call boundary at which the variable's slot could become the `?int` cell. Call the \
+             target directly, or declare the variable `?int ${name}`"
+        ),
+    )
 }

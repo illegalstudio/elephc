@@ -552,6 +552,7 @@ impl Checker {
                             // assignment must establish fresh cell provenance for the new binding.
                             self.definitely_bound_locals.remove(var);
                             self.invalidate_boxed_ref_alias_binding(var);
+                            self.end_static_binding(var);
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.
                             if arg.span.identifies_a_node() {

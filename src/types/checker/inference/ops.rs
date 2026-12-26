@@ -566,6 +566,11 @@ impl Checker {
                     ),
                 ));
             }
+            if self.share_local_cell(capture, expr.span, env) {
+                closure_sig.env.insert(capture.clone(), PhpType::Mixed);
+                self.pending_boxed_locals
+                    .insert((self.current_loop_storage_scope.clone(), capture.clone()));
+            }
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
             self.by_ref_captured_locals.insert(capture.clone());
@@ -604,6 +609,7 @@ impl Checker {
         );
         self.clear_loop_storage_scope(&loop_storage_scope);
         self.begin_promotable_walk(&loop_storage_scope);
+        self.alias_captured_statics(&loop_storage_scope, capture_refs);
         self.current_loop_storage_scope = loop_storage_scope;
         // The storage this closure's frame ALREADY holds on entry: its by-VALUE captures, each
         // with the type it arrives with, read from the ENCLOSING environment. Deliberately not

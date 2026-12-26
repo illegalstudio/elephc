@@ -340,16 +340,30 @@ echo preg_match_all(subject: 'ab', pattern: '//');
     assert_eq!(out, "3|3");
 }
 
-/// Variable syntax backed by global or static storage cannot discard capture output.
+/// Variable syntax backed by global storage cannot discard capture output.
 #[test]
-fn preg_match_all_review_rejects_global_and_static_destinations() {
-    for source in [
-        r#"<?php $matches = []; function collect(): void { global $matches; echo preg_match_all('/a/', 'a', $matches); } collect();"#,
-        r#"<?php function collect(): void { static $matches = []; echo preg_match_all('/a/', 'a', $matches); } collect();"#,
-    ] {
-        let error = compile_cli_file_with_flags_expect_failure(source, &[]);
-        assert!(error.contains("preg_match_all(): non-local $matches destinations are not supported"), "{error}");
-    }
+fn preg_match_all_review_rejects_global_destinations() {
+    let source = r#"<?php $matches = []; function collect(): void { global $matches; echo preg_match_all('/a/', 'a', $matches); } collect();"#;
+    let error = compile_cli_file_with_flags_expect_failure(source, &[]);
+    assert!(error.contains("preg_match_all(): non-local $matches destinations are not supported"), "{error}");
+}
+
+/// A static destination receives the captures and still holds them on the next call, whatever
+/// its initializer.
+#[test]
+fn preg_match_all_review_static_destinations_persist() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function listed(string $s) { static $m = []; $r = json_encode($m); $n = preg_match_all('/a(.)/', $s, $m); return $r . $n . json_encode($m); }
+function unset_first(string $s) { static $m; $r = json_encode($m); $n = preg_match_all('/a(.)/', $s, $m, PREG_SET_ORDER); return $r . $n . json_encode($m); }
+echo listed('ab ac'), "|", listed('ad'), "|", listed('x'), "\n";
+echo unset_first('ab ac'), "|", unset_first('ad'), "|", unset_first('x'), "\n";
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, concat!(
+        r#"[]2[["ab","ac"],["b","c"]]|[["ab","ac"],["b","c"]]1[["ad"],["d"]]|[["ad"],["d"]]0[[],[]]"#, "\n",
+        r#"null2[["ab","b"],["ac","c"]]|[["ab","b"],["ac","c"]]1[["ad","d"]]|[["ad","d"]]0[]"#, "\n",
+    ));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Native-backed dynamic eval uses the same terminal-empty and UTF-8 progression rules.
