@@ -55,6 +55,7 @@ mod nested_property_updates;
 mod nested_runtime_property_updates;
 pub(crate) use nested_property_updates::lower_nested_property_compound_expression;
 mod nested_write_guards;
+pub(in crate::ir_lower) use nested_write_guards::guard_reference_write_parent;
 mod nested_scalar_writes;
 mod static_false_parent;
 mod array_write_storage;
