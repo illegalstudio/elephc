@@ -7,12 +7,24 @@
 //!
 //! Key details:
 //! - Every expectation is the PHP 8.5 output of the same fixture. PHP appends
-//!   `, called in FILE on line N` to a userland binding `TypeError`; elephc's entry guards stop
-//!   at `given`, like its other parameter guards, so the fixtures print the message up to there.
+//!   `, called in FILE on line N` to a userland binding `TypeError`, and so does the caller's
+//!   check; the callee's entry guard, which covers by-reference parameters, stops at `given`.
 //! - A declared `callable` is stored as a boxed value (`PhpType::DeclaredCallable`); only the
 //!   sites that invoke it (or hand it to a descriptor-typed slot) build a callable descriptor.
 
 use crate::support::*;
+
+/// Replaces the fixture's path in each `called in <path> on line N` suffix with `F`.
+fn name_call_file(out: &str) -> String {
+    let mut parts = out.split("called in ");
+    let mut named = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.split_once("test.php").map_or(part, |(_, rest)| rest);
+        named.push_str("called in F");
+        named.push_str(rest);
+    }
+    named
+}
 
 /// Verifies strings, arrays, invokable objects and closures keep their PHP type and value
 /// inside a `callable` parameter and through a `callable` return, while still invoking.
@@ -515,12 +527,12 @@ echo maybe(null), " ", maybe("strlen"), "\n";
 "#,
     );
     assert_eq!(
-        out,
-        "apply(): Argument #1 ($f) must be of type callable, array given\n\
-         apply(): Argument #1 ($f) must be of type callable, array given\n\
-         apply(): Argument #1 ($f) must be of type callable, string given\n\
-         apply(): Argument #1 ($f) must be of type callable, int given\n\
-         apply(): Argument #1 ($f) must be of type callable, null given\n\
+        name_call_file(&out),
+        "apply(): Argument #1 ($f) must be of type callable, array given, called in F on line 6\n\
+         apply(): Argument #1 ($f) must be of type callable, array given, called in F on line 6\n\
+         apply(): Argument #1 ($f) must be of type callable, string given, called in F on line 6\n\
+         apply(): Argument #1 ($f) must be of type callable, int given, called in F on line 6\n\
+         apply(): Argument #1 ($f) must be of type callable, null given, called in F on line 4\n\
          null set\n"
     );
 }
@@ -549,10 +561,10 @@ var_dump(B::probe());
 "#,
     );
     assert_eq!(
-        out,
-        "ap(): Argument #1 ($c) must be of type callable, string given\n\
-         ap(): Argument #1 ($c) must be of type callable, array given\n\
-         ap(): Argument #1 ($c) must be of type callable, string given\n\
+        name_call_file(&out),
+        "ap(): Argument #1 ($c) must be of type callable, string given, called in F on line 10\n\
+         ap(): Argument #1 ($c) must be of type callable, array given, called in F on line 10\n\
+         ap(): Argument #1 ($c) must be of type callable, string given, called in F on line 10\n\
          concrete\n\
          B::sm\n\
          B::sm\n\
@@ -615,10 +627,10 @@ $b = "strlen"; $c = "strtoupper"; rv($b, $c);
 "#,
     );
     assert_eq!(
-        out,
+        name_call_file(&out),
         "r(): Argument #1 ($c) must be of type callable, string given\nok\n\
-         v(): Argument #2 must be of type callable, string given\n\
-         v(): Argument #1 must be of type callable, array given\n2\nint object\n\
+         v(): Argument #2 must be of type callable, string given, called in F on line 9\n\
+         v(): Argument #1 must be of type callable, array given, called in F on line 11\n2\nint object\n\
          rv(): Argument #1 must be of type callable, string given\nran 2\n"
     );
 }
@@ -651,10 +663,10 @@ try { echo forward([]), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\
 "#,
     );
     assert_eq!(
-        out,
+        name_call_file(&out),
         "bad(): Return value must be of type callable, string returned\n3\n2\n\
-         take(): Argument #2 must be of type ?callable, int given\n2\ninteger string\n\
-         scalar(): Argument #1 ($v) must be of type callable|int, array given\n"
+         take(): Argument #2 must be of type ?callable, int given, called in F on line 10\n2\ninteger string\n\
+         scalar(): Argument #1 ($v) must be of type callable|int, array given, called in F on line 14\n"
     );
 }
 
@@ -695,7 +707,7 @@ try { (fn(): callable => "missing_function")(); } catch (TypeError $e) { echo "B
 function take(callable $c): void {}
 try { take(new Box()); } catch (TypeError $e) { echo "C ", $e->getMessage(), "\n"; }
 class Holder { public static function take(callable ...$cs): void {} }
-try { Holder::take(new Box()); } catch (TypeError $e) { echo "D ", $e->getMessage(), "\n"; }
+try { Holder::take(new Box()); } catch (TypeError $e) { echo "D ", str_replace(__FILE__, "F", $e->getMessage()), "\n"; }
 echo "done\n";
 "#,
     );
@@ -703,7 +715,7 @@ echo "done\n";
         out,
         "A bad(): Return value must be of type callable, string returned\nB caught\nB2 caught\n\
          C take(): Argument #1 ($c) must be of type callable, Box given\n\
-         D Holder::take(): Argument #1 must be of type callable, Box given\ndone\n"
+         D Holder::take(): Argument #1 must be of type callable, Box given, called in F on line 12\ndone\n"
     );
 }
 
@@ -769,14 +781,14 @@ try { v("strlen", "strrev", z: $nope); } catch (TypeError $e) { echo $e->getMess
 "#,
     );
     assert_eq!(
-        out,
+        name_call_file(&out),
         "g(): Argument #1 must be of type callable, string given\n\
-         g3(): Argument #1 ($c) must be of type callable, string given\n\
+         g3(): Argument #1 ($c) must be of type callable, string given, called in F on line 7\n\
          body2\n\
          done\n\
-         v(): Argument #1 must be of type callable, string given\n\
-         v(): Argument #1 must be of type callable, string given\n\
-         v(): Argument #3 must be of type callable, string given\n"
+         v(): Argument #1 must be of type callable, string given, called in F on line 15\n\
+         v(): Argument #1 must be of type callable, string given, called in F on line 16\n\
+         v(): Argument #3 must be of type callable, string given, called in F on line 17\n"
     );
 }
 

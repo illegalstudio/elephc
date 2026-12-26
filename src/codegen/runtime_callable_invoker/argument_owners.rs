@@ -99,6 +99,13 @@ impl InvokerArgumentOwners {
         abi::store_at_offset(emitter, scratch, self.offset(index));
     }
 
+    /// Roots the heap pointer in the integer result register as argument `index`, replacing the
+    /// pointer recorded before: a collector hash can move while entries are added to it.
+    pub(super) fn record_result(&mut self, index: usize, emitter: &mut Emitter) {
+        assert!(index < self.count, "invoker argument owner exceeds its frame layout");
+        abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.offset(index));
+    }
+
     /// Roots an owned conversion input in the boxed-result slot before the native call starts.
     pub(super) fn record_coercion_source(&self, emitter: &mut Emitter) {
         abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.offset(self.count));

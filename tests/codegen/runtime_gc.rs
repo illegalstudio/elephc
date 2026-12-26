@@ -13,6 +13,8 @@
 //! - The `property_hook_set_owners` submodule checks that a throwing set-hook accessor releases the caller's owning RHS temporary.
 //! - The `declared_int_return_refusals` submodule checks that a refused declared `int` return releases the temporary it returned.
 
+#[path = "runtime_gc/bound_parameter_owners.rs"]
+mod bound_parameter_owners;
 #[path = "runtime_gc/mixed_inc_dec_in_place.rs"]
 mod mixed_inc_dec_in_place;
 #[path = "runtime_gc/case_transform_owners.rs"]

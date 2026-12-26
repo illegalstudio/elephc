@@ -1351,7 +1351,9 @@ pieces must stay in agreement:
    per-signature descriptor invoker, which has no lowering context.
    `runtime_callable_invoker::scalar_param_args` checks the boxed arguments
    bound to guarded parameters, taking strictness from the invocation profile
-   word. Whether an invoker checks is part of its cache key, next to the
+   word. Bit 0 of that word (`CALLABLE_PROFILE_SOURCE_CALL`) says the call is
+   written in user code, which adds PHP's `called in … on line …` suffix; a
+   callback a builtin invokes leaves it clear. Whether an invoker checks is part of its cache key, next to the
    signature and the `{closure:file:line}` callee label a closure needs. A
    callable the compiler resolves statically (`$f = $o->m(...); $f($v)`,
    `call_user_func_array([$o, "m"], [$v])`, `$f = "f"; $f($v)`) does not reach
@@ -1387,6 +1389,26 @@ pieces must stay in agreement:
    constructor checks it is constructed in a fixed-class branch of the planned
    class-name dispatch (`dynamic_constructors.rs`), which checks it as `new A`
    does. The other classes keep the generic dynamic-new instruction.
+
+   **Every other declared type** (nullable scalars, classes, `self`, `array`,
+   `iterable`, `callable`, `object`, unions, and each element of a typed
+   variadic) goes through the binding form of the same instruction. Its mode is
+   `m` (coercive) or `M` (strict), the data immediate ends in a
+   `types::param_binding::ParamBindSpec` naming the accepted members, and its
+   result is an owned `Mixed` cell: the argument's own cell retained, or a fresh
+   one holding the converted scalar. `ir_lower::expr::bound_param_guards` emits
+   it, in parameter order with the scalar guards. A variadic with a declared
+   element type is first collected as `array<mixed>` and rebuilt element by
+   element after the regular parameters, so PHP's order holds; a `p` flag takes
+   the argument position from an operand there, because a loop has no constant
+   one. Codegen (`codegen::lower_inst::param_bind`) turns the spec into a data
+   table and calls one module routine, `__elephc_bind_param`, which the
+   descriptor invoker shares (`runtime_callable_invoker::bound_param_args`).
+   The spec of a `callable` parameter of a method also names the callee's class,
+   whose non-public methods the table lists: PHP checks callability from there.
+   Each group of an override table names its own method's class.
+   The frame-local numeric-cell proof (`codegen::stack_numeric`) excludes this
+   form, because its result can be the operand's own cell.
 
 9. **Declared return values** reuse the same instruction. A `return` from a
    function declaring `string`, `float` or `bool` whose expression the checker

@@ -183,7 +183,7 @@ pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),
@@ -321,7 +321,7 @@ pub(super) fn is_internal_class_callee(ctx: &LoweringContext<'_, '_>, descriptio
 }
 
 /// Returns whether `description` (`Class::method`) names a method of an internal URI class.
-fn is_internal_uri_callee(description: &str) -> bool {
+pub(super) fn is_internal_uri_callee(description: &str) -> bool {
     description
         .rsplit_once("::")
         .is_some_and(|(class, _)| crate::uri_prelude::is_internal_uri_class(class))
@@ -349,11 +349,17 @@ pub(super) struct OverrideGroup {
     classes: Vec<String>,
     prefix: String,
     site: Option<Span>,
+    /// The selected method's declared type when the binding guard checks it (any type but a
+    /// plain scalar).
+    bound: Option<PhpType>,
+    /// The class declaring the selected method, for a declaration naming `callable`: PHP checks
+    /// callability from there.
+    scope: Option<String>,
 }
 
 /// The `TypeError` message up to the given value's type name for parameter `index` of `sig`,
 /// named `callee` (`C::m(): Argument #1 ($s) must be of type string, `).
-fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
+pub(super) fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
     let argument = sig.params.iter().take(index).filter(|(name, _)| {
         name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
     }).count() + 1;
@@ -381,6 +387,9 @@ pub(super) fn plain_scalar_guard_param(sig: &FunctionSig, index: usize) -> Optio
 /// `None` leaves the argument unchecked; `Some` with no group checks it as `description`
 /// names it; each group lists the receiver classes whose selected method differs (see
 /// [`GuardDispatch`]). A plain function (no `::`) has no overrides.
+///
+/// `declared` is a plain scalar for the scalar guard; any other type belongs to the binding
+/// guard, whose groups may declare another type.
 pub(super) fn override_groups(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
@@ -397,7 +406,12 @@ pub(super) fn override_groups(
             (class.trim_start_matches('\\'), *is_static)
         }
         None => {
-            return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
+            // A bound method callable. The binding guard also produces the parameter's storage,
+            // so it cannot be skipped when that storage is not the boxed cell itself.
+            let needs_storage = !crate::types::param_binding::is_plain_scalar(declared)
+                && sig.params.get(index).is_some_and(|(_, ty)| ty.codegen_repr() != PhpType::Mixed);
+            return (needs_storage || overrides_keep_param(ctx, description, index, declared))
+                .then(Vec::new);
         }
     };
     let (_, method) = description.rsplit_once("::")?;
@@ -421,11 +435,19 @@ pub(super) fn override_groups(
         return Some(Vec::new());
     }
     let label = guard_callee_label(ctx, description);
+    let plain = crate::types::param_binding::is_plain_scalar(declared);
+    // Only a `callable` declaration is checked from the selected method's class.
+    let scope = |ty: &PhpType, description: &str| {
+        let (declaring, _) = description.rsplit_once("::")?;
+        ty.declares_callable().then(|| declaring.trim_start_matches('\\').to_string())
+    };
     let default = OverrideGroup {
         accept: false,
         classes: Vec::new(),
         prefix: guard_message_prefix(&label, sig, index, declared),
         site: param_decl_site(description, index),
+        bound: (!plain).then(|| declared.clone()),
+        scope: scope(declared, description),
     };
     let mut groups: Vec<OverrideGroup> = Vec::new();
     let mut names = ctx.classes.keys().collect::<Vec<_>>();
@@ -443,28 +465,40 @@ pub(super) fn override_groups(
             continue;
         };
         let selected_description = method_guard_description(ctx, name, method, is_static);
-        let outcome = match plain_scalar_guard_param(selected, index) {
+        let selected_type = if plain {
+            plain_scalar_guard_param(selected, index).cloned()
+        } else {
+            super::bound_param_guards::checked_declaration(selected, index)
+        };
+        let outcome = match &selected_type {
             // PHP requires an override's parameter to accept everything the overridden one
             // does, so a different guarded scalar cannot occur; stay unchecked if it does.
-            Some(other) if other != declared => return None,
-            Some(_) => OverrideGroup {
+            Some(other) if plain && other != declared => return None,
+            Some(other) => OverrideGroup {
                 accept: false,
                 classes: Vec::new(),
                 prefix: guard_message_prefix(
                     &guard_callee_label(ctx, &selected_description),
                     selected,
                     index,
-                    declared,
+                    other,
                 ),
                 site: param_decl_site(&selected_description, index),
+                bound: (!plain).then(|| other.clone()),
+                scope: scope(other, &selected_description),
             },
-            None => OverrideGroup { accept: true, classes: Vec::new(), prefix: String::new(), site: None },
+            None => OverrideGroup {
+                accept: true, classes: Vec::new(), prefix: String::new(), site: None, bound: None,
+                scope: None,
+            },
         };
         if outcome == default {
             continue;
         }
         match groups.iter_mut().find(|group| {
-            group.accept == outcome.accept && group.prefix == outcome.prefix && group.site == outcome.site
+            group.accept == outcome.accept && group.prefix == outcome.prefix
+                && group.site == outcome.site && group.bound == outcome.bound
+                && group.scope == outcome.scope
         }) {
             Some(group) => group.classes.push(name.clone()),
             None => groups.push(OverrideGroup { classes: vec![name.clone()], ..outcome }),
@@ -478,7 +512,7 @@ pub(super) fn override_groups(
 }
 
 /// The receiver operand and table encoding of the current call's dispatch, if it has one.
-fn dispatch_receiver(ctx: &LoweringContext<'_, '_>) -> Option<(char, Option<crate::ir::ValueId>)> {
+pub(super) fn dispatch_receiver(ctx: &LoweringContext<'_, '_>) -> Option<(char, Option<crate::ir::ValueId>)> {
     match &ctx.call_guard_dispatch {
         Some(GuardDispatch::Receiver { receiver, .. }) => Some(('o', Some(*receiver))),
         Some(GuardDispatch::LateStatic { .. }) => Some(('l', None)),
@@ -488,8 +522,9 @@ fn dispatch_receiver(ctx: &LoweringContext<'_, '_>) -> Option<(char, Option<crat
 
 /// Encodes the per-class table after the message suffix: the receiver kind (`o`: the last
 /// operand is the receiver object; `l`: the late-bound called class), then one record per
-/// group (`a` accepts as an unchecked binding, `t` throws with its own prefix and line).
-fn encode_override_groups(kind: char, groups: &[OverrideGroup]) -> String {
+/// group (`a` accepts as an unchecked binding, `t` throws with its own prefix and line; the
+/// binding guard adds what the group's declaration accepts).
+pub(super) fn encode_override_groups(kind: char, groups: &[OverrideGroup]) -> String {
     let mut encoded = format!("\u{1e}{kind}");
     for group in groups {
         let site = group.site.map_or_else(String::new, |site| {
@@ -501,6 +536,12 @@ fn encode_override_groups(kind: char, groups: &[OverrideGroup]) -> String {
             group.classes.join(","),
             group.prefix,
         ));
+        if let Some(mut spec) = group.bound.as_ref().and_then(crate::types::param_binding::param_bind_spec) {
+            if let Some(scope) = &group.scope {
+                spec.set_callable_scope(scope);
+            }
+            encoded.push_str(&format!("\u{1c}{}", spec.encode()));
+        }
     }
     encoded
 }
@@ -513,7 +554,7 @@ fn encode_override_groups(kind: char, groups: &[OverrideGroup]) -> String {
 /// a wider parameter (`mixed`, `?string`, a union) accepts values the declaring method refuses,
 /// and even an identical one names its own class in the `TypeError`. Such a call is left
 /// unchecked. A plain function (no `::`) has no overrides.
-fn overrides_keep_scalar_param(
+pub(super) fn overrides_keep_param(
     ctx: &LoweringContext<'_, '_>,
     description: &str,
     index: usize,
@@ -538,7 +579,11 @@ fn overrides_keep_scalar_param(
         selected.into_iter().all(|(sig, implementation)| match sig {
             None => true,
             Some(sig) => implementation.map_or(is_declaring(class_name), |class| is_declaring(class))
-                && crate::types::param_binding::runtime_scalar_guard_param(sig, index) == Some(declared),
+                && if crate::types::param_binding::is_plain_scalar(declared) {
+                    crate::types::param_binding::runtime_scalar_guard_param(sig, index) == Some(declared)
+                } else {
+                    super::bound_param_guards::checked_declaration(sig, index).as_ref() == Some(declared)
+                },
         })
     })
 }

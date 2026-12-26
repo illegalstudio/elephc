@@ -18,6 +18,7 @@ mod closure_param_hints;
 mod keyed_variadic_closures;
 mod closure_scopes;
 mod context;
+pub(crate) use context::type_expr_to_php_type;
 mod diagnostics;
 mod effect_refinement;
 mod effects_lookup;

@@ -36,7 +36,7 @@ function repeat(string $label, int $count): string {
 - Function, method, closure, and arrow-function return type hints are checked
 - Arguments are bound to declared scalar parameters using PHP's default (coercive) rules where elephc can reproduce them exactly — `takesString(42)` passes `"42"`, `takesInt(5.0)` passes `5`. Conversions PHP decides at run time with a `Deprecated:` notice or a `TypeError` are compile errors instead. A file that opens with `declare(strict_types=1)` switches to PHP's strict binding, where only an exact type match and the `int`→`float` widening are accepted; see [Types → Parameter type coercion](./types.md#parameter-type-coercion) and [Types → Strict types](./types.md#strict-types) for the full tables
 - A `callable` parameter keeps the value it receives (a function or `"Class::method"` name, a callable array, an invokable object or a Closure) and checks on entry that it is callable; see [Types → Callable strings](./types.md#callable-strings)
-- Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter. An untyped variadic accepts heterogeneous arguments.
+- Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter, and at run time when its type is only known then; see [Types → Runtime-typed arguments](./types.md#runtime-typed-arguments). An untyped variadic accepts heterogeneous arguments.
 - A declared non-`void` return type whose body reaches its end raises PHP's catchable `TypeError` at that point (`f(): Return value must be of type T, none returned`); a `never` body uses `f(): never-returning function must not implicitly return`. `throw`, `exit()`/`die()`, and infinite loops never reach that implicit end. An inferred (undeclared) return that falls through returns `null`, as in PHP.
 - Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types. A bare `return;` in a value-returning function remains a compile-time fatal diagnostic.
 - Named arguments are supported for known-signature calls: user-defined functions, methods, closures, built-ins, and extern functions
@@ -1012,8 +1012,7 @@ describe("two", 1.5, null); // string double NULL
 
 A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
 variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`
-called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
-check follows the `strict_types` mode of the file that declares the closure, not the caller's.
+called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`.
 
 Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
 collector. A closure's collector then behaves as an ordinary PHP `array` in its body.

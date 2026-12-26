@@ -197,7 +197,18 @@ impl<'a> FunctionContext<'a> {
         // The descriptor-invoker ABI carries one word, so the private warning request lives in
         // the low two bits and the scope is shifted above them. A plain bit OR would collide with
         // the negative weak/strict scope ids, whose sign extension sets every high bit.
-        let encoded = profile << 2;
+        let mut encoded = profile << 2;
+        // Compiler-injected code stands for PHP's internal functions: a parameter `TypeError`
+        // of a callback they invoke does not name a calling line.
+        let source_call = !self.function.flags.is_internal
+            && !self.function.flags.is_synthetic
+            && self.current_inst
+                .and_then(|id| self.function.instruction(id))
+                .filter(|inst| inst.op == Op::CallableDescriptorInvoke)
+                .is_some_and(|inst| inst.span.is_some_and(|span| span.is_from_source()));
+        if source_call {
+            encoded |= super::runtime_callable_invoker::CALLABLE_PROFILE_SOURCE_CALL;
+        }
         if warn_by_ref {
             encoded | super::runtime_callable_invoker::CALLABLE_PROFILE_WARN_BY_REF
         } else {
