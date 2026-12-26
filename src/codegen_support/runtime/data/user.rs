@@ -8,7 +8,7 @@
 //! Key details:
 //! - User data is program-specific and must match class ids, static property slots, and generated call sites.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
@@ -3799,23 +3799,24 @@ fn emit_user_wrapper_vtable(
     Ok(())
 }
 
-/// Emits the per-class callable-method name table and count for __invoke support.
-/// Only public instance methods are included. Each method name is emitted as an
-/// ASCII label; the table is indexed by class_id at runtime.
+/// Emits the per-class table of method names a callable may name through an object.
+/// Public instance and concrete static methods are included: PHP accepts `[$object, 'static']`.
+/// Each method name is emitted as an ASCII label; the table is indexed by class_id at runtime.
 fn emit_class_callable_methods(out: &mut String, class_name: &str, class_info: &ClassInfo) {
-    let mut public_methods: Vec<&String> = class_info
-        .methods
-        .keys()
+    let instance_methods = class_info.methods.keys().filter(|method_name| {
+        class_info.method_visibilities.get(*method_name) == Some(&Visibility::Public)
+    });
+    let static_methods = class_info.static_methods.keys().filter(|method_name| {
+        !class_info.abstract_static_methods.contains(*method_name)
+            && class_info.static_method_visibilities.get(*method_name) == Some(&Visibility::Public)
+    });
+    let public_methods: BTreeSet<&String> = instance_methods
+        .chain(static_methods)
         .filter(|method_name| {
-            class_info
-                .method_visibilities
-                .get(*method_name)
-                .is_some_and(|visibility| matches!(visibility, Visibility::Public))
-                && elephc_builtin_contract::lookup_class(class_name)
-                    .is_none_or(|class| class.method_is_php_visible(method_name))
+            elephc_builtin_contract::lookup_class(class_name)
+                .is_none_or(|class| class.method_is_php_visible(method_name))
         })
         .collect();
-    public_methods.sort();
     for method_name in &public_methods {
         out.push_str(&format!(
             ".globl _class_callable_method_name_{0}_{1}\n_class_callable_method_name_{0}_{1}:\n    .ascii \"{2}\"\n",

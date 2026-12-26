@@ -19,6 +19,8 @@
 //!   copy (array origin, or the ObjectInvoke kind for an invokable object) after the bind.
 //! - An owned string conversion's rows point at static descriptor variants that already record
 //!   the string origin, so selecting one costs no allocation.
+//! - Static rows for an object receiver share the receiver layout; their last word is the
+//!   finished static descriptor, so a match selects it without binding the object.
 //! - The scan keeps its cursor and remaining-row count in a 16-byte temporary slot, because
 //!   `__rt_strcasecmp` clobbers every caller-saved register. Both exits leave the caller's
 //!   temporary stack exactly as they found it.
@@ -230,6 +232,120 @@ fn emit_instance_target_table_scan(
             DataWord::Symbol(template.descriptor_label),
         ]);
     }
+    let receiver_offset = selector.receiver_offset();
+    emit_receiver_row_scan(ctx, words, selector, miss_label);
+    if !bind {
+        abi::emit_release_temporary_stack(ctx.emitter, SCAN_STATE_BYTES);
+        abi::emit_jump(ctx.emitter, selected_label);
+        return Ok(());
+    }
+    let state = SCAN_STATE_BYTES;
+    // -- bind the matched row's template to a retained receiver --
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
+    let template_reg = abi::symbol_scratch_reg(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [sp]");                            // reload the matched receiver row
+            ctx.emitter.instruction("ldr x9, [x9, #24]");                       // load the row's descriptor template
+            ctx.emitter.instruction("str x9, [sp]");                            // keep the template in the retired scan slot across allocation
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the matched receiver row
+            ctx.emitter.instruction("mov r10, QWORD PTR [r10 + 24]");           // load the row's descriptor template
+            ctx.emitter.instruction("mov QWORD PTR [rsp], r10");                // keep the template in the retired scan slot across allocation
+        }
+    }
+    let receiver_ty = PhpType::Object(targets[0].class_name.clone());
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, state + receiver_offset);
+    abi::emit_incref_if_refcounted(ctx.emitter, &receiver_ty);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        result_reg,
+        (callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16) as i64,
+    );
+    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
+    if closure {
+        crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // a PHP Closure is an object: draw its handle from the object pool
+    }
+    abi::emit_reg_move(ctx.emitter, descriptor_reg, result_reg);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, template_reg, 16);
+    callable_descriptor::emit_copy_descriptor_header_to_runtime(ctx.emitter, descriptor_reg, template_reg);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_release_temporary_stack(ctx.emitter, SCAN_STATE_BYTES);
+    callable_descriptor::emit_store_current_result_to_runtime_capture(
+        ctx.emitter,
+        descriptor_reg,
+        0,
+        &receiver_ty,
+    );
+    abi::emit_reg_move(ctx.emitter, result_reg, descriptor_reg);
+    abi::emit_jump(ctx.emitter, selected_label);
+    Ok(())
+}
+
+/// Selects the static descriptor of `targets` whose class is the saved receiver object's.
+///
+/// PHP lets a callable array name a static method through an object. On a match the integer
+/// result register holds the descriptor and control reaches `matched_label`; otherwise
+/// `miss_label`. The callable-array selector block stays on the temporary stack on both exits.
+/// `origin` selects descriptor variants as in `emit_string_case_table_lookup`.
+pub(super) fn emit_object_static_table_lookup(
+    ctx: &mut FunctionContext<'_>,
+    targets: &[object_statics::ObjectStaticTarget],
+    origin: Option<u64>,
+    matched_label: &str,
+    miss_label: &str,
+) {
+    if targets.is_empty() {
+        abi::emit_jump(ctx.emitter, miss_label);
+        return;
+    }
+    let mut words = Vec::new();
+    let mut runtime_origin_copy = false;
+    for target in targets {
+        let variant = origin.and_then(|origin| {
+            callable_descriptor::static_descriptor_with_origin(ctx.data, &target.descriptor_label, origin)
+        });
+        runtime_origin_copy |= origin.is_some() && variant.is_none();
+        let (name_label, name_len) = ctx.data.add_string(target.method_name.as_bytes());
+        words.extend([
+            DataWord::U64(target.class_id),
+            DataWord::Symbol(name_label),
+            DataWord::U64(name_len as u64),
+            DataWord::Symbol(variant.unwrap_or_else(|| target.descriptor_label.clone())),
+        ]);
+    }
+    emit_receiver_row_scan(ctx, words, ReceiverSelector::CallableArray, miss_label);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x9, [sp]");                            // reload the matched static-method row
+            ctx.emitter.instruction("ldr x0, [x9, #24]");                       // select the row's static descriptor
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the matched static-method row
+            ctx.emitter.instruction("mov rax, QWORD PTR [r10 + 24]");           // select the row's static descriptor
+        }
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, SCAN_STATE_BYTES);
+    if let (Some(origin), true) = (origin, runtime_origin_copy) {
+        emit_runtime_origin_copy_unless_marked(ctx, origin, matched_label);
+    }
+    abi::emit_jump(ctx.emitter, matched_label);
+}
+
+/// Scans `(class id, method name, length, payload)` rows for the saved receiver and method.
+///
+/// Falls through on a match with the scan state still pushed and its cursor on the matched
+/// row; a miss reaches `miss_label` with the scan state released.
+fn emit_receiver_row_scan(
+    ctx: &mut FunctionContext<'_>,
+    words: Vec<DataWord>,
+    selector: ReceiverSelector,
+    miss_label: &str,
+) {
+    let rows = words.len() / (INSTANCE_ROW_BYTES / 8);
     let table = ctx.data.add_words(words);
     let receiver_offset = selector.receiver_offset();
     if matches!(selector, ReceiverSelector::CallableArray) {
@@ -249,7 +365,7 @@ fn emit_instance_target_table_scan(
     }
     let scan = ScanLabels::new(ctx, "callable_receiver_table");
     let matched = ctx.next_label("callable_receiver_table_matched");
-    emit_scan_start(ctx, &table, targets.len());
+    emit_scan_start(ctx, &table, rows);
     ctx.emitter.label(&scan.top);
     emit_scan_exhausted_branch(ctx, &scan.exhausted);
     let state = SCAN_STATE_BYTES;
@@ -299,56 +415,7 @@ fn emit_instance_target_table_scan(
     }
     abi::emit_jump(ctx.emitter, &matched);
     emit_scan_advance(ctx, &scan, INSTANCE_ROW_BYTES, miss_label);
-
     ctx.emitter.label(&matched);
-    if !bind {
-        abi::emit_release_temporary_stack(ctx.emitter, SCAN_STATE_BYTES);
-        abi::emit_jump(ctx.emitter, selected_label);
-        return Ok(());
-    }
-    // -- bind the matched row's template to a retained receiver --
-    let result_reg = abi::int_result_reg(ctx.emitter);
-    let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let template_reg = abi::symbol_scratch_reg(ctx.emitter);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x9, [sp]");                            // reload the matched receiver row
-            ctx.emitter.instruction("ldr x9, [x9, #24]");                       // load the row's descriptor template
-            ctx.emitter.instruction("str x9, [sp]");                            // keep the template in the retired scan slot across allocation
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // reload the matched receiver row
-            ctx.emitter.instruction("mov r10, QWORD PTR [r10 + 24]");           // load the row's descriptor template
-            ctx.emitter.instruction("mov QWORD PTR [rsp], r10");                // keep the template in the retired scan slot across allocation
-        }
-    }
-    let receiver_ty = PhpType::Object(targets[0].class_name.clone());
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, state + receiver_offset);
-    abi::emit_incref_if_refcounted(ctx.emitter, &receiver_ty);
-    abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        result_reg,
-        (callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16) as i64,
-    );
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    if closure {
-        crate::codegen_support::runtime::emit_acquire_object_handle(ctx.emitter); // a PHP Closure is an object: draw its handle from the object pool
-    }
-    abi::emit_reg_move(ctx.emitter, descriptor_reg, result_reg);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, template_reg, 16);
-    callable_descriptor::emit_copy_descriptor_header_to_runtime(ctx.emitter, descriptor_reg, template_reg);
-    abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_release_temporary_stack(ctx.emitter, SCAN_STATE_BYTES);
-    callable_descriptor::emit_store_current_result_to_runtime_capture(
-        ctx.emitter,
-        descriptor_reg,
-        0,
-        &receiver_ty,
-    );
-    abi::emit_reg_move(ctx.emitter, result_reg, descriptor_reg);
-    abi::emit_jump(ctx.emitter, selected_label);
-    Ok(())
 }
 
 /// Labels of one table scan.

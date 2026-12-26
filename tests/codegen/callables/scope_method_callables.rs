@@ -205,3 +205,142 @@ $f();
     );
     assert_eq!(out, "other Other\nother Other\n");
 }
+
+/// Verifies `is_callable([$object, 'm'])` and a `callable` parameter accept a static method named
+/// through an object by PHP's visibility rules: any of them inside the declaring class, public and
+/// protected ones from a subclass, only public ones from an unrelated class or a function. Method
+/// names match case-insensitively and `static::class` is the object's class.
+#[test]
+fn test_scope_static_methods_named_through_an_object_follow_visibility() {
+    let out = compile_and_run(
+        r#"<?php
+class P {
+    public static function pub(): string { return "pub/" . static::class; }
+    protected static function prot(): string { return "prot/" . static::class; }
+    protected function inst(): string { return "inst/" . static::class; }
+    private static function priv(): string { return "priv/" . static::class; }
+    public static function enter(callable $f): string { return $f(); }
+    public function probe(mixed $o): void {
+        foreach (['pub', 'prot', 'inst', 'priv', 'PRIV', 'nope'] as $m) {
+            echo $m, "=", var_export(is_callable([$o, $m]), true), ":";
+            try { echo self::enter([$o, $m]), " "; } catch (TypeError $e) { echo "TypeError "; }
+        }
+        echo var_export(is_callable([$this, 'priv']), true), "\n";
+    }
+}
+class Q extends P {
+    private static function own(): string { return "own"; }
+    public function fromChild(mixed $o): void {
+        foreach (['pub', 'prot', 'inst', 'priv', 'own'] as $m) { echo $m, "=", var_export(is_callable([$o, $m]), true), " "; }
+        echo "\n";
+    }
+}
+class Other {
+    public function fromOther(mixed $o): void {
+        foreach (['pub', 'prot', 'priv'] as $m) { echo $m, "=", var_export(is_callable([$o, $m]), true), " "; }
+        echo "\n";
+    }
+}
+function enter(callable $f): string { return $f(); }
+function outside(mixed $o): void {
+    foreach (['pub', 'prot', 'priv'] as $m) {
+        echo $m, "=", var_export(is_callable([$o, $m]), true), ":";
+        try { echo enter([$o, $m]), " "; } catch (TypeError $e) { echo "TypeError "; }
+    }
+    echo "\n";
+}
+(new P)->probe(new P);
+(new P)->probe(new Q);
+(new Q)->fromChild(new Q);
+(new Q)->fromChild(new P);
+(new Other)->fromOther(new P);
+outside(new Q);
+"#,
+    );
+    assert_eq!(
+        out,
+        "pub=true:pub/P prot=true:prot/P inst=true:inst/P priv=true:priv/P PRIV=true:priv/P nope=false:TypeError true\n\
+         pub=true:pub/Q prot=true:prot/Q inst=true:inst/Q priv=true:priv/Q PRIV=true:priv/Q nope=false:TypeError true\n\
+         pub=true prot=true inst=true priv=false own=true \n\
+         pub=true prot=true inst=true priv=false own=false \n\
+         pub=true prot=false priv=false \n\
+         pub=true:pub/Q prot=false:TypeError priv=false:TypeError \n"
+    );
+}
+
+/// Verifies a static method named through an object runs through every call form that accepts a
+/// callable array: direct invocation, `call_user_func()`, `call_user_func_array()`,
+/// `Closure::fromCallable()`, `array_map()` and `preg_replace_callback()`.
+#[test]
+fn test_scope_static_methods_named_through_an_object_are_invocable() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public static function pub(int $x): string { return "pub$x/" . static::class; }
+    private static function priv(int $x): string { return "priv$x/" . static::class; }
+    private static function up(array $m): string { return strtoupper($m[0]); }
+    public function literal(): void {
+        $f = [$this, 'priv'];
+        echo call_user_func([$this, 'pub'], 1), " ", call_user_func([$this, 'priv'], 2), " ", $f(3), " ",
+            implode(",", array_map([$this, 'priv'], [4, 5])), "\n";
+        echo preg_replace_callback('/[a-c]/', [$this, 'up'], "abcd"), "\n";
+    }
+    public function dynamic(mixed $o, string $m): void {
+        $f = [$o, $m];
+        echo call_user_func($f, 1), " ", call_user_func_array($f, [2]), " ", $f(3), " ",
+            Closure::fromCallable($f)(4), " ", implode(",", array_map($f, [5])), "\n";
+    }
+}
+class B extends A {}
+(new B)->literal();
+(new A)->dynamic(new B, 'pub');
+(new A)->dynamic(new B, 'priv');
+$o = new B;
+echo call_user_func([$o, 'pub'], 6), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "pub1/B priv2/B priv3/B priv4/B,priv5/B\nABCd\n\
+         pub1/B pub2/B pub3/B pub4/B pub5/B\npriv1/B priv2/B priv3/B priv4/B priv5/B\npub6/B\n"
+    );
+}
+
+/// Verifies the calling class's private method hides the one a child class declares under the
+/// same name when the callable array holds an object, whichever of the two is static. A
+/// class-name string selects the child's own method, as in PHP.
+#[test]
+fn test_scope_private_method_hides_child_method_named_through_an_object() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    private static function sh(): string { return "A.sh/" . static::class; }
+    private static function mix(): string { return "A.mix/" . static::class; }
+    private function rev(): string { return "A.rev/" . static::class; }
+    public function t(mixed $o, string $c): void {
+        foreach (['sh', 'mix', 'rev'] as $m) {
+            $f = [$o, $m];
+            echo var_export(is_callable($f), true), " ", call_user_func($f), " ";
+        }
+        echo call_user_func([$c, 'sh']), "\n";
+    }
+}
+class B extends A {
+    public static function sh(): string { return "B.sh/" . static::class; }
+    protected function mix(): string { return "B.mix/" . static::class; }
+    public static function rev(): string { return "B.rev/" . static::class; }
+}
+class C extends B {}
+(new A)->t(new A, 'A');
+(new A)->t(new B, 'B');
+(new A)->t(new C, 'C');
+echo call_user_func([new C, 'sh']), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "true A.sh/A true A.mix/A true A.rev/A A.sh/A\n\
+         true A.sh/B true A.mix/B true A.rev/B B.sh/B\n\
+         true A.sh/C true A.mix/C true A.rev/C B.sh/C\nB.sh/C\n"
+    );
+}

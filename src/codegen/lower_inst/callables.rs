@@ -42,6 +42,7 @@ use super::{
 use crate::codegen::{CodegenIrError, Result};
 
 mod instance_expr;
+mod object_statics;
 pub(super) mod results;
 mod scope;
 mod scope_probe;
@@ -328,6 +329,7 @@ fn lower_mixed_callable_descriptor_invoke(
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = runtime_static_method_descriptor_cases(ctx, None);
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, false);
     let array_label = (!instance_targets.is_empty() || !static_cases.is_empty())
         .then(|| ctx.next_label("mixed_callable_array"));
     let object_label = (!invokable_targets.is_empty())
@@ -423,6 +425,7 @@ fn lower_mixed_callable_descriptor_invoke(
             arg_mixed,
             op_name,
             &instance_targets,
+            &object_statics,
             &static_cases,
         )?;
         abi::emit_jump(ctx.emitter, &done_label);
@@ -673,6 +676,7 @@ fn emit_inline_mixed_callable_descriptor_value(
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = runtime_static_method_descriptor_cases_with_scope(ctx, None, scoped);
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, scoped);
     let array_label = (!instance_targets.is_empty() || !static_cases.is_empty())
         .then(|| ctx.next_label("mixed_callable_value_array"));
     let object_label = (!invokable_targets.is_empty())
@@ -797,12 +801,17 @@ fn emit_inline_mixed_callable_descriptor_value(
             abi::emit_jump(ctx.emitter, &selected_label);
         }
         ctx.emitter.label(&static_label);
+        // An owned result selects the static descriptor variant that records the array.
+        let origin = (retain_existing_descriptor && !fresh_closure)
+            .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
+        let class_string_label = ctx.next_label("mixed_callable_value_array_class_string");
+        selector_tables::emit_object_static_table_lookup(
+            ctx, &object_statics, origin, &static_selected_label, &class_string_label,
+        );
+        ctx.emitter.label(&class_string_label);
         for case in &static_cases {
             let next_label = ctx.next_label("mixed_callable_value_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
-            // An owned result selects the static descriptor variant that records the array.
-            let origin = (retain_existing_descriptor && !fresh_closure)
-                .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
             emit_descriptor_address_with_origin(ctx, &case.case.descriptor_label, origin);
             abi::emit_jump(ctx.emitter, &static_selected_label);
             ctx.emitter.label(&next_label);
@@ -1909,6 +1918,7 @@ fn lower_runtime_mixed_callable_array_descriptor_invoke(
         ));
     }
 
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, true);
     emit_mixed_callable_array_selector_slots(ctx, &CallableArraySource::RawArray(callable))?;
     emit_mixed_callable_array_descriptor_dispatch(
         ctx,
@@ -1917,6 +1927,7 @@ fn lower_runtime_mixed_callable_array_descriptor_invoke(
         arg_mixed,
         op_name,
         &instance_targets,
+        &object_statics,
         &static_cases,
     )
 }
@@ -1925,7 +1936,8 @@ fn lower_runtime_mixed_callable_array_descriptor_invoke(
 ///
 /// Assumes the 64-byte selector block (`MIXED_*_OFFSET` slots) is already on the
 /// temporary stack. Tries each public instance-method target (receiver class-id and
-/// method-name match) then each public static-method case; a match invokes that
+/// method-name match), then the static methods an object receiver may name, then each
+/// static-method case of a class-name receiver; a match invokes that
 /// descriptor with the prebuilt `arg_mixed` container, and no match is a fatal.
 /// Releases the selector block on the matched path before returning. Shared by the
 /// statically-typed `array<mixed>` path and the boxed-Mixed indexed-array path.
@@ -1936,6 +1948,7 @@ fn emit_mixed_callable_array_descriptor_dispatch(
     arg_mixed: ValueId,
     op_name: &str,
     instance_targets: &[RuntimeArrayInstanceMethodTarget],
+    object_statics: &[object_statics::ObjectStaticTarget],
     static_cases: &[callable_dispatch::RuntimeStaticMethodCallableCase],
 ) -> Result<()> {
     let done_label = ctx.next_label("callable_array_runtime_done");
@@ -1949,6 +1962,16 @@ fn emit_mixed_callable_array_descriptor_dispatch(
         abi::emit_jump(ctx.emitter, &instance_ready);
         ctx.emitter.label(&next_label);
     }
+    let object_static_label = ctx.next_label("callable_array_object_static");
+    let class_string_label = ctx.next_label("callable_array_class_string");
+    selector_tables::emit_object_static_table_lookup(
+        ctx, object_statics, None, &object_static_label, &class_string_label,
+    );
+    ctx.emitter.label(&object_static_label);
+    let (selected, result) = (abi::nested_call_reg(ctx.emitter), abi::int_result_reg(ctx.emitter));
+    abi::emit_reg_move(ctx.emitter, selected, result);
+    abi::emit_jump(ctx.emitter, &static_ready);
+    ctx.emitter.label(&class_string_label);
     for case in static_cases {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -2043,53 +2066,6 @@ pub(super) fn emit_runtime_callable_array_descriptor_value(
     }
 }
 
-/// Materializes an instance-method descriptor selected from a mixed callable-array value.
-///
-/// The array resolves in the calling scope, like every other callable array: inside a class
-/// `preg_replace_callback('/x/', [$this, 'replace'], $s)` may name a private `replace`.
-pub(super) fn emit_runtime_mixed_instance_callable_array_descriptor_value(
-    ctx: &mut FunctionContext<'_>,
-    callable: ValueId,
-    op_name: &str,
-) -> Result<()> {
-    match ctx.value_php_type(callable)?.codegen_repr() {
-        PhpType::Array(elem) if elem.codegen_repr() == PhpType::Mixed => {}
-        other => {
-            return Err(CodegenIrError::unsupported(format!(
-                "{} for instance callable-array PHP type {:?}",
-                op_name, other
-            )))
-        }
-    }
-
-    let (targets, _) = scoped_array_descriptor_inventory(ctx);
-    if targets.is_empty() {
-        return Err(CodegenIrError::unsupported(format!(
-            "{} for runtime mixed callable array with no instance descriptor targets",
-            op_name
-        )));
-    }
-
-    emit_mixed_callable_array_selector_slots(ctx, &CallableArraySource::RawArray(callable))?;
-    let done_label = ctx.next_label("callable_array_instance_descriptor_done");
-    let miss_label = ctx.next_label(&format!("{}_callable_array_instance_missing", op_name));
-    for target in &targets {
-        let next_label = ctx.next_label("callable_array_instance_next");
-        emit_branch_if_runtime_array_instance_mismatch(ctx, target, &next_label);
-        emit_runtime_array_instance_descriptor_value(ctx, target, false)?;
-        abi::emit_jump(ctx.emitter, &done_label);
-        ctx.emitter.label(&next_label);
-    }
-    abi::emit_jump(ctx.emitter, &miss_label);
-
-    ctx.emitter.label(&miss_label);
-    emit_runtime_callable_array_no_match_abort(ctx);
-
-    ctx.emitter.label(&done_label);
-    abi::emit_release_temporary_stack(ctx.emitter, MIXED_SELECTOR_BYTES);
-    Ok(())
-}
-
 /// Selects a callable descriptor from a mixed callable-array value.
 ///
 /// PHP resolves the array in the calling scope, so inside a class it may name a method only
@@ -2107,6 +2083,7 @@ fn emit_mixed_callable_array_descriptor_value(
         )));
     }
 
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, true);
     emit_mixed_callable_array_selector_slots(ctx, &CallableArraySource::RawArray(callable))?;
     let done_label = ctx.next_label("callable_array_descriptor_done");
     let miss_label = ctx.next_label(&format!("{}_callable_array_missing", op_name));
@@ -2117,6 +2094,11 @@ fn emit_mixed_callable_array_descriptor_value(
         abi::emit_jump(ctx.emitter, &done_label);
         ctx.emitter.label(&next_label);
     }
+    let class_string_label = ctx.next_label("callable_array_class_string");
+    selector_tables::emit_object_static_table_lookup(
+        ctx, &object_statics, None, &done_label, &class_string_label,
+    );
+    ctx.emitter.label(&class_string_label);
     for case in &static_cases {
         let next_label = ctx.next_label("callable_array_static_next");
         emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
@@ -2268,6 +2250,12 @@ fn runtime_array_instance_method_targets_with_scope(
             }
         }
     }
+    if scoped {
+        // Through an object, the scope's private static method also hides a child's method.
+        targets.retain(|target| {
+            !object_statics::scope_private_static_hides(ctx, &target.class_name, &target.method_key)
+        });
+    }
     targets.sort_by(|left, right| (&left.class_name, &left.method_key).cmp(&(&right.class_name, &right.method_key)));
     targets
 }
@@ -2343,7 +2331,6 @@ fn runtime_static_method_descriptor_cases_with_scope(
 
     let mut cases = Vec::new();
     for (class_name, method_name, method_key, impl_class, class_id, sig) in methods {
-        let wrapper_sig = callable_dispatch::static_method_runtime_wrapper_sig(&sig);
         let php_name = format!("{}::{}", class_name, method_name);
         if let Some(case) = ctx
             .shared
@@ -2352,56 +2339,73 @@ fn runtime_static_method_descriptor_cases_with_scope(
             push_static_method_case(ctx, &mut cases, case);
             continue;
         }
-        let Ok(entry_label) = emit_static_method_descriptor_entry_wrapper(
-            ctx,
-            &impl_class,
-            &method_key,
-            &wrapper_sig,
-            class_id,
+        let Some(static_case) = emit_static_method_case(
+            ctx, class_name, method_name, &method_key, &impl_class, class_id, &sig,
         ) else {
             continue;
-        };
-        let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
-            ctx.module, &impl_class, &method_key, true,
-        );
-        let invoker_label = emit_runtime_callable_invoker_in_class(
-            ctx, &wrapper_sig, &[], owns_string_return, true, Some(&impl_class),
-        );
-        let declared_name = format!(
-            "{}::{}",
-            impl_class,
-            declared_method_name(ctx, &impl_class, &class_name, &method_key, &method_name),
-        );
-        let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
-            ctx.data,
-            &entry_label,
-            Some(&declared_name),
-            callable_descriptor::CALLABLE_DESC_KIND_STATIC_METHOD,
-            Some(&wrapper_sig),
-            &[],
-            &[],
-            callable_descriptor::CallableDescriptorInvocation::method(
-                callable_descriptor::CallableDescriptorShape::StaticMethod,
-                Some(class_name.clone()),
-                method_name.as_str(),
-            ),
-            Some(&invoker_label),
-        );
-        let case = callable_dispatch::RuntimeCallableCase {
-            label: entry_label,
-            descriptor_label,
-            php_name: Some(php_name),
-        };
-        let static_case = callable_dispatch::RuntimeStaticMethodCallableCase {
-            class_name,
-            method_name,
-            case,
         };
         if !scoped { ctx.shared.cache_runtime_static_method_descriptor_case(&static_case); }
         push_static_method_case(ctx, &mut cases, static_case);
     }
     if !scoped { ctx.shared.cache_runtime_static_method_descriptor_cases(candidate_names, &cases); }
     cases
+}
+
+/// Emits the entry wrapper and descriptor of one static method called through `class_name`.
+///
+/// `class_id` is what `static::class` sees; `impl_class` owns the body. Returns `None` when the
+/// method has no descriptor entry on this target.
+fn emit_static_method_case(
+    ctx: &mut FunctionContext<'_>, class_name: String, method_name: String, method_key: &str,
+    impl_class: &str, class_id: u64, sig: &FunctionSig,
+) -> Option<callable_dispatch::RuntimeStaticMethodCallableCase> {
+    let wrapper_sig = callable_dispatch::static_method_runtime_wrapper_sig(sig);
+    let php_name = format!("{}::{}", class_name, method_name);
+    let Ok(entry_label) = emit_static_method_descriptor_entry_wrapper(
+        ctx,
+        impl_class,
+        method_key,
+        &wrapper_sig,
+        class_id,
+    ) else {
+        return None;
+    };
+    let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
+        ctx.module, impl_class, method_key, true,
+    );
+    let invoker_label = emit_runtime_callable_invoker_in_class(
+        ctx, &wrapper_sig, &[], owns_string_return, true, Some(impl_class),
+    );
+    let declared_name = format!(
+        "{}::{}",
+        impl_class,
+        declared_method_name(ctx, impl_class, &class_name, method_key, &method_name),
+    );
+    let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
+        ctx.data,
+        &entry_label,
+        Some(&declared_name),
+        callable_descriptor::CALLABLE_DESC_KIND_STATIC_METHOD,
+        Some(&wrapper_sig),
+        &[],
+        &[],
+        callable_descriptor::CallableDescriptorInvocation::method(
+            callable_descriptor::CallableDescriptorShape::StaticMethod,
+            Some(class_name.clone()),
+            method_name.as_str(),
+        ),
+        Some(&invoker_label),
+    );
+    let case = callable_dispatch::RuntimeCallableCase {
+        label: entry_label,
+        descriptor_label,
+        php_name: Some(php_name),
+    };
+    Some(callable_dispatch::RuntimeStaticMethodCallableCase {
+        class_name,
+        method_name,
+        case,
+    })
 }
 
 /// Returns the PHP-visible name `class_name` answers by-name lookups for, when it owns one

@@ -207,6 +207,7 @@ pub(super) fn emit_scope_extras(
         .cloned()
         .collect::<Vec<_>>();
     let static_cases = scope_only_static_cases(ctx, None);
+    let object_statics = object_statics::object_static_targets(ctx, &static_cases, true);
     let candidate_names = ctx.runtime_callable_candidates(callable);
     let string_cases = scope_only_static_cases(ctx, candidate_names.as_deref())
         .into_iter()
@@ -314,6 +315,11 @@ pub(super) fn emit_scope_extras(
         ctx.emitter.label(&static_label);
         let static_origin = (policy.retain_existing_descriptor && !policy.fresh_closure)
             .then_some(callable_descriptor::CALLABLE_DESC_ORIGIN_ARRAY);
+        let class_string_label = ctx.next_label("scope_callable_array_class_string");
+        selector_tables::emit_object_static_table_lookup(
+            ctx, &object_statics, static_origin, &static_selected_label, &class_string_label,
+        );
+        ctx.emitter.label(&class_string_label);
         for case in &static_cases {
             let next_label = ctx.next_label("scope_callable_array_static_next");
             emit_branch_if_mixed_static_case_mismatch(ctx, case, &next_label);
