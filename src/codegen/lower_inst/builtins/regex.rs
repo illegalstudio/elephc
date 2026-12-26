@@ -302,7 +302,6 @@ enum PregReplaceCallbackEnv {
     RuntimeString(ValueId),
     CallableArray {
         callable: ValueId,
-        instance_only: bool,
     },
 }
 
@@ -314,11 +313,7 @@ impl PregReplaceCallbackEnv {
             Self::RuntimeString(callback) => {
                 reserve_runtime_string_descriptor_callback_env(ctx, *callback, strict_php)
             }
-            Self::CallableArray {
-                callable,
-                instance_only,
-                ..
-            } => reserve_callable_array_descriptor_callback_env(ctx, *callable, *instance_only),
+            Self::CallableArray { callable } => reserve_callable_array_descriptor_callback_env(ctx, *callable),
         }
     }
 
@@ -365,7 +360,6 @@ fn preg_replace_callback_target(
                 entry_label: emit_descriptor_callback_wrapper(ctx),
                 env: PregReplaceCallbackEnv::CallableArray {
                     callable: callback,
-                    instance_only: true,
                 },
             });
         }
@@ -374,7 +368,6 @@ fn preg_replace_callback_target(
                 entry_label: emit_descriptor_callback_wrapper(ctx),
                 env: PregReplaceCallbackEnv::CallableArray {
                     callable: callback,
-                    instance_only: false,
                 },
             });
         }
@@ -477,22 +470,13 @@ fn reserve_runtime_string_descriptor_callback_env(
 fn reserve_callable_array_descriptor_callback_env(
     ctx: &mut FunctionContext<'_>,
     callable: ValueId,
-    instance_only: bool,
 ) -> Result<usize> {
     abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    if instance_only {
-        callables::emit_runtime_mixed_instance_callable_array_descriptor_value(
-            ctx,
-            callable,
-            "preg_replace_callback",
-        )?;
-    } else {
-        callables::emit_runtime_callable_array_descriptor_value(
-            ctx,
-            callable,
-            "preg_replace_callback",
-        )?;
-    }
+    callables::emit_runtime_callable_array_descriptor_value(
+        ctx,
+        callable,
+        "preg_replace_callback",
+    )?;
     let descriptor_reg = abi::int_result_reg(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {

@@ -331,18 +331,9 @@ fn emit_apply_callback_state(
         }
         IteratorApplyCallback::DescriptorCallableArray {
             callable,
-            release_runtime_descriptor,
             ..
         } => {
-            if *release_runtime_descriptor {
-                callables::emit_runtime_mixed_instance_callable_array_descriptor_value(
-                    ctx,
-                    *callable,
-                    "iterator_apply",
-                )?;
-            } else {
-                callables::emit_runtime_callable_array_descriptor_value(ctx, *callable, "iterator_apply")?;
-            }
+            callables::emit_runtime_callable_array_descriptor_value(ctx, *callable, "iterator_apply")?;
             abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
             Ok(())
         }
