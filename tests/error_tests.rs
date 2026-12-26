@@ -408,6 +408,8 @@ mod process_info;
 mod time_sleep;
 #[path = "error_tests/process_title.rs"]
 mod process_title;
+#[path = "error_tests/syslog.rs"]
+mod syslog;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]

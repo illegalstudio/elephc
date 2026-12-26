@@ -36,6 +36,9 @@ sidebar:
 | `chroot()` | `chroot(string $directory): bool` | Change the root directory of the process to `$directory`, then move into it with `chdir("/")`, and answer `true`. When either step fails it warns `chroot(): <reason> (errno <n>)` with the system's error text and answers `false`; only a privileged process may change its root. A NUL byte in the path throws `ValueError`. PHP's CLI offers this function, while its web SAPIs do not |
 | `cli_set_process_title()` | `cli_set_process_title(string $title): bool` | Set the process title that `ps` and `top` show, as PHP's CLI does on Linux and macOS: the title overwrites the area of the program's argument and environment strings, and NUL bytes pad the rest. A title that does not fit warns `cli_set_process_title had an error: Too long` and answers `false`. The arguments and the environment move to copies first, so `$argv`, `getopt()` and `getenv()` keep their values. PHP prepares the area at startup; elephc prepares it at the first title call, so a variable that `putenv()` replaced earlier can leave a shorter area |
 | `cli_get_process_title()` | `cli_get_process_title(): ?string` | The title set last, or `""` before any. When the program has no argument area (a library build), it warns `cli_get_process_title had an error: Not initialized correctly` and answers `null` |
+| `openlog()` | `openlog(string $prefix, int $flags, int $facility): true` | Open the connection to the system logger: `$prefix` starts every entry, `$flags` combines the `LOG_*` options (`LOG_PID`, `LOG_PERROR`, `LOG_NDELAY`, ...), and `$facility` is a `LOG_*` facility (`LOG_USER`, `LOG_LOCAL0`, ...). The C library reads the prefix up to a NUL byte |
+| `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, as PHP's default `syslog.filter=no-ctrl` does. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `php` and the facility `LOG_USER`, as PHP 8.5.13 and later do |
+| `closelog()` | `closelog(): true` | Close the connection to the system logger; the next `syslog()` opens it again with the prefix `php`. A program, or a `--web` request, that opened the log closes it when it ends |
 | `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
@@ -113,6 +116,18 @@ if (cli_set_process_title("worker: idle")) {
 // Without the privilege, or without the directory, chroot() warns with the system's
 // reason (silenced here by @) and answers false.
 var_dump(@chroot("/srv/jail"));
+```
+
+`openlog()` names the entries `syslog()` sends to the system logger; `LOG_PERROR` also
+copies them to stderr:
+
+```php
+<?php
+openlog("billing", LOG_PID | LOG_PERROR, LOG_LOCAL0);
+syslog(LOG_WARNING, "invoice 42 is overdue");
+// Two entries: "retrying" and "attempt 2\x09of 3", the tab written as \x09.
+syslog(LOG_INFO, "retrying\nattempt 2\tof 3");
+closelog();
 ```
 
 ## The environment and the CLI superglobals

@@ -7,7 +7,8 @@
 //               getmygid(), getmyinode(), getlastmod(), get_current_user(),
 //               getrusage(), sys_getloadavg(), time_nanosleep(),
 //               time_sleep_until(), cli_set_process_title(),
-//               cli_get_process_title(), chroot()
+//               cli_get_process_title(), chroot(), openlog(), syslog(),
+//               closelog()
 
 echo "=== System Info ===" . PHP_EOL;
 echo "OS: " . PHP_OS . PHP_EOL;
@@ -84,6 +85,10 @@ if (cli_set_process_title("system-info: reporting")) {
 // Only a privileged process may change its root directory; others get a
 // warning (silenced here) and false.
 echo "chroot(\"/\") allowed: " . (@chroot("/") ? "yes" : "no") . PHP_EOL;
+// The entry goes to the system logger; LOG_PERROR also copies it to stderr.
+openlog("system-info", LOG_PERROR, LOG_USER);
+syslog(LOG_INFO, "report generated");
+closelog();
 
 echo PHP_EOL . "=== Time ===" . PHP_EOL;
 $t = time();
