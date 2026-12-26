@@ -179,7 +179,7 @@ pub(crate) fn wider_type_syntactic(a: &PhpType, b: &PhpType) -> PhpType {
 /// value type alone.
 ///
 /// This is deliberately a dedicated helper and not a change to [`wider_type_syntactic`]: that
-/// one is shared with closure return widening, match/ternary joins and array-element widening,
+/// one is shared with match/ternary joins and array-element widening,
 /// where PHP's coercion order is the right answer.
 pub(crate) fn null_coalesce_merge_type(value_ty: &PhpType, default_ty: &PhpType) -> PhpType {
     if value_ty == default_ty {

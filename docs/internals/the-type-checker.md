@@ -783,33 +783,46 @@ nothing here (issue #576).
 
 ### Hint-less return inference
 
-A function with no return hint gets its signature from folding the types of its `return`
-statements pairwise through `Checker::wider_type`
-(`src/types/checker/functions/returns.rs`). The rule that matters there is **what may absorb
-what**, and it is ordered deliberately:
+A function, method or closure with no return hint gets its result type from folding the types
+of its `return` statements pairwise through `Checker::wider_type`
+(`src/types/checker/functions/returns.rs`). PHP converts nothing at such a `return`, so the
+join never picks one arm as "the wider" one. It answers a type whose storage carries every arm
+with its own type:
 
 | pair | result | why |
 |---|---|---|
+| `T`, `T` | `T` | the arms agree |
 | `T`, `never` | `T` | a diverging path contributes nothing |
-| `T`, `null` | `T\|null` | `null` is a value, not a width |
-| `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
+| `T`, `null` | `T\|null` | `null` is a value the caller tests for |
+| `string` / `float`, `false` / `bool` | `T\|false` / `T\|bool` | same, for a failure sentinel |
+| `bool`, `false` | `bool` | `false` is a subtype of `bool` |
+| `int`, `float` | `int\|float` | the union checked arithmetic already produces |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
-| a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
-| otherwise | `mixed` | no honest narrower answer |
+| `int\|float`, any other non-numeric type | `mixed` | the same answer `int` alone gets, in any order of the returns |
+| any other union with anything | the normalized union | a union already carries its members |
+| otherwise (`int` and `string`, `float` and `string`, `int` and `bool`, `array` and `string`, ...) | `mixed` | no honest narrower answer |
 
-**Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
-`string`, so a function returning `false` on failure lowered that arm as a string and the
-caller saw `""` — `$r === false` was simply wrong. `float` did the same with `0.0` and `bool`
-was stringified to `"1"`. `int|false` escaped only because it fell through to `mixed`, which
-carries the value distinctly; that accident is why the defect first looked specific to the
-image builtins that reported it (issue #398).
+**No arm absorbs another.** `string` and `float` used to swallow the other scalars, following
+the coercion order of PHP's operators. That order says nothing about `return`: with it,
+`if ($n > 1) { return "s$n"; } return $n;` inferred `string`, so the int path was lowered as a
+string and the caller saw `"1"`. The sentinels were the first symptom fixed (issue #398):
+`return false` beside a string came back as `""`, so `$r === false` was wrong.
 
-**A union is never absorbed either**, which is what makes the fold survive a *third* return.
-The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first
-pair and then has to keep it against the third — before this, `string` ate it and the union
-held only for exactly two returns. The same flaw was live on the `null` arm.
+**A string beside a number is `mixed`, not `int|string`.** Both are boxed, so the caller reads
+the same value. They differ in what the checker refuses: a scalar union is accepted at a typed
+parameter, property or return only when every member fits, which is what reports an unchecked
+`string|false`. For a type nobody wrote, that would reject valid programs such as passing the
+int arm of `pick()` to an `int` parameter. `mixed` is accepted there and checked at run time.
+
+**A union survives a third return.** The fold is pairwise, so `false`, `"." . $ext`, `$ext`
+builds `string|false` from the first pair and then keeps it against the third.
+
+**An override family shares one representation.** A caller typed as the ancestor reads the
+ancestor's return type, so when the untyped members of a family infer types that travel
+differently, `src/types/checker/override_returns.rs` widens all of them to `mixed`, an abstract
+declaration included. Static methods follow the same rule for `static::m()`, except in a family
+where some member declares an unboxed return type: static slots have no adapter that could box
+that member's result.
 
 Unions are built through `normalize_union_members`
 (`src/types/checker/type_compat/unions.rs`), the same normalizer declared types use: it
@@ -819,7 +832,7 @@ so the two never coexist as separate members. Sharing it matters beyond tidiness
 that equality, so a hand-rolled `string|false|bool` would stop matching the `string|bool` a
 declared spelling produces.
 
-The result is that a hint-less union return is byte-identical to writing the hint out, and
+A hint-less return that infers a union is therefore byte-identical to writing the hint out, and
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
 
