@@ -27,7 +27,9 @@ pub(in crate::codegen::lower_inst) fn lower_object_new(ctx: &mut FunctionContext
     if class_name == "IteratorIterator" {
         return lower_iterator_iterator_new(ctx, inst);
     }
-    if is_spl_doubly_linked_list_family(&class_name) {
+    if is_spl_doubly_linked_list_family(&class_name)
+        || super::clone_and_spl::is_spl_dll_family_ctx(ctx, &class_name)
+    {
         return lower_spl_doubly_linked_list_new(ctx, inst, &class_name);
     }
     // A property-free SplFixedArray subclass reuses the runtime fixed-array payload; a subclass

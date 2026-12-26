@@ -19,7 +19,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_clone_shallow(
     if is_builtin_stdclass(&class_name) {
         return lower_stdclass_clone(ctx, inst, source);
     }
-    if is_runtime_managed_object_clone_class(&class_name) {
+    if is_runtime_managed_object_clone_class_ctx(ctx, &class_name) {
         return Err(CodegenIrError::unsupported(format!(
             "clone for runtime-managed class {}",
             class_name
@@ -117,6 +117,15 @@ pub(super) fn is_spl_doubly_linked_list_family(class_name: &str) -> bool {
     matches!(class_name, "SplDoublyLinkedList" | "SplStack" | "SplQueue")
 }
 
+/// Context-aware variant: subclasses of the DLL family inherit the runtime payload too.
+pub(super) fn is_spl_dll_family_ctx(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    is_spl_doubly_linked_list_family(normalized)
+        || ["SplDoublyLinkedList", "SplStack", "SplQueue"]
+            .iter()
+            .any(|ancestor| class_extends(ctx, normalized, ancestor))
+}
+
 /// Returns true when `class_name` is, or descends from, `ancestor`.
 ///
 /// A subclass inherits its ancestor's runtime-managed payload, so the specialized constructor
@@ -137,7 +146,7 @@ pub(super) fn class_extends(ctx: &FunctionContext<'_>, class_name: &str, ancesto
 }
 
 /// Returns true for object classes whose payload is not the generic declared-property layout.
-pub(super) fn is_runtime_managed_object_clone_class(class_name: &str) -> bool {
+pub(super) fn is_runtime_managed_object_clone_class_ctx(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
     let class_name = class_name.trim_start_matches('\\');
     is_fiber_class(class_name)
         || class_name == "Generator"
@@ -145,8 +154,9 @@ pub(super) fn is_runtime_managed_object_clone_class(class_name: &str) -> bool {
         || class_name == "CallbackFilterIterator"
         || class_name == "RecursiveCallbackFilterIterator"
         || class_name == "IteratorIterator"
-        || is_spl_doubly_linked_list_family(class_name)
+        || is_spl_dll_family_ctx(ctx, class_name)
         || class_name == "SplFixedArray"
+        || class_extends(ctx, class_name, "SplFixedArray")
 }
 
 /// Lowers `new SplDoublyLinkedList`, `new SplStack`, and `new SplQueue`.

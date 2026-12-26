@@ -88,7 +88,7 @@ pub(super) fn dynamic_new_candidate(
 ) -> Result<Option<DynamicNewCandidate>> {
     if let Some(arg_count) = arg_count {
         if let Some(candidate) =
-            spl_runtime_storage_dynamic_new_candidate(class_name, class_info, arg_count)
+            spl_runtime_storage_dynamic_new_candidate(ctx, class_name, class_info, arg_count)
         {
             return Ok(Some(candidate));
         }
@@ -217,7 +217,11 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     if class_name != "stdClass" && known_dynamic_new_builtin_class_names().contains(&class_name) {
         return Ok(None);
     }
-    if class_name == "SplFixedArray" || is_spl_doubly_linked_list_family(class_name) {
+    if class_name == "SplFixedArray"
+        || super::clone_and_spl::class_extends(ctx, class_name, "SplFixedArray")
+        || is_spl_doubly_linked_list_family(class_name)
+        || super::clone_and_spl::is_spl_dll_family_ctx(ctx, class_name)
+    {
         return Ok(None);
     }
     if class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
@@ -238,6 +242,7 @@ pub(super) fn dynamic_new_without_constructor_candidate(
 
 /// Builds dynamic-new metadata for SPL classes whose storage is runtime-managed.
 pub(super) fn spl_runtime_storage_dynamic_new_candidate(
+    ctx: &FunctionContext<'_>,
     class_name: &str,
     class_info: &ClassInfo,
     arg_count: usize,
@@ -246,7 +251,9 @@ pub(super) fn spl_runtime_storage_dynamic_new_candidate(
         if arg_count > 1 {
             return None;
         }
-    } else if is_spl_doubly_linked_list_family(class_name) {
+    } else if is_spl_doubly_linked_list_family(class_name)
+        || super::clone_and_spl::is_spl_dll_family_ctx(ctx, class_name)
+    {
         if arg_count != 0 {
             return None;
         }
