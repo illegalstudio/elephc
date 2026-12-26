@@ -451,7 +451,25 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
         // `SplFileObject::getCurrentLine` is PHP's alias of `fgets`: it returns the current line and
         // advances to the next one.
         method_with_body("getCurrentLine", Vec::new(), Some(mixed_type()), spl_file_object_get_current_line_body()),
-        method_with_body("fgetc", Vec::new(), Some(mixed_type()), return_body(function_call("fgetc", vec![file_stream_expr()]))),
+        method_with_body(
+            "fgetc",
+            Vec::new(),
+            Some(mixed_type()),
+            vec![
+                assign_stmt("__ch", function_call("fgetc", vec![file_stream_expr()])),
+                // php advances the line number when fgetc() consumes a newline.
+                if_stmt(
+                    binary_expr(var_expr("__ch"), BinOp::StrictEq, string_expr("\n")),
+                    vec![property_assign_stmt(
+                        this_expr(),
+                        "lineNumber",
+                        binary_expr(file_line_number_expr(), BinOp::Add, int_expr(1)),
+                    )],
+                    None,
+                ),
+                return_stmt(var_expr("__ch")),
+            ],
+        ),
         method_with_body(
             "fread",
             vec![param("length", TypeExpr::Int)],
@@ -1209,7 +1227,19 @@ fn spl_temp_file_object_fgetc_body() -> Vec<Stmt> {
     vec![
         if_stmt(
             temp_spilled_expr(),
-            return_body(function_call("fgetc", vec![file_stream_expr()])),
+            vec![
+                assign_stmt("ch", function_call("fgetc", vec![file_stream_expr()])),
+                if_stmt(
+                    binary_expr(var_expr("ch"), BinOp::StrictEq, string_expr("\n")),
+                    vec![property_assign_stmt(
+                        this_expr(),
+                        "lineNumber",
+                        binary_expr(file_line_number_expr(), BinOp::Add, int_expr(1)),
+                    )],
+                    None,
+                ),
+                return_stmt(var_expr("ch")),
+            ],
             None,
         ),
         if_stmt(
@@ -1229,6 +1259,15 @@ fn spl_temp_file_object_fgetc_body() -> Vec<Stmt> {
             this_expr(),
             "tempPosition",
             binary_expr(temp_position_expr(), BinOp::Add, int_expr(1)),
+        ),
+        if_stmt(
+            binary_expr(var_expr("ch"), BinOp::StrictEq, string_expr("\n")),
+            vec![property_assign_stmt(
+                this_expr(),
+                "lineNumber",
+                binary_expr(file_line_number_expr(), BinOp::Add, int_expr(1)),
+            )],
+            None,
         ),
         return_stmt(var_expr("ch")),
     ]
