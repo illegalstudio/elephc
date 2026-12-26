@@ -18,8 +18,9 @@ use crate::types::PhpType;
 use super::super::super::context::FunctionContext;
 use super::super::{
     class_method_already_emitted, direct_call_stack_pad_bytes, emit_call_arg_temp_cleanups,
-    emit_ref_arg_writebacks_guarding_result,
-    materialize_method_call_args_with_receiver_reg_and_refs, store_compiled_call_result,
+    emit_ref_arg_writebacks_guarding_result, emit_resolved_method_call, instance_method_overrides,
+    materialize_method_call_args_with_receiver_reg_and_refs, resolve_method_call_target,
+    store_compiled_call_result, MethodCallTarget,
 };
 use crate::codegen::{CodegenIrError, Result};
 
@@ -32,6 +33,8 @@ struct InstanceMethodExprCallTarget {
     ref_params: Vec<bool>,
     return_ty: PhpType,
     by_ref_return: bool,
+    /// Runtime-class dispatch, present when a subclass overrides the method.
+    dynamic: Option<MethodCallTarget>,
 }
 
 /// Lowers `($fn)(...)` when `$fn` is a stored instance-method first-class callable.
@@ -59,7 +62,7 @@ fn lower_instance_method_callable_call(
     callable: ValueId,
     owner: &str,
 ) -> Result<()> {
-    let target = instance_method_expr_call_target(ctx, callable, owner)?;
+    let target = instance_method_expr_call_target(ctx, callable, inst.operands.len(), owner)?;
     let visible_args = inst.operands.iter().skip(1).copied().collect::<Vec<_>>();
     let mut operands = Vec::with_capacity(visible_args.len() + 1);
     operands.push(target.receiver);
@@ -87,7 +90,10 @@ fn lower_instance_method_callable_call(
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
-    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    match &target.dynamic {
+        Some(dynamic) => emit_resolved_method_call(ctx, dynamic)?,
+        None => abi::emit_call_label(ctx.emitter, &target.entry_label),
+    }
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     store_compiled_call_result(ctx, inst, &target.return_ty, target.by_ref_return)?;
@@ -99,6 +105,7 @@ fn lower_instance_method_callable_call(
 fn instance_method_expr_call_target(
     ctx: &FunctionContext<'_>,
     value: ValueId,
+    operand_count: usize,
     owner: &str,
 ) -> Result<InstanceMethodExprCallTarget> {
     let source = expr_callable_source_instruction(ctx, value, owner)?;
@@ -172,7 +179,12 @@ fn instance_method_expr_call_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized_class);
-    if !class_method_already_emitted(ctx, impl_class, &method_key, false) {
+    let dynamic = if instance_method_overrides(ctx, normalized_class, &method_key).is_empty() {
+        None
+    } else {
+        Some(resolve_method_call_target(ctx, normalized_class, &method_key, operand_count)?)
+    };
+    if dynamic.is_none() && !class_method_already_emitted(ctx, impl_class, &method_key, false) {
         return Err(CodegenIrError::unsupported(format!(
             "{} receiver-bound callable '{}' without emitted EIR method body",
             owner,
@@ -193,6 +205,7 @@ fn instance_method_expr_call_target(
         ref_params,
         return_ty: sig.return_type.clone(),
         by_ref_return: sig.by_ref_return,
+        dynamic,
     })
 }
 

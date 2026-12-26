@@ -27,14 +27,15 @@ use crate::types::{FunctionSig, PhpType};
 use super::super::context::FunctionContext;
 use super::super::shared_state::RuntimeInstanceMethodDescriptorTemplate;
 use super::{
-    class_method_already_emitted, class_method_body_exists, direct_call_stack_pad_bytes,
+    class_method_already_emitted, direct_call_stack_pad_bytes,
     emit_call_arg_temp_cleanups, emit_direct_resolved_method_call,
-    emit_instance_method_descriptor_entry_wrapper, emit_ref_arg_writebacks_guarding_result,
+    emit_instance_method_descriptor_entry_wrapper, emit_receiver_bound_method_descriptor,
+    emit_ref_arg_writebacks_guarding_result,
     emit_runtime_builtin_wrapper_inline, emit_runtime_builtin_invoker_inline,
     emit_runtime_callable_invoker_inline,
     emit_runtime_callable_invoker_in_class,
     emit_runtime_callable_invoker_with_string_owner,
-    emit_runtime_descriptor_with_receiver_capture, emit_runtime_extern_wrapper_inline,
+    emit_runtime_extern_wrapper_inline,
     emit_static_method_descriptor_entry_wrapper, expect_operand, function_signature_from_eir,
     materialize_direct_call_args, materialize_method_call_args_with_receiver_reg_and_refs,
     runtime_builtin_wrapper_sig, store_compiled_call_result,
@@ -1740,27 +1741,15 @@ pub(super) fn emit_invokable_object_descriptor_value(
         .get(method_key)
         .cloned()
         .unwrap_or_else(|| normalized_class.clone());
-    if !class_method_body_exists(ctx, &impl_class, method_key) {
-        return Err(CodegenIrError::unsupported(format!(
-            "{} for invokable object '{}' without emitted __invoke body",
-            op_name, normalized_class
-        )));
-    }
-
-    let receiver_ty = PhpType::Object(normalized_class.clone());
-    let template = runtime_instance_method_descriptor_template(
+    emit_receiver_bound_method_descriptor(
         ctx,
+        receiver,
         &normalized_class,
         "__invoke",
         method_key,
         &impl_class,
         &sig,
-    )?;
-    emit_runtime_descriptor_with_receiver_capture(
-        ctx,
-        &template.descriptor_label,
-        receiver,
-        &receiver_ty,
+        &format!("{} for invokable object '{}'", op_name, normalized_class),
     )
 }
 
@@ -1782,7 +1771,7 @@ pub(super) fn declared_method_name(
 /// Returns one module-wide static descriptor template for a public instance method.
 /// Receiver objects are captured into runtime copies, so the wrapper, invoker, and
 /// immutable descriptor header can be shared by every dynamic call site.
-fn runtime_instance_method_descriptor_template(
+pub(super) fn runtime_instance_method_descriptor_template(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     method_name: &str,
@@ -2804,13 +2793,29 @@ fn emit_branch_if_runtime_array_instance_mismatch(
 }
 
 /// Branches unless saved mixed slots match a public static-method callable case.
+///
+/// The receiver slot names the class either as a string or through an object of exactly that
+/// class: `[$object, 'staticMethod']`, which `$object::staticMethod()` also lowers to, selects
+/// the method of the object's runtime class.
 fn emit_branch_if_mixed_static_case_mismatch(
     ctx: &mut FunctionContext<'_>,
     case: &callable_dispatch::RuntimeStaticMethodCallableCase,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_STRING, next_label);
     emit_branch_if_stack_tag_mismatch(ctx, MIXED_METHOD_TAG_OFFSET, MIXED_TAG_STRING, next_label);
+    // An alias row repeats its class under the written name, which is no class of its own.
+    let class_id = ctx.module.class_infos.get(&case.class_name).map(|info| info.class_id);
+    let class_matched = ctx.next_label("callable_array_static_class_match");
+    if let Some(class_id) = class_id {
+        let not_object = ctx.next_label("callable_array_static_not_object");
+        emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_OBJECT, &not_object);
+        emit_branch_if_saved_receiver_class_id_mismatch(
+            ctx, class_id, MIXED_RECEIVER_PAYLOAD_OFFSET, next_label,
+        );
+        abi::emit_jump(ctx.emitter, &class_matched);
+        ctx.emitter.label(&not_object);
+    }
+    emit_branch_if_stack_tag_mismatch(ctx, MIXED_RECEIVER_TAG_OFFSET, MIXED_TAG_STRING, next_label);
     emit_branch_if_static_class_string_mismatch(
         ctx,
         MIXED_RECEIVER_PAYLOAD_OFFSET,
@@ -2818,6 +2823,7 @@ fn emit_branch_if_mixed_static_case_mismatch(
         &case.class_name,
         next_label,
     );
+    ctx.emitter.label(&class_matched);
     emit_branch_if_stack_string_mismatch(
         ctx,
         MIXED_METHOD_PAYLOAD_OFFSET,
@@ -3159,7 +3165,7 @@ fn emit_runtime_receiver_descriptor(
 }
 
 /// Emits the fatal path for runtime callable arrays without a matching method.
-fn emit_runtime_callable_array_no_match_abort(ctx: &mut FunctionContext<'_>) {
+pub(super) fn emit_runtime_callable_array_no_match_abort(ctx: &mut FunctionContext<'_>) {
     let (message_label, message_len) = ctx
         .data
         .add_string(b"Fatal error: callable array did not resolve to an invokable target\n");
