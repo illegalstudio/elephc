@@ -80,7 +80,8 @@ final class __ElephcPgSocketStream {
     private static array $ids = [];
 
     public static function open(int $key): mixed {
-        $ticket = ++self::$next;
+        self::$next = self::$next + 1;
+        $ticket = self::$next;
         $path = "elephc-pg-socket://" . $key . "/" . $ticket;
         self::$pending = $path;
         try {

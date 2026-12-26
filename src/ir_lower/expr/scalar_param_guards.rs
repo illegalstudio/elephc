@@ -596,7 +596,7 @@ pub(super) fn guard_scalar_param(
     // PHP's "called in" names the line where the call starts, not the argument's line. An
     // internal method's refusal (`Exception::__construct()`, a URI method under
     // `strict_types=1`) has no such suffix.
-    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    let line = ctx.call_site_span.unwrap_or(span).reported_line();
     let prefix = guard_message_prefix(&guard_callee_label(ctx, &callable), sig, index, &declared);
     let suffix = if is_internal_uri_callee(&callable) || is_internal_class_callee(ctx, &callable) {
         format!(" given{dispatch}")

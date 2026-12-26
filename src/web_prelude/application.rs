@@ -11,7 +11,10 @@
 //! - Request environment population follows source/autoload demand; bootstrap keeps its full copy.
 
 use crate::parser::ast::{CType, Program, Stmt, StmtKind};
-use crate::synthetic_class::{e_bool, e_call, e_static_call, e_var, extern_fn, function, s_expr};
+use crate::source::SourceMode;
+use crate::synthetic_class::{
+    e_bool, e_call, e_static_call, e_var, extern_fn, function, prelude_declarations, s_expr,
+};
 use super::PhpVersion;
 
 /// Names of the three generated no-argument C-compatible lifecycle callbacks.
@@ -21,26 +24,27 @@ pub(crate) const SHUTDOWN: &str = "__elephc_web_application_shutdown";
 /// Roots the ordinary PHP options update called by the native four-argument adapter.
 pub(crate) const CONTEXT_OPTION: &str = "__elephc_web_application_context_option";
 
-/// Ordinary PHP contract shared with interpreter-specific entry points.
-pub(crate) const CONTRACT_SOURCE: &str = include_str!("application/contract.php");
-/// Native adapter source, also consumed directly by the prelude signature audit.
-pub(crate) const ADAPTER_SOURCE: &str = include_str!("application/adapter.php");
+mod adapter;
+mod contract;
 
 #[cfg(test)]
 mod tests;
 
-/// Parses only repository-owned ordinary PHP contracts and adapter declarations.
+/// Builds the portable contract and its native adapter, as ordinary PHP declarations.
 pub(crate) fn declarations() -> Program {
-    let mut program = Vec::new();
-    for source in [CONTRACT_SOURCE, ADAPTER_SOURCE] {
-        let tokens = crate::lexer::tokenize(source).expect("valid application prelude tokens");
-        // A repository-owned prelude: it must not record parameter lines over the entry's.
-        let parsed = crate::parser::stmt::params::without_recording_param_lines(|| {
-            crate::parser::parse(&tokens)
-        });
-        program.extend(parsed.expect("valid application prelude"));
-    }
-    program
+    prelude_declarations(SourceMode::Php, || {
+        let mut program = vec![contract::namespace(), adapter::namespace()];
+        program.extend(adapter::functions());
+        program
+    })
+}
+
+/// Returns the PHP reference of the declarations as one source.
+#[cfg(test)]
+pub(crate) fn reference_source() -> String {
+    let adapter = include_str!("../../tests/fixtures/preludes/web_application_adapter.php");
+    let contract = include_str!("application/contract.php");
+    format!("{contract}\n{}", adapter.replacen("<?php", "", 1))
 }
 
 /// Installs declarations and moves request preparation into its own ordinary PHP function.

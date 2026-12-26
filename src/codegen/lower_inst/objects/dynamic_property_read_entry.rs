@@ -163,14 +163,29 @@ pub(super) fn emit_property_warning_fragment(ctx: &mut FunctionContext<'_>, byte
 /// The runtime writer owns the ` in FILE on line N` suffix so the same buffer can also hand a
 /// user error handler the message without it. The producer only records where the statement is;
 /// appending the suffix here would duplicate it in the default output.
+///
+/// Line 0 is a write in compiler-built code, such as a prelude's `__unserialize()`. PHP reports
+/// it at the user's call, which the entering call site already published, so nothing replaces it.
 pub(super) fn emit_property_warning_location(ctx: &mut FunctionContext<'_>, line: u32) {
+    let shared = crate::codegen::shared_literal_property_write::receives_source_line(ctx);
+    if line == 0 && !shared {
+        return;
+    }
     let scratch = abi::symbol_scratch_reg(ctx.emitter);
+    let keep = ctx.next_label("property_warning_site_kept");
+    if shared {
+        crate::codegen::shared_literal_property_write::emit_source_line(ctx, scratch, line);
+        abi::emit_branch_if_zero_wide(ctx.emitter, scratch, &keep);
+    }
     abi::emit_symbol_address(ctx.emitter, scratch, "_script_source_file");
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file", 0);
     abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
     crate::codegen::shared_literal_property_write::emit_source_line(ctx, scratch, line);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
+    if shared {
+        ctx.emitter.label(&keep);
+    }
 }
 
 /// Answers an `isset()`/`empty()` probe that found no property.

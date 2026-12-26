@@ -62,7 +62,7 @@ pub(crate) mod oracle;
 use crate::names::{Name, NameKind};
 use crate::parser::ast::{
     Attribute, AttributeGroup, BinOp, CType, CastType, CatchClause, ClassConst, ClassMethod,
-    ClassProperty, Expr, ExprKind, ExternParam, Program, PropertyHooks, StaticReceiver, Stmt,
+    ClassProperty, Expr, ExprKind, ExternParam, MagicConstant, Program, PropertyHooks, StaticReceiver, Stmt,
     StmtKind, TypeExpr, Visibility,
 };
 use crate::source::{SourceMode, SourceProfile};
@@ -109,6 +109,42 @@ pub fn internal_declarations(build: impl FnOnce() -> Program) -> Program {
     // here: a built prelude declares no `strict_types=1`, so it must be stamped the way an
     // undeclared file is rather than inheriting whatever the caller was parsing.
     crate::source::with_parse_mode(SourceProfile::new(SourceMode::Internal), build)
+}
+
+/// Builds declarations that take the place of a parsed prelude.
+///
+/// Later passes read a zero line as "one of the compiler's own catalog classes": such a class
+/// refuses surplus constructor arguments and its `array` parameters take the storage of one
+/// call site. A parsed prelude never had that position, so every node built here, the class
+/// declarations included, gets a distinct synthetic span instead.
+///
+/// A class whose span is not a source position is also internal (`ClassInfo::is_internal`),
+/// whatever its mode. Under `SourceMode::Php` the classes stand for ordinary PHP declarations,
+/// so each takes its own position inside the opening tag, where no program can declare a class.
+pub(crate) fn prelude_declarations(mode: SourceMode, build: impl FnOnce() -> Program) -> Program {
+    /// Positions the classes of `program`, which `class()` leaves at the catalog position.
+    fn position_classes(program: &mut [Stmt], mode: SourceMode, next_col: &mut u32) {
+        for stmt in program {
+            match &mut stmt.kind {
+                StmtKind::ClassDecl { .. } if stmt.span == Span::dummy() => {
+                    stmt.span = if mode == SourceMode::Php {
+                        *next_col += 1;
+                        assert!(*next_col <= 5, "a built PHP prelude has too many classes");
+                        Span::new(1, *next_col)
+                    } else {
+                        Span::synthetic()
+                    };
+                }
+                StmtKind::NamespaceBlock { body, .. } => position_classes(body, mode, next_col),
+                _ => {}
+            }
+        }
+    }
+    let mut program =
+        crate::source::with_parse_mode(SourceProfile::new(mode), || with_synthetic_spans(build));
+    // Column 1 is `ZipArchive`'s (`crate::zip_prelude`).
+    position_classes(&mut program, mode, &mut 1);
+    program
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +475,11 @@ pub fn e_assign(target: Expr, value: Expr) -> Expr {
     crate::parser::expr::plain_assignment_expression(target, value, Span::synthetic())
 }
 
+/// `__FUNCTION__`, replaced by the enclosing function's name once every declaration is in place.
+pub fn e_function_name() -> Expr {
+    Expr::new(ExprKind::MagicConstant(MagicConstant::Function), node_span())
+}
+
 /// A reference to a global constant (`PHP_INT_MIN`, `STDERR`, …).
 pub fn e_const(name: &str) -> Expr {
     Expr::new(
@@ -508,12 +549,12 @@ pub fn e_not(value: Expr) -> Expr {
 
 /// `@value` — evaluates `value` while suppressing PHP diagnostics.
 pub fn e_error_suppress(value: Expr) -> Expr {
-    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
+    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), node_span())
 }
 
 /// `clone value`.
 pub fn e_clone(value: Expr) -> Expr {
-    Expr::new(ExprKind::Clone(Box::new(value)), Span::dummy())
+    Expr::new(ExprKind::Clone(Box::new(value)), node_span())
 }
 
 /// `@value`, PHP's error-suppression operator.
@@ -522,7 +563,7 @@ pub fn e_clone(value: Expr) -> Expr {
 /// diagnostic — the session module's cookie and cache-header emission, which php silently skips
 /// once the response has started instead of warning like a user `header()` call would.
 pub fn e_suppress(value: Expr) -> Expr {
-    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), Span::dummy())
+    Expr::new(ExprKind::ErrorSuppress(Box::new(value)), node_span())
 }
 
 /// `-value`, the unary minus.
@@ -588,17 +629,17 @@ pub fn e_post_inc(name: &str) -> Expr {
 
 /// `++$name` in expression position; the expression evaluates to the incremented value.
 pub fn e_pre_inc(name: &str) -> Expr {
-    Expr::new(ExprKind::PreIncrement(name.to_string()), Span::dummy())
+    Expr::new(ExprKind::PreIncrement(name.to_string()), node_span())
 }
 
 /// `$name--` in expression position.
 pub fn e_post_dec(name: &str) -> Expr {
-    Expr::new(ExprKind::PostDecrement(name.to_string()), Span::dummy())
+    Expr::new(ExprKind::PostDecrement(name.to_string()), node_span())
 }
 
 /// `--$name` in expression position; the expression evaluates to the decremented value.
 pub fn e_pre_dec(name: &str) -> Expr {
-    Expr::new(ExprKind::PreDecrement(name.to_string()), Span::dummy())
+    Expr::new(ExprKind::PreDecrement(name.to_string()), node_span())
 }
 
 /// A list array literal `[a, b, c]`.
@@ -772,7 +813,7 @@ pub fn e_expr_call(callee: Expr, args: Vec<Expr>) -> Expr {
             callee: Box::new(callee),
             args,
         },
-        Span::dummy(),
+        node_span(),
     )
 }
 
@@ -789,6 +830,7 @@ pub struct ClosureBuilder {
     body: Vec<Stmt>,
     captures: Vec<String>,
     capture_refs: Vec<String>,
+    is_arrow: bool,
 }
 
 /// Starts a closure literal with no parameters, no captures and an empty body.
@@ -799,7 +841,16 @@ pub fn closure() -> ClosureBuilder {
         body: Vec::new(),
         captures: Vec::new(),
         capture_refs: Vec::new(),
+        is_arrow: false,
     }
+}
+
+/// `fn() => value`. The variables the value reads from the enclosing scope are named with
+/// `captures`: the parser infers them, a builder has to list them.
+pub fn arrow(value: Expr) -> ClosureBuilder {
+    let mut builder = closure().body(vec![s_return(value)]);
+    builder.is_arrow = true;
+    builder
 }
 
 impl ClosureBuilder {
@@ -862,7 +913,7 @@ impl ClosureBuilder {
                 variadic_type: None,
                 return_type: self.return_type,
                 body: self.body,
-                is_arrow: false,
+                is_arrow: self.is_arrow,
                 is_static: false,
                 by_ref_return: false,
                 captures: self.captures,
@@ -949,7 +1000,7 @@ pub fn s_static_prop_array_assign(
 /// one index (`Class::$prop[$a][$b] = <value>`, `$x[$a][$b] = <value>`): the parser's
 /// `NestedArrayAssign`, whose target is the full `ArrayAccess` chain.
 pub fn s_nested_array_assign(target: Expr, value: Expr) -> Stmt {
-    Stmt::new(StmtKind::NestedArrayAssign { target, value }, Span::dummy())
+    Stmt::new(StmtKind::NestedArrayAssign { target, value }, node_span())
 }
 
 /// `self::$prop[<index>] = <value>;` in statement position.
@@ -964,7 +1015,7 @@ pub fn s_self_static_prop_array_assign(property: &str, index: Expr, value: Expr)
             index,
             value,
         },
-        Span::dummy(),
+        node_span(),
     )
 }
 
@@ -976,7 +1027,7 @@ pub fn s_self_static_prop_array_push(property: &str, value: Expr) -> Stmt {
             property: property.to_string(),
             value,
         },
-        Span::dummy(),
+        node_span(),
     )
 }
 
@@ -1085,7 +1136,7 @@ pub fn s_array_assign(array: &str, index: Expr, value: Expr) -> Stmt {
 
 /// Builds a parser-generated synthetic statement group (nested append lowering).
 pub fn s_synthetic(body: Vec<Stmt>) -> Stmt {
-    Stmt::new(StmtKind::Synthetic(body), Span::dummy())
+    Stmt::new(StmtKind::Synthetic(body), node_span())
 }
 
 /// `global $name;` — imports a global variable into the current function scope.
@@ -2553,6 +2604,18 @@ impl ClassBuilder {
             span: node_span(),
             attributes: Vec::new(),
         });
+        self
+    }
+
+    /// Marks the most recently added property as promoted from a constructor parameter.
+    ///
+    /// The parameter and its assignment stay in the constructor, as the parser leaves them.
+    /// Panics when no property was added yet.
+    pub fn promoted(mut self) -> Self {
+        self.properties
+            .last_mut()
+            .expect("promoted() needs a property to mark")
+            .is_promoted = true;
         self
     }
 

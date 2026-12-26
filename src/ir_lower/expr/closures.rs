@@ -346,7 +346,7 @@ pub(super) fn lower_closure_with_context(
         })
         .collect::<Vec<_>>();
     let name = ctx.next_closure_name();
-    ctx.register_closure_display_name(&name, expr.span.line);
+    ctx.register_closure_display_name(&name, expr.span.reported_line());
     if let Some(display) = ctx.peek_closure_display_name(&name) {
         super::scalar_param_guards::register_closure_param_lines(&display, expr.span);
     }

@@ -287,7 +287,7 @@ fn bind_boxed_spread_args(
                 let missing = ctx.builder.create_named_block("spread.arity.missing", Vec::new());
                 conditional(ctx, ready.value, ok, missing);
                 ctx.builder.position_at_end(missing);
-                let line = ctx.call_site_span.unwrap_or(span).line;
+                let line = ctx.call_site_span.unwrap_or(span).reported_line();
                 let file = ctx.source_path().unwrap_or("unknown").to_string();
                 let text = |text: String| Expr::new(ExprKind::StringLiteral(text), span);
                 let concat = |left: Expr, right: Expr| Expr::new(ExprKind::BinaryOp {

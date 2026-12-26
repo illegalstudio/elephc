@@ -195,7 +195,7 @@ pub(super) fn set_eval_call_site(ctx: &mut FunctionContext<'_>, inst: &Instructi
     );
     let line = inst
         .span
-        .and_then(|span| i64::try_from(span.line).ok())
+        .and_then(|span| i64::try_from(span.reported_line()).ok())
         .unwrap_or(0);
     abi::emit_load_int_immediate(
         ctx.emitter,
