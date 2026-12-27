@@ -820,9 +820,10 @@ fn runtime_raise_sites_initialize_the_whole_throwable_payload() {
     }
 }
 
-/// The five string-array helpers behind `array_reverse`, `array_merge`, `array_pad`,
-/// `array_chunk` and `shuffle` are emitted for EVERY supported target (`array_diff` is
-/// key-preserving on main through the hash set-operation path and needs no `_str` twin).
+/// The four string-array helpers behind `array_reverse`, `array_merge`, `array_pad` and
+/// `shuffle` are emitted for EVERY supported target. `array_diff` is key-preserving through
+/// the hash set-operation path and `array_chunk` on strings is refused by the AOT layout
+/// gate, so neither needs a `_str` twin.
 ///
 /// Each exists because an indexed `array<string>` stores 16-byte `{pointer, length}` slots that
 /// the 8-byte siblings cannot carry (issue #675). As for `__rt_array_slice_str`, the iOS targets
@@ -841,7 +842,6 @@ fn test_string_array_helpers_are_emitted_for_every_supported_target() {
         "__rt_array_reverse_str",
         "__rt_array_merge_str",
         "__rt_array_pad_str",
-        "__rt_array_chunk_str",
     ];
 
     for target in targets {

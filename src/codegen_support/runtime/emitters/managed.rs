@@ -160,7 +160,6 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_array_splice_insert_boxed(emitter);
     arrays::emit_array_splice_insert_unboxed(emitter);
     arrays::emit_array_slice_str(emitter);
-    arrays::emit_array_chunk_str(emitter);
     arrays::emit_array_merge_str(emitter);
     arrays::emit_array_pad_str(emitter);
     arrays::emit_array_reverse_str(emitter);

@@ -114,7 +114,6 @@ mod array_splice;
 mod array_splice_insert;
 mod array_splice_refcounted;
 mod array_slice_str;
-mod array_chunk_str;
 mod array_merge_str;
 mod array_pad_str;
 mod array_reverse_str;
@@ -446,7 +445,6 @@ pub use array_splice_insert::{
 /// Emit array splice helper.
 pub use array_splice_refcounted::emit_array_splice_refcounted;
 pub use array_slice_str::emit_array_slice_str;
-pub use array_chunk_str::emit_array_chunk_str;
 pub use array_merge_str::emit_array_merge_str;
 pub use array_pad_str::emit_array_pad_str;
 pub use array_reverse_str::emit_array_reverse_str;

@@ -570,9 +570,7 @@ pub(super) fn emit_array_pad_length_guard(ctx: &mut FunctionContext<'_>) {
 
 /// Returns the helper that matches the chunk source element ownership representation.
 pub(super) fn array_chunk_runtime_helper(source_elem_ty: &PhpType) -> &'static str {
-    if source_elem_ty == &PhpType::Str {
-        "__rt_array_chunk_str"
-    } else if source_elem_ty.is_refcounted() {
+    if source_elem_ty.is_refcounted() {
         "__rt_array_chunk_refcounted"
     } else {
         "__rt_array_chunk"
