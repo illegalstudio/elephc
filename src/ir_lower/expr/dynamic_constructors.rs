@@ -122,7 +122,7 @@ pub(super) fn lower_new_dynamic_planned_value(
     let name_value = ctx.load_local(&name_temp, Some(expr.span));
     // The late-bound opcode takes positional operands only; the generic one carries names and
     // unpacks in a container that the constructor binds at run time.
-    let names_or_unpacks = args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args);
+    let names_or_unpacks = args.iter().any(is_spread_arg) || crate::types::call_args::has_named_args(args, ctx.semantic_profile);
     let fallback = match static_family {
         Some(family) if !names_or_unpacks => {
             super::scoped_values::lower_late_static_new(ctx, name_value, family, args, expr)
@@ -319,7 +319,7 @@ fn dynamic_new_class_is_planning_candidate(
         // collector (eval, backtraces) is not a declared variadic and keeps the generic path.
         return !crate::func_args::sig_collects_surplus_args(sig)
             && !crate::func_args::sig_has_hidden_argc_param(sig)
-            && !crate::types::call_args::has_named_args(args)
+            && !crate::types::call_args::has_named_args(args, ctx.semantic_profile)
             && !args.iter().any(is_spread_arg)
             && dynamic_new_scalar_guard_is_planned(ctx, class_name, sig, args)
             && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false, ctx.semantic_profile).is_ok();

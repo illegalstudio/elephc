@@ -34,6 +34,7 @@ builtin! {
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::None,
         argument_lowering: BuiltinArgumentLowering::Standard,
+        array_key_input: None,
         callable: BuiltinCallablePolicy::StaticOnly("compiler-internal ArrayObject iterator allocation"),
         lowering: BuiltinLowering::Eir(lower),
     },

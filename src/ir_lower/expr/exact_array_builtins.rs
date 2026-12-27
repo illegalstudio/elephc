@@ -216,7 +216,7 @@ fn lower_splice(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let sig = call_signature(ctx, "array_splice", false)?;
-    let plan = crate::types::call_args::plan_call_args(&sig, args, expr.span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(&sig, args, expr.span, false, false, ctx.semantic_profile).ok()?;
     let mut sources: [Option<usize>; 4] = [None; 4];
     if plan.first_named_pos.is_none() {
         // The planner passes a positional-only call through in source order.

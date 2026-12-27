@@ -212,8 +212,7 @@ fn bind_boxed_spread_args(
         retire_slot(ctx, &value, span);
     }
     // PHP requires every parameter up to the last one without a default.
-    let required = sig.defaults.iter().take(state.slots.len())
-        .rposition(Option::is_none).map_or(0, |last| last + 1);
+    let required = crate::types::call_args::required_param_count(sig);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
     if !hidden && (!user_callee || internal_method.is_some()) {

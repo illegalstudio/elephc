@@ -716,7 +716,8 @@ mod tests {
         );
         let ints = |count: i64| (1..=count).map(Expr::int_lit).collect::<Vec<_>>();
         let collected = |args: &[Expr]| {
-            super::super::planner::plan_call_args(&sig, args, Span::dummy(), false, true)
+            super::super::planner::plan_call_args(&sig, args, Span::dummy(), false, true,
+                elephc_semantics::SemanticProfile::PERMISSIVE)
                 .expect("valid arguments")
                 .possible_variadic_args()
         };

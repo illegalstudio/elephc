@@ -30,8 +30,8 @@ pub(super) fn lower_variadic_builtin_spread(
     expr: &Expr,
 ) -> Option<LoweredValue> {
     if !args.iter().any(is_spread_arg)
-        || crate::types::call_args::has_named_args(args)
-        || crate::types::call_args::expand_planned_positional_spreads(args).is_some()
+        || crate::types::call_args::has_named_args(args, ctx.semantic_profile)
+        || crate::types::call_args::expand_planned_positional_spreads(args, ctx.semantic_profile).is_some()
     {
         return None;
     }
