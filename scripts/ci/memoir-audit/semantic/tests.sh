@@ -36,3 +36,39 @@ probe 'mir] unreleased' "$opaque fn f(){let _=runtime_opaque_owner::publish_regi
 probe hir 'use std::vec::Vec as Storage; unsafe fn f(p:*mut u8){let _=Storage::from_raw_parts(p,0,1);}' elephc_magician
 probe hir 'fn f(s:std::ffi::CString){let _=s.into_raw();}' elephc_magician
 probe pointer 'struct S{n:i32} unsafe fn f(p:*mut S){(*p).n=1;}' elephc_magician
+# Generate matched controls, dropped releases and double releases for each alias shape.
+for shape in \
+    'let s=(0,p);let q=s.1;' \
+    'struct S{data:*mut u8}let a=S{data:p};let b=a;let q=b.data;' \
+    'let a=(Some(p),);let Some(q)=a.0 else{return};' \
+    'let a=[p];let q=a[0];' \
+    'let r=&p;let q=*r;' \
+    'let mut q=0 as *mut u8;let r=&mut q;*r=p;'
+do
+    probe pass "$helpers fn f(){let p=make();$shape retire(q)}"
+    probe 'mir] unreleased' "$helpers fn f(){let p=make();$shape let _=q;}"
+    probe 'mir] double' "$helpers fn f(){let p=make();$shape retire(q);retire(p)}"
+done
+for invoke in \
+    'let cb:fn(*mut u8)=retire;cb(p);' \
+    'let cb=|x|retire(x);cb(p);' \
+    'let cb=||retire(p);cb();' \
+    'let cb=move ||retire(p);cb();' \
+    'trait T{fn free(&self,p:*mut u8);}struct S;impl T for S{fn free(&self,p:*mut u8){retire(p)}}let s:&dyn T=&S;s.free(p);'
+do
+    probe pass "$helpers fn f(){let p=make();$invoke}"
+    probe 'mir] double' "$helpers fn f(){let p=make();$invoke retire(p);}"
+done
+probe unknown "$helpers fn f(cb:fn(*mut u8)){let p=make();cb(p);retire(p)}"
+probe unknown "$helpers fn f(i:usize){let p=make();let a=[p];let q=a[i];retire(p)}"
+probe 'mir] unreleased' "$helpers fn f(){let p=make();panic!()}"
+probe 'mir] unreleased' "$helpers fn f(){let guard=String::from(1.to_string());let p=make();panic!()}"
+ffi='unsafe extern "C"{fn elephc_pcntl_exec_new()->*mut u8;fn elephc_pcntl_exec_run(p:*mut u8);fn elephc_pcntl_exec_add_arg(p:*mut u8);}'
+probe pass "$ffi unsafe fn f(){let p=elephc_pcntl_exec_new();elephc_pcntl_exec_add_arg(p);elephc_pcntl_exec_run(p)}" elephc_pcntl
+probe 'mir] borrow after' "$ffi unsafe fn f(){let p=elephc_pcntl_exec_new();elephc_pcntl_exec_run(p);elephc_pcntl_exec_add_arg(p)}" elephc_pcntl
+# A reduced crate still compiles, but must fail its reviewed coverage floor.
+MEMOIR_REPORT=default probe coverage 'pub fn missing_owner_protocol(){}'
+probe unknown "$helpers fn maybe(p:*mut u8,b:bool){if b{panic!()}retire(p)}fn f(b:bool){maybe(make(),b)}"
+probe pass "$helpers fn maybe(p:*mut u8,b:bool){retire(p);if b{panic!()}}fn f(b:bool){maybe(make(),b)}"
+probe 'mir] double' "$helpers fn f(){let p=make();let mut s=(p,);let r=&mut s;retire(r.0);retire(p)}"
+probe pass "$helpers fn f(b:bool){let p=make();let mut cb:fn(*mut u8)=retire;if b{cb=retire}cb(p)}"

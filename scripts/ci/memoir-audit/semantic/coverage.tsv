@@ -1,0 +1,19 @@
+# variant	crate	body	minimum verified sites
+both	elephc_memoir	runtime_opaque_owner::publish	1
+both	elephc_memoir	runtime_opaque_owner::publish_new	1
+both	elephc_memoir	runtime_opaque_owner::publish_registered	1
+both	elephc_memoir	runtime_opaque_owner::reclaim	1
+both	elephc_magician	ffi::context::__elephc_eval_context_new	1
+both	elephc_magician	ffi::context::finish_eval_context	2
+both	elephc_magician	ffi::context::publish_eval_context	1
+both	elephc_magician	ffi::native_catalog::__elephc_eval_context_new_with_native_catalog::{closure#0}	1
+both	elephc_magician	ffi::native_catalog::transient_reflection_context	1
+both	elephc_magician	ffi::scope::__elephc_eval_scope_free	1
+both	elephc_magician	ffi::scope::__elephc_eval_scope_new	1
+both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_add_arguments::{closure#0}	1
+both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_add_environment::{closure#0}	1
+both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_result	4
+both	elephc_magician	interpreter::builtins::regex::engine::Regex::compile	1
+both	elephc_magician	stream_resources::operations::<impl stream_resources::EvalStreamResources>::clone_hash_context	1
+both	elephc_magician	stream_resources::types::EvalHashContext::from_spec	1
+both	elephc_magician	stream_resources::types::EvalHashContext::new	1

@@ -2396,9 +2396,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install isolated compiler driver toolchain
-        run: rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview
+        run: rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview,miri,rust-src
       - name: Verify mutation diagnostics and production crates
         run: scripts/ci/memoir-audit/semantic/check.sh
+      - name: Exercise runtime ownership under Miri and AddressSanitizer
+        run: scripts/ci/memoir-audit/semantic/runtime.sh
 
   security-audit:
     name: RustSec advisory audit

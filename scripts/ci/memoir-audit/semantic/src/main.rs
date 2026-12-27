@@ -104,6 +104,7 @@ impl<'tcx> Visitor<'tcx> for Calls<'tcx> {
                     }
                 }
             }
+            ExprKind::Closure(c) => self.edges.push(c.def_id.to_def_id()),
             ExprKind::MethodCall(..) => {
                 if let Some(def) = self.types.type_dependent_def_id(e.hir_id) {
                     self.check(def, e.span)

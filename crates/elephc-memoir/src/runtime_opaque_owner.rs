@@ -136,6 +136,36 @@ mod tests {
         drop(unsafe { reclaim(pointer) });
     }
 
+    /// Exercise generated registration, transfer and retirement traces under Miri and ASan.
+    #[test]
+    fn generated_opaque_lifetimes() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut live = Vec::new();
+        let mut registry = WeakOpaqueOwners::default();
+        let mut seed = 41_u32;
+        for step in 0..128 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let owner = allocate(DropProbe(Arc::clone(&drops)));
+            live.push(publish_registered(owner, |p| registry.register(p as usize)));
+            if seed % 3 != 0 {
+                let pointer = live.swap_remove(seed as usize % live.len());
+                registry.unregister(pointer as usize);
+                let owner = unsafe { reclaim(pointer) }.unwrap();
+                if seed & 4 != 0 {
+                    live.push(publish_registered(owner, |p| registry.register(p as usize)));
+                }
+            }
+            assert_eq!(registry.snapshot().len(), live.len());
+            assert_eq!(drops.load(Ordering::SeqCst) + live.len(), step + 1);
+        }
+        for pointer in live {
+            registry.unregister(pointer as usize);
+            drop(unsafe { reclaim(pointer) });
+        }
+        assert!(registry.snapshot().is_empty());
+        assert_eq!(drops.load(Ordering::SeqCst), 128);
+    }
+
     /// A null ABI handle does not fabricate an owner.
     #[test]
     fn null_pointer_has_no_owner() {

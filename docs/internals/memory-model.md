@@ -263,23 +263,50 @@ Magician and Memoir libraries. It also checks Magician with curl enabled and
 Memoir in runtime-only mode. To reproduce it from the workspace root, run
 
 ```bash
-rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview
+rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview,miri,rust-src
 scripts/ci/memoir-audit/semantic/check.sh
+scripts/ci/memoir-audit/semantic/runtime.sh
 ```
 
 The driver follows raw Box and opaque handle publication through MIR copies,
-casts, direct calls, branches and explicit cleanup edges. It reports outstanding
-owners on exit, repeated retirement and dereferences of retired locals. Local
-function summaries carry fresh returns, forwarded arguments and arguments
-consumed on all normal returns. Analysis stops with a diagnostic if its state
-budget is exceeded. Indirect calls, aggregate fields, implicit unwinding and
-external implementations without contracts remain outside this model.
-The driver and its toolchain are confined to the audit workspace.
+casts, local references, tuple and struct fields, enum payloads and known
+array indices. Each path maintains its own bindings. Copying an aggregate
+copies its tracked fields, while overwriting a field invalidates that field
+and its descendants. Known function pointers, closure arguments and captures
+participate in call summaries. Rust resolves trait calls when the receiver
+can be recovered, including simple concrete types coerced to trait objects.
+
+The contracts distinguish the PCNTL builder allocation, argument and
+environment borrows, adoption into a foreign owner, transfer to the run
+operation and explicit release. Summaries distinguish normal returns from
+unwind paths that can leave an argument unconsumed. The driver visits
+explicit cleanup blocks and checks for live owners at implicit unwind exits.
+Analysis stops with a diagnostic if its state budget is exceeded.
+
+The coverage report counts distinct modeled MIR sites by function and span.
+A violation blocks CI. An unknown, such as a tracked owner passed to an
+unresolved callback, also blocks CI unless its crate, body, line, column
+and reason have an exact entry with a review justification in `unknown.tsv`.
+CI rejects stale exceptions. The reviewed floors in `coverage.tsv` apply
+per function and feature variant. Check the `memoir-site` lines before
+changing a floor when a function moves or a protocol changes.
+
+A verified site passed the modeled checks on the explored paths. The
+inventory covers the selected ownership protocols, not every memory access.
+Arbitrary heap containers, pointer arithmetic, external code and unknown
+dispatch targets can still hide aliases outside the model. The driver
+runs only during the audit. Separate Miri and AddressSanitizer runs exercise
+the opaque owner tests, including generated sequences of registration,
+republication and retirement. Instrumented objects stay in an isolated
+target directory.
 
 The `memoir_flow` library tests check the call operand guard stack across
 a branching EIR fixture before and after optimization. They also trace
 `popen` and `opendir` handles through register and stack moves to table
-publication or close on all supported targets. These focused checks cover
+publication or close on all supported targets. The assembly worklist visits
+both unlink paths and the backward search loop, keeping register and stack
+state separate at branches. Mutations corrupt the saved handle on the slow
+path as well as the final reload. These focused checks cover
 specific protocols. They do not model arbitrary assembly or all EIR programs.
 
 When changing a lifetime, review each affected backend and exit before

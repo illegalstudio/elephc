@@ -5,17 +5,22 @@
 use rustc_hir::def_id::DefId;
 use rustc_middle::{mir::*, ty::TyCtxt};
 use rustc_span::Span;
+mod coverage;
+mod places;
+use coverage::Coverage;
+use places::{Fact, Slot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
 enum Origin {
     Argument(usize),
+    Capture(usize),
     Fresh(BasicBlock),
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct State {
-    bindings: BTreeMap<Local, Origin>,
+    bindings: BTreeMap<Slot, Fact>,
     live: BTreeSet<Origin>,
     retired: BTreeSet<Origin>,
 }
@@ -25,12 +30,34 @@ struct Effect {
     fresh: bool,
     forwards: Option<usize>,
     consumes: BTreeSet<usize>,
+    captures: BTreeSet<usize>,
+    borrows: BTreeSet<usize>,
+    unwind_before_release: BTreeSet<usize>,
 }
 
 /// Resolve external contracts by crate and definition, never by call-site tokens.
 fn contract(tcx: TyCtxt<'_>, id: DefId) -> Option<Effect> {
     let origin = tcx.crate_name(id.krate);
     let item = tcx.opt_item_name(id)?;
+    // The PCNTL builder crosses the C ABI twice. The run operation also
+    // consumes on failure, while populating argv and env only borrows.
+    if origin.as_str() == "elephc_pcntl" {
+        return match item.as_str() {
+            "elephc_pcntl_exec_new" => Some(Effect {
+                fresh: true,
+                ..Default::default()
+            }),
+            "elephc_pcntl_exec_free" | "elephc_pcntl_exec_run" => Some(Effect {
+                consumes: [0].into(),
+                ..Default::default()
+            }),
+            "elephc_pcntl_exec_add_arg" | "elephc_pcntl_exec_add_env" => Some(Effect {
+                borrows: [0].into(),
+                ..Default::default()
+            }),
+            _ => None,
+        };
+    }
     if !matches!(
         item.as_str(),
         "publish_new" | "publish_registered" | "publish" | "reclaim" | "new" | "into_raw" | "from_raw"
@@ -51,7 +78,12 @@ fn contract(tcx: TyCtxt<'_>, id: DefId) -> Option<Effect> {
         {
             item.as_str() != "reclaim"
         }
-        "elephc_memoir" if path.ends_with("ForeignOpaqueOwner::<T>::new") => false,
+        "elephc_memoir"
+            if path.contains("runtime_foreign_owner::ForeignOpaqueOwner")
+                && matches!(item.as_str(), "new" | "into_raw") =>
+        {
+            item.as_str() == "into_raw"
+        }
         _ => return None,
     };
     Some(Effect {
@@ -62,18 +94,49 @@ fn contract(tcx: TyCtxt<'_>, id: DefId) -> Option<Effect> {
 }
 
 /// Follow copies, casts, direct calls and explicit unwind successors.
-fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report: bool) -> Effect {
+fn analyze(
+    tcx: TyCtxt<'_>,
+    id: DefId,
+    effects: &HashMap<DefId, Effect>,
+    mut coverage: Option<&mut Coverage>,
+) -> Effect {
     let body = tcx.optimized_mir(id);
     let mut initial = State::default();
     for (i, arg) in body.args_iter().enumerate() {
         if body.local_decls[arg].ty.is_raw_ptr() {
-            initial.bindings.insert(arg, Origin::Argument(i));
+            initial
+                .bindings
+                .insert(Slot(arg, vec![]), Fact::Owner(Origin::Argument(i)));
         }
     }
+    if matches!(tcx.def_kind(id), rustc_hir::def::DefKind::Closure) {
+        let local = Local::from_usize(1);
+        let ty = body.local_decls[local].ty;
+        if let rustc_middle::ty::Closure(_, args) = ty.peel_refs().kind() {
+            for (i, capture) in args.as_closure().upvar_tys().iter().enumerate() {
+                if !capture.peel_refs().is_raw_ptr() {
+                    continue;
+                }
+                let mut key = Slot(local, vec![]);
+                if ty.is_ref() {
+                    key = key.field(usize::MAX);
+                }
+                key = key.field(i);
+                if capture.is_ref() {
+                    let pointee = key.field(usize::MAX);
+                    initial.bindings.insert(key, Fact::Address(pointee.clone()));
+                    key = pointee;
+                }
+                initial.bindings.insert(key, Fact::Owner(Origin::Capture(i)));
+            }
+        }
+    }
+    let mut unwind_before_release = BTreeSet::new();
     let mut exits: Option<Effect> = None;
     let mut visited = HashSet::new();
     let mut pending = vec![(START_BLOCK, initial)];
     let mut diagnosed = HashSet::new();
+    let report = coverage.is_some();
     let mut error = |span: Span, reason: &str| {
         if report && diagnosed.insert((span, reason.to_owned())) {
             tcx.dcx()
@@ -90,41 +153,50 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
         }
         let data = &body.basic_blocks[bb];
         for stmt in &data.statements {
+            if let StatementKind::StorageDead(local) = stmt.kind {
+                state.clear(&Slot(local, vec![]));
+            }
             if let StatementKind::Assign(pair) = &stmt.kind {
-                let (dest, rv) = &**pair;
-                let src = match rv {
-                    Rvalue::Use(op, ..) | Rvalue::Cast(_, op, _) => op.place(),
-                    Rvalue::CopyForDeref(p) | Rvalue::Ref(_, _, p) | Rvalue::RawPtr(_, p) => Some(*p),
-                    _ => None,
-                };
-                for p in [src, Some(*dest)].into_iter().flatten() {
-                    if p.is_indirect()
-                        && state
-                            .bindings
-                            .get(&p.local)
-                            .is_some_and(|o| state.retired.contains(o))
+                if let Err(reason) = state.assign(tcx, body, pair.0, &pair.1) {
+                    if reason == "use after release" {
+                        error(stmt.source_info.span, reason);
+                    } else if !state.live.is_empty()
+                        && let Some(c) = coverage.as_deref_mut()
                     {
-                        error(stmt.source_info.span, "use after release");
-                    }
-                }
-                if let Some(local) = dest.as_local() {
-                    let value = src
-                        .and_then(|p| p.as_local())
-                        .and_then(|l| state.bindings.get(&l).copied());
-                    state.bindings.remove(&local);
-                    if let Some(v) = value {
-                        state.bindings.insert(local, v);
+                        c.gap(tcx, id, stmt.source_info.span, reason);
                     }
                 }
             }
         }
         let term = data.terminator();
         let span = term.source_info.span;
+        // An exceptional exit can bypass a release guaranteed on all normal returns.
+        let outstanding = |state: &State, acc: &mut BTreeSet<usize>| {
+            for i in 0..body.arg_count {
+                if !state.retired.contains(&Origin::Argument(i)) {
+                    acc.insert(i);
+                }
+            }
+        };
+        if matches!(term.kind, TerminatorKind::UnwindResume)
+            || (!matches!(term.kind, TerminatorKind::Call { .. })
+                && matches!(term.unwind(), Some(UnwindAction::Continue)))
+        {
+            outstanding(&state, &mut unwind_before_release);
+        }
         match &term.kind {
+            TerminatorKind::SwitchInt { discr, targets } => {
+                if let Some(key) = discr.place().and_then(|p| state.slot(p).ok())
+                    && let Some(Fact::Number(n)) = state.bindings.get(&key)
+                {
+                    pending.push((targets.target_for_value(*n), state));
+                    continue;
+                }
+            }
             TerminatorKind::Return | TerminatorKind::UnwindResume => {
                 let returning = matches!(term.kind, TerminatorKind::Return);
                 let result = if returning {
-                    state.bindings.get(&RETURN_PLACE).copied()
+                    state.owner(&Slot(RETURN_PLACE, vec![]))
                 } else {
                     None
                 };
@@ -144,6 +216,19 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
                             Some(Origin::Argument(i)) => Some(i),
                             _ => None,
                         },
+                        borrows: BTreeSet::new(),
+                        unwind_before_release: BTreeSet::new(),
+                        captures: state
+                            .retired
+                            .iter()
+                            .filter_map(|o| {
+                                if let Origin::Capture(i) = o {
+                                    Some(*i)
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect(),
                         consumes: state
                             .retired
                             .iter()
@@ -158,6 +243,7 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
                         if old.forwards != out.forwards {
                             old.forwards = None
                         }
+                        old.captures.retain(|i| out.captures.contains(i));
                         old.consumes.retain(|i| out.consumes.contains(i));
                     } else {
                         exits = Some(out)
@@ -171,19 +257,111 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
                 target,
                 ..
             } => {
-                let callee = func.const_fn_def().map(|(def, _)| def);
+                let indirect = func.place().and_then(|p| state.slot(p).ok()).and_then(|k| {
+                    match state.bindings.get(&k) {
+                        Some(Fact::Function(f)) => Some(*f),
+                        _ => None,
+                    }
+                });
+                let mut callee = func.const_fn_def().map(|(def, _)| def).or(indirect);
+                let keys: Vec<_> = args
+                    .iter()
+                    .map(|arg| {
+                        arg.node.place().and_then(|p| match state.slot(p) {
+                            Ok(k) => Some(k),
+                            Err(reason) => {
+                                if reason == "use after release" {
+                                    error(span, reason);
+                                }
+                                None
+                            }
+                        })
+                    })
+                    .collect();
+                let mut closure = false;
+                if let Some((def, types)) = func.const_fn_def()
+                    && tcx.trait_of_assoc(def).is_some()
+                {
+                    let types = if let Some(Fact::Concrete(receiver)) =
+                        keys.first().and_then(|k| state.bindings.get(k.as_ref()?))
+                        && let Some(rustc_middle::ty::GenericArgKind::Type(ty)) =
+                            types.first().map(|a| a.kind())
+                        && ty.is_trait()
+                    {
+                        tcx.mk_args_from_iter(
+                            std::iter::once(
+                                rustc_middle::ty::Ty::new_adt(tcx, tcx.adt_def(*receiver), tcx.mk_args(&[]))
+                                    .into(),
+                            )
+                            .chain(types.iter().skip(1)),
+                        )
+                    } else {
+                        types
+                    };
+                    if let Some(rustc_middle::ty::GenericArgKind::Type(ty)) = types.first().map(|a| a.kind())
+                        && let rustc_middle::ty::Closure(f, ..) = ty.kind()
+                    {
+                        callee = Some(*f);
+                        closure = true;
+                    } else if let Ok(Some(instance)) = rustc_middle::ty::Instance::try_resolve(
+                        tcx,
+                        rustc_middle::ty::TypingEnv::post_analysis(tcx, id),
+                        def,
+                        types,
+                    ) {
+                        callee = Some(instance.def_id());
+                    }
+                }
                 let effect = callee.and_then(|def| effects.get(&def));
                 let actual = |i: usize| {
-                    args.get(i)?
-                        .node
-                        .place()?
-                        .as_local()
-                        .and_then(|l| state.bindings.get(&l).copied())
+                    if closure && i > 0 {
+                        return state.owner(&keys.get(1)?.as_ref()?.field(i - 1));
+                    }
+                    state.owner(keys.get(i)?.as_ref()?)
                 };
+                if let Some(c) = coverage.as_deref_mut() {
+                    if effect.is_some() {
+                        c.record(id, span);
+                    } else if keys.iter().flatten().any(|k| state.carries(k)) && !state.live.is_empty() {
+                        let reason = callee
+                            .map(|d| format!("uncontracted call {}", tcx.def_path_str(d)))
+                            .unwrap_or_else(|| "unresolved callback".to_owned());
+                        c.gap(tcx, id, span, &reason);
+                    }
+                }
                 let result = effect.and_then(|e| e.forwards).and_then(actual);
+                let bypassed = effect
+                    .into_iter()
+                    .flat_map(|e| e.unwind_before_release.iter())
+                    .filter_map(|&i| actual(i))
+                    .filter(|o| !state.retired.contains(o))
+                    .collect::<Vec<_>>();
                 if let Some(e) = effect {
-                    for &i in &e.consumes {
-                        if let Some(o) = actual(i) {
+                    for &i in &e.borrows {
+                        if actual(i).is_some_and(|o| state.retired.contains(&o)) {
+                            error(span, "borrow after release");
+                        }
+                    }
+                    let captured = |i: usize| {
+                        let mut key = keys.first()?.as_ref()?;
+                        if let Some(Fact::Address(addr)) = state.bindings.get(key) {
+                            key = addr;
+                        }
+                        let field = key.field(i);
+                        if let Some(Fact::Address(addr)) = state.bindings.get(&field) {
+                            state.owner(addr)
+                        } else {
+                            state.owner(&field)
+                        }
+                    };
+                    let releases = e
+                        .consumes
+                        .iter()
+                        .map(|&i| actual(i))
+                        .chain(e.captures.iter().map(|&i| captured(i)))
+                        .collect::<Vec<_>>();
+                    for retired in releases {
+                        if let Some(o) = retired {
                             if !state.retired.insert(o) {
                                 error(span, "double release");
                             }
@@ -191,13 +369,44 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
                         }
                     }
                 }
+                let mut exceptional = state.clone();
+                for origin in bypassed {
+                    exceptional.retired.remove(&origin);
+                    if matches!(origin, Origin::Fresh(_)) {
+                        exceptional.live.insert(origin);
+                    }
+                }
+                if matches!(term.unwind(), Some(UnwindAction::Continue))
+                    && (!exceptional.live.is_empty() || body.arg_count > 0)
+                    && !callee.is_some_and(|d| {
+                        d.is_local()
+                            && tcx.is_mir_available(d)
+                            && tcx.optimized_mir(d).basic_blocks.iter().all(|block| {
+                                !matches!(block.terminator().unwind(), Some(UnwindAction::Continue))
+                                    && !matches!(block.terminator().kind, TerminatorKind::UnwindResume)
+                            })
+                    })
+                {
+                    outstanding(&exceptional, &mut unwind_before_release);
+                    if !exceptional.live.is_empty() && target.is_none() {
+                        error(span, "unreleased manual owner on unwind");
+                    } else if !exceptional.live.is_empty()
+                        && let Some(c) = coverage.as_deref_mut()
+                    {
+                        c.gap(tcx, id, span, "live owner across implicit unwind");
+                    }
+                }
                 for next in term.successors() {
-                    let mut out = state.clone();
+                    let mut out = if Some(next) == *target {
+                        state.clone()
+                    } else {
+                        exceptional.clone()
+                    };
                     if Some(next) == *target {
-                        if let Some(local) = destination.as_local() {
-                            out.bindings.remove(&local);
+                        if let Ok(local) = out.slot(*destination) {
+                            out.clear(&local);
                             if let Some(o) = result {
-                                out.bindings.insert(local, o);
+                                out.bindings.insert(local.clone(), Fact::Owner(o));
                             }
                             if effect.is_some_and(|e| e.fresh) {
                                 // Deferred teardown restores an existing ABI lease to its original address.
@@ -214,7 +423,7 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
                                         error(span, "overwritten manual owner");
                                     }
                                     out.retired.remove(&o);
-                                    out.bindings.insert(local, o);
+                                    out.bindings.insert(local.clone(), Fact::Owner(o));
                                 }
                             }
                         } else if effect.is_some_and(|e| e.fresh) {
@@ -227,11 +436,28 @@ fn analyze(tcx: TyCtxt<'_>, id: DefId, effects: &HashMap<DefId, Effect>, report:
             }
             _ => (),
         }
+        if matches!(term.kind, TerminatorKind::Drop { .. })
+            && matches!(term.unwind(), Some(UnwindAction::Continue))
+            && !state.live.is_empty()
+            && let Some(c) = coverage.as_deref_mut()
+        {
+            c.gap(tcx, id, span, "live owner across destructor unwind");
+        }
         for next in term.successors() {
             pending.push((next, state.clone()));
         }
     }
-    exits.unwrap_or_default()
+    if let Some(c) = coverage {
+        for (span, _) in diagnosed {
+            c.fail(id, span);
+        }
+    }
+    let mut effect = exits.unwrap_or_default();
+    effect.unwind_before_release = unwind_before_release
+        .intersection(&effect.consumes)
+        .copied()
+        .collect();
+    effect
 }
 
 /// Recompute callers when their local callee acquires an ownership effect.
@@ -276,16 +502,24 @@ pub fn audit(tcx: TyCtxt<'_>, graph: HashMap<DefId, Vec<DefId>>) -> usize {
             break;
         }
         checked.insert(id);
-        let summary = analyze(tcx, id, &effects, false);
+        let summary = analyze(tcx, id, &effects, None);
         if contract(tcx, id).is_none() && effects.get(&id).cloned().unwrap_or_default() != summary {
             effects.insert(id, summary);
+            if matches!(tcx.def_kind(id), rustc_hir::def::DefKind::AssocFn)
+                && let Some(trait_item) = tcx.trait_item_of(id)
+                && let Some(parents) = callers.get(&trait_item)
+            {
+                pending.extend(parents);
+            }
             if let Some(parents) = callers.get(&id) {
                 pending.extend(parents);
             }
         }
     }
+    let mut coverage = Coverage::default();
     for &id in &checked {
-        analyze(tcx, id, &effects, true);
+        analyze(tcx, id, &effects, Some(&mut coverage));
     }
+    coverage.finish(tcx);
     checked.len()
 }
