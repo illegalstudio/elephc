@@ -261,6 +261,10 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
         })
         .collect();
     sources.push((
+        "preg_quote_filter_prelude",
+        crate::preg_quote_filter_prelude::PREG_QUOTE_FILTER_PRELUDE_SRC.to_string(),
+    ));
+    sources.push((
         "preg_replace_callback_array_prelude",
         crate::preg_replace_callback_array_prelude::PREG_REPLACE_CALLBACK_ARRAY_PRELUDE_SRC.to_string(),
     ));
