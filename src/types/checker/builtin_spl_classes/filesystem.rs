@@ -650,6 +650,18 @@ fn spl_temp_file_object_methods() -> Vec<ClassMethod> {
         ),
         method_with_body("eof", Vec::new(), Some(TypeExpr::Bool), spl_temp_file_object_eof_body()),
         method_with_body("fgets", Vec::new(), Some(mixed_type()), spl_temp_file_object_fgets_body()),
+        method_with_body(
+            "fputcsv",
+            vec![
+                param("fields", mixed_type()),
+                param_default("separator", TypeExpr::Str, string_expr(",")),
+                param_default("enclosure", TypeExpr::Str, string_expr("\"")),
+                param_default("escape", TypeExpr::Str, string_expr("\\")),
+                param_default("eol", TypeExpr::Str, string_expr("\n")),
+            ],
+            Some(TypeExpr::Int),
+            spl_temp_file_object_fputcsv_body(),
+        ),
         method_with_body("fgetc", Vec::new(), Some(mixed_type()), spl_temp_file_object_fgetc_body()),
         method_with_body(
             "fread",
@@ -1558,17 +1570,55 @@ fn spl_temp_file_object_should_spill_expr() -> Expr {
 
 /// Builds statements that refresh inherited line storage from the memory buffer.
 fn spl_temp_file_object_reload_lines_from_buffer_body() -> Vec<Stmt> {
+    // Like file(), every line keeps its trailing newline; explode("\n") drops them, so re-append
+    // "\n" to each part except a final part when the buffer does not end with a newline.
     vec![
         property_assign_stmt(this_expr(), "lines", empty_array_expr()),
         if_stmt(
             binary_expr(function_call("strlen", vec![temp_buffer_arg_expr()]), BinOp::StrictEq, int_expr(0)),
             Vec::new(),
-            Some(vec![foreach_stmt(
-                function_call("explode", vec![string_expr("\n"), temp_buffer_arg_expr()]),
-                None,
-                "line",
-                vec![property_array_push_stmt(this_expr(), "lines", var_expr("line"))],
-            )]),
+            Some(vec![
+                assign_stmt(
+                    "parts",
+                    function_call("explode", vec![string_expr("\n"), temp_buffer_arg_expr()]),
+                ),
+                assign_stmt("n", count_expr(var_expr("parts"))),
+                assign_stmt(
+                    "endsNl",
+                    binary_expr(
+                        function_call(
+                            "substr",
+                            vec![
+                                temp_buffer_arg_expr(),
+                                binary_expr(function_call("strlen", vec![temp_buffer_arg_expr()]), BinOp::Sub, int_expr(1)),
+                                int_expr(1),
+                            ],
+                        ),
+                        BinOp::StrictEq,
+                        string_expr("\n"),
+                    ),
+                ),
+                foreach_stmt(
+                    var_expr("parts"),
+                    Some("i"),
+                    "part",
+                    vec![
+                        if_stmt(
+                            binary_expr(var_expr("i"), BinOp::StrictEq, binary_expr(var_expr("n"), BinOp::Sub, int_expr(1))),
+                            vec![if_stmt(
+                                var_expr("endsNl"),
+                                Vec::new(),
+                                Some(vec![property_array_push_stmt(this_expr(), "lines", var_expr("part"))]),
+                            )],
+                            Some(vec![property_array_push_stmt(
+                                this_expr(),
+                                "lines",
+                                binary_expr(var_expr("part"), BinOp::Concat, string_expr("\n")),
+                            )]),
+                        ),
+                    ],
+                ),
+            ]),
         ),
     ]
 }
@@ -2089,7 +2139,7 @@ fn spl_file_object_fgetcsv_body() -> Vec<Stmt> {
 /// separator, the enclosure, or a line break and doubling each enclosure inside it. The bytes go
 /// straight to the stream (the builtin uses a fixed comma/quote pair), and the line storage is
 /// reloaded so a later read sees the write.
-fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
+fn spl_file_object_fputcsv_line_body() -> Vec<Stmt> {
     let contains = |needle: Expr| function_call("str_contains", vec![var_expr("s"), needle]);
     // php quotes a field carrying the separator, the enclosure, the escape, or any whitespace.
     let whitespace = || {
@@ -2292,13 +2342,29 @@ fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
             "line",
             binary_expr(var_expr("line"), BinOp::Concat, var_expr("eol")),
         ),
-        assign_stmt(
-            "bytes",
-            function_call("fwrite", vec![file_stream_expr(), var_expr("line")]),
-        ),
     ];
+    body
+}
+
+/// SplFileObject fputcsv(): writes the built line to the backing stream, then reloads lines.
+fn spl_file_object_fputcsv_body() -> Vec<Stmt> {
+    let mut body = spl_file_object_fputcsv_line_body();
+    body.push(assign_stmt(
+        "bytes",
+        function_call("fwrite", vec![file_stream_expr(), var_expr("line")]),
+    ));
     body.extend(file_object_load_lines_body(file_backing_path_arg_expr()));
     body.push(return_stmt(var_expr("bytes")));
+    body
+}
+
+/// SplTempFileObject fputcsv(): writes the built line through the temp-buffer fwrite path
+/// so php://temp storage stays consistent (the backing path is empty until a spill).
+fn spl_temp_file_object_fputcsv_body() -> Vec<Stmt> {
+    let mut body = spl_file_object_fputcsv_line_body();
+    body.push(assign_stmt("data", var_expr("line")));
+    body.push(assign_stmt("length", null_expr()));
+    body.extend(spl_temp_file_object_fwrite_body());
     body
 }
 
