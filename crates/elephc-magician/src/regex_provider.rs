@@ -142,33 +142,58 @@ mod test_provider {
         re_cflags: c_int,
     }
 
-    /// PCRE2 POSIX `regmatch_t` capture offset pair.
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Pcre2Regmatch {
-        rm_so: c_int,
-        rm_eo: c_int,
-    }
-
     /// Opaque test handle mirroring the managed shim's owned state.
     struct TestRegexHandle {
         regex: Pcre2Regex,
         slots: usize,
     }
 
+    // PCRE2 compile options, mirroring the managed shim's flag mapping so the host
+    // `pcre2posix` (which does not know the private ELEPHC_* bits) is never in the way.
+    const PCRE2_CASELESS: u32 = 0x00000008;
+    const PCRE2_DOLLAR_ENDONLY: u32 = 0x00000010;
+    const PCRE2_DOTALL: u32 = 0x00000020;
+    const PCRE2_DUPNAMES: u32 = 0x00000040;
+    const PCRE2_EXTENDED: u32 = 0x00000080;
+    const PCRE2_MULTILINE: u32 = 0x00000400;
+    const PCRE2_ANCHORED: u32 = 0x80000000;
+    const PCRE2_NO_AUTO_CAPTURE: u32 = 0x00002000;
+    const PCRE2_UCP: u32 = 0x00020000;
+    const PCRE2_UNGREEDY: u32 = 0x00040000;
+    const PCRE2_UTF: u32 = 0x00080000;
+    const PCRE2_INFO_CAPTURECOUNT: u32 = 4;
+
+    /// Translates engine compile flags into PCRE2 options like the managed shim does.
+    fn pcre2_options(flags: u32) -> u32 {
+        let mut options = 0;
+        if flags & 0x0001 != 0 { options |= PCRE2_CASELESS; }
+        if flags & 0x0002 != 0 { options |= PCRE2_MULTILINE; }
+        if flags & 0x0010 != 0 { options |= PCRE2_DOTALL; }
+        if flags & 0x0040 != 0 { options |= PCRE2_UTF; }
+        if flags & 0x0400 != 0 { options |= PCRE2_UCP; }
+        if flags & 0x0200 != 0 { options |= PCRE2_UNGREEDY; }
+        if flags & 0x2000 != 0 { options |= PCRE2_EXTENDED; }
+        if flags & 0x4000 != 0 { options |= PCRE2_ANCHORED; }
+        if flags & 0x8000 != 0 { options |= PCRE2_DOLLAR_ENDONLY; }
+        if flags & 0x20000 != 0 { options |= PCRE2_NO_AUTO_CAPTURE; }
+        if flags & 0x40000 != 0 { options |= PCRE2_DUPNAMES; }
+        options
+    }
+
     unsafe extern "C" {
-        /// Compiles through the host PCRE2 POSIX wrapper.
-        fn pcre2_regcomp(regex: *mut Pcre2Regex, pattern: *const c_char, flags: c_int) -> c_int;
-        /// Executes through the host PCRE2 POSIX wrapper.
-        fn pcre2_regexec(
-            regex: *const Pcre2Regex,
-            subject: *const c_char,
-            nmatch: size_t,
-            matches: *mut Pcre2Regmatch,
-            flags: c_int,
-        ) -> c_int;
-        /// Releases host PCRE2 resources.
-        fn pcre2_regfree(regex: *mut Pcre2Regex);
+        /// Compiles through host PCRE2 directly, mapping the private ELEPHC_* flags itself.
+        fn pcre2_compile_8(
+            pattern: *const u8, length: usize, options: u32,
+            errorcode: *mut c_int, erroroffset: *mut usize, ccontext: *mut c_void,
+        ) -> *mut c_void;
+        /// Releases one compiled code block.
+        fn pcre2_code_free_8(code: *mut c_void);
+        /// Creates match data sized for one compiled pattern's captures.
+        fn pcre2_match_data_create_8(count: u32, ccontext: *mut c_void) -> *mut c_void;
+        /// Releases match data.
+        fn pcre2_match_data_free_8(data: *mut c_void);
+        /// Reads one pattern info item (capture count).
+        fn pcre2_pattern_info_8(code: *const c_void, what: u32, out: *mut c_void) -> c_int;
         /// Executes against the original subject instead of the POSIX wrapper's sliced range.
         fn pcre2_match_8(
             code: *const c_void, subject: *const u8, length: usize, start: usize,
@@ -213,16 +238,43 @@ mod test_provider {
             re_erroffset: 0,
             re_cflags: 0,
         };
-        let status = unsafe { pcre2_regcomp(&mut regex, pattern, flags as c_int) };
-        if status != 0 {
-            return status;
+        let mut errorcode: c_int = 0;
+        let mut erroroffset: usize = 0;
+        let code = unsafe {
+            pcre2_compile_8(
+                pattern.cast(),
+                usize::MAX, // PCRE2_ZERO_TERMINATED
+                pcre2_options(flags),
+                &mut errorcode,
+                &mut erroroffset,
+                std::ptr::null_mut(),
+            )
+        };
+        if code.is_null() {
+            return REG_BADPAT;
         }
+        let mut capture_count: u32 = 0;
+        unsafe {
+            pcre2_pattern_info_8(code, PCRE2_INFO_CAPTURECOUNT, &mut capture_count as *mut u32 as *mut c_void)
+        };
+        regex.re_pcre2_code = code;
+        regex.re_match_data = unsafe {
+            pcre2_match_data_create_8(capture_count.wrapping_add(1), std::ptr::null_mut())
+        };
+        if regex.re_match_data.is_null() {
+            unsafe { pcre2_code_free_8(code) };
+            return REG_ESPACE;
+        }
+        regex.re_nsub = usize::try_from(capture_count).unwrap_or(0);
+        regex.re_cflags = flags as c_int;
         let Some(slots) = regex.re_nsub.checked_add(1) else {
-            unsafe { pcre2_regfree(&mut regex) };
+            unsafe { pcre2_match_data_free_8(regex.re_match_data) };
+            unsafe { pcre2_code_free_8(code) };
             return REG_ESPACE;
         };
         let Ok(slots_u64) = u64::try_from(slots) else {
-            unsafe { pcre2_regfree(&mut regex) };
+            unsafe { pcre2_match_data_free_8(regex.re_match_data) };
+            unsafe { pcre2_code_free_8(code) };
             return REG_ESPACE;
         };
         let handle = Box::new(TestRegexHandle { regex, slots });
@@ -294,38 +346,34 @@ mod test_provider {
             }
             return 0;
         }
-        let mut matches = vec![
-            Pcre2Regmatch {
-                rm_so: -1,
-                rm_eo: -1,
-            };
-            effective_slots
-        ];
-        if let (Some((start, end)), Some(full_match)) = (input_range, matches.first_mut()) {
-            let (Ok(start), Ok(end)) = (c_int::try_from(start), c_int::try_from(end)) else {
-                return REG_BADPAT;
-            };
-            full_match.rm_so = start;
-            full_match.rm_eo = end;
-        }
-        let status = unsafe {
-            pcre2_regexec(
-                &handle.regex,
-                subject,
-                effective_slots,
-                matches.as_mut_ptr(),
-                flags as c_int,
+        // Without REG_STARTEND the whole NUL-terminated subject is the range; the engine
+        // always passes REG_STARTEND, so this mirrors the managed shim's direct match.
+        let end = unsafe { libc::strlen(subject) };
+        let result = unsafe {
+            pcre2_match_8(
+                handle.regex.re_pcre2_code,
+                subject.cast(),
+                end,
+                0,
+                0,
+                handle.regex.re_match_data,
+                std::ptr::null_mut(),
             )
         };
-        if status == 0 {
-            for (index, matched) in matches.into_iter().enumerate() {
-                unsafe {
-                    *offset_pairs.add(index * 2) = i64::from(matched.rm_so);
-                    *offset_pairs.add(index * 2 + 1) = i64::from(matched.rm_eo);
-                }
+        if result < 0 {
+            return shim_exec_status(result);
+        }
+        let vector = unsafe { pcre2_get_ovector_pointer_8(handle.regex.re_match_data) };
+        let returned = if result == 0 { handle.slots } else { result as usize };
+        for index in 0..returned.min(effective_slots) {
+            unsafe {
+                let start = *vector.add(index * 2);
+                let end = *vector.add(index * 2 + 1);
+                *offset_pairs.add(index * 2) = if start == usize::MAX { -1 } else { start as i64 };
+                *offset_pairs.add(index * 2 + 1) = if end == usize::MAX { -1 } else { end as i64 };
             }
         }
-        status
+        0
     }
 
     /// Releases one test regex handle and its PCRE2 allocation.
@@ -333,7 +381,10 @@ mod test_provider {
         if opaque_handle.is_null() {
             return;
         }
-        let mut handle = unsafe { Box::from_raw(opaque_handle.cast::<TestRegexHandle>()) };
-        unsafe { pcre2_regfree(&mut handle.regex) };
+        let handle = unsafe { Box::from_raw(opaque_handle.cast::<TestRegexHandle>()) };
+        unsafe {
+            pcre2_code_free_8(handle.regex.re_pcre2_code);
+            pcre2_match_data_free_8(handle.regex.re_match_data);
+        }
     }
 }
