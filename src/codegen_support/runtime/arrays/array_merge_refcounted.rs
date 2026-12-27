@@ -129,6 +129,7 @@ fn emit_array_merge_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the merged destination indexed-array pointer before appending the retained payload
     emitter.instruction("call __rt_array_push_refcounted");                     // append the retained first-source payload into the merged destination indexed array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // persist the possibly-grown merged destination indexed-array pointer after the append helper returns
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the first-source merge loop index after the append helper clobbered caller-saved registers (heap-debug's check_live uses rcx)
     emitter.instruction("add rcx, 1");                                          // advance the first-source merge loop index after appending one refcounted payload
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // persist the updated first-source merge loop index across the next append helper call
     emitter.instruction("jmp __rt_array_merge_ref_copy_first_x86");             // continue appending refcounted payloads from the first source indexed array
@@ -146,6 +147,7 @@ fn emit_array_merge_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the merged destination indexed-array pointer before appending the retained payload
     emitter.instruction("call __rt_array_push_refcounted");                     // append the retained second-source payload into the merged destination indexed array
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // persist the possibly-grown merged destination indexed-array pointer after the append helper returns
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // reload the second-source merge loop index after the append helper clobbered caller-saved registers (heap-debug's check_live uses rcx)
     emitter.instruction("add rcx, 1");                                          // advance the second-source merge loop index after appending one refcounted payload
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // persist the updated second-source merge loop index across the next append helper call
     emitter.instruction("jmp __rt_array_merge_ref_copy_second_x86");            // continue appending refcounted payloads from the second source indexed array
