@@ -20,6 +20,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Fileperms,
     ),
+    requirements: crate::builtins::semantics::phar_stat_requirements,
 }
 
 /// Returns `Union(Int, Bool)` reflecting that `fileperms` can return permissions or `false`.

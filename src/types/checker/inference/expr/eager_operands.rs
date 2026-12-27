@@ -59,6 +59,9 @@ impl Checker {
             | ExprKind::IncludeValue { path: value, .. } => {
                 self.infer_type_with_assignment_effects(value, env)?;
             }
+            ExprKind::ListDestructuring { value, .. } => {
+                self.infer_type_with_assignment_effects(value, env)?;
+            }
             ExprKind::Yield { key, value } => {
                 if let Some(key) = key { self.infer_type_with_assignment_effects(key, env)?; }
                 if let Some(value) = value { self.infer_type_with_assignment_effects(value, env)?; }

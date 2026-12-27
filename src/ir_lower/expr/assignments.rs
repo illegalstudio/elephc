@@ -965,3 +965,25 @@ pub(super) fn lower_inc_dec(
         ctx.load_local(name, Some(expr.span))
     }
 }
+
+/// Lowers a `list(...) = expr` destructuring assignment in expression context.
+///
+/// The RHS `value` is evaluated once and stored in the hidden temporary `temp`.
+/// Each `prelude` statement then destructures `temp` into the pattern targets.
+/// The expression evaluates to `temp`, matching PHP where `list(...) = expr`
+/// yields the RHS array.
+pub(super) fn lower_list_destructuring_expr(
+    ctx: &mut LoweringContext<'_, '_>,
+    temp: &str,
+    value: &Expr,
+    prelude: &[Stmt],
+    expr: &Expr,
+) -> LoweredValue {
+    let lowered_value = lower_expr(ctx, value);
+    let value_type = ctx.builder.value_php_type(lowered_value.value).codegen_repr();
+    ctx.store_local(temp, lowered_value, value_type.clone(), Some(expr.span));
+    for stmt in prelude {
+        crate::ir_lower::stmt::lower_stmt(ctx, stmt);
+    }
+    ctx.load_local(temp, Some(expr.span))
+}

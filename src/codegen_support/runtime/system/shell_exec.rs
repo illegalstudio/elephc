@@ -51,6 +51,7 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
     emitter.instruction("add x1, sp, #32");                                     // x1 = pointer to "r\0" on stack
     emitter.bl_c(if web { "elephc_web_application_popen" } else { "popen" }); // popen(cmd, "r") → x0=FILE*
     emitter.instruction("str x0, [sp, #0]");                                    // save FILE* on stack
+    emitter.instruction("cbz x0, __rt_shell_exec_empty");                       // popen() could not start the command: report the failure instead of reading a null FILE*
 
     // -- reserve a growable output buffer before reading the pipe --
     emitter.instruction("mov x0, #4096");                                       // start with a small scratch-backed capacity
@@ -99,6 +100,8 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
     emitter.label("__rt_shell_exec_close");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload FILE* from stack
     emitter.bl_c("pclose");                                                     // close the pipe
+    emitter.instruction("sxtw x0, w0");                                         // widen pclose()'s 32-bit wait status (-1 on failure) to 64 bits
+    abi::emit_store_reg_to_symbol(emitter, "x0", "_shell_exec_status", 0);
 
     // -- publish the output string --
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = output buffer start
@@ -109,6 +112,16 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
+
+    // -- popen() failed: empty output and a -1 status, which the exec/system/passthru preludes turn into false --
+    emitter.label("__rt_shell_exec_empty");
+    emitter.instruction("mov x0, #-1");                                         // the status of a command that never started
+    abi::emit_store_reg_to_symbol(emitter, "x0", "_shell_exec_status", 0);
+    emitter.instruction("mov x1, #0");                                          // empty output pointer
+    emitter.instruction("mov x2, #0");                                          // empty output length
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // deallocate stack frame
+    emitter.instruction("ret");                                                 // return the empty result to the caller
 }
 
 /// Emits the x86_64 Linux variant of the `__rt_shell_exec` runtime helper.
@@ -173,6 +186,8 @@ fn emit_shell_exec_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.label("__rt_shell_exec_close");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the FILE* before closing the popen pipe
     emitter.bl_c("pclose");                                                     // close the pipe after the full command output has been read
+    emitter.instruction("movsxd rax, eax");                                     // widen pclose()'s 32-bit wait status (-1 on failure) to 64 bits
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_shell_exec_status", 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the output buffer pointer as the PHP string pointer result
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // return the measured command output length as the PHP string length result
     emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
@@ -181,6 +196,8 @@ fn emit_shell_exec_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("ret");                                                 // return to the caller with the captured shell output ptr/len
 
     emitter.label("__rt_shell_exec_empty");
+    emitter.instruction("mov rax, -1");                                         // the status of a command that never started
+    abi::emit_store_reg_to_symbol(emitter, "rax", "_shell_exec_status", 0);
     emitter.instruction("mov rax, 0");                                          // return empty string ptr (null) when popen fails
     emitter.instruction("mov rdx, 0");                                          // return empty string len = 0 when popen fails
     emitter.instruction("add rsp, 48");                                         // release the x86_64 shell helper's aligned local frame before returning the empty result

@@ -594,6 +594,12 @@ impl Printer {
                 priority,
                 indent,
             ),
+            // The original list() pattern is lowered away during parsing; only the
+            // destructured result is recoverable. Export a placeholder for assert() messages.
+            ExprKind::ListDestructuring { value, .. } => {
+                self.push("list(...) = ");
+                self.expr(value, 0, indent);
+            }
         }
     }
 

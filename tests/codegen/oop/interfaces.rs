@@ -963,3 +963,23 @@ unset($results);
 fn test_interface_generated_collectors_preserve_arguments_and_owners_no_ir_opt() {
     without_ir_opt(test_interface_generated_collectors_preserve_arguments_and_owners);
 }
+
+/// Calling an object typed by an interface that declares `__invoke` dispatches to the
+/// implementation, for a property callee and for a local variable alike.
+#[test]
+fn test_call_through_interface_declaring_invoke() {
+    let out = compile_and_run(
+        r#"<?php
+interface Patcher { public function __invoke(string $f, string $p, string $c): string; }
+final class P implements Patcher { public function __invoke(string $f, string $p, string $c): string { return "$f|$p|$c"; } }
+final class S {
+    public function __construct(private string $prefix, private Patcher $patcher) {}
+    public function scope(string $f, string $c): string { return ($this->patcher)($f, $this->prefix, $c); }
+}
+echo (new S('X', new P))->scope('f.php', 'body'), "\n";
+function run(Patcher $p): string { return $p('a', 'b', 'c'); }
+echo run(new P), "\n";
+"#,
+    );
+    assert_eq!(out, "f.php|X|body\na|b|c\n");
+}

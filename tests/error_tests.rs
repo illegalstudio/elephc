@@ -89,6 +89,8 @@ fn check_source_with_defines_and_options(
     let ast = elephc::locale_prelude::inject_if_used(ast, locale_used, host_platform());
     let ast = elephc::core_prelude::inject_if_used(ast, false, false, &mut prelude_inventory);
     let ast = elephc::parse_str_prelude::inject_if_used(ast, &[], &mut prelude_inventory);
+    let ast = elephc::exec_prelude::inject_if_used(ast, &mut prelude_inventory);
+    let ast = elephc::recvfrom_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = elephc::bcmath_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::random_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::testing_prelude::inject_if_used(ast, false, &mut prelude_inventory);
@@ -435,13 +437,23 @@ mod tokenizer;
 
 // --- Iterator-related errors ---
 
-/// Verifies the error diagnostic for foreach over object not implementing iterator.
+/// A by-value foreach over a plain object iterates its visible properties like php.
 #[test]
-fn test_error_foreach_over_object_not_implementing_iterator() {
-    expect_error(
-        "<?php class Plain { public int $x = 1; } foreach (new Plain() as $v) { echo $v; }",
-        "foreach over object requires Plain to implement Iterator",
-    );
+fn test_foreach_over_object_not_implementing_iterator_is_valid_by_value() {
+    assert!(check_source(
+        "<?php class Plain { public int $x = 1; } foreach (new Plain() as $v) { echo $v; }"
+    )
+    .is_ok());
+}
+
+/// By-reference foreach over a plain user-class object is accepted: the pipeline rewrites it
+/// into a by-reference loop over the visible properties with a write-back.
+#[test]
+fn test_foreach_by_reference_over_plain_object_is_accepted() {
+    assert!(check_source(
+        "<?php class Plain { public int $x = 1; } $p = new Plain(); foreach ($p as &$v) { echo $v; }"
+    )
+    .is_ok());
 }
 
 /// Verifies the error diagnostic for iterator cannot be redeclared.

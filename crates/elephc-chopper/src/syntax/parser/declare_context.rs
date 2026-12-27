@@ -220,6 +220,10 @@ fn mark_main_expr_strict_types(expr: &mut Expr) {
             if let Some(key) = key { mark_main_expr_strict_types(key); }
             if let Some(value) = value { mark_main_expr_strict_types(value); }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            mark_main_strict_types(prelude);
+            mark_main_expr_strict_types(value);
+        }
         ExprKind::Closure { .. } | ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_) | ExprKind::Variable(_) | ExprKind::BoolLiteral(_)
         | ExprKind::Null | ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_)

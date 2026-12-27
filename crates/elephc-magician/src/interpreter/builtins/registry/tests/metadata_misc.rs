@@ -53,7 +53,7 @@ fn declared_builtin_registry_derives_misc_metadata() {        assert_eq!(
         );
         assert_eq!(
             eval_declared_builtin_param_names("gzcompress"),
-            Some(["data", "level"].as_slice())
+            Some(["data", "level", "encoding"].as_slice())
         );
         assert_eq!(
             eval_declared_builtin_default_value("gzcompress", 1),

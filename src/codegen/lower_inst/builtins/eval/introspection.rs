@@ -195,6 +195,7 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_context_free_object_class_n
     lookup_kind: i64,
     fallback_label: &str,
     done_label: &str,
+    parent_boxed: bool,
 ) {
     let arch = ctx.emitter.target.arch;
     let status_reg = abi::int_result_reg(ctx.emitter);
@@ -254,9 +255,45 @@ pub(in crate::codegen::lower_inst::builtins) fn emit_context_free_object_class_n
         status_reg,
         EVAL_RESULT_VALUE_CELL_OFFSET,
     );
-    emit_owned_eval_class_name_string(ctx);
+    if parent_boxed {
+        // `get_parent_class()` answers `string|false`: the bridge cell is the result unless
+        // its name is empty.
+        emit_eval_class_cell_empty_as_false(ctx);
+    } else {
+        emit_owned_eval_class_name_string(ctx);
+    }
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     abi::emit_jump(ctx.emitter, done_label);
+}
+
+/// Turns a bridge class-name cell in the result register into `string|false`.
+///
+/// A non-empty name keeps the cell as the result. An empty name means "no parent": the cell is
+/// released and PHP `false` is boxed instead.
+fn emit_eval_class_cell_empty_as_false(ctx: &mut FunctionContext<'_>) {
+    let empty_label = ctx.next_label("eval_class_cell_empty");
+    let done_label = ctx.next_label("eval_class_cell_done");
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let (_, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {len_reg}, {empty_label}"));  // an empty class name means no parent
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {len_reg}, {len_reg}"));     // an empty class name means no parent
+            ctx.emitter.instruction(&format!("jz {empty_label}"));              // answer false instead of the empty string
+        }
+    }
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&empty_label);
+    abi::emit_pop_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+    ctx.emitter.label(&done_label);
 }
 
 /// Transfers boxed class-name results or detaches native strings before retiring their bridge cell.
@@ -294,16 +331,24 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_object_class_name(
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
     let boxed_result = inst.result_php_type.codegen_repr() == PhpType::Mixed;
-    if !boxed_result {
+    let parent_boxed = boxed_result && name == "get_parent_class";
+    if parent_boxed {
+        emit_eval_class_cell_empty_as_false(ctx);
+    } else if !boxed_result {
         emit_owned_eval_class_name_string(ctx);
     }
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&non_object_label);
     retire_eval_metadata_operand_boxes(ctx, &[(object, EVAL_TEMP_CELL_OFFSET)])?;
-    emit_eval_string_result(ctx, b"");
-    if boxed_result {
-        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    if parent_boxed {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+    } else {
+        emit_eval_string_result(ctx, b"");
+        if boxed_result {
+            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+        }
     }
 
     ctx.emitter.label(&done_label);

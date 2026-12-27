@@ -3444,9 +3444,28 @@ fn emit_classes_by_name_table(
             escaped_ascii(php_name)
         ));
     }
+    // A `class_alias()` name is another name of its original class: `new $name` finds the
+    // original's id and layout under the alias spelling too.
+    let alias_entries: Vec<(String, &String, &ClassInfo)> = crate::class_aliases::all()
+        .into_iter()
+        .filter_map(|(alias, _)| {
+            let original = php_symbol_key(&crate::class_aliases::resolve(&alias)?);
+            sorted_classes
+                .iter()
+                .find(|(name, _)| php_symbol_key(name.trim_start_matches('\\')) == original)
+                .map(|(name, info)| (alias, *name, *info))
+        })
+        .collect();
+    for (index, (alias, _, _)) in alias_entries.iter().enumerate() {
+        out.push_str(&format!(
+            "_class_by_name_alias_str_{0}:\n    .ascii \"{1}\"\n",
+            index,
+            escaped_ascii(alias)
+        ));
+    }
     out.push_str(".p2align 3\n");
     out.push_str(".globl _classes_by_name_count\n_classes_by_name_count:\n");
-    out.push_str(&format!("    .quad {}\n", sorted_classes.len() + php_name_owners.len()));
+    out.push_str(&format!("    .quad {}\n", sorted_classes.len() + php_name_owners.len() + alias_entries.len()));
     out.push_str(".globl _classes_by_name\n_classes_by_name:\n");
     let object_size = |class_name: &str, class_info: &ClassInfo| {
         class_object_payload_size(class_name, class_info)
@@ -3469,6 +3488,14 @@ fn emit_classes_by_name_table(
         out.push_str(&format!("    .quad {}\n", php_name.len()));
         out.push_str(&format!("    .quad {}\n", class_info.class_id));
         out.push_str(&format!("    .quad {}\n", object_size(class_name, class_info)));
+    }
+    for (index, (alias, class_name, class_info)) in alias_entries.iter().enumerate() {
+        let obj_size = class_object_payload_size(class_name, class_info)
+            + usize::from(crate::codegen_support::throwable_layout::ordinary_creation_line_offset(class_name, classes).is_some()) * 8;
+        out.push_str(&format!("    .quad _class_by_name_alias_str_{}\n", index));
+        out.push_str(&format!("    .quad {}\n", alias.len()));
+        out.push_str(&format!("    .quad {}\n", class_info.class_id));
+        out.push_str(&format!("    .quad {}\n", obj_size));
     }
 }
 

@@ -24,6 +24,10 @@ pub(super) struct ResolveState {
     pub(super) const_imports: HashMap<String, String>,
     /// Invocation-level symbols used to select `ifdef` branches in every physical file.
     pub(super) conditional_defines: HashSet<String>,
+    /// Names of function/method parameters in the current scope. Used to detect
+    /// runtime-dynamic includes via function parameters (e.g. `include $requirementsPhar`)
+    /// that cannot be resolved at compile time in an AOT binary.
+    pub(super) function_params: HashSet<String>,
 }
 
 impl ResolveState {

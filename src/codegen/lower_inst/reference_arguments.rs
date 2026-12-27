@@ -335,6 +335,7 @@ pub(super) fn reject_unsupported_mixed_ref_writeback_source(source_ty: &PhpType)
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
             | PhpType::Object(_)
+            | PhpType::TaggedScalar
     ) {
         return Ok(());
     }
@@ -611,7 +612,16 @@ pub(super) fn emit_ref_arg_cell_block(
                 abi::emit_incref_if_refcounted(ctx.emitter, &cell.cell_ty);
             }
         }
-        abi::emit_push_result_value(ctx.emitter, &cell.cell_ty);
+        if matches!(cell.cell_ty.codegen_repr(), PhpType::Void | PhpType::Never) {
+            // A `null`-typed parameter (`function f(&$r = null)` whose body never widens it)
+            // has a one-word cell. `emit_push_result_value` pushes nothing for that type while
+            // `store_pushed_value_to_ref_cell` pops one word, which shifted the call's staging
+            // area by 16 bytes and corrupted the owner record beside it: an omitted argument then
+            // crashed the caller as soon as the callee returned a heap value.
+            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        } else {
+            abi::emit_push_result_value(ctx.emitter, &cell.cell_ty);
+        }
         abi::emit_load_int_immediate(
             ctx.emitter,
             abi::int_arg_reg_name(ctx.emitter.target, 0),
@@ -880,6 +890,11 @@ pub(super) fn emit_ref_arg_writebacks_guarding_result(
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 emit_heap_ref_writeback(ctx, writeback)?;
             }
+            PhpType::TaggedScalar => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+                emit_tagged_scalar_ref_writeback_result(ctx);
+                store_current_scalar_result_to_ref_source(ctx, writeback)?;
+            }
             _ => {
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
                 move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
@@ -930,6 +945,36 @@ fn emit_ref_writeback_tag_guard(ctx: &mut FunctionContext<'_>, expected_tag: u8)
         b"Fatal error: a by-reference argument was replaced by a value its typed variable cannot hold\n",
     );
     ctx.emitter.label(&ok);
+}
+
+/// Turns the unboxed writeback cell (tag in the first result register, payload in the low
+/// payload register) into the `{payload, tag}` pair an inline `int|null` slot stores.
+///
+/// A `?int` local (a wrapper's `?int &$result_code` forwarded to a `mixed` by-reference
+/// parameter) can only hold an int or null: any other kind the callee left fatals, the policy
+/// [`emit_ref_writeback_tag_guard`] applies to every typed local. A null takes the canonical
+/// null payload, so boxing it again yields the same words as any other null.
+fn emit_tagged_scalar_ref_writeback_result(ctx: &mut FunctionContext<'_>) {
+    let int_tag = crate::codegen_support::runtime_value_tag(&PhpType::Int);
+    let null = ctx.next_label("ref_writeback_tagged_null");
+    let done = ctx.next_label("ref_writeback_tagged_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp x0, #{}", crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL)); // did the callee leave null?
+            ctx.emitter.instruction(&format!("b.eq {}", null));                 // null keeps the canonical tagged null
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rax, {}", crate::codegen_support::sentinels::TAGGED_SCALAR_TAG_NULL)); // did the callee leave null?
+            ctx.emitter.instruction(&format!("je {}", null));                   // null keeps the canonical tagged null
+        }
+    }
+    emit_ref_writeback_tag_guard(ctx, int_tag);
+    move_reg_to_int_result(ctx, mixed_unbox_low_payload_reg(ctx));
+    crate::codegen_support::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null);
+    crate::codegen_support::sentinels::emit_tagged_scalar_null(ctx.emitter);
+    ctx.emitter.label(&done);
 }
 
 /// Produces an OWNED `array<element>` for the writeback from the unboxed array payload in the

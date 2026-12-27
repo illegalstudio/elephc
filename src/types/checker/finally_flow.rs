@@ -47,7 +47,8 @@ impl Checker {
         match thrown {
             PhpType::Object(name) if self.object_type_implements_throwable(name)
                 || self.object_type_may_be_eval_declared(name) => Ok(()),
-            PhpType::Mixed if self.eval_barrier_active => Ok(()),
+            // A boxed value is validated at run time: a non-object raises PHP's Error.
+            PhpType::Mixed => Ok(()),
             PhpType::Object(_) => Err(CompileError::new(span,
                 "Type error: throw requires an object implementing Throwable")),
             _ => Err(CompileError::new(span, "Type error: throw requires an object value")),

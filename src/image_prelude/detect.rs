@@ -436,6 +436,9 @@ fn expr_refs_image(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_image)
                 || prelude.iter().any(stmt_refs_image)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_image(value) || prelude.iter().any(stmt_refs_image)
+        }
         // A free-function call is the dominant image-use position.
         ExprKind::FunctionCall { name, args } => {
             name_is_image_function(name) || args.iter().any(expr_refs_image)

@@ -923,8 +923,8 @@ fn test_nullable_fallback_flow_review_recoalesce_contracts() {
     for assignment in ["$value = $value ??", "$value ??="] {
         let source = format!("<?php function repeated(?string $value, ?string $default): string {{ {assignment} 'x'; {assignment} $default; return $value; }}");
         check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
-        expect_error(&source.replace("$default; return", "unknownRecoalesceDefault(); return"),
-            "Undefined function");
+        expect_error(&source.replace("$default; return", "strlen(); return"),
+            "strlen() takes exactly 1 argument");
     }
 }
 

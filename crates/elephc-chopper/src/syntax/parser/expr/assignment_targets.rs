@@ -837,6 +837,7 @@ fn collect_assignment_target_dependencies(expr: &Expr, dependencies: &mut HashSe
         | ExprKind::NewScopedObject { .. }
         | ExprKind::Yield { .. }
         | ExprKind::YieldFrom(_)
+        | ExprKind::ListDestructuring { .. }
         | ExprKind::MagicConstant(_) => {}
     }
 }
@@ -1002,6 +1003,12 @@ fn expr_may_write_dependency(expr: &Expr, dependencies: &HashSet<String>) -> boo
                 })
         }
         ExprKind::BufferNew { len, .. } => expr_may_write_dependency(len, dependencies),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_may_write_dependency(value, dependencies)
+                || prelude
+                    .iter()
+                    .any(|stmt| stmt_may_write_dependency(stmt, dependencies))
+        }
         ExprKind::Closure { .. }
         | ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
@@ -1229,6 +1236,7 @@ fn expr_contains_equivalent(expr: &Expr, needle: &Expr) -> bool {
                     .as_deref()
                     .is_some_and(|value| expr_contains_equivalent(value, needle))
         }
+        ExprKind::ListDestructuring { value, .. } => expr_contains_equivalent(value, needle),
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

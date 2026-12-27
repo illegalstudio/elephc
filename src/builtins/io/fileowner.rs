@@ -20,6 +20,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Fileowner,
     ),
+    requirements: crate::builtins::semantics::phar_stat_requirements,
 }
 
 /// Returns `Union(Int, Bool)` reflecting that `fileowner` can return a user ID or `false`.

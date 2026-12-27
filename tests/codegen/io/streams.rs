@@ -2312,6 +2312,64 @@ echo "|" . ($m === false ? "false" : "open");
     assert_eq!(out, "inner content here|false");
 }
 
+/// The stat family answers `phar://` URLs the way php's phar wrapper does: a file reports its
+/// uncompressed size, entry timestamp and `0444` (read-only `phar.readonly`) permissions, every
+/// prefix of an entry name is a directory (`040555`, `dev` 12, `nlink` 1, `rdev`/`blksize`/`blocks`
+/// -1) and the archive root is one too, while a missing entry or archive is `false` everywhere.
+#[test]
+fn test_phar_url_stat_family_reports_files_and_virtual_directories() {
+    let phar = build_minimal_phar(&[
+        ("hello.txt", b"Hello from phar!\n"),
+        ("dir/inner.txt", b"inner content here"),
+        ("dir/deep/leaf.txt", b"x"),
+    ]);
+    let path = std::env::temp_dir().join(format!("elephc_phar_stat_{}.phar", std::process::id()));
+    write_signed_phar_fixture(&path, &phar);
+    let src = format!(
+        r#"<?php
+$p = "{p}";
+foreach (["hello.txt", "dir", "dir/", "dir/deep", "dir/inner.txt", "", "/", "nope.txt", "hello.txt/x", "dir/nope"] as $e) {{
+    $u = "phar://" . $p . "/" . $e;
+    $perms = @fileperms($u);
+    echo str_pad($e, 14), (int) file_exists($u), (int) is_file($u), (int) is_dir($u),
+        (int) is_readable($u), (int) is_writable($u), (int) is_executable($u),
+        " size=", var_export(@filesize($u), true),
+        " perms=", var_export(is_int($perms) ? decoct($perms) : false, true),
+        " mtime=", var_export(@filemtime($u), true), "\n";
+}}
+echo (int) file_exists("phar://{p}/hello.txt"), (int) is_dir("phar://{p}/dir"), (int) is_file("phar://{p}/dir"), filesize("phar://{p}/hello.txt"), "\n";
+$s = stat("phar://" . $p . "/dir/inner.txt");
+echo implode(",", [$s["dev"], $s["mode"], $s["nlink"], $s["uid"], $s["gid"], $s["rdev"], $s["size"], $s["atime"], $s["mtime"], $s["ctime"], $s["blksize"], $s["blocks"]]), "\n";
+echo $s[2] === $s["mode"] && $s[7] === $s["size"] ? "indexed-ok\n" : "indexed-bad\n";
+$d = stat("phar://" . $p . "/dir");
+echo decoct($d["mode"]), " ", $d["size"], " ", $d["ino"], "\n";
+var_dump(@stat("phar://" . $p . "/nope"), file_exists("phar://" . $p . ".missing/x"));
+"#,
+        p = path.display()
+    );
+    let out = compile_and_run(&src);
+    std::fs::remove_file(&path).ok();
+    let expected = "\
+hello.txt     110100 size=17 perms='100444' mtime=0
+dir           101101 size=0 perms='40555' mtime=0
+dir/          101101 size=0 perms='40555' mtime=0
+dir/deep      101101 size=0 perms='40555' mtime=0
+dir/inner.txt 110100 size=18 perms='100444' mtime=0
+              101101 size=0 perms='40555' mtime=0
+/             101101 size=0 perms='40555' mtime=0
+nope.txt      000000 size=false perms=false mtime=false
+hello.txt/x   000000 size=false perms=false mtime=false
+dir/nope      000000 size=false perms=false mtime=false
+11017
+12,33060,1,0,0,-1,18,0,0,0,-1,-1
+indexed-ok
+40555 0 0
+bool(false)
+bool(false)
+";
+    assert_eq!(out, expected);
+}
+
 /// phar:// write Milestone 1: `fopen("phar://...","w")` + `fwrite` + `fclose`
 /// assembles a valid single-entry uncompressed phar that sets the
 /// PHAR_HDR_SIGNATURE (0x10000) global flag and appends a SHA-256 signature
@@ -2626,6 +2684,54 @@ echo Phar::GZ . "|" . PharData::TAR;
     assert_eq!(
         out,
         "class|info-class|aa|spl-info|PharFileInfo|alpha|one.txt|abs-path|bravo|Entry missing.txt does not exist|yes|no|tar|4096|2"
+    );
+}
+
+/// `count($phar)` includes the hidden `.phar/*` entries of a tar or zip phar exactly like php
+/// (verified against php 8.5): the stub appears with the first real entry, the alias adds
+/// `.phar/alias.txt`, and tar keeps the global and per-file metadata as entries too (zip keeps
+/// them in comments), while a native phar and a `PharData` count only their files.
+#[test]
+fn test_phar_count_includes_hidden_control_entries_like_php() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["t.phar.tar", "z.phar.zip", "n.phar"] as $f) {
+    $p = new Phar($f);
+    $counts = [count($p)];
+    $p->addFromString("a.txt", "A");
+    $counts[] = count($p);
+    $p->addFromString("b.txt", "B");
+    $counts[] = count($p);
+    $q = new Phar($f);
+    $counts[] = count($q);
+    unset($q["a.txt"]);
+    $counts[] = count($q);
+    $q->setMetadata(1);
+    $counts[] = count($q);
+    $q["b.txt"]->setMetadata("m");
+    $counts[] = count($q);
+    $r = new Phar("al-" . $f, 0, "alias-" . $f);
+    $r->addFromString("x.txt", "X");
+    $counts[] = count($r);
+    $names = [];
+    foreach (new Phar($f) as $name => $info) {
+        $names[] = basename($name);
+    }
+    echo $f, ": ", implode(",", $counts), " iter=", implode(",", $names), "\n";
+}
+$pd = new PharData("d.tar");
+$pd->addFromString("a.txt", "A");
+$pe = new PharData("e.zip");
+$pe->addFromString("a.txt", "A");
+echo "data: ", count($pd), ",", count(new PharData("d.tar")), ",", count($pe), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "t.phar.tar: 0,2,3,3,2,3,4,3 iter=b.txt\n\
+         z.phar.zip: 0,2,3,3,2,2,2,3 iter=b.txt\n\
+         n.phar: 0,1,2,2,1,1,1,1 iter=b.txt\n\
+         data: 1,1,1\n"
     );
 }
 
@@ -3281,7 +3387,9 @@ echo $pd->getMetadata() . "|" . $pd->__toString();
 
 /// Global metadata persists into the archive and is read back by a fresh
 /// `Phar`/`PharData` object across all three families (native, tar, zip), while a
-/// `PharData` rejects `setStub()` and reports no stub, like PHP.
+/// `PharData` rejects `setStub()` and reports no stub, like PHP. The tar `count()` is 2 because
+/// php's tar manifest keeps the global metadata as a `.phar/.metadata.bin` entry; the zip keeps it
+/// in the archive comment, so its count stays 1.
 #[test]
 fn test_phar_oop_metadata_stub_persist_across_objects() {
     let out = compile_and_run(
@@ -3314,7 +3422,7 @@ echo $zm["zip"];
     );
     assert_eq!(
         out,
-        "1.0:5:y|rejected|tar-meta:empty|1|1"
+        "1.0:5:y|rejected|tar-meta:empty|2|1"
     );
 }
 
@@ -4482,17 +4590,18 @@ echo stream_socket_server("tcp://999.1.2.3:80") === false ? "b" : "B";
 
 /// `stream_socket_server()`'s by-reference `$errno`/`$errstr` outputs are write-only and
 /// undefined before the call, so the auto-vivify pass declares them like a declared function's
-/// by-reference output. Reading them afterwards must not be an "Undefined variable".
+/// by-reference output. Reading them afterwards must not be an "Undefined variable", and a
+/// successful bind leaves php's `0` and `""` in them.
 #[test]
 fn test_stream_socket_server_by_ref_error_outputs_are_declared() {
     let out = compile_and_run(
         r#"<?php
 $server = stream_socket_server("tcp://127.0.0.1:0", $errno, $errstr);
 echo is_resource($server) ? "ok" : "fail";
-echo ":", $errno === null && $errstr === null ? "unset" : "set";
+echo ":", $errno === 0 && $errstr === "" ? "set" : "unset";
 "#,
     );
-    assert_eq!(out, "ok:unset");
+    assert_eq!(out, "ok:set");
 }
 
 /// Verifies compiled PHP output for stream socket client connects to server.
@@ -4536,6 +4645,69 @@ fn test_stream_socket_client_rejects_closed_port() {
     let out =
         compile_and_run(r#"<?php var_dump(stream_socket_client("tcp://127.0.0.1:1") === false);"#);
     assert_eq!(out, "bool(true)\n");
+}
+
+/// `$timeout` (int, float or null) and `$flags` (connect, persistent, async) are accepted and
+/// applied: a timed connect hands the socket back in blocking mode with `errno` 0, and
+/// `STREAM_CLIENT_ASYNC_CONNECT` returns a stream that still writes through to the peer.
+#[test]
+fn test_stream_socket_client_applies_timeout_and_flags() {
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:0");
+$addr = stream_socket_get_name($srv, false);
+$errno = -1;
+$errstr = "x";
+$clients = [
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, 2.5),
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, 3),
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, null),
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, 5, STREAM_CLIENT_CONNECT | STREAM_CLIENT_PERSISTENT),
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, 0.5, STREAM_CLIENT_ASYNC_CONNECT | STREAM_CLIENT_CONNECT),
+    stream_socket_client("tcp://" . $addr, $errno, $errstr, -1),
+];
+foreach ($clients as $i => $c) {
+    echo $i, ":", is_resource($c) ? "r" : "-", stream_get_meta_data($c)["blocked"] ? "b" : "n", " ";
+}
+echo "errno=", $errno, " errstr=[", $errstr, "]\n";
+// The async client is a working stream: its bytes reach the accepted peer.
+$accepted = [];
+foreach ($clients as $c) {
+    $accepted[] = stream_socket_accept($srv, 2);
+}
+fwrite($clients[4], "async-hello");
+echo fread($accepted[4], 11), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "0:rb 1:rb 2:rb 3:rb 4:rb 5:rb errno=0 errstr=[]\nasync-hello\n"
+    );
+}
+
+/// A refused connect leaves php's `strerror()` pair in the by-reference outputs, a connect
+/// that cannot complete within `$timeout` returns false after about that long with the
+/// platform's timeout (or unreachable) error rather than a generic refusal, and neither blocks
+/// for the 60 s default.
+#[test]
+fn test_stream_socket_client_reports_refused_and_timed_out_connects() {
+    let out = compile_and_run(
+        r#"<?php
+$errno = 0;
+$errstr = "";
+$refused = @stream_socket_client("tcp://127.0.0.1:1", $errno, $errstr, 1);
+echo var_export($refused, true), " ", in_array($errno, [61, 111], true) ? "refused" : "errno=" . $errno, " [", $errstr, "]\n";
+$start = microtime(true);
+$errno = 0;
+$errstr = "";
+$late = @stream_socket_client("tcp://10.255.255.1:81", $errno, $errstr, 0.3);
+$elapsed = microtime(true) - $start;
+echo var_export($late, true), " ", $elapsed < 5.0 ? "bounded" : "unbounded", " ";
+$known = ["Operation timed out" => [60], "Connection timed out" => [110], "Network is unreachable" => [51, 101], "No route to host" => [65, 113]];
+echo isset($known[$errstr]) && in_array($errno, $known[$errstr], true) ? "matched" : "unexpected errno=" . $errno . " [" . $errstr . "]", "\n";
+"#,
+    );
+    assert_eq!(out, "false refused [Connection refused]\nfalse bounded matched\n");
 }
 
 /// Verifies compiled PHP output for stream socket accept exchanges data.
@@ -4593,8 +4765,10 @@ echo substr($peer, 0, 10);
 #[test]
 fn test_stream_socket_accept_peer_name_unix() {
     // Unix-domain peers are anonymous unless the client bound a name first,
-    // which stream_socket_client() does not do — so the peer_name slot ends
-    // up as an empty string (matching PHP for unnamed Unix peers).
+    // which stream_socket_client() does not do. PHP renders an unnamed peer as
+    // `addrlen - sizeof(sa_family_t)` raw bytes: none on Linux (addrlen 2), fifteen on
+    // macOS (addrlen 16, one-byte family).
+    let expected = if target().platform == Platform::MacOS { "ok|15" } else { "ok|0" };
     let out = compile_and_run(
         r#"<?php
 $path = "/tmp/elephc_accept_peer_test.sock";
@@ -4608,7 +4782,7 @@ echo strlen($peer);
 unlink($path);
 "#,
     );
-    assert_eq!(out, "ok|0");
+    assert_eq!(out, expected);
 }
 
 /// Verifies compiled PHP output for stream get line splits on delimiter.
@@ -5008,6 +5182,104 @@ echo $data . "|" . $addr . "|" . strlen($addr);
 "#,
     );
     assert_eq!(out, "hi||0");
+}
+
+/// `$address` may be an undefined local: it is set to null first, then to the sender address.
+#[test]
+fn test_stream_socket_recvfrom_address_undefined_local() {
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("udp://127.0.0.1:54833");
+$cli = stream_socket_client("udp://127.0.0.1:54833");
+fwrite($cli, "hello");
+$data = stream_socket_recvfrom($srv, 32, 0, $addr);
+echo $data . "|" . gettype($addr) . "|" . substr($addr, 0, 10);
+"#,
+    );
+    assert_eq!(out, "hello|string|127.0.0.1:");
+}
+
+/// A wrapper that forwards its own by-reference parameter (thecodingmachine/safe shape) works.
+#[test]
+fn test_stream_socket_recvfrom_address_forwarded_reference_parameter() {
+    let out = compile_and_run(
+        r#"<?php
+function recv_wrapper($socket, int $length, int $flags = 0, ?string &$address = null): string {
+    $r = \stream_socket_recvfrom($socket, $length, $flags, $address);
+    if ($r === false) {
+        throw new \Exception("failed");
+    }
+    return $r;
+}
+$srv = stream_socket_server("udp://127.0.0.1:54834");
+$cli = stream_socket_client("udp://127.0.0.1:54834");
+fwrite($cli, "hello");
+$peer = "12";
+echo recv_wrapper($srv, 32, 0, $peer) . "|" . gettype($peer) . "|" . substr($peer, 0, 10);
+fwrite($cli, "again");
+echo "|" . recv_wrapper($srv, 32) ;
+"#,
+    );
+    assert_eq!(out, "hello|string|127.0.0.1:|again");
+}
+
+/// `$address` may be an int local, an object property or an array element.
+#[test]
+fn test_stream_socket_recvfrom_address_property_element_and_int_local() {
+    let out = compile_and_run(
+        r#"<?php
+class Holder { public $peer; public array $seen = []; }
+$srv = stream_socket_server("udp://127.0.0.1:54835");
+$cli = stream_socket_client("udp://127.0.0.1:54835");
+$h = new Holder();
+fwrite($cli, "a");
+stream_socket_recvfrom($srv, 32, 0, $h->peer);
+fwrite($cli, "b");
+stream_socket_recvfrom($srv, 32, 0, $h->seen['k']);
+fwrite($cli, "c");
+$n = 5;
+stream_socket_recvfrom($srv, 32, 0, $n);
+echo substr($h->peer, 0, 10) . "|" . substr($h->seen['k'], 0, 10) . "|" . gettype($n);
+"#,
+    );
+    assert_eq!(out, "127.0.0.1:|127.0.0.1:|string");
+}
+
+/// A connected stream reports an empty address string, like php.
+#[test]
+fn test_stream_socket_recvfrom_address_connected_stream_is_empty_string() {
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:54836");
+$cli = stream_socket_client("tcp://127.0.0.1:54836");
+$conn = stream_socket_accept($srv);
+fwrite($cli, "x");
+$data = stream_socket_recvfrom($conn, 8, 0, $addr);
+var_dump($data, $addr);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nstring(0) \"\"\n");
+}
+
+/// An unnamed Unix datagram peer is rendered like php: `addrlen - sizeof(sa_family_t)` raw
+/// bytes, none on Linux and fifteen on macOS (PHP's last byte is read past the kernel's data and
+/// varies, so only the first fourteen are compared).
+#[test]
+fn test_stream_socket_recvfrom_unnamed_unix_datagram_peer() {
+    let out = compile_and_run(
+        r#"<?php
+[$a, $b] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_DGRAM, 0);
+fwrite($a, "dg");
+$from = 'x';
+echo stream_socket_recvfrom($b, 2, 0, $from), " ", strlen($from), " ", bin2hex(substr($from, 0, 14)), "\n";
+"#,
+    );
+    let expected = if target().platform == Platform::MacOS {
+        "dg 15 0000000000000000000000000000\n"
+    } else {
+        "dg 0 \n"
+    };
+    assert_eq!(out, expected);
 }
 
 /// Verifies compiled PHP output for udp socket round trip.
@@ -9930,4 +10202,236 @@ echo file_get_contents("fgccontent://x"), "|";
 "#,
     );
     assert_eq!(out, "wrapper-content|");
+}
+
+/// Box's `DnsSocketConnector` calls `stream_socket_client()` with only named arguments: the
+/// by-reference `$error_code` and `$error_message` are skipped, and `$timeout`, `$flags` and
+/// `$context` are addressed by their PHP names.
+#[test]
+fn test_stream_socket_client_named_arguments_skip_omitted_by_ref_params() {
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:54839");
+$ctx = stream_context_create();
+$cli = stream_socket_client("tcp://127.0.0.1:54839", flags: STREAM_CLIENT_CONNECT, context: $ctx, timeout: 0.2);
+echo is_resource($cli) ? "connected" : "failed";
+$bad = @stream_socket_client("tcp://127.0.0.1:1", flags: STREAM_CLIENT_CONNECT, context: $ctx, timeout: 0.2);
+echo ($bad === false) ? ":closed" : ":open";
+"#,
+    );
+    assert_eq!(out, "connected:closed");
+}
+
+/// `stream_socket_client()` fills `$error_code` / `$error_message` by reference like `fsockopen()`.
+#[test]
+fn test_stream_socket_client_error_outputs() {
+    let out = compile_and_run(
+        r#"<?php
+$srv = stream_socket_server("tcp://127.0.0.1:54840");
+$errno = -1;
+$errstr = "unset";
+$ok = stream_socket_client("tcp://127.0.0.1:54840", $errno, $errstr);
+echo $errno, "|", $errstr, "|";
+$bad = @stream_socket_client("tcp://127.0.0.1:1", $errno, $errstr);
+echo $errno > 0 ? "err" : "noerr", "|", $errstr === "" ? "empty" : "msg";
+"#,
+    );
+    assert_eq!(out, "0||err|msg");
+}
+
+/// `new Phar($file, $flags, $alias)` accepts PHP's three-argument constructor and binds
+/// `phar://alias/...` URLs to the archive; `Phar::apiVersion()` is static.
+#[test]
+fn test_phar_constructor_flags_and_alias_and_api_version() {
+    let out = compile_and_run(
+        r#"<?php
+echo Phar::apiVersion(), "|";
+$p = new Phar("alias.phar", 0, "my.phar");
+$p->addFromString("a.txt", "hello");
+echo $p->getAlias(), "|";
+$url = "phar://" . ($argc ? "my.phar" : "x") . "/a.txt";
+echo file_get_contents($url), "|";
+$q = new Phar("alias2.phar", 0);
+var_dump($q->getAlias());
+"#,
+    );
+    assert_eq!(out, "1.1.1|my.phar|hello|NULL\n");
+}
+
+/// A literal `phar://` URL that cannot be read while compiling (here an alias, bound only when
+/// the program runs) is read at run time like php does, instead of compiling to `false`.
+#[test]
+fn test_literal_phar_url_through_runtime_alias() {
+    let out = compile_and_run(
+        r#"<?php
+$p = new Phar("lit_alias.phar", 0, "lit.phar");
+$p->addFromString("a.txt", "hello");
+var_dump(file_get_contents("phar://lit.phar/a.txt"));
+$h = fopen("phar://lit.phar/a.txt", "r");
+var_dump(fread($h, 10));
+fclose($h);
+var_dump(@file_get_contents("phar://lit.phar/missing.txt"));
+"#,
+    );
+    assert_eq!(out, "string(5) \"hello\"\nstring(5) \"hello\"\nbool(false)\n");
+}
+
+/// Tar and zip phars keep their alias in the reserved `.phar/alias.txt` entry, like php-src.
+#[test]
+fn test_phar_alias_persists_in_tar_and_zip_archives() {
+    let out = compile_and_run(
+        r#"<?php
+foreach (["t.phar.tar" => "t.alias", "z.phar.zip" => "z.alias"] as $file => $alias) {
+    $p = new Phar($file, 0, $alias);
+    $p->addFromString("a.txt", $alias);
+    unset($p);
+    $q = new Phar($file);
+    echo $q->getAlias(), "|", file_get_contents("phar://" . $alias . "/a.txt"), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "t.alias|t.alias\nz.alias|z.alias\n");
+}
+
+/// The alias is written to the native manifest: reopening the archive without `$alias` reports
+/// it, and a second archive claiming it gets php's "cannot be overloaded" message.
+#[test]
+fn test_phar_alias_persists_in_manifest_and_refuses_overload() {
+    let out = compile_and_run(
+        r#"<?php
+$p = new Phar("persist.phar", 0, "persist.phar.alias");
+$p->addFromString("a.txt", "kept");
+unset($p);
+$q = new Phar("persist.phar");
+var_dump($q->getAlias());
+var_dump(substr_count(file_get_contents("persist.phar"), "persist.phar.alias"));
+try {
+    new Phar("other.phar", 0, "persist.phar.alias");
+} catch (UnexpectedValueException $e) {
+    echo str_replace(realpath("persist.phar"), "REAL", $e->getMessage()), "\n";
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(18) \"persist.phar.alias\"\nint(1)\nalias \"persist.phar.alias\" is already used for archive \"REAL\" cannot be overloaded with \"other.phar\"\n"
+    );
+}
+
+/// `Phar::unlinkArchive()` deletes a phar and throws `PharException` for non-archives like php.
+#[test]
+fn test_phar_unlink_archive() {
+    let out = compile_and_run(
+        r#"<?php
+$p = new Phar("gone.phar");
+$p->addFromString("a.txt", "x");
+unset($p);
+var_dump(Phar::unlinkArchive("gone.phar"));
+var_dump(file_exists("gone.phar"));
+file_put_contents("plain.txt", "x");
+try { Phar::unlinkArchive("plain.txt"); } catch (PharException $e) { echo "plain:", $e->getMessage(), "\n"; }
+try { Phar::unlinkArchive("missing.phar"); } catch (PharException $e) { echo "missing:", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(false)\nplain:Unknown phar archive \"plain.txt\": internal corruption of phar \"plain.txt\" (truncated entry)\nmissing:Unknown phar archive \"missing.phar\": unable to open phar for reading \"missing.phar\"\n"
+    );
+}
+
+/// `stream_socket_server()` fills its by-reference `$error_code` / `$error_message` like php:
+/// success leaves `0` and `""`, and a failed bind leaves `$errno` at 0 with the strerror text of
+/// the cause (`Address already in use`, an empty text for a cause php does not name), even when
+/// both variables are first introduced by the call.
+#[test]
+fn test_stream_socket_server_reports_error_outputs() {
+    let out = compile_and_run(
+        r#"<?php
+$s1 = stream_socket_server("tcp://127.0.0.1:0", $e, $m);
+var_dump(is_resource($s1), $e, $m);
+$name = stream_socket_get_name($s1, false);
+$s2 = @stream_socket_server("tcp://" . $name, $e2, $m2);
+var_dump($s2, $e2, $m2);
+$s3 = @stream_socket_server("unix:///nonexistent-dir/x.sock", $e3, $m3);
+var_dump($s3, $e3, $m3);
+$e4 = 99; $m4 = "stale";
+$s4 = @stream_socket_server("tcp://" . $name, $e4, $m4);
+var_dump($s4, $e4, $m4);
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nint(0)\nstring(0) \"\"\nbool(false)\nint(0)\nstring(22) \"Address already in use\"\nbool(false)\nint(0)\nstring(0) \"\"\nbool(false)\nint(0)\nstring(22) \"Address already in use\"\n"
+    );
+}
+
+/// `filetype()` answers `file` / `dir` for `phar://` URLs (literal and computed paths) and `false`
+/// for a missing entry, like php, while plain paths keep the native answer.
+#[test]
+fn test_filetype_answers_phar_urls() {
+    let phar = build_minimal_phar(&[("hello.txt", b"Hello"), ("dir/inner.txt", b"x")]);
+    let path = std::env::temp_dir().join(format!("elephc_phar_filetype_{}.phar", std::process::id()));
+    write_signed_phar_fixture(&path, &phar);
+    let src = format!(
+        r#"<?php
+$u = "phar://{p}";
+echo filetype($u . "/hello.txt"), "|", filetype($u . "/dir"), "|", filetype($u), "|", var_export(@filetype($u . "/nope"), true), "\n";
+echo filetype("phar://{p}/hello.txt"), "|", filetype("phar://{p}/dir"), "\n";
+echo filetype(__FILE__), "|", filetype(__DIR__), "\n";
+"#,
+        p = path.display()
+    );
+    let out = compile_and_run(&src);
+    std::fs::remove_file(&path).ok();
+    assert_eq!(out, "file|dir|dir|false\nfile|dir\nfile|dir\n");
+}
+
+/// `Phar::setAlias()` rebinds the archive's alias and records it in the manifest, refuses an alias
+/// bound to another archive or containing `/ : ; \`, and a `PharData` container refuses it;
+/// `startBuffering()` / `stopBuffering()` / `isBuffering()` track the flag. Expectations are php 8.5
+/// output for the same script under `-d phar.readonly=0`.
+#[test]
+fn test_phar_set_alias_and_buffering_flag() {
+    let out = compile_and_run(
+        r#"<?php
+$a = new Phar("sa.phar");
+$a->addFromString("x.txt", "one");
+$b = new Phar("sb.phar");
+$b->addFromString("y.txt", "two");
+var_dump($a->isBuffering());
+$a->startBuffering();
+var_dump($a->isBuffering());
+$a->addFromString("z.txt", "three");
+$a->stopBuffering();
+var_dump($a->isBuffering());
+var_dump(count($a));
+var_dump($a->setAlias("first.phar"));
+var_dump($a->getAlias());
+echo file_get_contents("phar://first.phar/x.txt"), "\n";
+var_dump($a->setAlias("first.phar"));
+try { $b->setAlias("first.phar"); } catch (PharException $e) { echo get_class($e), ": ", str_replace(realpath("sa.phar"), "REAL", $e->getMessage()), "\n"; }
+foreach (["a/b", "a:b", "a;b"] as $bad) {
+    try { $a->setAlias($bad); } catch (UnexpectedValueException $e) { echo get_class($e), ": ", str_replace(realpath("sa.phar"), "REAL", $e->getMessage()), "\n"; }
+}
+var_dump($a->setAlias("second.phar"));
+var_dump(@file_get_contents("phar://first.phar/x.txt"));
+echo file_get_contents("phar://second.phar/z.txt"), "\n";
+unset($a);
+$c = new Phar("sa.phar");
+var_dump($c->getAlias());
+var_dump($c->setAlias(""));
+var_dump($c->getAlias());
+unset($c);
+$d = new Phar("sa.phar");
+var_dump($d->getAlias() === null || $d->getAlias() === "");
+$t = new PharData("sd.tar");
+try { $t->setAlias("q"); } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+$z = new PharData("sd.zip");
+try { $z->setAlias("q"); } catch (UnexpectedValueException $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(false)\nbool(true)\nbool(false)\nint(2)\nbool(true)\nstring(10) \"first.phar\"\none\nbool(true)\nPharException: alias \"first.phar\" is already used for archive \"REAL\" and cannot be used for other archives\nUnexpectedValueException: Invalid alias \"a/b\" specified for phar \"REAL\"\nUnexpectedValueException: Invalid alias \"a:b\" specified for phar \"REAL\"\nUnexpectedValueException: Invalid alias \"a;b\" specified for phar \"REAL\"\nbool(true)\nbool(false)\nthree\nstring(11) \"second.phar\"\nbool(true)\nNULL\nbool(true)\nA Phar alias cannot be set in a plain tar archive\nA Phar alias cannot be set in a plain zip archive\n"
+    );
 }

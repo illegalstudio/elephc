@@ -61,8 +61,11 @@ pub(in crate::interpreter) fn eval_get_parent_class_no_arg_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if crate::eval_php_profile::eval_php_version_id() >= 80_300 {
+        values.warning("Deprecated: Calling get_parent_class() without arguments is deprecated\n")?;
+    }
     let Some(class_name) = context.current_class_scope() else {
-        return values.string("");
+        return values.bool_value(false);
     };
     let class_name = values.string(class_name.trim_start_matches('\\'))?;
     eval_get_parent_class_result(class_name, context, values)
@@ -79,7 +82,7 @@ pub(in crate::interpreter) fn eval_get_parent_class_result(
             if let Some(parent) = context.class_parent_names(&class_name).into_iter().next() {
                 return values.string(&parent);
             }
-            return values.string("");
+            return values.bool_value(false);
         }
     }
     if values.type_tag(object_or_class)? == EVAL_TAG_STRING {
@@ -89,8 +92,15 @@ pub(in crate::interpreter) fn eval_get_parent_class_result(
             if let Some(parent) = context.class_parent_names(&name).into_iter().next() {
                 return values.string(&parent);
             }
-            return values.string("");
+            return values.bool_value(false);
         }
     }
-    values.parent_class_name(object_or_class)
+    // The host answers "" for a parentless class; PHP answers false.
+    let parent = values.parent_class_name(object_or_class)?;
+    if values.type_tag(parent)? == EVAL_TAG_STRING && values.string_bytes(parent)?.is_empty() {
+        // The empty-name cell is ours: release it before answering with a fresh `false`.
+        values.release(parent)?;
+        return values.bool_value(false);
+    }
+    Ok(parent)
 }

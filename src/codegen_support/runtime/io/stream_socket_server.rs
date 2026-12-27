@@ -219,6 +219,7 @@ pub fn emit_stream_socket_server(emitter: &mut Emitter) {
     emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_stream_socket_server_fail_close");
+    super::fileinfo_streams::capture_socket_error(emitter);                    // keep the failed bind()/listen() errno for the by-reference outputs
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the socket descriptor
     emitter.syscall(6);
 
@@ -413,6 +414,7 @@ fn emit_stream_socket_server_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_stream_socket_server_fail_close_x86");
+    super::fileinfo_streams::capture_socket_error(emitter);                    // keep the failed bind()/listen() errno for the by-reference outputs
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the socket descriptor
     emitter.instruction("mov eax, 3");                                          // Linux x86_64 syscall 3 = close
     emitter.instruction("syscall");                                             // close the failed socket

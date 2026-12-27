@@ -291,13 +291,20 @@ echo get_class($object), ":", get_parent_class($object);
     let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     let calls: Vec<_> = asm.match_indices("__elephc_eval_object_class_name").collect();
     assert_eq!(calls.len(), 2, "{target}: both Mixed operands must use the eval bridge");
-    for (offset, _) in calls {
-        let path = asm[offset..].split("eval_object_class_non_object").next().unwrap();
-        let persist = path.find("__rt_str_persist").expect("detach bridge string");
-        let release = path.find("__rt_decref_mixed").expect("release bridge result cell");
-        assert!(persist < release, "{target}: keep the copied bytes before releasing the cell");
-        assert!(!path.contains("__rt_mixed_box_bool"), "{target}: class names are not booleans");
-    }
+    // `get_class()` answers a string: the bridge bytes are copied before the cell is released.
+    let (class_offset, _) = calls[0];
+    let path = asm[class_offset..].split("eval_object_class_non_object").next().unwrap();
+    let persist = path.find("__rt_str_persist").expect("detach bridge string");
+    let release = path.find("__rt_decref_mixed").expect("release bridge result cell");
+    assert!(persist < release, "{target}: keep the copied bytes before releasing the cell");
+    assert!(!path.contains("__rt_mixed_box_bool"), "{target}: class names are not booleans");
+    // `get_parent_class()` answers `string|false`: the bridge cell is the result, and the
+    // empty-name ("no parent") path releases it before boxing `false`.
+    let (parent_offset, _) = calls[1];
+    let path = asm[parent_offset..].split("eval_object_class_non_object").next().unwrap();
+    let empty_check = path.find("__rt_mixed_unbox").expect("test the bridge name for emptiness");
+    let release = path.find("__rt_decref_mixed").expect("release the empty bridge cell");
+    assert!(empty_check < release, "{target}: release only after reading the name");
 }
 
 /// Gives each supported target its own unchanged nextest timeout budget.

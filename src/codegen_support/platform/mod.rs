@@ -228,6 +228,7 @@ mod tests {
         assert_eq!(map_syscall(104), 200);
         assert_eq!(map_syscall(105), 208);
         assert_eq!(map_syscall(106), 201);
+        assert_eq!(map_syscall(118), 209);
         assert_eq!(map_syscall(128), 38);
         assert_eq!(map_syscall(133), 206);
         assert_eq!(map_syscall(134), 210);

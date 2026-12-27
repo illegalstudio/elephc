@@ -72,10 +72,14 @@ fn test_namespace_polyfill_explicit_references_do_not_fall_back() {
             }}
             $result = {call};");
         let program = fold_source(&source, "linux-x86_64");
-        let error = crate::types::check_with_target(&program, Target::parse("linux-x86_64").unwrap())
-            .expect_err("an explicit missing function must not silently call a builtin");
-        assert!(error.message.contains("Undefined function") && error.message.contains("App\\str_contains"),
-            "{call}: {}", error.message);
+        // PHP compiles the call and raises `Call to undefined function App\str_contains()` when
+        // it runs: the checker records the call as undefined instead of binding the builtin.
+        let result = crate::types::check_with_target(&program, Target::parse("linux-x86_64").unwrap())
+            .unwrap_or_else(|error| panic!("{call}: {}", error.message));
+        assert!(result.undefined_function_calls.values()
+            .any(|message| message == "Call to undefined function App\\str_contains()"),
+            "an explicit missing function must not silently call a builtin: {call}: {:?}",
+            result.undefined_function_calls);
     }
 }
 

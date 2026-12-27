@@ -260,3 +260,24 @@ echo count(T::$shared), "\n";
     );
     assert_eq!(out, "array(0) {\n}\n3:b\n1:7\n1\n");
 }
+
+/// PHP accepts `?->` on any union of classes plus null; the property is read through the
+/// runtime class and every member that declares it contributes its own type.
+#[test]
+fn test_nullsafe_property_on_multi_class_union() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public string $path = 'a'; }
+class B { public string $path = 'b'; }
+class D { public int $path = 4; }
+function f(A|B|D|null $x) { return $x?->path; }
+var_dump(f(new A), f(new B), f(new D), f(null));
+$g = static fn (A|B|null $x): ?string => $x?->path;
+var_dump(array_map($g, [new A, new B, null]));
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"a\"\nstring(1) \"b\"\nint(4)\nNULL\narray(3) {\n  [0]=>\n  string(1) \"a\"\n  [1]=>\n  string(1) \"b\"\n  [2]=>\n  NULL\n}\n"
+    );
+}

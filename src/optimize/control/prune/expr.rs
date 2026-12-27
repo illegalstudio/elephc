@@ -283,6 +283,11 @@ pub(crate) fn prune_expr(expr: Expr) -> Expr {
             value: value.map(|v| Box::new(prune_expr(*v))),
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(prune_expr(*inner))),
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp,
+            value: Box::new(prune_expr(*value)),
+            prelude: prelude.into_iter().flat_map(prune_stmt).collect(),
+        },
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before optimizer passes")
         }
@@ -308,14 +313,37 @@ pub(crate) fn expr_has_side_effects(expr: &Expr) -> bool {
     expr_effect(expr).has_side_effects
 }
 
-/// Returns the effect summary for a callable target. Static methods and plain
-/// functions are treated as PURE; instance methods carry the effect of the
-/// receiver expression.
+/// Returns the effect summary for a callable target. Static methods and functions that exist
+/// are treated as PURE; instance methods carry the effect of the receiver expression.
+///
+/// `nope(...)` over a function that does not exist is NOT pure: PHP raises
+/// `Error: Call to undefined function nope()` when the expression is evaluated, so a discarded
+/// one (or a call to a function that only returns one) must stay observable.
 pub(crate) fn callable_target_effect(target: &CallableTarget) -> Effect {
     match target {
+        CallableTarget::Function(name) if !function_target_is_known(name.as_str()) => {
+            Effect::PURE.with_side_effects().with_may_throw()
+        }
         CallableTarget::Function(_) | CallableTarget::StaticMethod { .. } => Effect::PURE,
         CallableTarget::Method { object, .. } => expr_effect(object),
     }
+}
+
+/// Whether `name` is a user function of the program being optimized, or a builtin available for
+/// the compile target. Without program facts (no active function table) every name is assumed
+/// to exist, which keeps the historical answer for callers that analyze a lone expression.
+fn function_target_is_known(name: &str) -> bool {
+    let declared = with_active_function_effects(|effects| match effects {
+        None => true,
+        Some(effects) => effects.get(name).is_some(),
+    });
+    declared
+        || (crate::builtins::registry::lookup(name).is_some()
+            && crate::optimize::active_compile_target().is_none_or(|target| {
+                crate::types::checker::builtins::builtin_is_available_for_target(name, target)
+            }))
+        || (crate::builtins::registry::lookup(name).is_none()
+            && crate::name_resolver::is_builtin_function(name))
 }
 
 /// Eliminates pure/constant subexpressions in ternary, short-ternary, null coalesce,

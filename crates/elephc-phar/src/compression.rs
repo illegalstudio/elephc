@@ -86,7 +86,13 @@ pub(super) fn parse_archive_with_payload_reads(
 /// Reads an archive from `path` and authenticates OpenSSL signatures with the
 /// PEM public key stored at PHP's conventional `<archive>.pubkey` sidecar path.
 pub(super) fn parse_archive_path(path: &std::path::Path) -> Option<Archive> {
-    read_verified_archive(path).map(|(_, archive)| archive)
+    let mut archive = read_verified_archive(path).map(|(_, archive)| archive)?;
+    // An alias bound by `new Phar($file, $flags, $alias)` replaces the stored one, so the next
+    // write records it in the manifest like php does.
+    if let Some(alias) = path.to_str().and_then(|p| registered_alias_for_path(p.as_bytes())) {
+        archive.alias = alias;
+    }
+    Some(archive)
 }
 
 /// Reads and authenticates one filesystem snapshot of an archive.

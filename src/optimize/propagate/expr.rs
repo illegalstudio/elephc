@@ -428,6 +428,11 @@ pub(crate) fn propagate_expr(expr: Expr, env: &ConstantEnv) -> Expr {
             value: value.map(|v| Box::new(propagate_expr(*v, env))),
         },
         ExprKind::YieldFrom(inner) => ExprKind::YieldFrom(Box::new(propagate_expr(*inner, env))),
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp,
+            value: Box::new(propagate_expr(*value, env)),
+            prelude,
+        },
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before optimizer passes")
         }

@@ -277,6 +277,10 @@ pub(super) fn resolve_expr(
                     span: expr.span,
                 };
             }
+            let resolved_args = crate::class_aliases::alias_class_name_literals(
+                crate::class_aliases::function_class_arg_positions(&function_name),
+                resolved_args,
+            );
             // `var_export($v, true)` / `var_export($v)` desugar to the prelude helper that
             // matches the mode's PHP return type exactly. This arm runs BEFORE the
             // `declares_function` guard below because the elephc prelude declares
@@ -464,18 +468,24 @@ pub(super) fn resolve_expr(
                 .map(|arg| resolve_expr(arg, current_namespace, imports, symbols))
                 .collect(),
         },
-        ExprKind::NewObject { class_name, args } => ExprKind::NewObject {
-            class_name: resolved_name(resolve_special_or_class_name(
+        ExprKind::NewObject { class_name, args } => {
+            let class_name = resolved_name(resolve_special_or_class_name(
                 class_name,
                 current_namespace,
                 imports,
                 symbols,
-            )),
-            args: args
+            ));
+            let args: Vec<Expr> = args
                 .iter()
                 .map(|arg| resolve_expr(arg, current_namespace, imports, symbols))
-                .collect(),
-        },
+                .collect();
+            // `new ReflectionClass('Alias')` names a class through a string literal.
+            let positions = crate::class_aliases::reflection_class_arg_positions(&class_name.as_canonical());
+            ExprKind::NewObject {
+                class_name,
+                args: crate::class_aliases::alias_class_name_literals(positions, args),
+            }
+        }
         ExprKind::PropertyAccess { object, property } => ExprKind::PropertyAccess {
             object: Box::new(resolve_expr(object, current_namespace, imports, symbols)),
             property: property.clone(),

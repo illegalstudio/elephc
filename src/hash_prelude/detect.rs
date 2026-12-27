@@ -291,6 +291,9 @@ fn expr_refs_hash(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_hash)
                 || prelude.iter().any(stmt_refs_hash)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_hash(value) || prelude.iter().any(stmt_refs_hash)
+        }
         // A free-function call is the dominant hash-context position: `hash_init()`
         // is the only way to obtain a `HashContext` in the first place, so a program
         // may stream a hash without ever naming the class.

@@ -1455,7 +1455,9 @@ strlen(42);
 // Error: strlen() argument must be string
 
 unknown_func();
-// Error: Undefined function: unknown_func
+// Accepted, as in PHP: the call is recorded in `CheckResult::undefined_function_calls`
+// and lowers to `throw new Error("Call to undefined function unknown_func()")`, raised
+// when the call runs and before its arguments are evaluated.
 
 substr("hello");
 // Error: substr() takes 2 or 3 arguments

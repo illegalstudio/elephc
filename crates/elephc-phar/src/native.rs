@@ -27,6 +27,8 @@ pub(super) fn parse_native_phar_archive(data: &[u8]) -> Option<Archive> {
 /// record of a name ([`NativeRecord::key`]) is kept, as php's manifest keeps it. An entry
 /// whose stored bytes run past the end of the file or do not decode refuses the archive under
 /// [`PayloadReads::Required`] and keeps an empty payload under [`PayloadReads::Optional`].
+/// The manifest's alias and every record's `stat()` facts (with php's own running min/max
+/// timestamp for the archive's virtual directories) are carried into the archive.
 pub(super) fn parse_native_phar_archive_with_public_key(
     data: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
@@ -37,7 +39,27 @@ pub(super) fn parse_native_phar_archive_with_public_key(
     let manifest = native_manifest(data, public_key, openssl_expected, require_hash)?;
     let mut keys = std::collections::HashSet::new();
     let mut entries = Vec::new();
+    let mut stats = Vec::new();
+    let mut min_timestamp = 0u32;
+    let mut max_timestamp = 0u32;
     for record in &manifest.records {
+        // php's own running min/max (a `min` update skips the `max` test), kept verbatim so a
+        // virtual directory reports the same mtime php does.
+        if stats.is_empty() {
+            min_timestamp = record.timestamp;
+            max_timestamp = record.timestamp;
+        } else if min_timestamp > record.timestamp {
+            min_timestamp = record.timestamp;
+        } else if max_timestamp < record.timestamp {
+            max_timestamp = record.timestamp;
+        }
+        stats.push(EntryStat {
+            name: record.key().to_vec(),
+            size: if record.directory { 0 } else { record.uncompressed as u64 },
+            timestamp: record.timestamp,
+            perms: if record.directory { 0x1ff } else { record.flags & 0x1ff },
+            is_dir: record.directory,
+        });
         // php's `zend_hash_add_mem()` drops a later record of a name already in the manifest.
         if !keys.insert(record.key()) {
             continue;
@@ -59,11 +81,14 @@ pub(super) fn parse_native_phar_archive_with_public_key(
         format: ArchiveFormat::NativePhar,
         metadata: manifest.metadata.to_vec(),
         stub: data.get(..manifest.manifest_start)?.to_vec(),
+        alias: manifest.alias.to_vec(),
         signature_flag: if manifest.signed {
             Some(le32(data, data.len().checked_sub(8)?)?)
         } else {
             None
         },
+        stats,
+        max_timestamp,
     })
 }
 
@@ -205,6 +230,7 @@ pub(super) fn set_file_metadata_bytes(
 /// into archive path and entry name before delegating to [`get_file_metadata_bytes`].
 pub(super) fn get_file_metadata_url(url: &[u8]) -> Option<Vec<u8>> {
     let rest = strip_phar_scheme(url)?;
+    let rest = &*resolve_alias(rest);
     let (archive_path, internal) = split_archive_entry(rest)?;
     get_file_metadata_bytes(archive_path, php_open_entry_name(&internal)?)
 }
@@ -213,6 +239,7 @@ pub(super) fn get_file_metadata_url(url: &[u8]) -> Option<Vec<u8>> {
 /// into archive path and entry name before delegating to [`set_file_metadata_bytes`].
 pub(super) fn set_file_metadata_url(url: &[u8], metadata: &[u8]) -> Option<()> {
     let rest = strip_phar_scheme(url)?;
+    let rest = &*resolve_alias(rest);
     let (archive_path, internal) = split_archive_entry(rest)?;
     set_file_metadata_bytes(archive_path, php_open_entry_name(&internal)?, metadata)
 }
@@ -239,6 +266,7 @@ pub(super) fn build_native_phar_archive(
     entries: &[ArchiveEntry],
     metadata: &[u8],
     stub: &[u8],
+    alias: &[u8],
     signature_flag: Option<u32>,
 ) -> Option<Vec<u8>> {
     let mut manifest = Vec::new();
@@ -259,7 +287,9 @@ pub(super) fn build_native_phar_archive(
         0
     };
     manifest.extend_from_slice(&global_flags.to_le_bytes());
-    manifest.extend_from_slice(&0u32.to_le_bytes());
+    // Alias field: length-prefixed bytes (empty when the archive has none).
+    manifest.extend_from_slice(&u32::try_from(alias.len()).ok()?.to_le_bytes());
+    manifest.extend_from_slice(alias);
     // Global metadata field: length-prefixed serialized blob (empty when unset).
     manifest.extend_from_slice(&u32::try_from(metadata.len()).ok()?.to_le_bytes());
     manifest.extend_from_slice(metadata);

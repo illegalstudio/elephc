@@ -437,6 +437,7 @@ fn visit_expr(expr: &Expr, st: &mut State) {
             visit_expr(target, st);
             visit_expr(value, st);
         }
+        ExprKind::ListDestructuring { value, .. } => visit_expr(value, st),
     }
 }
 

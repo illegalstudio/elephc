@@ -663,6 +663,52 @@ echo (gzinflate($packed) === $data ? "roundtrip-ok" : "roundtrip-fail");
     assert_eq!(out, "smaller|roundtrip-ok");
 }
 
+/// `$encoding` selects the wrapper for both encoders, byte for byte as php's zlib writes it
+/// (expected bytes from php -n 8.5.10; the gzip header's OS byte is zlib's own, 19 on macOS and
+/// 3 on Linux, so the gzip case compares everything else).
+#[test]
+fn test_gz_encoders_honour_the_encoding_argument() {
+    let out = compile_and_run(
+        r#"<?php
+echo bin2hex(gzdeflate("abc")), "\n";
+echo bin2hex(gzdeflate("abc", 6, ZLIB_ENCODING_DEFLATE)), "\n";
+echo bin2hex(gzcompress("abc")), "\n";
+echo bin2hex(gzcompress("abc", 6, ZLIB_ENCODING_RAW)), "\n";
+$gzip = gzcompress("abc", 6, ZLIB_ENCODING_GZIP);
+echo bin2hex(substr($gzip, 0, 9)), " ", bin2hex(substr($gzip, 10)), "\n";
+echo gzinflate(gzdeflate(str_repeat("xyz", 500), 1, ZLIB_ENCODING_RAW)) === str_repeat("xyz", 500)
+    ? "raw-ok" : "raw-bad", "\n";
+echo ZLIB_ENCODING_RAW, " ", ZLIB_ENCODING_DEFLATE, " ", ZLIB_ENCODING_GZIP, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "4b4c4a0600\n789c4b4c4a0600024d0127\n789c4b4c4a0600024d0127\n4b4c4a0600\n\
+         1f8b08000000000000 4b4c4a0600c241243503000000\nraw-ok\n-15 15 31\n"
+    );
+}
+
+/// An out-of-range `$level` or an unknown `$encoding` throws php's `ValueError`, `$level` first.
+#[test]
+fn test_gz_encoders_reject_bad_level_and_encoding() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([[10, -15], [-2, 15], [5, 3], [-1, 0], [10, 3]] as [$level, $encoding]) {
+    try { gzdeflate("x", $level, $encoding); echo "none\n"; } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }
+    try { gzcompress("x", $level, $encoding); echo "none\n"; } catch (\ValueError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    let level = "(): Argument #2 ($level) must be between -1 and 9\n";
+    let encoding = "(): Argument #3 ($encoding) must be one of ZLIB_ENCODING_RAW, \
+                    ZLIB_ENCODING_GZIP, or ZLIB_ENCODING_DEFLATE\n";
+    let mut expected = String::new();
+    for message in [level, level, encoding, encoding, level] {
+        expected.push_str(&format!("gzdeflate{message}gzcompress{message}"));
+    }
+    assert_eq!(out, expected);
+}
+
 /// Verifies compiled PHP output for gzinflate invalid is false.
 #[test]
 fn test_gzinflate_invalid_is_false() {

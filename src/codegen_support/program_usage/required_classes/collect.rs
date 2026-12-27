@@ -591,6 +591,10 @@ fn collect_required_class_names_in_expr(expr: &Expr, names: &mut HashSet<String>
             names.insert("Generator".to_string());
             collect_required_class_names_in_expr(inner, names);
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            collect_required_class_names_in_expr(value, names);
+            collect_required_class_names_in_body(prelude, names);
+        }
         ExprKind::MagicConstant(_) => {
             unreachable!("MagicConstant must be lowered before codegen analysis")
         }

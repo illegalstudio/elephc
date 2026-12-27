@@ -243,6 +243,11 @@ pub(crate) struct Checker {
     pub requested_instantiations: Vec<(String, crate::generics::Bindings)>,
     /// Typed clones the direct calls of this check redirected to, deduplicated by clone name.
     pub requested_promotable_clones: Vec<crate::generics::promotable_clones::PromotableCloneRequest>,
+    /// `foreach ($object as &$value)` statements over a named user class, by statement span.
+    /// php iterates the visible properties by reference; the pipeline rewrites each one
+    /// (`generics::by_ref_object_foreach`) and re-checks, so the loop reaches lowering as an
+    /// ordinary by-reference array loop over the property projection.
+    pub by_ref_object_foreach_sites: std::collections::BTreeSet<crate::span::Span>,
     /// (enclosing function, call site) -> the instantiated function that call resolved to.
     ///
     /// Lowering cannot re-derive this: picking the instantiation needs the argument TYPES, and
@@ -530,6 +535,11 @@ pub(crate) struct Checker {
     /// property access on `PhpType::Void` yield `Void` rather than a diagnostic. Outside a probe
     /// those accesses keep their errors.
     pub null_probe_depth: usize,
+    /// Set by the plain `new Class(...)` arm for the construction it is about to check: that
+    /// form lowers a statically-short argument list to PHP's run-time `ArgumentCountError`.
+    /// `new static()` / `new self()` / dynamic factories have no such lowering and keep the
+    /// compile-time arity diagnostic.
+    pub constructor_arity_deferred: bool,
     /// Active break/continue target depth in the current function or closure body.
     pub break_continue_depth: usize,
     /// Control-flow exits owned by the current function-like frame's active loops.
@@ -661,6 +671,17 @@ pub(crate) struct Checker {
     /// builtin's raw result get dereferenced as a pointer. Only a span whose callee the checker
     /// itself resolved gets an entry here.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
+    /// Direct calls whose name resolves to no user function, extern, or builtin available for the
+    /// compile target, keyed by call position, with PHP's exact `Call to undefined function
+    /// name()` message.
+    ///
+    /// PHP compiles such a call and only fails when it RUNS, with a catchable `Error` raised before
+    /// the arguments are evaluated. The checker accepts the call (typed `mixed`) and records it
+    /// here instead of refusing the program; lowering replaces the whole call with
+    /// `throw new Error(message)`. Nothing is recorded under an eval barrier, where eval may still
+    /// define the function, nor for diagnostics that are not "no such function" (strict-php hidden
+    /// builtins, procedural date alias arity).
+    pub undefined_function_calls: HashMap<Span, String>,
     /// Fixed-point storage contracts keyed by function-like scope and loop span.
     pub loop_storage_types: crate::types::LoopStorageTypes,
     /// The loop spans `loop_storage_types` holds for each scope, so a re-walk clears its scope
@@ -1942,6 +1963,7 @@ fn check_types_on_compiler_stack(
         class_binding: std::mem::take(&mut checker.trait_property_origins.binding),
         requested_instantiations: checker.requested_instantiations,
         requested_promotable_clones: checker.requested_promotable_clones,
+        by_ref_object_foreach_sites: checker.by_ref_object_foreach_sites,
         generic_call_sites: checker.generic_call_sites,
         requested_class_instantiations: checker.requested_class_instantiations,
         requested_method_instantiations: checker.requested_method_instantiations,
@@ -1989,6 +2011,7 @@ fn check_types_on_compiler_stack(
             .map(|(span, _)| span).collect(),
         nullable_property_read_sites: checker.nullable_property_read_sites,
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
+        undefined_function_calls: checker.undefined_function_calls,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,

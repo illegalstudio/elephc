@@ -13,7 +13,7 @@ use super::null_coalesce::{
 };
 use super::{body_must_not_use_this, Checker};
 use crate::errors::CompileError;
-use crate::parser::ast::{Expr, ExprKind};
+use crate::parser::ast::{CallableTarget, Expr, ExprKind};
 use crate::types::pcntl_constants::pcntl_int_constants;
 use crate::types::{PhpType, TypeEnv};
 
@@ -52,8 +52,18 @@ impl Checker {
                 if self.extern_functions.contains_key(name.as_str()) {
                     return self.check_extern_function_call(name.as_str(), &args, expr.span, env);
                 }
+                if let Some(ty) =
+                    self.accept_undefined_direct_call(name.as_str(), &args, expr.span, env, false)?
+                {
+                    return Ok(ty);
+                }
                 if let Some(ty) = self.check_builtin(name.as_str(), &args, expr.span, env)? {
                     self.builtin_call_types.insert(expr.span, ty.clone());
+                    return Ok(ty);
+                }
+                if let Some(ty) =
+                    self.accept_undefined_direct_call(name.as_str(), &args, expr.span, env, true)?
+                {
                     return Ok(ty);
                 }
                 // A direct user call can hand promotable `array<int>` arguments on raw, and its
@@ -186,6 +196,11 @@ impl Checker {
                     })
             }
             ExprKind::FirstClassCallable(target) => {
+                if let CallableTarget::Function(name) = target {
+                    if self.accept_undefined_first_class_callable(name.as_str(), expr.span) {
+                        return Ok(PhpType::Callable);
+                    }
+                }
                 self.infer_first_class_callable_target(target, expr.span, env)?;
                 Ok(PhpType::Callable)
             }
@@ -236,7 +251,10 @@ impl Checker {
                 self.infer_instanceof_type(value, target, expr, env)
             }
             ExprKind::NewObject { class_name, args } => {
-                self.infer_new_object_type(class_name.as_str(), args, expr, env)
+                self.constructor_arity_deferred = true;
+                let inferred = self.infer_new_object_type(class_name.as_str(), args, expr, env);
+                self.constructor_arity_deferred = false;
+                inferred
             }
             // `generics::classes` rewrites every generic construction to a `NewObject` naming
             // the instantiated class, so one arriving here means no template answered it — the

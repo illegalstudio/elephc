@@ -148,3 +148,75 @@ fn test_spaceship_parse() {
 }
 
 // --- Constants ---
+
+// --- Ternary branches with assignments (regression: statement-level scanners) ---
+
+/// Verifies that an assignment in a ternary's true branch parses as an expression statement.
+/// Input: `<?php $a ? $b = 1 : $c;` → one Ternary expression statement whose then_expr is an Assignment.
+/// Regression: the statement-level `find_top_level_assignment` scanner used to claim the `=`
+/// inside the ternary branch, truncating the LHS at the `?` and reporting "Expected ':'".
+#[test]
+fn test_ternary_true_branch_assignment_expression_statement() {
+    let stmts = parse_source("<?php $a ? $b = 1 : $c;");
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::ExprStmt(expr) if matches!(expr.kind, ExprKind::Ternary { .. })),
+        "expected one ternary expression statement, got {:?}",
+        stmts[0].kind
+    );
+}
+
+/// Verifies that an assignment in a ternary's false branch parses as an expression statement.
+/// Input: `<?php $a ? $b : $c = 1;` → one Ternary expression statement whose else_expr is an Assignment.
+#[test]
+fn test_ternary_false_branch_assignment_expression_statement() {
+    let stmts = parse_source("<?php $a ? $b : $c = 1;");
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::ExprStmt(expr) if matches!(expr.kind, ExprKind::Ternary { .. })),
+        "expected one ternary expression statement, got {:?}",
+        stmts[0].kind
+    );
+}
+
+/// Verifies the exact bug case: a static property assignment inside a ternary true branch
+/// at statement position, with a pre-increment in the false branch.
+/// Input: `<?php \PHP_VERSION_ID >= 80300 ? self::$nextId = str_increment(self::$nextId) : ++self::$nextId;`
+/// Regression: `statement_lhs_contains_double_colon` found `self::` inside the ternary branch
+/// and `find_top_level_assignment` found the `=` inside the branch, so the statement was
+/// misclassified as a scoped property assignment and truncated at the `=`.
+#[test]
+fn test_ternary_static_property_assignment_in_branch() {
+    let stmts = parse_source(
+        "<?php \\PHP_VERSION_ID >= 80300 ? self::$nextId = str_increment(self::$nextId) : ++self::$nextId;",
+    );
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::ExprStmt(expr) if matches!(expr.kind, ExprKind::Ternary { .. })),
+        "expected one ternary expression statement, got {:?}",
+        stmts[0].kind
+    );
+}
+
+/// Verifies that a short ternary with an assignment in its else branch parses correctly.
+/// Input: `<?php $a ?: $b = 1;` → one ShortTernary expression statement.
+#[test]
+fn test_short_ternary_else_branch_assignment() {
+    let stmts = parse_source("<?php $a ?: $b = 1;");
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::ExprStmt(expr) if matches!(expr.kind, ExprKind::ShortTernary { .. })),
+        "expected one short ternary expression statement, got {:?}",
+        stmts[0].kind
+    );
+}
+
+/// Verifies that a static property assignment before a ternary still parses as an assignment
+/// statement (the `=` comes before the `?`, so the scanner correctly claims it).
+/// Input: `<?php self::$x = $a ? $b : $c;` → StaticPropertyAssign statement.
+#[test]
+fn test_static_property_assignment_with_ternary_rhs() {
+    let stmts = parse_source("<?php self::$x = $a ? $b : $c;");
+    assert!(
+        matches!(&stmts[0].kind, StmtKind::StaticPropertyAssign { .. })
+            || matches!(&stmts[0].kind, StmtKind::ExprStmt(_)),
+        "expected static property assignment or expression statement, got {:?}",
+        stmts[0].kind
+    );
+}

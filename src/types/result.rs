@@ -164,6 +164,9 @@ pub struct CheckResult {
     /// Typed clones of user functions that direct calls handing on a promotable `array<int>`
     /// asked for; spliced like the instantiations above (`generics::promotable_clones`).
     pub requested_promotable_clones: Vec<crate::generics::promotable_clones::PromotableCloneRequest>,
+    /// By-reference `foreach` statements over a named user class the pipeline rewrites into a
+    /// loop over the property projection with a write-back (`generics::by_ref_object_foreach`).
+    pub by_ref_object_foreach_sites: std::collections::BTreeSet<crate::span::Span>,
     /// Call site -> the instantiated function that call resolved to.
     ///
     /// Keyed by `Span` exactly like `builtin_call_types`, and consumed by lowering the same
@@ -286,6 +289,8 @@ pub struct CheckResult {
     pub nullable_property_read_sites: HashSet<Span>,
     /// See `Checker::first_class_builtin_call_types`.
     pub first_class_builtin_call_types: HashMap<Span, PhpType>,
+    /// See `Checker::undefined_function_calls`.
+    pub undefined_function_calls: HashMap<Span, String>,
     /// Fixed-point array-local storage contracts keyed by function-like scope and loop span.
     pub loop_storage_types: LoopStorageTypes,
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`

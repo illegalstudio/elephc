@@ -222,6 +222,20 @@ pub(crate) fn lower_elephc_phar_set_stub(
     emit_phar_set_string_bridge(ctx, inst, "__elephc_phar_set_stub", "_elephc_phar_set_stub_fn")
 }
 
+/// Lowers `__elephc_phar_register_alias()` into the alias-registration bridge call.
+pub(crate) fn lower_elephc_phar_register_alias(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_register_alias_function_pointer(ctx);
+    emit_phar_set_string_bridge(
+        ctx,
+        inst,
+        "__elephc_phar_register_alias",
+        "_elephc_phar_register_alias_fn",
+    )
+}
+
 /// Emits a `(path, data)` string -> bool PHAR bridge call (set metadata/stub).
 ///
 /// Loads the path and data strings into the bridge's `(path_ptr, path_len, data_ptr,
@@ -527,4 +541,27 @@ pub(super) fn emit_phar_path_int_to_string_bridge(
         }
     }
     store_if_result(ctx, inst)
+}
+
+/// Lowers `__elephc_phar_get_alias()` into the manifest alias read bridge call.
+pub(crate) fn lower_elephc_phar_get_alias(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_get_alias_function_pointer(ctx);
+    emit_phar_get_string_bridge(ctx, inst, "__elephc_phar_get_alias", "_elephc_phar_get_alias_fn")
+}
+
+/// Lowers `__elephc_phar_alias_archive()` into the alias-to-archive lookup bridge call.
+pub(crate) fn lower_elephc_phar_alias_archive(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_alias_archive_function_pointer(ctx);
+    emit_phar_get_string_bridge(
+        ctx,
+        inst,
+        "__elephc_phar_alias_archive",
+        "_elephc_phar_alias_archive_fn",
+    )
 }

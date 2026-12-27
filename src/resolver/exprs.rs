@@ -250,27 +250,32 @@ pub(super) fn resolve_expr(
             captures,
             capture_refs,
             by_ref_return,
-        } => ExprKind::Closure {
-            params: resolve_params(params, base_dir, declared_once, include_chain, state, function_variants)?,
-            param_attributes,
-            variadic,
-            variadic_by_ref,
-            variadic_type,
-            return_type,
-            body: resolve_isolated(
-                body,
-                base_dir,
-                declared_once,
-                include_chain,
-                state,
-                function_variants,
-            )?,
-            is_arrow,
-            is_static,
-            captures,
-            capture_refs,
-            by_ref_return,
-        },
+        } => {
+            let param_names = super::engine::extract_param_names(&params, &variadic);
+            let mut closure_state = state.clone();
+            closure_state.function_params = param_names;
+            ExprKind::Closure {
+                params: resolve_params(params, base_dir, declared_once, include_chain, state, function_variants)?,
+                param_attributes,
+                variadic,
+                variadic_by_ref,
+                variadic_type,
+                return_type,
+                body: resolve_isolated(
+                    body,
+                    base_dir,
+                    declared_once,
+                    include_chain,
+                    &closure_state,
+                    function_variants,
+                )?,
+                is_arrow,
+                is_static,
+                captures,
+                capture_refs,
+                by_ref_return,
+            }
+        }
         ExprKind::NamedArg { name, value } => ExprKind::NamedArg {
             name,
             value: Box::new(resolve_expr(*value, base_dir, declared_once, include_chain, state, function_variants)?),

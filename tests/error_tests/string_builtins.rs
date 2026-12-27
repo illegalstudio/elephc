@@ -638,7 +638,7 @@ fn test_error_inet_helpers_reject_a_second_argument() {
 /// Verifies the invalid-call diagnostic for error gzcompress wrong args.
 #[test]
 fn test_error_gzcompress_wrong_args() {
-    expect_error("<?php gzcompress();", "gzcompress() takes 1 or 2 arguments");
+    expect_error("<?php gzcompress();", "gzcompress() takes 1 to 3 arguments");
 }
 
 /// Verifies the invalid-call diagnostic for error gzuncompress wrong args.
@@ -650,7 +650,7 @@ fn test_error_gzuncompress_wrong_args() {
 /// Verifies the invalid-call diagnostic for error gzdeflate wrong args.
 #[test]
 fn test_error_gzdeflate_wrong_args() {
-    expect_error("<?php gzdeflate();", "gzdeflate() takes 1 or 2 arguments");
+    expect_error("<?php gzdeflate();", "gzdeflate() takes 1 to 3 arguments");
 }
 
 /// Verifies the invalid-call diagnostic for error gzinflate wrong args.

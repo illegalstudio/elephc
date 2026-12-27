@@ -41,6 +41,24 @@ pub(crate) fn lower_elephc_phar_archive_error(
     )
 }
 
+/// Lowers `__elephc_phar_archive_valid(path, is_data)` into the archive-validity probe bridge.
+///
+/// The bridge takes `(path_ptr, path_len, is_data)` and returns 1 when the archive is
+/// valid under the current `phar.require_hash` policy, so it reuses the same
+/// `(string, int) -> bool` shape as the signing hash bridge.
+pub(crate) fn lower_elephc_phar_archive_valid(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_archive_valid_function_pointer(ctx);
+    emit_phar_path_int_to_bool_bridge(
+        ctx,
+        inst,
+        "__elephc_phar_archive_valid",
+        "_elephc_phar_archive_valid_fn",
+    )
+}
+
 /// Lowers `__elephc_phar_has_entry(path, name)` into the `Phar::offsetExists()` bridge.
 ///
 /// The bridge takes `(path_ptr, path_len, name_ptr, name_len)` and returns 1 when the
@@ -64,6 +82,22 @@ pub(crate) fn lower_elephc_phar_entry_op(
 ) -> Result<()> {
     publish_phar_entry_op_function_pointer(ctx);
     emit_phar_get_string_bridge(ctx, inst, "__elephc_phar_entry_op", "_elephc_phar_entry_op_fn")
+}
+
+/// Lowers `__elephc_phar_hidden_count(path, is_data)` into the hidden-control-entry count bridge,
+/// which answers an int (php's `.phar/*` entries a tar or zip phar adds to `count()`).
+pub(crate) fn lower_elephc_phar_hidden_count(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_hidden_count_function_pointer(ctx);
+    emit_phar_path_int_bridge(
+        ctx,
+        inst,
+        "__elephc_phar_hidden_count",
+        "_elephc_phar_hidden_count_fn",
+        false,
+    )
 }
 
 /// Lowers `__elephc_phar_set_file_metadata()` into the per-file metadata-write bridge.
@@ -212,6 +246,18 @@ pub(super) fn emit_phar_path_int_to_bool_bridge(
     name: &str,
     slot: &str,
 ) -> Result<()> {
+    emit_phar_path_int_bridge(ctx, inst, name, slot, true)
+}
+
+/// Shared `(path string, int)` PHAR bridge call; `as_bool` normalizes the bridge's word to a PHP
+/// bool, otherwise the word is the int result (0 when the bridge is unavailable).
+pub(super) fn emit_phar_path_int_bridge(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    slot: &str,
+    as_bool: bool,
+) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 2)?;
     let path = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
@@ -229,11 +275,13 @@ pub(super) fn emit_phar_path_int_to_bool_bridge(
             ctx.emitter.instruction("ldr x9, [x9]");                            // load the optional bridge pointer
             ctx.emitter.instruction(&format!("cbz x9, {}", fail));              // missing bridge makes the op fail
             ctx.emitter.instruction("blr x9");                                  // invoke the bridge
-            ctx.emitter.instruction("cmp x0, #0");                              // test the bridge success flag
-            ctx.emitter.instruction("cset x0, ne");                             // normalize to PHP bool
+            if as_bool {
+                ctx.emitter.instruction("cmp x0, #0");                          // test the bridge success flag
+                ctx.emitter.instruction("cset x0, ne");                         // normalize to PHP bool
+            }
             ctx.emitter.instruction(&format!("b {}", done));                    // skip the failure result
             ctx.emitter.label(&fail);
-            ctx.emitter.instruction("mov x0, #0");                              // report false when the bridge is unavailable
+            ctx.emitter.instruction("mov x0, #0");                              // report false/0 when the bridge is unavailable
             ctx.emitter.label(&done);
         }
         Arch::X86_64 => {
@@ -247,12 +295,14 @@ pub(super) fn emit_phar_path_int_to_bool_bridge(
             ctx.emitter.instruction("test r10, r10");                           // test whether the bridge was published
             ctx.emitter.instruction(&format!("jz {}", fail));                   // missing bridge makes the op fail
             ctx.emitter.instruction("call r10");                                // invoke the bridge
-            ctx.emitter.instruction("test rax, rax");                           // test the bridge success flag
-            ctx.emitter.instruction("setne al");                                // normalize to PHP bool
-            ctx.emitter.instruction("movzx eax, al");                           // widen the normalized bool
+            if as_bool {
+                ctx.emitter.instruction("test rax, rax");                       // test the bridge success flag
+                ctx.emitter.instruction("setne al");                            // normalize to PHP bool
+                ctx.emitter.instruction("movzx eax, al");                       // widen the normalized bool
+            }
             ctx.emitter.instruction(&format!("jmp {}", done));                  // skip the failure result
             ctx.emitter.label(&fail);
-            ctx.emitter.instruction("xor eax, eax");                            // report false when the bridge is unavailable
+            ctx.emitter.instruction("xor eax, eax");                            // report false/0 when the bridge is unavailable
             ctx.emitter.label(&done);
         }
     }

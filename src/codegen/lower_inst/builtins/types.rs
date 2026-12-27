@@ -501,8 +501,10 @@ pub(crate) fn lower_class_name_lookup(
     // `$value::class` lowers to get_class() with a hidden literal `true` second operand, so a
     // non-object reports `Cannot use "::class" on <type>` rather than get_class()'s message.
     super::ensure_arg_count_between(inst, name, 0, 2)?;
+    // `string|false` result: the parent lookup yields a boxed cell, `false` when there is none.
+    let boxed = name == "get_parent_class" && inst.result_php_type.codegen_repr() == PhpType::Mixed;
     if inst.operands.is_empty() {
-        emit_no_arg_class_name_lookup(ctx, name);
+        emit_no_arg_class_name_lookup(ctx, inst, name, boxed);
         return store_if_result(ctx, inst);
     }
     let class_constant = name == "get_class" && inst.operands.len() == 2;
@@ -518,7 +520,11 @@ pub(crate) fn lower_class_name_lookup(
         }
         PhpType::Object(_) => {
             ctx.load_value_to_result(value)?;
-            emit_dynamic_object_class_name(ctx, name);
+            if boxed {
+                emit_dynamic_object_parent_class_boxed(ctx);
+            } else {
+                emit_dynamic_object_class_name(ctx, name);
+            }
         }
         PhpType::Callable => {
             // An invokable object converted to a callable is that object, not a Closure.
@@ -528,19 +534,27 @@ pub(crate) fn lower_class_name_lookup(
             ctx.load_value_to_reg(value, result_reg)?;
             emit_implicit_callable_class_lookup_errors(ctx, name, result_reg, class_constant);
             emit_branch_to_invokable_receiver(ctx, result_reg, &invokable);
-            let result = if name == "get_class" {
-                b"Closure".as_slice()
+            if boxed {
+                emit_boxed_false(ctx);
             } else {
-                b"".as_slice()
-            };
-            emit_string_result(ctx, result);
+                let result = if name == "get_class" {
+                    b"Closure".as_slice()
+                } else {
+                    b"".as_slice()
+                };
+                emit_string_result(ctx, result);
+            }
             abi::emit_jump(ctx.emitter, &done);
             ctx.emitter.label(&invokable);
             abi::emit_reg_move(ctx.emitter, result_reg, match ctx.emitter.target.arch {
                 Arch::AArch64 => "x1",
                 Arch::X86_64 => "rdi",
             });
-            emit_dynamic_object_class_name(ctx, name);
+            if boxed {
+                emit_dynamic_object_parent_class_boxed(ctx);
+            } else {
+                emit_dynamic_object_class_name(ctx, name);
+            }
             ctx.emitter.label(&done);
         }
         PhpType::Mixed | PhpType::Union(_) if super::has_eval_context(ctx) => {
@@ -573,8 +587,8 @@ pub(crate) fn lower_class_name_lookup(
                 }
             }
             ctx.load_value_to_result(value)?;
-            emit_mixed_object_class_name(ctx, name, class_constant);
-            if inst.result_php_type.codegen_repr() == PhpType::Mixed {
+            emit_mixed_object_class_name(ctx, name, class_constant, boxed);
+            if !boxed && inst.result_php_type.codegen_repr() == PhpType::Mixed {
                 emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
             }
             store_if_result(ctx, inst)?;
@@ -586,14 +600,24 @@ pub(crate) fn lower_class_name_lookup(
         }
         PhpType::Mixed | PhpType::Union(_) => {
             ctx.load_value_to_result(value)?;
-            emit_mixed_object_class_name(ctx, name, class_constant);
+            emit_mixed_object_class_name(ctx, name, class_constant, boxed);
         }
         PhpType::Str if name == "get_parent_class" => {
-            let class_name = const_string_operand(ctx, value)?;
-            if let Some(parent) = parent_of_existing(ctx, &class_name) {
-                emit_string_result(ctx, parent.as_bytes());
+            if let Some(class_name) = optional_const_string_operand(ctx, value)? {
+                if let Some(parent) = parent_of_existing(ctx, &class_name) {
+                    emit_parent_result(ctx, &parent, boxed);
+                } else {
+                    emit_class_lookup_type_error(ctx, name, "string");
+                }
             } else {
-                emit_class_lookup_type_error(ctx, name, "string");
+                // A runtime class name resolves through the same metadata match as a boxed string.
+                let done = ctx.next_label("get_parent_class_str_done");
+                ctx.load_value_to_result(value)?;
+                if ctx.emitter.target.arch == Arch::X86_64 {
+                    ctx.emitter.instruction("mov rdi, rax");                    // the matcher reads the string pointer from the unboxed-payload register
+                }
+                emit_dynamic_parent_class_name(ctx, &done, boxed);
+                ctx.emitter.label(&done);
             }
         }
         PhpType::Int
@@ -610,7 +634,11 @@ pub(crate) fn lower_class_name_lookup(
         }
         _ => {
             ctx.load_value_to_result(value)?;
-            emit_string_result(ctx, b"");
+            if boxed {
+                emit_boxed_false(ctx);
+            } else {
+                emit_string_result(ctx, b"");
+            }
         }
     }
     store_if_result(ctx, inst)
@@ -1182,14 +1210,111 @@ pub(crate) fn lower_get_resource_id(
 }
 
 /// Emits a static no-argument class-name result for the current method scope.
-fn emit_no_arg_class_name_lookup(ctx: &mut FunctionContext<'_>, name: &str) {
+fn emit_no_arg_class_name_lookup(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    boxed: bool,
+) {
     let class_name = current_method_class(ctx).unwrap_or_default();
-    let result = if name == "get_parent_class" {
-        parent_of(ctx, class_name)
-    } else {
-        crate::types::visible_class_name(&ctx.module.class_infos, class_name).to_string()
-    };
+    if name == "get_parent_class" {
+        let parent = parent_of(ctx, class_name);
+        emit_get_parent_class_no_argument_deprecation(ctx, inst);
+        emit_parent_result(ctx, &parent, boxed);
+        return;
+    }
+    let result = crate::types::visible_class_name(&ctx.module.class_infos, class_name).to_string();
     emit_string_result(ctx, result.as_bytes());
+}
+
+/// Emits php 8.3's `Calling get_parent_class() without arguments is deprecated`.
+fn emit_get_parent_class_no_argument_deprecation(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    if crate::codegen_support::compile_php_version() < elephc_builtin_contract::PhpVersion::Php83 {
+        return;
+    }
+    super::super::runtime_class_messages::emit_static_diagnostic(
+        ctx,
+        "Deprecated: Calling get_parent_class() without arguments is deprecated",
+        false,
+    );
+    let scratch = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, scratch, "_script_source_file");
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file", 0);
+    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        scratch,
+        i64::from(inst.span.map_or(0, |span| span.line)),
+    );
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
+    super::super::runtime_class_messages::emit_static_diagnostic(ctx, "\n", true);
+}
+
+/// Emits a parent-class answer: the name, or `false` when the class has no parent.
+///
+/// With `boxed` the result is a Mixed cell (`string|false`); otherwise the bare string pair.
+fn emit_parent_result(ctx: &mut FunctionContext<'_>, parent: &str, boxed: bool) {
+    if boxed && parent.is_empty() {
+        emit_boxed_false(ctx);
+        return;
+    }
+    emit_string_result(ctx, parent.as_bytes());
+    if boxed {
+        emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    }
+}
+
+/// Boxes PHP `false` as the current Mixed result.
+fn emit_boxed_false(ctx: &mut FunctionContext<'_>) {
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+}
+
+/// Turns the current string result (static metadata bytes) into `string|false`: an empty name
+/// means the class has no parent.
+fn emit_static_string_as_string_or_false(ctx: &mut FunctionContext<'_>) {
+    let false_label = ctx.next_label("get_parent_class_false");
+    let done_label = ctx.next_label("get_parent_class_boxed");
+    let (_, len_reg) = abi::string_result_regs(ctx.emitter);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz {len_reg}, {false_label}"));  // an empty parent name means no parent
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {len_reg}, {len_reg}"));     // an empty parent name means no parent
+            ctx.emitter.instruction(&format!("jz {false_label}"));              // no parent answers false
+        }
+    }
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&false_label);
+    emit_boxed_false(ctx);
+    ctx.emitter.label(&done_label);
+}
+
+/// Parent lookup for an object pointer in the result register that yields `string|false` boxed.
+fn emit_dynamic_object_parent_class_boxed(ctx: &mut FunctionContext<'_>) {
+    let empty_label = ctx.next_label("get_class_empty");
+    let done_label = ctx.next_label("get_class_done");
+    let boxed_done = ctx.next_label("get_parent_class_object_boxed");
+    if ctx.module.required_runtime_features.eval_bridge {
+        let fallback_label = ctx.next_label("get_class_aot_fallback");
+        super::eval::emit_context_free_object_class_name(
+            ctx,
+            1,
+            &fallback_label,
+            &boxed_done,
+            true,
+        );
+        ctx.emitter.label(&fallback_label);
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => emit_dynamic_object_class_name_aarch64(ctx, "get_parent_class", &empty_label, &done_label),
+        Arch::X86_64 => emit_dynamic_object_class_name_x86_64(ctx, "get_parent_class", &empty_label, &done_label),
+    }
+    emit_static_string_as_string_or_false(ctx);
+    ctx.emitter.label(&boxed_done);
 }
 
 /// Emits dynamic class-name lookup for an object pointer already loaded in the result register.
@@ -1203,6 +1328,7 @@ pub(in crate::codegen::lower_inst) fn emit_dynamic_object_class_name(ctx: &mut F
             if name == "get_class" { 0 } else { 1 },
             &fallback_label,
             &done_label,
+            false,
         );
         ctx.emitter.label(&fallback_label);
     }
@@ -1282,7 +1408,12 @@ pub(super) fn emit_branch_to_invokable_receiver(ctx: &mut FunctionContext<'_>, d
 ///
 /// With `class_constant` (`$value::class`), a non-object throws `Cannot use "::class" on <type>`
 /// rather than get_class()'s argument TypeError.
-fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class_constant: bool) {
+fn emit_mixed_object_class_name(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    class_constant: bool,
+    boxed: bool,
+) {
     let object_label = ctx.next_label("get_class_mixed_object");
     let closure_label = ctx.next_label("get_class_mixed_closure");
     let string_label = ctx.next_label("get_parent_class_mixed_string");
@@ -1349,7 +1480,11 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
             ctx.emitter.instruction("mov rax, rdi");                            // expose the unboxed object pointer to the object lookup path
         }
     }
-    emit_dynamic_object_class_name(ctx, name);
+    if boxed {
+        emit_dynamic_object_parent_class_boxed(ctx);
+    } else {
+        emit_dynamic_object_class_name(ctx, name);
+    }
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&closure_label);
@@ -1362,6 +1497,8 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
     emit_branch_to_invokable_receiver(ctx, payload, &object_label);
     if name == "get_class" {
         emit_string_result(ctx, b"Closure");
+    } else if boxed {
+        emit_boxed_false(ctx);
     } else {
         emit_string_result(ctx, b"");
     }
@@ -1369,7 +1506,7 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
 
     if name == "get_parent_class" {
         ctx.emitter.label(&string_label);
-        emit_dynamic_parent_class_name(ctx, &done_label);
+        emit_dynamic_parent_class_name(ctx, &done_label, boxed);
     }
 
     ctx.emitter.label(&bool_label);
@@ -1416,7 +1553,7 @@ fn emit_mixed_class_lookup_type_error(
 /// The string pair is still in the Mixed-unbox payload registers. It is matched
 /// case-insensitively against deterministic AOT class metadata; unknown names
 /// raise the same catchable `TypeError` as reference PHP.
-fn emit_dynamic_parent_class_name(ctx: &mut FunctionContext<'_>, done_label: &str) {
+fn emit_dynamic_parent_class_name(ctx: &mut FunctionContext<'_>, done_label: &str, boxed: bool) {
     let mut metadata = ctx
         .module
         .class_infos
@@ -1452,7 +1589,7 @@ fn emit_dynamic_parent_class_name(ctx: &mut FunctionContext<'_>, done_label: &st
     for (_, parent, label) in candidates {
         ctx.emitter.label(&label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        emit_string_result(ctx, parent.as_bytes());
+        emit_parent_result(ctx, &parent, boxed);
         abi::emit_jump(ctx.emitter, done_label);
     }
 }

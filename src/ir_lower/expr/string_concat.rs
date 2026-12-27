@@ -226,6 +226,9 @@ pub(super) fn expr_can_reset_concat_storage(expr: &Expr) -> bool {
             expr_can_reset_concat_storage(object)
         }
         ExprKind::FirstClassCallable(target) => callable_target_can_reset_concat_storage(target),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            !prelude.is_empty() || expr_can_reset_concat_storage(value)
+        }
         ExprKind::Closure { .. }
         | ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)

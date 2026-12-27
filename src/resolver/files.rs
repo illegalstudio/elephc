@@ -66,5 +66,11 @@ pub(super) fn parse_file(
         parser::parse_with_mode(&tokens, mode)
     })
     .map_err(|e| e.with_file(file))?;
-    crate::source::finalize_physical_program(parsed, &source, path, mode, defines)
+    let mut program =
+        crate::source::finalize_physical_program(parsed, &source, path, mode, defines)?;
+    super::straight_line_paths::pin_straight_line_include_paths(
+        &mut program,
+        path.parent().unwrap_or(Path::new(".")),
+    );
+    Ok(program)
 }

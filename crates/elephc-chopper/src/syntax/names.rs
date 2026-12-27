@@ -1167,6 +1167,28 @@ pub fn append_update_alias_prefers_hash(name: &str) -> bool {
         .is_some_and(|stem| stem.starts_with(APPEND_UPDATE_ALIAS_PREFIX) && stem.ends_with("_parent_hash"))
 }
 
+/// Identifies compiler-only reference aliases walking a nested array-write chain.
+const NESTED_REFERENCE_ALIAS_PREFIX: &str = "__elephc_nested_ref_cell_";
+
+/// Constructs an unforgeable alias temp binding one dimension of a nested
+/// reference-assignment target (`$a[$k1][$k2] = &$v` walks through these).
+pub fn generated_nested_reference_alias(span: crate::syntax::span::Span, index: usize) -> String {
+    generated_local_name(&format!(
+        "{}{}_{}_{}_{}",
+        NESTED_REFERENCE_ALIAS_PREFIX,
+        span.source_id(),
+        span.line,
+        span.col,
+        index,
+    ))
+}
+
+/// Returns whether a local name is a compiler-generated nested-reference alias temp.
+pub fn is_nested_reference_alias(name: &str) -> bool {
+    name.strip_suffix(GENERATED_LOCAL_MARKER)
+        .is_some_and(|stem| stem.starts_with(NESTED_REFERENCE_ALIAS_PREFIX))
+}
+
 /// Distinguishes continuation after an intermediate loss from final-place cancellation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum AppendLiveGuardRole { ParentPre, ParentPost, FinalPre, FinalPost }

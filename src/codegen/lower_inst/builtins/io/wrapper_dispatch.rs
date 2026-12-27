@@ -27,6 +27,26 @@ pub(super) const URL_STAT_FLAGS_LINK: u64 = 5;
 /// The existence predicates: the no-cache bit plus `STREAM_URL_STAT_QUIET`.
 const URL_STAT_FLAGS_QUIET: u64 = 6;
 
+/// Publishes the elephc-phar `stat()` bridge when `path` may name a `phar://` URL.
+///
+/// `__rt_user_wrapper_url_stat` answers `phar://` paths through this pointer once no registered
+/// wrapper owns the scheme. A literal that is not a `phar://` URL can never need it, so the
+/// extern reference (and the `elephc_phar` link requirement that resolves it, see
+/// `phar_stat_requirements`) is skipped exactly then.
+pub(super) fn publish_phar_stat_bridge_for_path(
+    ctx: &mut FunctionContext<'_>,
+    path: ValueId,
+) -> Result<()> {
+    let literal = optional_const_string_operand(ctx, path)?;
+    if literal
+        .as_deref()
+        .is_none_or(|literal| literal.starts_with("phar://"))
+    {
+        publish_phar_bridge_entries(ctx, &[("elephc_phar_stat", "_elephc_phar_stat_fn")]);
+    }
+    Ok(())
+}
+
 /// Emits the wrapper-vs-filesystem dispatch for `readfile()`.
 pub(super) fn emit_readfile_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
     let wrapper = ctx.next_label("readfile_wrapper");
@@ -77,6 +97,7 @@ pub(super) fn lower_file_exists_with_wrapper(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "file_exists", 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, "file_exists")?;
     emit_file_exists_wrapper_dispatch(ctx);
     store_if_result(ctx, inst)
@@ -162,6 +183,7 @@ pub(super) fn lower_path_stat_with_wrapper(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, name)?;
     emit_path_stat_wrapper_dispatch(ctx, name, filesystem_label, url_stat_flags)?;
     store_if_result(ctx, inst)
@@ -261,6 +283,7 @@ pub(super) fn lower_stat_int_with_wrapper(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, name)?;
     emit_url_stat_field_or_fallback(ctx, fallback_runtime, field_selector, URL_STAT_FLAGS_NOCACHE);
     box_stat_int_or_false_result(ctx);
@@ -271,6 +294,7 @@ pub(super) fn lower_stat_int_with_wrapper(
 pub(super) fn lower_is_file_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "is_file", 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, "is_file")?;
     emit_is_file_wrapper_dispatch(ctx);
     store_if_result(ctx, inst)
@@ -352,6 +376,7 @@ pub(super) fn lower_is_dir_with_wrapper(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, "is_dir", 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, "is_dir")?;
     emit_file_type_wrapper_dispatch(ctx, "__rt_is_dir", STAT_TYPE_DIRECTORY, "is_dir");
     store_if_result(ctx, inst)
@@ -363,6 +388,93 @@ const ACCESS_SELECTOR_READ: usize = 3;
 const ACCESS_SELECTOR_WRITE: usize = 4;
 /// `__rt_user_wrapper_url_stat_field` selector for `is_executable()`.
 const ACCESS_SELECTOR_EXECUTE: usize = 5;
+
+/// Lowers `filetype()` through a wrapper's `url_stat()['mode']` (a registered userspace wrapper or a
+/// `phar://` archive) before the native `lstat` helper.
+///
+/// A wrapper answer maps the `S_IFMT` bits of the mode to php's names (`dir`, `file`, `link`, `char`,
+/// `block`, `fifo`, `unknown`); a missing entry (mode 0) yields the null string pointer that
+/// `box_stat_string_or_false_result` turns into `false`.
+pub(super) fn lower_filetype_with_wrapper(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, "filetype", 1)?;
+    let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
+    load_string_to_result(ctx, path, "filetype")?;
+    emit_url_stat_field_or_fallback(ctx, "__rt_filetype", URL_STAT_FIELD_MODE, URL_STAT_FLAGS_LINK);
+    let native = ctx.next_label("filetype_native");
+    let done = ctx.next_label("filetype_done");
+    let missing = ctx.next_label("filetype_missing");
+    let types: [(u32, &str); 6] = [
+        (0x4000, "dir"),
+        (0x8000, "file"),
+        (0xA000, "link"),
+        (0x2000, "char"),
+        (0x6000, "block"),
+        (0x1000, "fifo"),
+    ];
+    let arm = ctx.emitter.target.arch == Arch::AArch64;
+    if arm {
+        abi::emit_symbol_address(ctx.emitter, "x9", "_url_stat_matched");
+        ctx.emitter.instruction("ldrb w9, [x9]");                               // read whether the mode came from a wrapper
+        ctx.emitter.instruction(&format!("cbz w9, {}", native));                // the native helper already returned the string
+        ctx.emitter.instruction("cmn x0, #1");                                  // the wrapper answers -1 when url_stat() failed
+        ctx.emitter.instruction(&format!("b.eq {}", missing));                  // report false
+        ctx.emitter.instruction(&format!("and x0, x0, #{:#x}", STAT_FILE_TYPE_MASK)); // isolate the file-type bits of the wrapper mode
+        ctx.emitter.instruction(&format!("cbz x0, {}", missing));               // mode 0 means the wrapper has no such entry
+    } else {
+        abi::emit_symbol_address(ctx.emitter, "r9", "_url_stat_matched");
+        ctx.emitter.instruction("movzx r9d, BYTE PTR [r9]");                    // read whether the mode came from a wrapper
+        ctx.emitter.instruction("test r9d, r9d");                               // test the url_stat matched flag
+        ctx.emitter.instruction(&format!("jz {}", native));                     // the native helper already returned the string
+        ctx.emitter.instruction("cmp rax, -1");                                 // the wrapper answers -1 when url_stat() failed
+        ctx.emitter.instruction(&format!("je {}", missing));                    // report false
+        ctx.emitter.instruction(&format!("and eax, {:#x}", STAT_FILE_TYPE_MASK)); // isolate the file-type bits of the wrapper mode
+        ctx.emitter.instruction("test eax, eax");                               // mode 0 means the wrapper has no such entry
+        ctx.emitter.instruction(&format!("jz {}", missing));                    // report false
+    }
+    for (index, (bits, name)) in types.iter().enumerate() {
+        let (sym, len) = ctx.data.add_string(name.as_bytes());
+        let next = ctx.next_label(&format!("filetype_next{}", index));
+        if arm {
+            ctx.emitter.instruction(&format!("mov x9, #{:#x}", bits));          // file-type bits of this kind
+            ctx.emitter.instruction("cmp x0, x9");                              // does the wrapper mode match it?
+            ctx.emitter.instruction(&format!("b.ne {}", next));                 // no: try the next kind
+            abi::emit_symbol_address(ctx.emitter, "x1", &sym);
+            ctx.emitter.instruction(&format!("mov x2, #{}", len));              // type name length
+            ctx.emitter.instruction(&format!("b {}", done));                    // keep this name
+        } else {
+            ctx.emitter.instruction(&format!("cmp eax, {:#x}", bits));          // does the wrapper mode match this kind?
+            ctx.emitter.instruction(&format!("jne {}", next));                  // no: try the next kind
+            abi::emit_symbol_address(ctx.emitter, "rax", &sym);
+            ctx.emitter.instruction(&format!("mov edx, {}", len));              // type name length
+            ctx.emitter.instruction(&format!("jmp {}", done));                  // keep this name
+        }
+        ctx.emitter.label(&next);
+    }
+    let (sym, len) = ctx.data.add_string(b"unknown");
+    if arm {
+        abi::emit_symbol_address(ctx.emitter, "x1", &sym);
+        ctx.emitter.instruction(&format!("mov x2, #{}", len));                  // type name length
+        ctx.emitter.instruction(&format!("b {}", done));                        // keep "unknown"
+        ctx.emitter.label(&missing);
+        ctx.emitter.instruction("mov x1, #0");                                  // null string pointer boxes as false
+        ctx.emitter.instruction("mov x2, #0");                                  // empty length
+    } else {
+        abi::emit_symbol_address(ctx.emitter, "rax", &sym);
+        ctx.emitter.instruction(&format!("mov edx, {}", len));                  // type name length
+        ctx.emitter.instruction(&format!("jmp {}", done));                      // keep "unknown"
+        ctx.emitter.label(&missing);
+        ctx.emitter.instruction("xor eax, eax");                                // null string pointer boxes as false
+        ctx.emitter.instruction("xor edx, edx");                                // empty length
+    }
+    ctx.emitter.label(&native);
+    ctx.emitter.label(&done);
+    box_stat_string_or_false_result(ctx);
+    store_if_result(ctx, inst)
+}
 
 /// Lowers `is_readable()` through userspace `url_stat()` before the filesystem check.
 pub(super) fn lower_is_readable_with_wrapper(
@@ -415,6 +527,7 @@ fn lower_access_predicate_with_wrapper(
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 1)?;
     let path = expect_operand(inst, 0)?;
+    publish_phar_stat_bridge_for_path(ctx, path)?;
     load_string_to_result(ctx, path, name)?;
     emit_url_stat_field_or_fallback(ctx, fallback_runtime, selector, URL_STAT_FLAGS_QUIET);
     store_if_result(ctx, inst)

@@ -719,6 +719,9 @@ fn expr_has_regex_call(expr: &Expr) -> bool {
             .as_str()
             .trim_start_matches('\\')
             .eq_ignore_ascii_case("FILTER_VALIDATE_REGEXP"),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_has_regex_call(value) || body_has_regex_call(prelude)
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -1211,6 +1214,9 @@ fn expr_needs_descriptor_invoker(expr: &Expr) -> bool {
         ExprKind::NewDynamic { name_expr, args } => {
             expr_needs_descriptor_invoker(name_expr)
                 || args.iter().any(expr_needs_descriptor_invoker)
+        }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_needs_descriptor_invoker(value) || body_needs_descriptor_invoker(prelude)
         }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)

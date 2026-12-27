@@ -112,6 +112,7 @@ pub(super) fn discover_methods(
 ) -> Result<(), CompileError> {
     for method in methods {
         let mut local = state.clone();
+        local.function_params = super::super::engine::extract_param_names(&method.params, &method.variadic);
         discover_params(
             &method.params,
             base_dir,
@@ -125,7 +126,7 @@ pub(super) fn discover_methods(
             base_dir,
             loaded_paths,
             include_chain,
-            state,
+            &local,
             output,
         )?;
     }

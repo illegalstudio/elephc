@@ -1466,10 +1466,10 @@ echo ($zebra >= 0 && $alpha >= 0 && $zebra < $alpha) ? "ok" : "bad";
     assert_eq!(out, "ok");
 }
 
-/// Verifies class alias creates subclass.
+/// Verifies class alias is one class under two names (not a subclass); instanceof works both ways.
 #[test]
-fn test_class_alias_creates_subclass() {
-    // class_alias("Original", "Alias") creates Alias as subclass of Original; instanceof works both ways.
+fn test_class_alias_is_same_class() {
+    // class_alias("Original", "Alias") makes Alias another name of Original; instanceof works both ways.
     let out = compile_and_run(
         r#"<?php
 class Original {
@@ -1571,6 +1571,81 @@ echo (new FullyAlias())->name();
 "#,
     );
     assert_eq!(out, "logger:logger:local:logger");
+}
+
+/// Verifies `class_alias()` is one class under two names: `get_class()`, `instanceof`, `get_parent_class()`, reflection and `::class` all agree with php.
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_class_alias_is_true_alias_identity() {
+    let out = compile_and_run(
+        r##"<?php
+class Orig { public static int $n = 0; public static function make(): static { return new static(); } }
+class_alias('Orig', 'Al');
+Al::$n = 5;
+echo Orig::$n, "\n";
+echo get_class(new Al()), "\n";
+echo get_class(Al::make()), "\n";
+echo Al::class, "\n";
+var_dump(new Al() instanceof Orig, new Orig() instanceof Al);
+echo get_parent_class(new Al()) ? "parent" : "none", "\n";
+$r = new ReflectionClass('Al');
+echo $r->getName(), "\n";
+var_dump(class_exists('al'), is_a(new Orig(), 'Al'), is_subclass_of(new Al(), 'Orig'));
+"##,
+    );
+    assert_eq!(out, "5\nOrig\nOrig\nAl\nbool(true)\nbool(true)\nnone\nOrig\nbool(true)\nbool(true)\nbool(false)\n");
+}
+
+/// Verifies the Box/php-scoper guarded alias shape resolves `new Alias` to the original class.
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_class_alias_guarded_namespaced_alias_resolves_to_original() {
+    let out = compile_and_run(
+        r##"<?php
+namespace Lib { class Finder { public function n() { return "finder"; } } }
+namespace {
+use Isolated\Lib\Finder as IsolatedFinder;
+use Lib\Finder as LibFinder;
+if (false === class_exists(IsolatedFinder::class)) { class_alias(LibFinder::class, IsolatedFinder::class); }
+echo (new IsolatedFinder())->n(), "\n";
+echo get_class(new IsolatedFinder()), "\n";
+}
+"##,
+    );
+    assert_eq!(out, "finder\nLib\\Finder\n");
+}
+
+/// Verifies alias use in type declarations, `catch`, class constants, static methods, `implements`, a guarded alias inside a function body and runtime alias strings.
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_class_alias_covers_types_catch_consts_interfaces_and_runtime_names() {
+    let out = compile_and_run(
+        r##"<?php
+interface Iface { const C = 7; public static function sm(): string; }
+class Orig implements Iface { const K = "k"; public static function sm(): string { return "sm"; } }
+class MyEx extends Exception {}
+class_alias('Iface', 'AliasIface');
+class_alias('MyEx', 'AliasEx');
+class_alias('Orig', 'Al');
+class Impl implements AliasIface { public static function sm(): string { return "impl"; } }
+function f(Al $x): string { return get_class($x); }
+function g() { if (!class_exists('GuardedAl')) { class_alias('Orig', 'GuardedAl'); } return new GuardedAl(); }
+echo f(new Orig()), "\n";
+echo get_class(g()), "\n";
+echo Al::K, Al::C, Al::sm(), AliasIface::C, "\n";
+try { throw new MyEx("boom"); } catch (AliasEx $e) { echo "caught ", get_class($e), "\n"; }
+var_dump(new Impl() instanceof AliasIface, new Impl() instanceof Iface);
+$name = 'Al';
+$o = new $name();
+echo get_class($o), "\n";
+var_dump(class_exists("Al"), class_exists('AliasIface'), interface_exists('AliasIface'), is_a($o, $name), is_a($o, 'Al'), $o instanceof $name);
+var_dump(is_subclass_of($o, "Al"), get_parent_class($o) ? "parent" : "none", AliasEx::class);
+$r = new ReflectionClass("Al");
+echo $r->getName(), "\n";
+var_dump((new ReflectionClass('Al'))->getName());
+"##,
+    );
+    assert_eq!(out, "Orig\nOrig\nk7sm7\ncaught MyEx\nbool(true)\nbool(true)\nOrig\nbool(true)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\nbool(true)\nbool(false)\nstring(4) \"none\"\nstring(7) \"AliasEx\"\nOrig\nstring(4) \"Orig\"\n");
 }
 
 /// Verifies PSR-4 empty prefix root namespace.
@@ -1742,4 +1817,52 @@ fn test_spl_autoload_call_with_literal_loads_class() {
         "main.php",
     );
     assert_eq!(out, "forced");
+}
+
+/// Verifies a compiled `class_alias()` name resolves to the original class inside eval code:
+/// construction, `get_class()`, `instanceof`, `class_exists()` and a static call.
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_class_alias_is_visible_to_eval() {
+    let out = compile_and_run(
+        r##"<?php
+class Orig { public static function make(): string { return "made"; } public function tag(): string { return "orig"; } }
+class_alias('Orig', 'Al');
+eval('$o = new Al(); echo get_class($o), ":", $o->tag(), ":", ($o instanceof Orig ? "y" : "n"), ":", ($o instanceof Al ? "y" : "n"), ":", (class_exists("Al") ? "y" : "n"), ":", Al::make(), ":", (is_a($o, "Al") ? "y" : "n"), "\n";');
+echo get_class(new Al()), "\n";
+"##,
+    );
+    assert_eq!(out, "Orig:orig:y:y:y:made:y\nOrig\n");
+}
+
+/// Verifies an alias declared by an autoloaded `files` entry still resolves in the entry file
+/// that was name-resolved BEFORE the alias was known, including a string alias subject.
+/// Expected output is PHP 8.5's.
+#[test]
+fn test_class_alias_declared_in_later_autoloaded_file_resolves_earlier_mentions() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "composer.json",
+                r#"{"autoload":{"psr-4":{"App\\":"src/"},"files":["src/aliases.php"]}}"#,
+            ),
+            (
+                "src/Orig.php",
+                "<?php\nnamespace App;\nclass Orig { const K = 'k'; public static function make(): static { return new static(); } }\n",
+            ),
+            (
+                "src/aliases.php",
+                "<?php\nif (!class_exists('Legacy\\\\Old')) { class_alias(\\App\\Orig::class, 'Legacy\\\\Old'); }\n",
+            ),
+            (
+                "main.php",
+                "<?php\nuse Legacy\\Old;\nfunction f(Old $o): string { return get_class($o); }\n$o = new Old();\necho get_class($o), \":\", f(new App\\Orig()), \":\", Old::K, \":\", get_class(Old::make()), \":\", ($o instanceof Old ? 'y' : 'n'), \":\", Old::class, \"\\n\";\n$s = 'Legacy\\\\Old';\nvar_dump(is_a($s, 'App\\\\Orig', true), is_subclass_of($s, 'App\\\\Orig'));\n",
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(
+        out,
+        "App\\Orig:App\\Orig:k:App\\Orig:y:Legacy\\Old\nbool(true)\nbool(false)\n"
+    );
 }

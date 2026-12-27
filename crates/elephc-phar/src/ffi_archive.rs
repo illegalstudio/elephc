@@ -241,6 +241,52 @@ pub unsafe extern "C" fn elephc_phar_get_metadata(
     }
 }
 
+/// C ABI wrapper around [`get_alias_bytes`].
+///
+/// Returns a pointer to the alias bytes and writes their length into `out_len`; null and zero
+/// when the archive has no alias or cannot be read.
+///
+/// # Safety
+/// `path_ptr` must be valid for `path_len` bytes unless `path_len` is zero.
+/// `out_len` may be null; when non-null it must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_get_alias(
+    path_ptr: *const u8,
+    path_len: usize,
+    out_len: *mut usize,
+) -> *const u8 {
+    match std::panic::catch_unwind(|| get_alias_bytes(slice(path_ptr, path_len))) {
+        Ok(Some(bytes)) if !bytes.is_empty() => publish_result(bytes, out_len),
+        _ => {
+            write_len(out_len, 0);
+            std::ptr::null()
+        }
+    }
+}
+
+/// C ABI wrapper around [`alias_archive_bytes`].
+///
+/// Returns a pointer to the bound archive path and writes its length into `out_len`; null
+/// and zero when the alias is not bound.
+///
+/// # Safety
+/// `alias_ptr` must be valid for `alias_len` bytes unless `alias_len` is zero.
+/// `out_len` may be null; when non-null it must be writable.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_alias_archive(
+    alias_ptr: *const u8,
+    alias_len: usize,
+    out_len: *mut usize,
+) -> *const u8 {
+    match std::panic::catch_unwind(|| alias_archive_bytes(slice(alias_ptr, alias_len))) {
+        Ok(Some(bytes)) if !bytes.is_empty() => publish_result(bytes, out_len),
+        _ => {
+            write_len(out_len, 0);
+            std::ptr::null()
+        }
+    }
+}
+
 /// C ABI wrapper around [`get_stub_bytes`].
 ///
 /// Returns a pointer to the stub buffer and writes its byte length into `out_len`.
@@ -316,6 +362,23 @@ pub unsafe extern "C" fn elephc_phar_archive_error(
             publish_result(message.into_bytes(), out_len)
         }
     }
+}
+
+/// C ABI wrapper around [`hidden_entry_count`].
+///
+/// Returns how many reserved `.phar/*` control entries php's `Phar::count()` adds to the number
+/// of visible entries for the archive at the path (always 0 for a native phar or a missing file).
+///
+/// # Safety
+/// `path_ptr` must be valid for `path_len` bytes unless `path_len` is zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_hidden_count(
+    path_ptr: *const u8,
+    path_len: usize,
+    is_data: usize,
+) -> usize {
+    std::panic::catch_unwind(|| hidden_entry_count(slice(path_ptr, path_len), is_data != 0))
+        .unwrap_or(0)
 }
 
 /// C ABI wrapper around [`set_metadata_bytes`].
@@ -589,4 +652,54 @@ pub unsafe extern "C" fn elephc_phar_get_signature_type(
         std::panic::catch_unwind(|| signature_type_name(slice(path_ptr, path_len))),
         out_len,
     )
+}
+
+/// C ABI wrapper around [`register_alias`]: binds `phar://alias/...` URLs to the archive at `path`.
+///
+/// Returns `1` on success and `0` when the alias is empty, contains a slash, or is already
+/// bound to a different archive.
+///
+/// # Safety
+/// Each pointer must be valid for its paired byte length unless that length is zero.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_register_alias(
+    path_ptr: *const u8,
+    path_len: usize,
+    alias_ptr: *const u8,
+    alias_len: usize,
+) -> usize {
+    let result = std::panic::catch_unwind(|| {
+        register_alias(slice(path_ptr, path_len), slice(alias_ptr, alias_len))
+    });
+    match result {
+        Ok(Some(())) => 1,
+        _ => 0,
+    }
+}
+
+/// C ABI wrapper around [`stat_url_fields`]: `stat()` of a `phar://` URL.
+///
+/// Writes the thirteen PHP `stat()` values (dev, ino, mode, nlink, uid, gid, rdev, size, atime,
+/// mtime, ctime, blksize, blocks, as 64-bit signed words) to `out` and returns 1, or returns 0
+/// and leaves `out` untouched when php's phar wrapper would fail the stat.
+///
+/// # Safety
+/// `url_ptr` must be valid for `url_len` bytes unless `url_len` is zero. `out` must be writable
+/// for thirteen 64-bit words.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_phar_stat(
+    url_ptr: *const u8,
+    url_len: usize,
+    out: *mut i64,
+) -> usize {
+    if out.is_null() {
+        return 0;
+    }
+    match std::panic::catch_unwind(|| stat_url_fields(slice(url_ptr, url_len))) {
+        Ok(Some(fields)) => {
+            std::ptr::copy_nonoverlapping(fields.as_ptr(), out, fields.len());
+            1
+        }
+        _ => 0,
+    }
 }

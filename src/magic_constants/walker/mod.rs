@@ -95,12 +95,25 @@ pub(super) fn walk_static_receiver<P: Pass>(
     pass: &P,
     span: Span,
 ) -> crate::parser::ast::StaticReceiver {
+    walk_static_receiver_with(receiver, pass, span, true)
+}
+
+/// [`walk_static_receiver`], where `mention` says the receiver is a real use of the class.
+/// `Name::class` is not: php keeps the spelling written there, so it skips
+/// [`Pass::rewrite_class_mention`].
+pub(super) fn walk_static_receiver_with<P: Pass>(
+    receiver: crate::parser::ast::StaticReceiver,
+    pass: &P,
+    span: Span,
+    mention: bool,
+) -> crate::parser::ast::StaticReceiver {
     use crate::parser::ast::StaticReceiver;
     let StaticReceiver::Generic(class_type) = receiver else {
         // A plain named receiver can still be renamed: `Box::of(5)` names a template until the
         // checker works out which instantiation it meant.
         if let StaticReceiver::Named(name) = receiver {
-            return StaticReceiver::Named(pass.transform_class_reference(name, span));
+            let name = pass.transform_class_reference(name, span);
+            return StaticReceiver::Named(if mention { pass.rewrite_class_mention(name) } else { name });
         }
         return receiver;
     };
@@ -241,6 +254,20 @@ pub(crate) trait Pass {
     /// Transforms a magic constant node (e.g., `__FILE__`, `__LINE__`) into its
     /// substituted expression. Called for every `MagicConstant` encountered during the walk.
     fn transform_magic(&self, span: Span, mc: MagicConstant) -> ExprKind;
+    /// Rewrites a class named at a use site (`new X`, `X::m()`, `$o instanceof X`), but not in
+    /// `X::class`. Default returns it unchanged; the class-alias pass maps an alias to its class.
+    fn rewrite_class_mention(&self, name: Name) -> Name {
+        name
+    }
+    /// Rewrites the arguments of a call to the function or constructor `callee` (lowercase,
+    /// no leading backslash). Default returns them unchanged.
+    fn transform_call_args(
+        &self,
+        _callee: &str,
+        args: Vec<crate::parser::ast::Expr>,
+    ) -> Vec<crate::parser::ast::Expr> {
+        args
+    }
     /// Transforms a string literal encountered in a position where a magic constant
     /// might appear (e.g., as the argument to `define`). Default returns the string unchanged.
     fn transform_string(&self, value: String) -> ExprKind {

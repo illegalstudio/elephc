@@ -694,6 +694,9 @@ pub(crate) fn expr_writes_local(expr: &Expr, name: &str) -> bool {
                 || value.as_ref().is_some_and(|value| expr_writes_local(value, name))
         }
         ExprKind::IncludeValue { path, .. } => expr_writes_local(path, name),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_writes_local(value, name) || body_writes_local(prelude, name)
+        }
 
         // Leaves. A bare `Variable` READ is the case this whole gate exists to spare.
         ExprKind::StringLiteral(_)
@@ -990,6 +993,9 @@ pub(crate) fn expr_contains_eval_call(expr: &Expr) -> bool {
                 || value.as_ref().is_some_and(|value| expr_contains_eval_call(value))
         }
         ExprKind::IncludeValue { path, .. } => expr_contains_eval_call(path),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_contains_eval_call(value) || body_contains_eval_call(prelude)
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

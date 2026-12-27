@@ -324,7 +324,7 @@ fn test_error_undefined_constant() {
 /// Verifies that `define()` with a single argument (missing value) yields a wrong-args diagnostic.
 #[test]
 fn test_error_define_wrong_args() {
-    expect_error("<?php define(\"X\");", "define() takes exactly 2 arguments");
+    expect_error("<?php define(\"X\");", "define() takes 2 or 3 arguments");
 }
 
 /// Verifies that `define()` with a non-string first argument (int name) yields a non-string-name error.
@@ -483,7 +483,7 @@ fn test_error_php_uname_wrong_type() {
 /// Verifies that `exec()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_exec_wrong_args() {
-    expect_error("<?php exec();", "exec() takes exactly 1 argument");
+    expect_error("<?php exec();", "Function 'exec' expects 1 to 3 arguments, got 0");
 }
 
 /// Verifies that `shell_exec()` with no arguments yields a wrong-args diagnostic.
@@ -498,13 +498,13 @@ fn test_error_shell_exec_wrong_args() {
 /// Verifies that `system()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_system_wrong_args() {
-    expect_error("<?php system();", "system() takes exactly 1 argument");
+    expect_error("<?php system();", "Function 'system' expects 1 to 2 arguments, got 0");
 }
 
 /// Verifies that `passthru()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_passthru_wrong_args() {
-    expect_error("<?php passthru();", "passthru() takes exactly 1 argument");
+    expect_error("<?php passthru();", "Function 'passthru' expects 1 to 2 arguments, got 0");
 }
 
 // -- Global/Static parse errors --

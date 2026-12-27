@@ -66,6 +66,8 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ("password_prelude", crate::password_prelude::declarations()),
         ("hash_prelude", crate::hash_prelude::hash_declarations()),
         ("core_prelude", crate::core_prelude::core_declarations()),
+        ("exec_prelude", crate::exec_prelude::exec_declarations()),
+        ("recvfrom_prelude", crate::recvfrom_prelude::recvfrom_declarations()),
         (
             "parse_str_prelude",
             crate::parse_str_prelude::parse_str_declarations(&Default::default()),

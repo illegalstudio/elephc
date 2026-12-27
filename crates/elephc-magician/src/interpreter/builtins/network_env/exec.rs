@@ -3,11 +3,17 @@
 //!
 //! Called from:
 //! - `crate::interpreter::builtins::network_env` direct and by-value dispatch.
+//! - `crate::interpreter::expressions::eval_call()` for the by-reference outputs of
+//!   `exec`, `system` and `passthru`.
 //!
 //! Key details:
 //! - `shell_exec`, `system`, and `passthru` call the runner owned by this file.
 //! - Spawn failures and output failures remain distinct from successful empty output.
 //! - Only a failed spawn may be retried; a child that started is never executed again.
+//! - `exec` returns the last output line and appends every line to `$output`; `system`
+//!   echoes the output and returns the last line; `passthru` echoes it and returns null.
+//!   All three set `$result_code` to the exit status and throw `ValueError` for an empty
+//!   command, like php-src's `php_exec_ex()`.
 
 use std::io::ErrorKind;
 use std::process::{Command, Stdio};
@@ -18,18 +24,8 @@ use super::*;
 eval_builtin! {
     contract: "exec",
     area: NetworkEnv,
-    direct: NetworkEnv,
+    direct: none,
     values: NetworkEnv,
-}
-
-/// Evaluates `exec($command)` over one eval expression.
-pub(in crate::interpreter) fn eval_builtin_exec(
-    args: &[EvalExpr],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_process_command("exec", args, context, scope, values)
 }
 
 /// Evaluates already materialized `exec()` command arguments.
@@ -38,6 +34,103 @@ pub(in crate::interpreter) fn eval_exec_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     eval_process_command_result("exec", command, values)
+}
+
+/// Evaluates `exec()`, `system()` or `passthru()` over full eval call metadata, writing
+/// `$output` (exec only) and `$result_code` back to the caller's variables.
+pub(in crate::interpreter) fn eval_builtin_process_call(
+    name: &str,
+    args: &[EvalCallArg],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let names: &[&str] = if name == "exec" {
+        &["command", "output", "result_code"]
+    } else {
+        &["command", "result_code"]
+    };
+    with_eval_call_arguments(args, context, scope, values, |evaluated_args, context, _, values| {
+        let (bound, _) = bind_evaluated_ref_builtin_args(names, &evaluated_args, false)?;
+        let command = required_evaluated_ref_arg(&bound, 0)?.value;
+        let output = if name == "exec" { optional_evaluated_ref_arg(&bound, 1) } else { None };
+        let code = optional_evaluated_ref_arg(&bound, names.len() - 1);
+        let command = eval_shell_command_string(command, values)?;
+        if command.is_empty() {
+            return eval_throw_builtin_value_error(
+                &format!("{name}(): Argument #1 ($command) must not be empty"),
+                context,
+                values,
+            );
+        }
+        let outcome = eval_shell_command_output(&command);
+        let status = match &outcome {
+            EvalShellOutcome::Ran(_, status) => Some(*status),
+            _ => None,
+        };
+        if let (Some(output), EvalShellOutcome::Ran(bytes, _)) = (output, &outcome) {
+            let target = output.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?;
+            let array = eval_exec_output_array(output.value, bytes, values)?;
+            eval_write_direct_ref_target(
+                &target,
+                array,
+                context,
+                values,
+                Some(ScopeCellOwnership::Owned),
+            )?;
+        }
+        if let (Some(code), Some(status)) = (code, status) {
+            let target = code.ref_target.clone().ok_or(EvalStatus::RuntimeFatal)?;
+            let status = values.int(status)?;
+            eval_write_direct_ref_target(&target, status, context, values, Some(ScopeCellOwnership::Owned))?;
+        }
+        eval_process_outcome_result(name, outcome, values)
+    })
+}
+
+/// Builds the `$output` array: the caller's array (a copy; anything else starts empty)
+/// with each trimmed output line appended.
+fn eval_exec_output_array(
+    existing: RuntimeCellHandle,
+    output: &[u8],
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let array = if values.is_array_like(existing)? {
+        values.array_clone_shallow(existing)?
+    } else {
+        values.array_new(0)?
+    };
+    for line in eval_process_lines(output) {
+        let index = match values.array_next_index(array)? {
+            Some(index) => index,
+            None => values.array_len(array)? as i64,
+        };
+        let key = values.int(index)?;
+        let value = values.string_bytes_value(eval_process_trim(line))?;
+        values.array_set(array, key, value)?;
+        values.release(key)?;
+        values.release(value)?;
+    }
+    Ok(array)
+}
+
+/// Splits captured output into php lines: each ends at `\n`, and a final fragment without
+/// one counts when non-empty.
+fn eval_process_lines(output: &[u8]) -> Vec<&[u8]> {
+    let mut lines: Vec<&[u8]> = output.split(|byte| *byte == b'\n').collect();
+    if lines.last().is_some_and(|last| last.is_empty()) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Removes the trailing `isspace()` bytes php strips from a returned or appended line.
+fn eval_process_trim(line: &[u8]) -> &[u8] {
+    let mut end = line.len();
+    while end > 0 && matches!(line[end - 1], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
+        end -= 1;
+    }
+    &line[..end]
 }
 
 /// Evaluates one eval process-control builtin over a command expression.
@@ -67,8 +160,9 @@ pub(in crate::interpreter) fn eval_process_command_result(
 
 /// Distinguishes successful output from errors before and after a child starts.
 pub(in crate::interpreter) enum EvalShellOutcome {
-    /// The command ran. These are its stdout bytes, which may legitimately be empty.
-    Ran(Vec<u8>),
+    /// The command ran. These are its stdout bytes, which may legitimately be empty, and
+    /// its exit status.
+    Ran(Vec<u8>, i64),
     /// The process could not be created, so the command never ran at all.
     SpawnFailed(std::io::Error),
     /// The process started, but its output or exit status could not be collected.
@@ -85,7 +179,7 @@ pub(in crate::interpreter) fn eval_process_outcome_result(
         return Err(EvalStatus::UnsupportedConstruct);
     }
     let output = match outcome {
-        EvalShellOutcome::Ran(output) => output,
+        EvalShellOutcome::Ran(output, _) => output,
         EvalShellOutcome::SpawnFailed(error) => {
             values.warning(&format!("{name}(): Unable to start process: {error}"))?;
             return values.bool_value(false);
@@ -95,11 +189,18 @@ pub(in crate::interpreter) fn eval_process_outcome_result(
             return values.bool_value(false);
         }
     };
+    let last = || {
+        eval_process_lines(&output)
+            .last()
+            .map_or(&[][..], |line| eval_process_trim(line))
+            .to_vec()
+    };
     match name {
-        "exec" | "shell_exec" => values.string_bytes_value(&output),
+        "shell_exec" => values.string_bytes_value(&output),
+        "exec" => values.string_bytes_value(&last()),
         "system" => {
             eval_echo_process_output(&output, values)?;
-            values.string("")
+            values.string_bytes_value(&last())
         }
         "passthru" => {
             eval_echo_process_output(&output, values)?;
@@ -137,7 +238,7 @@ fn eval_shell_command_output(command: &str) -> EvalShellOutcome {
                 .stderr(Stdio::piped())
                 .spawn()
         },
-        |child| child.wait_with_output().map(|output| output.stdout),
+        |child| child.wait_with_output().map(|output| (output.stdout, output.status.code().map_or(-1, i64::from))),
         std::thread::sleep,
     )
 }
@@ -145,7 +246,7 @@ fn eval_shell_command_output(command: &str) -> EvalShellOutcome {
 /// Retries only transient spawn errors, with injectable operations for deterministic tests.
 fn eval_shell_run_with<Child>(
     mut spawn: impl FnMut() -> std::io::Result<Child>,
-    collect: impl FnOnce(Child) -> std::io::Result<Vec<u8>>,
+    collect: impl FnOnce(Child) -> std::io::Result<(Vec<u8>, i64)>,
     mut sleep: impl FnMut(Duration),
 ) -> EvalShellOutcome {
     let mut backoff = Duration::from_millis(1);
@@ -153,7 +254,7 @@ fn eval_shell_run_with<Child>(
         match spawn() {
             Ok(child) => {
                 return match collect(child) {
-                    Ok(output) => EvalShellOutcome::Ran(output),
+                    Ok(output) => EvalShellOutcome::Ran(output.0, output.1),
                     Err(error) => EvalShellOutcome::OutputFailed(error),
                 };
             }
@@ -199,7 +300,7 @@ mod tests {
         let _callback = elephc_process_context::Deferral::new();
         let outcome = super::eval_shell_command_output("kill -TERM $$; printf survived");
         match outcome {
-            EvalShellOutcome::Ran(output) => assert!(output.is_empty(), "child survived SIGTERM"),
+            EvalShellOutcome::Ran(output, _) => assert!(output.is_empty(), "child survived SIGTERM"),
             _ => panic!("eval shell failed to launch"),
         }
     }
@@ -222,11 +323,11 @@ mod tests {
             |child| {
                 assert_eq!(child, 42);
                 collected += 1;
-                Ok(b"once".to_vec())
+                Ok((b"once".to_vec(), 0))
             },
             |delay| delays.push(delay),
         );
-        assert!(matches!(outcome, EvalShellOutcome::Ran(bytes) if bytes == b"once"));
+        assert!(matches!(outcome, EvalShellOutcome::Ran(bytes, 0) if bytes == b"once"));
         assert_eq!((attempts, collected), (3, 1));
         assert_eq!(delays, [Duration::from_millis(1), Duration::from_millis(2)]);
     }

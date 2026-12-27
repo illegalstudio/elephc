@@ -553,16 +553,7 @@ fn eval_dynamic_stream_socket_recvfrom_call(
     };
     let (result, address) =
         eval_stream_socket_recvfrom_with_address_result(socket.value, length.value, context, values)?;
-    if let Some(address) = address {
-        let address = values.string(&address)?;
-        eval_write_direct_ref_target(
-            target,
-            address,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
+    eval_write_recvfrom_address(Some(target), address, context, values)?;
     Ok(Some(result))
 }
 

@@ -279,6 +279,9 @@ fn expr_refs_mysqli(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_mysqli)
                 || prelude.iter().any(stmt_refs_mysqli)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_mysqli(value) || prelude.iter().any(stmt_refs_mysqli)
+        }
         ExprKind::FunctionCall { name, args } => {
             name_is_mysqli_function(name) || args.iter().any(expr_refs_mysqli)
         }

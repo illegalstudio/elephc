@@ -401,6 +401,13 @@ pub(crate) fn expr_invalidation(expr: &Expr) -> Invalidation {
             args_invalidation(args).union(ctor_inv).union(extra).union(top_level)
         }
         ExprKind::Yield { .. } | ExprKind::YieldFrom(_) => Invalidation::All,
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_invalidation(value).union(
+                prelude.iter().fold(Invalidation::none(), |acc, stmt| {
+                    acc.union(stmt_invalidation(stmt))
+                }),
+            )
+        }
     }
 }
 

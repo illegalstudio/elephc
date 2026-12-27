@@ -20,6 +20,7 @@
 //!   a function that does not exist.
 
 pub mod classes;
+mod by_ref_object_foreach;
 mod constructors;
 mod erasure;
 mod function_variants;
@@ -168,10 +169,15 @@ where
         // promotable `array<int>` (`promotable_clones`). The checker already checked its own copy;
         // the splice is what makes the clone exist for lowering.
         let clone_work = &result.requested_promotable_clones;
+        // A fifth kind: by-reference `foreach` statements over a named user class, which the
+        // checker cannot lower as written and which are rewritten into a loop over the
+        // property projection (`by_ref_object_foreach`).
+        let foreach_work = &result.by_ref_object_foreach_sites;
         if result.requested_instantiations.is_empty()
             && !class_work
             && method_work.is_empty()
             && clone_work.is_empty()
+            && foreach_work.is_empty()
         {
             break result;
         }
@@ -183,7 +189,10 @@ where
         let (with_clones, clone_added) =
             promotable_clones::splice_promotable_clones(program, clone_work);
         program = with_clones;
-        if added == 0 && method_added == 0 && clone_added == 0 && !class_work {
+        let (with_foreach, foreach_added) =
+            by_ref_object_foreach::rewrite_by_ref_object_foreach(program, foreach_work);
+        program = with_foreach;
+        if added == 0 && method_added == 0 && clone_added == 0 && foreach_added == 0 && !class_work {
             break result;
         }
         // The bodies just spliced in were written against `T` and are concrete now, so a

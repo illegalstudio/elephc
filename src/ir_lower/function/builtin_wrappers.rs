@@ -209,6 +209,7 @@ fn lower_callable_body_with_mode(
         &Default::default(), // synthesized bodies declare no typed scalar locals
         &Default::default(),
         &Default::default(),
+        &Default::default(),
         // One more empty site map: the merge with core-align left this wrapper lowering with two
         // independent site tables to forward, and a builtin wrapper has neither.
         &Default::default(),

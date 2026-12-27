@@ -313,6 +313,29 @@ impl ElephcEvalContext {
         self.define_class_alias_with_kind(original, alias, EvalClassAliasKind::Enum)
     }
 
+    /// Registers a compiled `class_alias()` pair (`kind`: 0 class, 1 interface, 2 trait, 3 enum).
+    ///
+    /// Unlike an eval-time alias it is not published to the process-global eval registry: every
+    /// context receives it from the native catalog.
+    pub fn define_native_class_alias(&mut self, original: &str, alias: &str, kind: i32) -> bool {
+        let alias_key = normalize_class_name(alias);
+        if alias_key.is_empty() || self.class_aliases.contains_key(&alias_key) {
+            return false;
+        }
+        let kind = match kind {
+            1 => EvalClassAliasKind::Interface,
+            2 => EvalClassAliasKind::Trait,
+            3 => EvalClassAliasKind::Enum,
+            _ => EvalClassAliasKind::Class,
+        };
+        self.class_aliases.insert(
+            alias_key,
+            EvalClassAlias { target: original.trim_start_matches('\\').to_string(), kind },
+        );
+        self.native_class_alias_count += 1;
+        true
+    }
+
     /// Resolves the canonical target and declaration kind for a class-like alias source.
     pub(super) fn resolve_class_like_alias_target(
         &self,

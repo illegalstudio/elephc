@@ -1,5 +1,5 @@
 //! Purpose:
-//! Home of the PHP `system` builtin: its declaration and semantic metadata.
+//! Home of the internal `__elephc_exec` alias of the process builtin the `exec` prelude calls: its declaration and semantic metadata.
 //!
 //! Called from:
 //! - Checker, EIR, optimizer, ownership, and callable consumers through
@@ -15,10 +15,10 @@ use crate::errors::CompileError;
 use crate::types::PhpType;
 
 builtin! {
-    contract: "system",
+    contract: "__elephc_exec",
     check: check,
     semantics: crate::builtins::semantics::host_only_runtime_fn_semantics(
-        crate::ir::RuntimeFnId::System,
+        crate::ir::RuntimeFnId::Exec,
     ),
 }
 

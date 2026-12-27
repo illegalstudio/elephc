@@ -623,6 +623,9 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
         ExprKind::MagicConstant(kind) => lower_magic_constant(ctx, kind, expr),
         ExprKind::Yield { key, value } => lower_yield(ctx, key.as_deref(), value.as_deref(), expr),
         ExprKind::YieldFrom(inner) => lower_yield_from(ctx, inner, expr),
+        ExprKind::ListDestructuring { temp, value, prelude } => {
+            lower_list_destructuring_expr(ctx, temp, value, prelude, expr)
+        }
     }
 }
 

@@ -308,6 +308,9 @@ fn expr_refs_curl(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_curl)
                 || prelude.iter().any(stmt_refs_curl)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_curl(value) || prelude.iter().any(stmt_refs_curl)
+        }
         // A free-function call is the dominant curl position: `curl_init()` is the only
         // way to obtain a `CurlHandle` in the first place, so a program may drive a
         // transfer without ever naming the class.

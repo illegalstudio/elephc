@@ -556,6 +556,12 @@ fn initialize_dynamic_mixed_iterator(
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&object_case);
+    let plain_object = ctx.next_label("iter_start_mixed_plain_object");
+    emit_stdclass_property_iterator_start(ctx, offset, by_ref, &plain_object, &done)?;
+    ctx.emitter.label(&plain_object);
+    let protocol_object = ctx.next_label("iter_start_mixed_protocol_object");
+    emit_plain_object_property_iterator_start(ctx, offset, by_ref, owner, &protocol_object, &done)?;
+    ctx.emitter.label(&protocol_object);
     store_mixed_payload_low_as_iterator_source(ctx, offset);
     store_iterator_cursor(ctx, offset, 0);
     resolve_dynamic_object_iterator_source(ctx, offset, owner)?;
@@ -565,6 +571,187 @@ fn initialize_dynamic_mixed_iterator(
         abi::emit_pop_reg(ctx.emitter, abi::temp_int_reg(ctx.emitter.target));
     }
     Ok(())
+}
+
+/// Starts iteration over a `stdClass` held in a Mixed cell by walking its property hash.
+///
+/// PHP's `foreach` over a plain object visits its visible properties. A `stdClass` keeps them in
+/// the hash at `obj+8`, so the iterator reuses the associative-array path on that hash. Any other
+/// class falls through to `plain_object` (the Iterator protocol). A by-reference loop first makes
+/// every entry a reference-capable boxed Mixed cell and publishes the (possibly separated) hash
+/// back into the object, so writes through `&$value` reach the object's properties.
+///
+/// On entry the unboxed payload low word (the object pointer) is in the arch's `__rt_mixed_unbox`
+/// payload register and, for by-reference loops, the boxed Mixed source cell is on top of the stack.
+fn emit_stdclass_property_iterator_start(
+    ctx: &mut FunctionContext<'_>,
+    offset: usize,
+    by_ref: bool,
+    plain_object: &str,
+    done: &str,
+) -> Result<()> {
+    let empty = ctx.next_label("iter_start_stdclass_empty");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x9", "_stdclass_class_id");
+            ctx.emitter.instruction("ldr x10, [x9]");                           // load the stdClass class id
+            ctx.emitter.instruction("ldr x11, [x1]");                           // load the object's class id
+            ctx.emitter.instruction("cmp x10, x11");                            // is the object a stdClass?
+            ctx.emitter.instruction(&format!("b.ne {}", plain_object));         // other classes use the Iterator protocol
+            ctx.emitter.instruction("ldr x0, [x1, #8]");                        // x0 = the stdClass property hash
+            ctx.emitter.instruction(&format!("cbz x0, {}", empty));             // an empty stdClass has no hash yet
+            if by_ref {
+                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+                ctx.emitter.instruction("ldr x9, [sp]");                        // reload the preserved boxed Mixed source cell
+                ctx.emitter.instruction("ldr x9, [x9, #8]");                    // x9 = the stdClass object pointer
+                ctx.emitter.instruction("str x0, [x9, #8]");                    // publish the unique converted hash into the object
+            }
+            abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_stdclass_class_id", 0);
+            ctx.emitter.instruction("cmp r10, QWORD PTR [rdi]");                // is the object a stdClass?
+            ctx.emitter.instruction(&format!("jne {}", plain_object));          // other classes use the Iterator protocol
+            ctx.emitter.instruction("mov rax, QWORD PTR [rdi + 8]");            // rax = the stdClass property hash
+            ctx.emitter.instruction("test rax, rax");                           // an empty stdClass has no hash yet
+            ctx.emitter.instruction(&format!("je {}", empty));                  // iterate zero times
+            if by_ref {
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the hash to the Mixed conversion helper
+                abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+                ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");            // reload the preserved boxed Mixed source cell
+                ctx.emitter.instruction("mov r10, QWORD PTR [r10 + 8]");        // r10 = the stdClass object pointer
+                ctx.emitter.instruction("mov QWORD PTR [r10 + 8], rax");        // publish the unique converted hash into the object
+            }
+            abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+        }
+    }
+    store_iterator_cursor(ctx, offset, 0);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&empty);
+    emit_empty_iterator_state(ctx, offset);
+    abi::emit_jump(ctx.emitter, done);
+    Ok(())
+}
+
+/// Starts iteration over an object that is neither a `stdClass` nor `Traversable`.
+///
+/// PHP's `foreach` visits the properties visible from the calling scope. The runtime projects
+/// them with the same helper as `get_object_vars()` and iterates that fresh hash; the hash is
+/// boxed into the loop's owner slot so it is released with the loop. Objects implementing
+/// `Iterator` or `IteratorAggregate` continue at `protocol_object`. A by-reference loop over such
+/// an object cannot reach declared property slots through a copy, so it stops with a fatal error
+/// instead of silently iterating a detached copy.
+fn emit_plain_object_property_iterator_start(
+    ctx: &mut FunctionContext<'_>,
+    offset: usize,
+    by_ref: bool,
+    owner: Option<LocalSlotId>,
+    protocol_object: &str,
+    done: &str,
+) -> Result<()> {
+    let Some(owner) = owner else {
+        return Ok(());
+    };
+    let interface_ids: Vec<i64> = ["Iterator", "IteratorAggregate"]
+        .iter()
+        .filter_map(|name| {
+            ctx.module
+                .interface_infos
+                .iter()
+                .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == php_symbol_key(name))
+                .map(|(_, info)| info.interface_id as i64)
+        })
+        .collect();
+    let scope_class_id = ctx.lexical_class_id();
+    let proto_pop = ctx.next_label("iter_start_plain_protocol_pop");
+    let owner_offset = ctx.local_offset(owner)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_push_reg(ctx.emitter, "x1");                              // preserve the object pointer across the interface probes
+            for id in &interface_ids {
+                ctx.emitter.instruction("ldr x9, [sp]");                        // reload the object pointer
+                ctx.emitter.instruction("ldr x0, [x9]");                        // x0 = the object's class id
+                abi::emit_load_int_immediate(ctx.emitter, "x1", *id);
+                abi::emit_call_label(ctx.emitter, "__rt_class_implements_interface");
+                ctx.emitter.instruction(&format!("cbnz x0, {}", proto_pop));    // Iterator and IteratorAggregate objects use the protocol path
+            }
+            if by_ref {
+                emit_plain_object_by_ref_fatal(ctx);
+            } else {
+                abi::emit_pop_reg(ctx.emitter, "x0");                           // x0 = the plain object
+                abi::emit_load_int_immediate(ctx.emitter, "x1", 0);
+                abi::emit_load_int_immediate(ctx.emitter, "x2", scope_class_id);
+                abi::emit_call_label(ctx.emitter, "__rt_object_to_hash");       // x0 = fresh hash of the visible properties
+                ctx.emitter.instruction("mov x1, x0");                          // pass the fresh hash as the container payload
+                abi::emit_load_int_immediate(ctx.emitter, "x0", 5);
+                abi::emit_load_int_immediate(ctx.emitter, "x2", 0);
+                abi::emit_call_label(ctx.emitter, "__rt_json_box_owned_container");
+                abi::store_at_offset_scratch(ctx.emitter, "x0", owner_offset, "x11");
+                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // x0 = the hash held by the owner cell
+                abi::store_at_offset(ctx.emitter, "x0", offset - ITER_SOURCE_OFFSET_DELTA);
+                store_iterator_cursor(ctx, offset, 0);
+                abi::emit_jump(ctx.emitter, done);
+            }
+            ctx.emitter.label(&proto_pop);
+            abi::emit_pop_reg(ctx.emitter, "x1");                               // restore the object pointer for the Iterator protocol
+        }
+        Arch::X86_64 => {
+            abi::emit_push_reg(ctx.emitter, "rdi");                             // preserve the object pointer across the interface probes
+            for id in &interface_ids {
+                ctx.emitter.instruction("mov r9, QWORD PTR [rsp]");             // reload the object pointer
+                ctx.emitter.instruction("mov rdi, QWORD PTR [r9]");             // rdi = the object's class id
+                abi::emit_load_int_immediate(ctx.emitter, "rsi", *id);
+                abi::emit_call_label(ctx.emitter, "__rt_class_implements_interface");
+                ctx.emitter.instruction("test rax, rax");                       // did the class implement the interface?
+                ctx.emitter.instruction(&format!("jne {}", proto_pop));         // Iterator and IteratorAggregate objects use the protocol path
+            }
+            if by_ref {
+                emit_plain_object_by_ref_fatal(ctx);
+            } else {
+                abi::emit_pop_reg(ctx.emitter, "rax");                          // rax = the plain object
+                abi::emit_load_int_immediate(ctx.emitter, "rdx", 0);
+                abi::emit_load_int_immediate(ctx.emitter, "rcx", scope_class_id);
+                abi::emit_call_label(ctx.emitter, "__rt_object_to_hash");       // rax = fresh hash of the visible properties
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the fresh hash as the container payload
+                abi::emit_load_int_immediate(ctx.emitter, "rax", 5);
+                abi::emit_load_int_immediate(ctx.emitter, "rsi", 0);
+                abi::emit_call_label(ctx.emitter, "__rt_json_box_owned_container");
+                abi::store_at_offset_scratch(ctx.emitter, "rax", owner_offset, "r11");
+                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // rax = the hash held by the owner cell
+                abi::store_at_offset(ctx.emitter, "rax", offset - ITER_SOURCE_OFFSET_DELTA);
+                store_iterator_cursor(ctx, offset, 0);
+                abi::emit_jump(ctx.emitter, done);
+            }
+            ctx.emitter.label(&proto_pop);
+            abi::emit_pop_reg(ctx.emitter, "rdi");                              // restore the object pointer for the Iterator protocol
+        }
+    }
+    abi::emit_jump(ctx.emitter, protocol_object);
+    Ok(())
+}
+
+/// Stops a by-reference `foreach` over a plain (non-stdClass, non-Traversable) object.
+fn emit_plain_object_by_ref_fatal(ctx: &mut FunctionContext<'_>) {
+    let (label, len) = ctx.data.add_string(
+        b"Fatal error: foreach by reference over a non-stdClass object is not supported\n",
+    );
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #2");                              // select stderr for the diagnostic
+            abi::emit_symbol_address(ctx.emitter, "x1", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
+            ctx.emitter.syscall(4);
+            abi::emit_exit(ctx.emitter, 255);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov edi, 2");                              // select stderr for the diagnostic
+            abi::emit_symbol_address(ctx.emitter, "rsi", &label);
+            abi::emit_load_int_immediate(ctx.emitter, "rdx", len as i64);
+            ctx.emitter.instruction("mov eax, 1");                              // select the Linux write syscall
+            ctx.emitter.instruction("syscall");                                 // write the diagnostic before exiting
+            abi::emit_exit(ctx.emitter, 255);
+        }
+    }
 }
 
 /// Initializes an iterator whose source is statically non-iterable.
@@ -876,6 +1063,43 @@ fn emit_reload_live_iter_source(
     }
     abi::store_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
     ctx.emitter.label(&normalized);
+    // -- a stdClass origin iterates its property hash, so compare and republish that hash --
+    // The iterator source word of a stdClass loop is the hash at `obj+8` (see
+    // `emit_stdclass_property_iterator_start`), while the origin local still holds the object.
+    // Without this step the object pointer would replace the hash and park the loop as done.
+    let not_object = ctx.next_label("iter_source_not_object");
+    abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), dest);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #4");                              // heap kind 4 identifies an object payload
+            ctx.emitter.instruction(&format!("b.ne {}", not_object));           // containers keep their own pointer
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 4");                              // heap kind 4 identifies an object payload
+            ctx.emitter.instruction(&format!("jne {}", not_object));            // containers keep their own pointer
+        }
+    }
+    abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(ctx.emitter, "x12", "_stdclass_class_id");
+            ctx.emitter.instruction("ldr x12, [x12]");                          // load the stdClass class id
+            ctx.emitter.instruction("ldr x13, [x9]");                           // load the object's class id
+            ctx.emitter.instruction("cmp x12, x13");                            // only stdClass keeps its properties in a hash
+            ctx.emitter.instruction(&format!("b.ne {}", not_object));           // other objects keep their own pointer
+            ctx.emitter.instruction("ldr x9, [x9, #8]");                        // a stdClass keeps its property hash at obj+8
+        }
+        Arch::X86_64 => {
+            abi::emit_load_symbol_to_reg(ctx.emitter, "rcx", "_stdclass_class_id", 0);
+            ctx.emitter.instruction("cmp rcx, QWORD PTR [r11]");                // only stdClass keeps its properties in a hash
+            ctx.emitter.instruction(&format!("jne {}", not_object));            // other objects keep their own pointer
+            ctx.emitter.instruction("mov r11, QWORD PTR [r11 + 8]");            // a stdClass keeps its property hash at obj+8
+        }
+    }
+    abi::store_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
+    ctx.emitter.label(&not_object);
     abi::load_at_offset_scratch(ctx.emitter, dest, offset - ITER_SOURCE_OFFSET_DELTA, scratch);
     abi::load_at_offset_scratch(
         ctx.emitter,

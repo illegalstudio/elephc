@@ -504,6 +504,10 @@ impl Rewriter {
                     self.walk_expr(result_target);
                 }
             }
+            ExprKind::ListDestructuring { value, prelude, .. } => {
+                self.walk_stmts(prelude);
+                self.walk_expr(value);
+            }
             ExprKind::ArrayAccess { array, index } => {
                 self.walk_expr(array);
                 self.walk_expr(index);

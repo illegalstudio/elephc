@@ -73,21 +73,40 @@ fn property_reference_assignment_requires_a_variable_source() {
     );
 }
 
-/// A static property can join a local's reference set, but only through a variable source.
+/// A static property can join a local's reference set, but only through a variable or
+/// property-access source.
 #[test]
 fn static_property_reference_assignment_requires_a_variable_source() {
     expect_error(
         "<?php class Box { public static mixed $value; } Box::$value = &1;",
-        "Static property reference assignment requires a local variable source",
+        "Reference assignment source must be a local variable or property access",
     );
 }
 
-/// A nested element needs a temporary intermediate cell the two-step lowering cannot bind.
+/// A nested chain rooted in a property still has no storage-replacement primitive.
 #[test]
-fn nested_array_element_reference_assignment_is_rejected() {
+fn nested_property_rooted_reference_assignment_is_rejected() {
     expect_error(
-        "<?php $array = [[1]]; $value = 1; $array[0][0] = &$value;",
-        "Reference assignment to a nested array element is not supported",
+        "<?php class Box { public array $items = [[1]]; } $box = new Box(); $value = 1; $box->items[0][0] = &$value;",
+        "Reference assignment to a property array element is not supported",
+    );
+}
+
+/// A nested chain still requires a variable source the writer can rebind.
+#[test]
+fn nested_array_element_reference_assignment_requires_a_variable_source() {
+    expect_error(
+        "<?php $array = [[1]]; $array[0][0] = &1;",
+        "Reference assignment source must be a variable",
+    );
+}
+
+/// A nested chain rooted in the global table keeps the program-global diagnostic.
+#[test]
+fn nested_globals_rooted_reference_assignment_is_rejected() {
+    expect_error(
+        "<?php $value = 1; $GLOBALS['a']['b'] = &$value;",
+        "Reference assignment to a $GLOBALS element is not supported",
     );
 }
 

@@ -711,7 +711,19 @@ fn parse_expr_bp_inner(
 
             let span = tokens[*pos].1.span;
             *pos += 1;
-            let rhs = parse_expr_bp(tokens, pos, r_bp)?;
+            // `$place = &$source` in expression position (e.g. the inner assignment of
+            // `$a = $b = &$c`): consume the `&` and wrap the source in `ExprKind::Reference`
+            // so downstream passes see the same shape the statement-level parser produces.
+            let rhs = if op == AssignmentOperator::Assign
+                && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+            {
+                *pos += 1;
+                let source = parse_expr_bp(tokens, pos, r_bp)?;
+                let ref_span = span.merge(source.span);
+                Expr::new(ExprKind::Reference(Box::new(source)), ref_span)
+            } else {
+                parse_expr_bp(tokens, pos, r_bp)?
+            };
             // Widen only the END so the span covers through the value expression;
             // the start stays on the operator token, keeping diagnostics anchored.
             let span = span.merge(rhs.span);

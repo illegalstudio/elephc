@@ -123,6 +123,10 @@ pub(super) struct ExceptionFlowAnalysis {
     function_unresolved_defaults: HashSet<String>,
     static_method_error_defaults: HashMap<String, FunctionSig>,
     instance_method_error_defaults: HashMap<String, FunctionSig>,
+    /// Leading required-parameter count of every declared constructor: a `new` that passes
+    /// fewer positional arguments raises `ArgumentCountError` at run time, so it is a throw
+    /// source. Read from the AST so the AST-only and the checked analyses agree.
+    constructor_required: HashMap<String, usize>,
     static_method_unresolved_defaults: HashMap<String, bool>,
     instance_method_unresolved_defaults: HashMap<String, bool>,
     function_returns: HashMap<String, PhpType>,
@@ -529,6 +533,7 @@ impl ExceptionFlowAnalysis {
                 .map(|(_, classes, _)| method_defaults::collect(classes, true)).unwrap_or_default(),
             instance_method_error_defaults: type_metadata
                 .map(|(_, classes, _)| method_defaults::collect(classes, false)).unwrap_or_default(),
+            constructor_required: method_defaults::collect_constructor_required(program),
             static_method_unresolved_defaults,
             instance_method_unresolved_defaults,
             constructor_default_errors: type_metadata.map(|(_, classes, _)| {
@@ -1105,6 +1110,14 @@ impl ExceptionFlowAnalysis {
                 if let Some(summary) = self.function_throws.get(name) {
                     return thrown.combined(summary.clone());
                 }
+                // A builtin the compile target lacks compiles to PHP's
+                // `Error: Call to undefined function name()`. Other unknown names stay on the
+                // conservative path below: this analysis may not see every declaration.
+                if crate::builtins::registry::lookup(name).is_some()
+                    && !self.function_target_exists(name)
+                {
+                    return thrown.combined(ThrownTypes::exact("Error"));
+                }
                 if function_call_effect(name, args).may_throw {
                     thrown = thrown.combined(ThrownTypes::unknown());
                 }
@@ -1219,6 +1232,12 @@ impl ExceptionFlowAnalysis {
                 .combined(if callable_value_binding_effect(callable, std::slice::from_ref(value.as_ref())).may_throw {
                     ThrownTypes::unknown()
                 } else { ThrownTypes::default() }),
+            // `nope(...)` over a function that does not exist raises PHP's `Error` when evaluated.
+            ExprKind::FirstClassCallable(CallableTarget::Function(name))
+                if !self.function_target_exists(name.as_str()) =>
+            {
+                ThrownTypes::exact("Error")
+            }
             ExprKind::Closure { .. } | ExprKind::FirstClassCallable(_) => ThrownTypes::default(),
             ExprKind::ArrayLiteral(items) => operands(items),
             ExprKind::ArrayLiteralAssoc(items) => items.iter().fold(
@@ -1293,6 +1312,18 @@ impl ExceptionFlowAnalysis {
             _ if expr_effect(expr).may_throw => ThrownTypes::unknown(),
             _ => ThrownTypes::default(),
         }
+    }
+
+    /// Whether `name` is a user function of the program or a builtin available for the target.
+    fn function_target_exists(&self, name: &str) -> bool {
+        let builtin = crate::builtins::registry::lookup(name).is_some();
+        self.function_throws.contains_key(name)
+            || self.function_names.contains_key(&php_symbol_key(name))
+            || (builtin
+                && crate::optimize::active_compile_target().is_none_or(|target| {
+                    crate::types::checker::builtins::builtin_is_available_for_target(name, target)
+                }))
+            || (!builtin && crate::name_resolver::is_builtin_function(name))
     }
 
     /// Reuses a declaration's canonical spelling for PHP's case-insensitive function lookup.
@@ -1421,6 +1452,15 @@ impl ExceptionFlowAnalysis {
             class_name, "__construct", &self.instance_method_error_defaults,
         ) {
             entry_check = entry_check.combined(method_defaults::selected_default_throws(&signature, args, span));
+        }
+        if let Some(required) = self.resolve_method_value(
+            class_name, "__construct", &self.constructor_required,
+        ) {
+            let plain_positional = args.iter().all(|arg| !matches!(
+                arg.kind, ExprKind::Spread(_) | ExprKind::NamedArg { .. }));
+            if plain_positional && args.len() < required {
+                entry_check = entry_check.combined(ThrownTypes::exact("ArgumentCountError"));
+            }
         }
         if let Some(summary) = self.resolve_method_value(
             class_name,

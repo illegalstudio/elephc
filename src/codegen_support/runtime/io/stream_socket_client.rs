@@ -190,12 +190,9 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // socket descriptor
     emitter.instruction("add x1, sp, #40");                                     // pointer to the sockaddr_in
     emitter.instruction("mov x2, #16");                                         // sockaddr_in length
-    emitter.syscall(98);
-    if plat.needs_cmp_before_error_branch() {
-        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result means failure
-    }
-    emitter.instruction(&plat.branch_on_syscall_success("__rt_stream_socket_client_ok")); // continue when connect succeeded
-    emitter.instruction("b __rt_stream_socket_client_fail_close");              // connect() failed
+    emitter.instruction("bl __rt_connect_timed");                               // connect honoring $timeout / STREAM_CLIENT_ASYNC_CONNECT; x0 = 0 or -1 (errno stored)
+    emitter.instruction("cbz x0, __rt_stream_socket_client_ok");                // continue when the connection succeeded
+    emitter.instruction("b __rt_stream_socket_client_fail_close");              // connect failed: close the socket and report false
 
     emitter.label("__rt_stream_socket_client_ok");
     emitter.instruction("ldr x0, [sp, #32]");                                   // load fd before the options helper
@@ -206,8 +203,7 @@ pub fn emit_stream_socket_client(emitter: &mut Emitter) {
     emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_stream_socket_client_fail_close");
-    super::fileinfo_streams::capture_socket_error(emitter);
-    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the socket descriptor
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the socket descriptor (the errno was stored by the connect helper)
     emitter.syscall(6);
 
     emitter.label("__rt_stream_socket_client_fail");
@@ -380,10 +376,9 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // socket descriptor
     emitter.instruction("lea rsi, [rbp - 40]");                                 // pointer to the sockaddr_in
     emitter.instruction("mov edx, 16");                                         // sockaddr_in length
-    emitter.instruction("mov eax, 42");                                         // Linux x86_64 syscall 42 = connect
-    emitter.instruction("syscall");                                             // connect the socket
-    emitter.instruction("test rax, rax");                                       // did connect() fail?
-    emitter.instruction("js __rt_stream_socket_client_fail_close_x86");         // connect() failed
+    emitter.instruction("call __rt_connect_timed");                             // connect honoring $timeout / STREAM_CLIENT_ASYNC_CONNECT; rax = 0 or -1 (errno stored)
+    emitter.instruction("test rax, rax");                                       // did the connection fail?
+    emitter.instruction("jnz __rt_stream_socket_client_fail_close_x86");        // connect failed: close the socket and report false
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // fd into the options helper's first arg
     emitter.instruction("call __rt_apply_socket_client_opts");                  // apply tcp_nodelay etc. (best-effort)
@@ -394,7 +389,6 @@ fn emit_stream_socket_client_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_stream_socket_client_fail_close_x86");
-    super::fileinfo_streams::capture_socket_error(emitter);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the socket descriptor
     emitter.instruction("mov eax, 3");                                          // Linux x86_64 syscall 3 = close
     emitter.instruction("syscall");                                             // close the failed socket

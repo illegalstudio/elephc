@@ -281,6 +281,9 @@ pub(super) fn expr_fallback_reason(expr: &Expr) -> Option<EvalAotFallbackReason>
             expr_fallback_reason(len).or(Some(EvalAotFallbackReason::UnsupportedConstruct))
         }
         ExprKind::Yield { .. } => Some(EvalAotFallbackReason::UnsupportedControlFlow),
+        ExprKind::ListDestructuring { value, .. } => {
+            expr_fallback_reason(value).or(Some(EvalAotFallbackReason::UnsupportedConstruct))
+        }
     }
 }
 

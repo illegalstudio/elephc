@@ -71,6 +71,9 @@ fn eval_call_with_error_name(
     // Ahead of every specialised handler below: each one used to refuse a wrong count with a
     // `RuntimeFatal` of its own, where PHP throws a catchable `ArgumentCountError`.
     eval_check_builtin_source_arity(name, args, context, scope, values)?;
+    if matches!(name, "exec" | "system" | "passthru") {
+        return eval_builtin_process_call(name, args, context, scope, values);
+    }
     if name == "flock" {
         return eval_builtin_flock(args, context, scope, values);
     }

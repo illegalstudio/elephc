@@ -1,6 +1,7 @@
 //! Purpose:
 //! Applies compiler `ifdef` conditionals to remove inactive AST branches.
-//! Coordinates statement and expression rewrites against symbols defined by the CLI.
+//! Coordinates statement and expression rewrites against symbols defined by the CLI, and empties
+//! the `if` bodies the compile's PHP profile can never run (`profile`).
 //!
 //! Called from:
 //! - `crate::pipeline::compile()` after magic constants and before include resolution.
@@ -9,6 +10,7 @@
 //! - Inactive branches are removed before resolver/type-checker stages can observe their declarations or errors.
 
 mod exprs;
+mod profile;
 mod stmts;
 
 use std::collections::HashSet;

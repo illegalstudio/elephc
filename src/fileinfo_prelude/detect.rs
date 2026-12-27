@@ -252,6 +252,9 @@ fn expr_refs_fileinfo(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_fileinfo)
                 || prelude.iter().any(stmt_refs_fileinfo)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_fileinfo(value) || prelude.iter().any(stmt_refs_fileinfo)
+        }
         ExprKind::FunctionCall { name, args } => {
             name_is_fileinfo_function(name) || args.iter().any(expr_refs_fileinfo)
         }

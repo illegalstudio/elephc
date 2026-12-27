@@ -204,6 +204,22 @@ impl Checker {
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
+        // `A|B|null`: PHP accepts `?->` on any union of classes plus null. The property is
+        // read through the runtime class id exactly like the non-nullsafe `A|B` read, and the
+        // result is the union of every member's property type, nullable because of the null arm.
+        if matches!(obj_ty, PhpType::Union(_)) && self.union_single_object_class(&obj_ty).is_none() {
+            let object_classes = self.union_object_classes(&obj_ty);
+            let only_objects_and_null = matches!(&obj_ty, PhpType::Union(members)
+                if members.iter().all(|m| matches!(m, PhpType::Object(_) | PhpType::Void)));
+            if object_classes.len() >= 2 && only_objects_and_null {
+                let mut property_types = Vec::with_capacity(object_classes.len() + 1);
+                for class_name in &object_classes {
+                    property_types.push(self.infer_property_on_class_type(class_name, property, expr)?);
+                }
+                property_types.push(PhpType::Void);
+                return Ok(self.normalize_union_type(property_types));
+            }
+        }
         let Some((class_name, nullable)) =
             self.nullsafe_object_receiver(&obj_ty, expr, "property access")?
         else {

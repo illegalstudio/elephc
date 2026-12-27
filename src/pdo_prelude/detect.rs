@@ -253,6 +253,9 @@ fn expr_refs_pdo(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_pdo)
                 || prelude.iter().any(stmt_refs_pdo)
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_refs_pdo(value) || prelude.iter().any(stmt_refs_pdo)
+        }
         ExprKind::FunctionCall { name, args } => {
             name_is_pdo_drivers(name) || args.iter().any(expr_refs_pdo)
         }

@@ -153,6 +153,9 @@ fn expr_uses_backing_slot(value: &Expr, property: &str) -> bool {
         ExprKind::Closure { .. } => false,
         ExprKind::FirstClassCallable(CallableTarget::Method { object, .. }) => expr(object),
         ExprKind::Yield { key, value } => key.as_deref().is_some_and(expr) || value.as_deref().is_some_and(expr),
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr(value) || body_uses_backing_slot(prelude, property)
+        }
         ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)
         | ExprKind::Variable(_) | ExprKind::BoolLiteral(_) | ExprKind::Null | ExprKind::This
         | ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_) | ExprKind::PreDecrement(_)

@@ -560,6 +560,12 @@ fn expr_consumes_loop_variable(expr: &Expr, names: &[&str]) -> bool {
                     .iter()
                     .any(|stmt| stmt_consumes_loop_variable(stmt, names))
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            expr_consumes_loop_variable(value, names)
+                || prelude
+                    .iter()
+                    .any(|stmt| stmt_consumes_loop_variable(stmt, names))
+        }
         ExprKind::PreIncrement(name)
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)

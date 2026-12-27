@@ -526,6 +526,11 @@ fn rewrite_expr(
         ExprKind::YieldFrom(inner) => {
             ExprKind::YieldFrom(Box::new(rewrite_expr(inner, class_name, parent_name)?))
         }
+        ExprKind::ListDestructuring { temp, value, prelude } => ExprKind::ListDestructuring {
+            temp: temp.clone(),
+            value: Box::new(rewrite_expr(value, class_name, parent_name)?),
+            prelude: prelude.clone(),
+        },
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)

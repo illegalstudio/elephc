@@ -26,8 +26,7 @@ pub(super) fn lower_builtin_spl_method(
     {
         return;
     }
-    if class_method_already_lowered(module, class_name, method_key, false)
-        || !is_supported_builtin_spl_method(class_name, method_key)
+    if !is_supported_builtin_spl_method(class_name, method_key)
         || runtime_intrinsic_method_has_wrapper(class_name, method_key, false)
     {
         return;
@@ -42,6 +41,11 @@ pub(super) fn lower_builtin_spl_method(
     else {
         return;
     };
+    // A static method (`Phar::apiVersion()`) is recorded with `is_static` set, so deduplicating
+    // it as an instance method would lower it again on every discovery round.
+    if class_method_already_lowered(module, class_name, method_key, method.is_static) {
+        return;
+    }
     function::lower_class_method(
         class_name,
         &method.name,

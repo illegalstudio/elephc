@@ -45,7 +45,7 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     //   [sp + 56] = after_comma flag
     //   [sp + 64] = saved x29
     //   [sp + 72] = saved x30
-    emitter.instruction("sub sp, sp, #80");                                     // update the JSON decoder cursor or counter
+    emitter.instruction("sub sp, sp, #96");                                     // frame: decoder slots plus the preallocated stdClass slot
     emitter.instruction("stp x29, x30, [sp, #64]");                             // store updated JSON decoder state
     emitter.instruction("add x29, sp, #64");                                    // update the JSON decoder cursor or counter
     emitter.instruction("str x1, [sp, #0]");                                    // store updated JSON decoder state
@@ -58,6 +58,17 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_new");                                    // call the hash new helper
     emitter.instruction("str x0, [sp, #24]");                                   // park hash ptr
     emitter.instruction("str xzr, [sp, #40]");                                  // no decoded key is owned before the first entry
+    // PHP allocates the stdClass before decoding its members, so the outer object takes
+    // the lower object handle. Reserve it now (adopting the still-empty hash) and let the
+    // close path republish the final hash pointer.
+    emitter.instruction("str xzr, [sp, #80]");                                  // no preallocated stdClass yet (assoc mode keeps a plain hash)
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_json_decode_assoc");
+    emitter.instruction("ldr x9, [x9]");                                        // load the assoc flag (0 → stdClass, non-zero → assoc array)
+    emitter.instruction("cbnz x9, __rt_json_decode_object_real_no_prealloc");   // assoc arrays never allocate an object
+    emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = the freshly created hash
+    emitter.instruction("bl __rt_stdclass_from_hash");                          // x0 = stdClass adopting the hash, handle taken in PHP order
+    emitter.instruction("str x0, [sp, #80]");                                   // park the preallocated object across member decoding
+    emitter.label("__rt_json_decode_object_real_no_prealloc");
 
     emitter.instruction("mov x9, #1");                                          // cursor = 1 (skip leading `{`)
     emitter.instruction("str x9, [sp, #16]");                                   // store updated JSON decoder state
@@ -266,18 +277,18 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // mixed_from_value high word unused for assoc payload
     emitter.instruction("bl __rt_json_box_owned_container");                    // box the hash as Mixed(assoc)
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the local frame before returning
+    emitter.instruction("add sp, sp, #96");                                     // release the local frame before returning
     emitter.instruction("ret");                                                 // return Mixed* (assoc array) in x0
 
     emitter.label("__rt_json_decode_object_real_close_stdclass");
-    emitter.instruction("mov x0, x1");                                          // x0 = hash pointer for stdclass_from_hash
-    emitter.instruction("bl __rt_stdclass_from_hash");                          // x0 = freshly allocated stdClass adopting the decoded hash
+    emitter.instruction("ldr x0, [sp, #80]");                                   // x0 = the stdClass reserved before member decoding
+    emitter.instruction("str x1, [x0, #8]");                                    // republish the final (possibly regrown) hash pointer
     emitter.instruction("mov x1, x0");                                          // shift the stdClass pointer into the mixed_from_value low-word slot
     emitter.instruction("mov x0, #6");                                          // tag = object
     emitter.instruction("mov x2, #0");                                          // mixed_from_value high word unused for object payload
     emitter.instruction("bl __rt_json_box_owned_container");                    // box the stdClass as Mixed(object)
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release the local frame before returning
+    emitter.instruction("add sp, sp, #96");                                     // release the local frame before returning
     emitter.instruction("ret");                                                 // return Mixed* (stdClass) in x0
 
     emitter.label("__rt_json_decode_object_real_fail");
@@ -290,11 +301,19 @@ pub(super) fn emit_aarch64(emitter: &mut Emitter) {
     // -- release a pending key and every value already adopted by the hash --
     emitter.instruction("ldr x0, [sp, #40]");                                   // recover a decoded key not yet retired after insertion
     emitter.instruction("bl __rt_decref_any");                                  // release the pending key when one exists
+    emitter.instruction("ldr x0, [sp, #80]");                                   // recover the preallocated stdClass, when one owns the hash
+    emitter.instruction("cbz x0, __rt_json_decode_object_real_release_hash");   // assoc mode owns the bare hash
+    emitter.instruction("ldr x1, [sp, #24]");                                   // the hash as grown so far
+    emitter.instruction("str x1, [x0, #8]");                                    // hand the current hash back to the object so releasing it frees both
+    emitter.instruction("bl __rt_decref_any");                                  // release the object, its partial hash and all adopted values
+    emitter.instruction("b __rt_json_decode_object_real_released");             // skip the bare-hash release
+    emitter.label("__rt_json_decode_object_real_release_hash");
     emitter.instruction("ldr x0, [sp, #24]");                                   // recover the partially built hash owner
     emitter.instruction("bl __rt_decref_hash");                                 // release the partial hash and all adopted values
+    emitter.label("__rt_json_decode_object_real_released");
     emitter.instruction("mov x0, #0");                                          // load or prepare JSON decoder state
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // load or prepare JSON decoder state
-    emitter.instruction("add sp, sp, #80");                                     // update the JSON decoder cursor or counter
+    emitter.instruction("add sp, sp, #96");                                     // update the JSON decoder cursor or counter
     emitter.instruction("ret");                                                 // return from the JSON decoder helper
 }
 
@@ -327,7 +346,7 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     //   [rbp - 64] = after_comma flag
     emitter.instruction("push rbp");                                            // preserve or restore JSON decoder scratch state
     emitter.instruction("mov rbp, rsp");                                        // load or prepare JSON decoder state
-    emitter.instruction("sub rsp, 64");                                         // update the JSON decoder cursor or counter
+    emitter.instruction("sub rsp, 80");                                         // frame: decoder slots plus the preallocated stdClass slot
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // load or prepare JSON decoder state
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // load or prepare JSON decoder state
 
@@ -336,6 +355,16 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_new");                                  // call the hash new helper
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // load or prepare JSON decoder state
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // no decoded key is owned before the first entry
+    // PHP allocates the stdClass before decoding its members: reserve it now so the outer
+    // object takes the lower handle, and republish the final hash pointer at close.
+    emitter.instruction("mov QWORD PTR [rbp - 72], 0");                         // no preallocated stdClass yet (assoc mode keeps a plain hash)
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_json_decode_assoc", 0);      // load the assoc flag (0 → stdClass, non-zero → assoc array)
+    emitter.instruction("test r10, r10");                                       // zero means PHP's default stdClass result
+    emitter.instruction("jne __rt_json_decode_object_real_no_prealloc_x");      // assoc arrays never allocate an object
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // rdi = the freshly created hash
+    emitter.instruction("call __rt_stdclass_from_hash");                        // rax = stdClass adopting the hash, handle taken in PHP order
+    emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the preallocated object across member decoding
+    emitter.label("__rt_json_decode_object_real_no_prealloc_x");
 
     emitter.instruction("mov QWORD PTR [rbp - 24], 1");                         // cursor past `{`
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // no trailing comma seen yet
@@ -554,8 +583,8 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* (assoc array) in rax
 
     emitter.label("__rt_json_decode_object_real_close_stdclass_x");
-    // rdi already holds the hash pointer (SysV first arg) for stdclass_from_hash.
-    emitter.instruction("call __rt_stdclass_from_hash");                        // rax = freshly allocated stdClass adopting the decoded hash
+    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // rax = the stdClass reserved before member decoding
+    emitter.instruction("mov QWORD PTR [rax + 8], rdi");                        // republish the final (possibly regrown) hash pointer
     emitter.instruction("mov rdi, rax");                                        // shift the stdClass pointer into the mixed_from_value low-word slot
     emitter.instruction("mov rax, 6");                                          // tag = object
     emitter.instruction("xor rsi, rsi");                                        // mixed_from_value high word unused for object payload
@@ -575,8 +604,17 @@ pub(super) fn emit_x86_64(emitter: &mut Emitter) {
     // -- release a pending key and every value already adopted by the hash --
     emitter.instruction("mov rax, QWORD PTR [rbp - 48]");                       // recover a decoded key not yet retired after insertion
     emitter.instruction("call __rt_decref_any");                                // release the pending key when one exists
+    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // recover the preallocated stdClass, when one owns the hash
+    emitter.instruction("test rax, rax");                                       // assoc mode owns the bare hash
+    emitter.instruction("je __rt_json_decode_object_real_release_hash_x");      // release the bare hash instead
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // the hash as grown so far
+    emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // hand the current hash back to the object so releasing it frees both
+    emitter.instruction("call __rt_decref_any");                                // release the object, its partial hash and all adopted values
+    emitter.instruction("jmp __rt_json_decode_object_real_released_x");         // skip the bare-hash release
+    emitter.label("__rt_json_decode_object_real_release_hash_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // recover the partially built hash owner
     emitter.instruction("call __rt_decref_hash");                               // release the partial hash and all adopted values
+    emitter.label("__rt_json_decode_object_real_released_x");
     emitter.instruction("xor rax, rax");                                        // update the JSON decoder cursor or counter
     emitter.instruction("mov rsp, rbp");                                        // load or prepare JSON decoder state
     emitter.instruction("pop rbp");                                             // preserve or restore JSON decoder scratch state

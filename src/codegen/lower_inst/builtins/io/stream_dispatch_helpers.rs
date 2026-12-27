@@ -188,18 +188,34 @@ pub(super) fn store_recvfrom_address(ctx: &mut FunctionContext<'_>, value: Value
     Ok(())
 }
 
-/// Stores local `$errno` and `$errstr` outputs for `fsockopen`.
-pub(super) fn store_fsockopen_error_outputs(
+/// Stores local `$errno` and `$errstr` outputs for a socket-opening builtin.
+///
+/// `errno_index` is the operand position of the by-reference `$error_code`: `fsockopen()` takes
+/// it after `$hostname, $port` (2), `stream_socket_client()` right after `$address` (1). The
+/// `$error_message` operand always follows it.
+pub(super) fn store_socket_error_outputs(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
+    errno_index: usize,
 ) -> Result<()> {
-    let errno_slot = if inst.operands.len() >= 3 {
-        source_load_local_slot(ctx, expect_operand(inst, 2)?)?
+    store_socket_error_outputs_with(ctx, inst, errno_index, "__rt_socket_error_text")
+}
+
+/// Same as `store_socket_error_outputs`, with the runtime lookup that turns the captured errno into
+/// the `($errno, $errstr)` pair (`__rt_socket_error_text_server` for `stream_socket_server()`).
+pub(super) fn store_socket_error_outputs_with(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    errno_index: usize,
+    text_lookup: &str,
+) -> Result<()> {
+    let errno_slot = if inst.operands.len() > errno_index {
+        output_local_slot(ctx, expect_operand(inst, errno_index)?)?
     } else {
         None
     };
-    let errstr_slot = if inst.operands.len() >= 4 {
-        source_load_local_slot(ctx, expect_operand(inst, 3)?)?
+    let errstr_slot = if inst.operands.len() > errno_index + 1 {
+        output_local_slot(ctx, expect_operand(inst, errno_index + 1)?)?
     } else {
         None
     };
@@ -207,21 +223,20 @@ pub(super) fn store_fsockopen_error_outputs(
         return Ok(());
     }
     let (empty_sym, _) = ctx.data.add_string(b"");
-    let (msg_sym, msg_len) = ctx.data.add_string(b"Connection refused");
-    let econnrefused = ctx.emitter.platform.econnrefused();
+    let succeeded = ctx.next_label("socket_error_outputs_ok");
+    let selected = ctx.next_label("socket_error_outputs_selected");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_push_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("cmp x0, #0");                              // test whether the fsockopen connection succeeded
+            ctx.emitter.instruction("cmp x0, #0");                              // test whether the connection succeeded
+            ctx.emitter.instruction(&format!("b.ge {}", succeeded));            // success reports no error
+            abi::emit_call_label(ctx.emitter, text_lookup);        // x9/x10/x11 = captured errno, strerror text pointer and length
+            ctx.emitter.instruction(&format!("b {}", selected));                // keep the failure outputs
+            ctx.emitter.label(&succeeded);
             ctx.emitter.instruction("mov x9, #0");                              // success error code is zero
-            ctx.emitter.instruction(&format!("mov x10, #{}", econnrefused));    // failure error code is ECONNREFUSED
-            ctx.emitter.instruction("csel x9, x9, x10, ge");                    // choose the error code for the connection outcome
-            abi::emit_symbol_address(ctx.emitter, "x10", &msg_sym);
-            abi::emit_symbol_address(ctx.emitter, "x11", &empty_sym);
-            ctx.emitter.instruction("csel x10, x11, x10, ge");                  // choose the error-message pointer for the outcome
+            abi::emit_symbol_address(ctx.emitter, "x10", &empty_sym);
             ctx.emitter.instruction("mov x11, #0");                             // success error-message length is zero
-            ctx.emitter.instruction(&format!("mov x12, #{}", msg_len));         // failure error-message byte length
-            ctx.emitter.instruction("csel x11, x11, x12, ge");                  // choose the error-message length for the outcome
+            ctx.emitter.label(&selected);
             if let Some(slot) = errstr_slot {
                 let preserve_errno = errno_slot.is_some()
                     && ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed;
@@ -240,16 +255,15 @@ pub(super) fn store_fsockopen_error_outputs(
         }
         Arch::X86_64 => {
             abi::emit_push_reg(ctx.emitter, "rax");
-            ctx.emitter.instruction("cmp rax, 0");                              // test whether the fsockopen connection succeeded
-            ctx.emitter.instruction(&format!("mov r9, {}", econnrefused));      // failure error code is ECONNREFUSED
-            ctx.emitter.instruction("mov r10, 0");                              // success error code is zero without clobbering compare flags
-            ctx.emitter.instruction("cmovge r9, r10");                          // choose the error code for the connection outcome
-            abi::emit_symbol_address(ctx.emitter, "r10", &msg_sym);
-            abi::emit_symbol_address(ctx.emitter, "r11", &empty_sym);
-            ctx.emitter.instruction("cmovge r10, r11");                         // choose the error-message pointer for the outcome
-            ctx.emitter.instruction(&format!("mov r11, {}", msg_len));          // failure error-message byte length
-            ctx.emitter.instruction("mov rcx, 0");                              // success error-message length is zero without clobbering compare flags
-            ctx.emitter.instruction("cmovge r11, rcx");                         // choose the error-message length for the outcome
+            ctx.emitter.instruction("cmp rax, 0");                              // test whether the connection succeeded
+            ctx.emitter.instruction(&format!("jge {}", succeeded));             // success reports no error
+            abi::emit_call_label(ctx.emitter, text_lookup);        // r9/r10/r11 = captured errno, strerror text pointer and length
+            ctx.emitter.instruction(&format!("jmp {}", selected));              // keep the failure outputs
+            ctx.emitter.label(&succeeded);
+            ctx.emitter.instruction("xor r9d, r9d");                            // success error code is zero
+            abi::emit_symbol_address(ctx.emitter, "r10", &empty_sym);
+            ctx.emitter.instruction("xor r11d, r11d");                          // success error-message length is zero
+            ctx.emitter.label(&selected);
             if let Some(slot) = errstr_slot {
                 let preserve_errno = errno_slot.is_some()
                     && ctx.local_php_type(slot)?.codegen_repr() == PhpType::Mixed;
@@ -270,6 +284,51 @@ pub(super) fn store_fsockopen_error_outputs(
     Ok(())
 }
 
+/// Returns the local slot a by-reference socket output (`$errno`, `$errstr`) names.
+///
+/// A variable first assigned by the call itself is promoted to a reference cell, so its operand
+/// is a `load_ref_cell` rather than a plain `load_local`; both name the slot to write.
+fn output_local_slot(ctx: &FunctionContext<'_>, value: ValueId) -> Result<Option<LocalSlotId>> {
+    let value_ref = ctx
+        .function
+        .value(value)
+        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let inst_ref = ctx
+        .function
+        .instruction(inst)
+        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    if matches!(inst_ref.op, Op::LoadLocal | Op::LoadRefCell | Op::LoadRefCellValue) {
+        if let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate {
+            return Ok(Some(slot));
+        }
+    }
+    Ok(None)
+}
+
+/// Stores the boxed Mixed result in the current result register into `slot`.
+///
+/// A raw slot takes the box pointer directly; a slot that may hold a reference-cell pointer
+/// (a variable the call itself introduces) releases its previous value and publishes through
+/// the cell, so the caller's variable observes the output.
+fn store_boxed_output_to_local(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    offset: usize,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    if ctx.local_stores_ref_cell_pointer(slot) {
+        abi::emit_push_reg(ctx.emitter, result);
+        ctx.release_local_before_refcounted_writeback(slot)?;
+        abi::emit_pop_reg(ctx.emitter, result);
+        return ctx.store_current_result_to_local(slot);
+    }
+    abi::store_at_offset(ctx.emitter, result, offset);
+    Ok(())
+}
+
 /// Stores an integer output into a local slot, boxing it when the slot is `Mixed`.
 pub(super) fn store_int_output_to_local(
     ctx: &mut FunctionContext<'_>,
@@ -287,7 +346,7 @@ pub(super) fn store_int_output_to_local(
             }
         }
         emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
-        abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+        store_boxed_output_to_local(ctx, slot, offset)?;
         return Ok(());
     }
     abi::store_at_offset_scratch(ctx.emitter, value_reg, offset, "x13");
@@ -314,7 +373,7 @@ pub(super) fn store_string_output_to_local(
             }
         }
         emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Str);
-        abi::store_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+        store_boxed_output_to_local(ctx, slot, offset)?;
         return Ok(());
     }
     abi::store_at_offset_scratch(ctx.emitter, ptr_reg, offset, "x13");

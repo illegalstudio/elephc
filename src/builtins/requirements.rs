@@ -73,6 +73,18 @@ pub fn file_get_contents_requirements(
         {
             vec![BuiltinRequirement::Bridge("elephc_tls")]
         }
+        // A literal `phar://` URL whose entry cannot be read while compiling (an alias bound by
+        // `new Phar(..., $alias)`, or an archive the program writes first) is read at run time.
+        Some(ExprKind::StringLiteral(url))
+            if url.starts_with("phar://")
+                && crate::codegen::phar_stream::extract_phar_entry(url).is_none() =>
+        {
+            vec![
+                BuiltinRequirement::Bridge("elephc_phar"),
+                BuiltinRequirement::SystemLibrary("z"),
+                BuiltinRequirement::SystemLibrary("bz2"),
+            ]
+        }
         Some(ExprKind::StringLiteral(url)) => stream_decoder_requirements(url),
         _ => vec![
             BuiltinRequirement::Bridge("elephc_tls"),
@@ -156,6 +168,18 @@ pub fn fsockopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<Builti
     }
 }
 
+/// Resolves the PHAR bridge needed by the path-stat family (`file_exists()`, `is_file()`,
+/// `filesize()`, `stat()`, ...) from its path expression.
+///
+/// A literal `phar://` URL links `elephc_phar`; a computed path links it too because the scheme
+/// is unknown at compile time. A literal path of any other kind never needs the bridge.
+pub fn phar_stat_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    match input.args.first().map(|arg| &arg.kind) {
+        Some(ExprKind::StringLiteral(path)) if !path.starts_with("phar://") => Vec::new(),
+        _ => vec![BuiltinRequirement::Bridge("elephc_phar")],
+    }
+}
+
 /// Resolves transport, compression, and PHAR libraries needed by `fopen()`.
 pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
     let Some(ExprKind::StringLiteral(filename)) = first_path_kind(input) else {
@@ -181,6 +205,13 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
     if filename.starts_with("phar://") && write_mode {
         requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
         requirements.push(BuiltinRequirement::Bridge("elephc_crypto"));
+    } else if filename.starts_with("phar://")
+        && crate::codegen::phar_stream::extract_phar_entry(filename).is_none()
+    {
+        // Not readable while compiling (an alias, an archive written first): opened at run time.
+        requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
+        requirements.push(BuiltinRequirement::SystemLibrary("z"));
+        requirements.push(BuiltinRequirement::SystemLibrary("bz2"));
     }
     requirements
 }

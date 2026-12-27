@@ -6,43 +6,150 @@
 //!
 //! Key details:
 //! - Optional levels, output buffers, failure boxing, and stack cleanup stay target-aware.
+//! - `gzcompress()` and `gzdeflate()` share one `deflateInit2_` encoder: php's `$encoding` is the
+//!   zlib window-bits value, so the two builtins differ only in its default.
 
 use super::*;
 
 mod inflate;
 
-/// Lowers `gzcompress(data, level?)` through inline zlib `compress2` calls.
+/// Lowers `gzcompress(data, level?, encoding?)`: zlib-wrapped DEFLATE unless `$encoding` says
+/// otherwise.
 pub(crate) fn lower_gzcompress(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.operands.is_empty() || inst.operands.len() > 2 {
+    lower_gz_encode(ctx, inst, "gzcompress", ZLIB_ENCODING_DEFLATE)
+}
+
+/// Lowers `gzdeflate(data, level?, encoding?)`: raw DEFLATE unless `$encoding` says otherwise.
+pub(crate) fn lower_gzdeflate(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_gz_encode(ctx, inst, "gzdeflate", ZLIB_ENCODING_RAW)
+}
+
+/// php's `ZLIB_ENCODING_RAW`: each encoding constant is the zlib window-bits value it selects.
+const ZLIB_ENCODING_RAW: i64 = -15;
+/// php's `ZLIB_ENCODING_DEFLATE` (zlib wrapper).
+const ZLIB_ENCODING_DEFLATE: i64 = 15;
+/// php's `ZLIB_ENCODING_GZIP` (gzip wrapper).
+const ZLIB_ENCODING_GZIP: i64 = 31;
+
+/// Shared body of `gzcompress()` and `gzdeflate()`, which differ only in their default encoding.
+///
+/// Both go through `deflateInit2_` with the encoding as window bits, exactly as php-src's
+/// `php_zlib_encode` does; zlib's `compress2` is that same call with window bits 15.
+///
+/// `$level` and `$encoding` are validated first, in php's order (`$level` reports before
+/// `$encoding`) and with nothing pushed yet, then re-materialized into a 16-byte pair the
+/// encoder reads: `[sp]` the level, `[sp + 8]` the window bits.
+fn lower_gz_encode(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    default_encoding: i64,
+) -> Result<()> {
+    if inst.operands.is_empty() || inst.operands.len() > 3 {
         return Err(CodegenIrError::invalid_module(format!(
-            "gzcompress expected 1 or 2 args, got {}",
+            "{name} expected 1 to 3 args, got {}",
             inst.operands.len()
         )));
     }
-    load_single_gz_string_arg(ctx, inst, "gzcompress")?;
+    let int_reg = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x0",
+        Arch::X86_64 => "rax",
+    };
+    if inst.operands.len() >= 2 {
+        load_as_int(ctx, expect_operand(inst, 1)?, name)?;
+        super::super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::super::exceptions::ValueGuard::SignedInRange(int_reg, -1, 9),
+            &format!("{name}(): Argument #2 ($level) must be between -1 and 9"),
+        );
+    }
+    if inst.operands.len() >= 3 {
+        load_as_int(ctx, expect_operand(inst, 2)?, name)?;
+        emit_gz_encoding_guard(ctx, name);
+    }
+    push_gz_encode_options(ctx, inst, name, default_encoding)?;
+    load_single_gz_string_arg(ctx, inst, name)?;
+    let zero = ctx.next_label(&format!("{name}_zero"));
+    let zeroed = ctx.next_label(&format!("{name}_zeroed"));
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_gzcompress_aarch64(ctx, inst)?,
-        Arch::X86_64 => lower_gzcompress_x86_64(ctx, inst)?,
+        Arch::AArch64 => emit_gz_deflate_aarch64(ctx, &zero, &zeroed),
+        Arch::X86_64 => emit_gz_deflate_x86_64(ctx, &zero, &zeroed),
     }
     store_if_result(ctx, inst)
 }
 
-/// Lowers `gzdeflate(data, level?)` through inline raw-DEFLATE zlib calls.
-pub(crate) fn lower_gzdeflate(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    if inst.operands.is_empty() || inst.operands.len() > 2 {
-        return Err(CodegenIrError::invalid_module(format!(
-            "gzdeflate expected 1 or 2 args, got {}",
-            inst.operands.len()
-        )));
-    }
-    load_single_gz_string_arg(ctx, inst, "gzdeflate")?;
-    let zero = ctx.next_label("gzdeflate_zero");
-    let zeroed = ctx.next_label("gzdeflate_zeroed");
+/// Throws php's `$encoding` `ValueError` unless the materialized int is one of the three
+/// `ZLIB_ENCODING_*` values.
+fn emit_gz_encoding_guard(ctx: &mut FunctionContext<'_>, name: &str) {
+    let ok = ctx.next_label(&format!("{name}_encoding_ok"));
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_gzdeflate_aarch64(ctx, inst, &zero, &zeroed)?,
-        Arch::X86_64 => lower_gzdeflate_x86_64(ctx, inst, &zero, &zeroed)?,
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmn x0, #{}", -ZLIB_ENCODING_RAW)); // compare the encoding against ZLIB_ENCODING_RAW
+            ctx.emitter.instruction(&format!("b.eq {ok}"));                     // accept raw DEFLATE
+            ctx.emitter.instruction(&format!("cmp x0, #{ZLIB_ENCODING_DEFLATE}")); // compare the encoding against ZLIB_ENCODING_DEFLATE
+            ctx.emitter.instruction(&format!("b.eq {ok}"));                     // accept the zlib wrapper
+            ctx.emitter.instruction(&format!("cmp x0, #{ZLIB_ENCODING_GZIP}")); // compare the encoding against ZLIB_ENCODING_GZIP
+            ctx.emitter.instruction(&format!("b.eq {ok}"));                     // accept the gzip wrapper
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rax, {ZLIB_ENCODING_RAW}"));  // compare the encoding against ZLIB_ENCODING_RAW
+            ctx.emitter.instruction(&format!("je {ok}"));                       // accept raw DEFLATE
+            ctx.emitter.instruction(&format!("cmp rax, {ZLIB_ENCODING_DEFLATE}")); // compare the encoding against ZLIB_ENCODING_DEFLATE
+            ctx.emitter.instruction(&format!("je {ok}"));                       // accept the zlib wrapper
+            ctx.emitter.instruction(&format!("cmp rax, {ZLIB_ENCODING_GZIP}")); // compare the encoding against ZLIB_ENCODING_GZIP
+            ctx.emitter.instruction(&format!("je {ok}"));                       // accept the gzip wrapper
+        }
     }
-    store_if_result(ctx, inst)
+    super::super::super::exceptions::emit_value_error(
+        ctx,
+        &format!(
+            "{name}(): Argument #3 ($encoding) must be one of ZLIB_ENCODING_RAW, \
+             ZLIB_ENCODING_GZIP, or ZLIB_ENCODING_DEFLATE"
+        ),
+    );
+    ctx.emitter.label(&ok);
+}
+
+/// Pushes the validated `[level, window bits]` pair the encoder reads, defaults filled in.
+fn push_gz_encode_options(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    default_encoding: i64,
+) -> Result<()> {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            if inst.operands.len() >= 3 {
+                load_as_int(ctx, expect_operand(inst, 2)?, name)?;
+            } else {
+                ctx.emitter.instruction(&format!("mov x0, #{default_encoding}")); // use the builtin's default encoding when omitted
+            }
+            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // reserve the option pair
+            ctx.emitter.instruction("str x0, [sp, #8]");                        // store the window bits in the pair's upper slot
+            if inst.operands.len() >= 2 {
+                load_as_int(ctx, expect_operand(inst, 1)?, name)?;
+            } else {
+                ctx.emitter.instruction("mov x0, #-1");                         // use zlib's default compression level when omitted
+            }
+            ctx.emitter.instruction("str x0, [sp]");                            // store the compression level in the pair's lower slot
+        }
+        Arch::X86_64 => {
+            if inst.operands.len() >= 3 {
+                load_as_int(ctx, expect_operand(inst, 2)?, name)?;
+            } else {
+                ctx.emitter.instruction(&format!("mov rax, {default_encoding}")); // use the builtin's default encoding when omitted
+            }
+            ctx.emitter.instruction("sub rsp, 16");                             // reserve the option pair
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // store the window bits in the pair's upper slot
+            if inst.operands.len() >= 2 {
+                load_as_int(ctx, expect_operand(inst, 1)?, name)?;
+            } else {
+                ctx.emitter.instruction("mov rax, -1");                         // use zlib's default compression level when omitted
+            }
+            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // store the compression level in the pair's lower slot
+        }
+    }
+    Ok(())
 }
 
 /// Lowers `gzinflate(data, max_length?)` and boxes zlib failures as PHP false.
@@ -95,108 +202,19 @@ pub(super) fn load_single_gz_string_arg(
     load_string_arg_to_regs(ctx, inst, 0, name, ptr_reg, len_reg)
 }
 
-/// Materializes the optional zlib compression level for AArch64 gzip builtins.
-pub(super) fn materialize_gz_level_aarch64(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-) -> Result<()> {
-    ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                         // preserve the source string while materializing the compression level
-    if inst.operands.len() >= 2 {
-        let level = expect_operand(inst, 1)?;
-        load_as_int(ctx, level, name)?;
-    } else {
-        ctx.emitter.instruction("mov x0, #-1");                                 // use zlib's default compression level when omitted
-    }
-    ctx.emitter.instruction("ldp x1, x2, [sp], #16");                           // restore the source string after materializing the level
-    Ok(())
-}
-
-/// Materializes the optional zlib compression level for x86_64 gzip builtins.
-pub(super) fn materialize_gz_level_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-) -> Result<()> {
-    abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
-    if inst.operands.len() >= 2 {
-        let level = expect_operand(inst, 1)?;
-        load_as_int(ctx, level, name)?;
-    } else {
-        ctx.emitter.instruction("mov eax, -1");                                 // use zlib's default compression level when omitted
-    }
-    ctx.emitter.instruction("mov rdi, rax");                                    // hold the compression level while restoring the source string
-    abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-    Ok(())
-}
-
-/// Emits AArch64 `gzcompress()` inline zlib calls.
-pub(super) fn lower_gzcompress_aarch64(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    materialize_gz_level_aarch64(ctx, inst, "gzcompress level")?;
-    ctx.emitter.instruction("sub sp, sp, #64");                                 // reserve scratch storage for zlib compress2 state
-    ctx.emitter.instruction("str x0, [sp, #0]");                                // save the compression level
-    ctx.emitter.instruction("str x1, [sp, #8]");                                // save the source pointer
-    ctx.emitter.instruction("str x2, [sp, #16]");                               // save the source length
-    ctx.emitter.instruction("mov x0, x2");                                      // pass the source length to compressBound
-    ctx.emitter.bl_c("compressBound");                                          // compute the worst-case compressed byte length
-    ctx.emitter.instruction("str x0, [sp, #24]");                               // seed destLen with the output capacity
-    ctx.emitter.instruction("bl __rt_heap_alloc");                              // allocate the compressed-data buffer
-    ctx.emitter.instruction("mov x9, #1");                                      // heap kind 1 = owned string
-    ctx.emitter.instruction("str x9, [x0, #-8]");                               // stamp the output buffer as a heap string
-    ctx.emitter.instruction("str x0, [sp, #32]");                               // save the destination buffer pointer
-    ctx.emitter.instruction("add x1, sp, #24");                                 // pass &destLen as the compress2 in/out length
-    ctx.emitter.instruction("ldr x2, [sp, #8]");                                // pass the source pointer
-    ctx.emitter.instruction("ldr x3, [sp, #16]");                               // pass the source length
-    ctx.emitter.instruction("ldr x4, [sp, #0]");                                // pass the requested compression level
-    ctx.emitter.bl_c("compress2");                                              // zlib-compress the source into the output buffer
-    ctx.emitter.instruction("ldr x1, [sp, #32]");                               // return the compressed string pointer
-    ctx.emitter.instruction("ldr x2, [sp, #24]");                               // return the compressed string length
-    ctx.emitter.instruction("add sp, sp, #64");                                 // release the zlib scratch storage
-    Ok(())
-}
-
-/// Emits x86_64 `gzcompress()` inline zlib calls.
-pub(super) fn lower_gzcompress_x86_64(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    materialize_gz_level_x86_64(ctx, inst, "gzcompress level")?;
-    ctx.emitter.instruction("sub rsp, 64");                                     // reserve scratch storage for zlib compress2 state
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rdi");                    // save the compression level
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rsi");                    // save the source pointer
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rdx");                   // save the source length
-    ctx.emitter.instruction("mov rdi, rdx");                                    // pass the source length to compressBound
-    ctx.emitter.instruction("call compressBound");                              // compute the worst-case compressed byte length
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rax");                   // seed destLen with the output capacity
-    ctx.emitter.instruction("call __rt_heap_alloc");                            // allocate the compressed-data buffer
-    ctx.emitter.instruction(
-        &format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(1))
-    );                                                                          // materialize the x86_64 string heap kind word
-    ctx.emitter.instruction("mov QWORD PTR [rax - 8], r10");                    // stamp the output buffer as a heap string
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 32], rax");                   // save the destination buffer pointer
-    ctx.emitter.instruction("mov rdi, rax");                                    // pass the destination buffer pointer
-    ctx.emitter.instruction("lea rsi, [rsp + 24]");                             // pass &destLen as the compress2 in/out length
-    ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");                    // pass the source pointer
-    ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");                   // pass the source length
-    ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 0]");                     // pass the requested compression level
-    ctx.emitter.instruction("call compress2");                                  // zlib-compress the source into the output buffer
-    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 32]");                   // return the compressed string pointer
-    ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 24]");                   // return the compressed string length
-    ctx.emitter.instruction("add rsp, 64");                                     // release the zlib scratch storage
-    Ok(())
-}
-
-/// Emits AArch64 `gzdeflate()` inline raw-deflate calls.
-pub(super) fn lower_gzdeflate_aarch64(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    zero: &str,
-    zeroed: &str,
-) -> Result<()> {
-    materialize_gz_level_aarch64(ctx, inst, "gzdeflate level")?;
+/// Emits the AArch64 `deflateInit2_` / `deflate` / `deflateEnd` sequence.
+///
+/// Expects the source string in x1/x2 and the `[level, window bits]` pair at `[sp]`; pops the
+/// pair and leaves the owned compressed string in x1/x2.
+fn emit_gz_deflate_aarch64(ctx: &mut FunctionContext<'_>, zero: &str, zeroed: &str) {
     ctx.emitter.instruction("sub sp, sp, #160");                                // reserve z_stream storage plus scratch slots
-    ctx.emitter.instruction("str x0, [sp, #136]");                              // save the compression level
     ctx.emitter.instruction("str x1, [sp, #112]");                              // save the source pointer
     ctx.emitter.instruction("str x2, [sp, #120]");                              // save the source length
+    ctx.emitter.instruction("ldr x9, [sp, #160]");                              // read the compression level from the option pair
+    ctx.emitter.instruction("str x9, [sp, #136]");                              // save the compression level
     ctx.emitter.instruction("mov x0, x2");                                      // pass the source length to compressBound
-    ctx.emitter.bl_c("compressBound");                                          // compute the worst-case compressed byte length
+    ctx.emitter.bl_c("compressBound");                                          // compute the worst-case zlib-wrapped byte length
+    ctx.emitter.instruction("add x0, x0, #32");                                 // leave room for the gzip header and trailer zlib's bound omits
     ctx.emitter.instruction("str x0, [sp, #144]");                              // save the output capacity
     ctx.emitter.instruction("bl __rt_heap_alloc");                              // allocate the compressed-data buffer
     ctx.emitter.instruction("mov x9, #1");                                      // heap kind 1 = owned string
@@ -215,12 +233,12 @@ pub(super) fn lower_gzdeflate_aarch64(
     ctx.emitter.instruction("mov x0, sp");                                      // pass the z_stream pointer
     ctx.emitter.instruction("ldr x1, [sp, #136]");                              // pass the compression level
     ctx.emitter.instruction("mov x2, #8");                                      // pass Z_DEFLATED
-    ctx.emitter.instruction("mov x3, #-15");                                    // request raw deflate with negative window bits
+    ctx.emitter.instruction("ldr x3, [sp, #168]");                              // pass the encoding as zlib window bits
     ctx.emitter.instruction("mov x4, #8");                                      // pass zlib's default memory level
     ctx.emitter.instruction("mov x5, #0");                                      // pass Z_DEFAULT_STRATEGY
     abi::emit_symbol_address(ctx.emitter, "x6", "_zlib_version");
     ctx.emitter.instruction("mov x7, #112");                                    // pass sizeof(z_stream)
-    ctx.emitter.bl_c("deflateInit2_");                                          // initialize the raw-deflate zlib stream
+    ctx.emitter.bl_c("deflateInit2_");                                          // initialize the zlib deflate stream
     ctx.emitter.instruction("ldr x9, [sp, #112]");                              // reload the source pointer
     ctx.emitter.instruction("str x9, [sp, #0]");                                // set z_stream.next_in
     ctx.emitter.instruction("ldr x9, [sp, #120]");                              // reload the source length
@@ -238,24 +256,22 @@ pub(super) fn lower_gzdeflate_aarch64(
     ctx.emitter.bl_c("deflateEnd");                                             // release zlib's internal deflate state
     ctx.emitter.instruction("ldr x1, [sp, #128]");                              // return the compressed string pointer
     ctx.emitter.instruction("ldr x2, [sp, #152]");                              // return the compressed string length
-    ctx.emitter.instruction("add sp, sp, #160");                                // release z_stream scratch storage
-    Ok(())
+    ctx.emitter.instruction("add sp, sp, #176");                                // release z_stream scratch storage and the option pair
 }
 
-/// Emits x86_64 `gzdeflate()` inline raw-deflate calls.
-pub(super) fn lower_gzdeflate_x86_64(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    zero: &str,
-    zeroed: &str,
-) -> Result<()> {
-    materialize_gz_level_x86_64(ctx, inst, "gzdeflate level")?;
+/// Emits the x86_64 `deflateInit2_` / `deflate` / `deflateEnd` sequence.
+///
+/// Expects the source string in rax/rdx and the `[level, window bits]` pair at `[rsp]`; pops
+/// the pair and leaves the owned compressed string in rax/rdx.
+fn emit_gz_deflate_x86_64(ctx: &mut FunctionContext<'_>, zero: &str, zeroed: &str) {
     ctx.emitter.instruction("sub rsp, 160");                                    // reserve z_stream storage plus scratch slots
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 136], rdi");                  // save the compression level
-    ctx.emitter.instruction("mov QWORD PTR [rsp + 112], rsi");                  // save the source pointer
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 112], rax");                  // save the source pointer
     ctx.emitter.instruction("mov QWORD PTR [rsp + 120], rdx");                  // save the source length
+    ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 160]");                   // read the compression level from the option pair
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 136], r9");                   // save the compression level
     ctx.emitter.instruction("mov rdi, rdx");                                    // pass the source length to compressBound
-    ctx.emitter.instruction("call compressBound");                              // compute the worst-case compressed byte length
+    ctx.emitter.instruction("call compressBound");                              // compute the worst-case zlib-wrapped byte length
+    ctx.emitter.instruction("add rax, 32");                                     // leave room for the gzip header and trailer zlib's bound omits
     ctx.emitter.instruction("mov QWORD PTR [rsp + 144], rax");                  // save the output capacity
     ctx.emitter.instruction("call __rt_heap_alloc");                            // allocate the compressed-data buffer
     ctx.emitter.instruction(
@@ -276,14 +292,14 @@ pub(super) fn lower_gzdeflate_x86_64(
     ctx.emitter.instruction("mov rdi, rsp");                                    // pass the z_stream pointer
     ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 136]");                  // pass the compression level
     ctx.emitter.instruction("mov edx, 8");                                      // pass Z_DEFLATED
-    ctx.emitter.instruction("mov ecx, -15");                                    // request raw deflate with negative window bits
+    ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 168]");                  // pass the encoding as zlib window bits
     ctx.emitter.instruction("mov r8d, 8");                                      // pass zlib's default memory level
     ctx.emitter.instruction("xor r9d, r9d");                                    // pass Z_DEFAULT_STRATEGY
     ctx.emitter.instruction("sub rsp, 16");                                     // reserve stack slots for the last deflateInit2_ args
     abi::emit_symbol_address(ctx.emitter, "rax", "_zlib_version");
     ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rax");                    // pass the zlib version string on the stack
     ctx.emitter.instruction("mov QWORD PTR [rsp + 8], 112");                    // pass sizeof(z_stream) on the stack
-    ctx.emitter.instruction("call deflateInit2_");                              // initialize the raw-deflate zlib stream
+    ctx.emitter.instruction("call deflateInit2_");                              // initialize the zlib deflate stream
     ctx.emitter.instruction("add rsp, 16");                                     // release deflateInit2_ stack arguments
     ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 112]");                   // reload the source pointer
     ctx.emitter.instruction("mov QWORD PTR [rsp + 0], r9");                     // set z_stream.next_in
@@ -302,8 +318,7 @@ pub(super) fn lower_gzdeflate_x86_64(
     ctx.emitter.instruction("call deflateEnd");                                 // release zlib's internal deflate state
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 128]");                  // return the compressed string pointer
     ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 152]");                  // return the compressed string length
-    ctx.emitter.instruction("add rsp, 160");                                    // release z_stream scratch storage
-    Ok(())
+    ctx.emitter.instruction("add rsp, 176");                                    // release z_stream scratch storage and the option pair
 }
 
 /// Emits AArch64 `gzuncompress()` inline zlib-wrapped inflate calls.

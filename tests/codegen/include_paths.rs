@@ -35,6 +35,31 @@ fn test_include_with_dunder_dir_concat() {
     assert_eq!(out, "innerafter");
 }
 
+/// Regression: `require 'vendor/autoload.php'` must be a resolver no-op so composer projects
+/// compile. elephc's `crate::autoload` reads composer.json directly and replaces composer's
+/// runtime autoloader, so the autoloader entry must NOT be followed into its dynamic
+/// `include $x;` machinery (which the strict include resolver would otherwise reject). The fake
+/// `vendor/autoload.php` here contains a top-level dynamic `include $x;`; compilation must skip
+/// past it entirely rather than hard-erroring on the runtime-dynamic include path.
+#[test]
+fn test_composer_autoload_entry_is_resolver_noop() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\nrequire __DIR__ . '/vendor/autoload.php';\necho 'after';\n",
+            ),
+            (
+                "vendor/autoload.php",
+                "<?php\n$x = 'nope.php';\ninclude $x;\necho 'entry';\n",
+            ),
+        ],
+        "main.php",
+    );
+    // The autoload entry (and its dynamic include) is skipped, so only the caller's `echo` runs.
+    assert_eq!(out, "after");
+}
+
 /// Verifies `require LIB . '/inner.php'` where `LIB` is a top-level `const`
 /// defined before the require. The resolver resolves the const reference to
 /// the string `'lib'` before path resolution.
@@ -450,14 +475,14 @@ fn test_included_line_wider_than_16_bit_columns_compiles() {
 
 /// A diagnostic reported past column 65535 of an included line names the real column (#1292).
 ///
-/// The column survives the interned span encoding: an undefined call that starts at column
+/// The column survives the interned span encoding: a call with a bad argument count at column
 /// 70006 is reported there, not at a truncated or wrapped value.
 #[test]
 fn test_included_line_diagnostic_past_16_bit_columns_reports_the_real_column() {
     let dir = make_cli_test_dir("elephc_wide_column_diagnostic");
     std::fs::write(
         dir.join("row.php"),
-        format!("<?php{}undefined_wide_fn();\n", " ".repeat(70_000)),
+        format!("<?php{}strlen();\n", " ".repeat(70_000)),
     )
     .expect("failed to write the wide included line");
     std::fs::write(dir.join("main.php"), "<?php\ninclude __DIR__ . '/row.php';\n")
@@ -468,9 +493,9 @@ fn test_included_line_diagnostic_past_16_bit_columns_reports_the_real_column() {
         .output()
         .expect("failed to run elephc");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "the undefined call must be refused: {stderr}");
+    assert!(!output.status.success(), "the bad call must be refused: {stderr}");
     assert!(
-        stderr.contains(":70006]: Undefined function: undefined_wide_fn"),
+        stderr.contains(":70006]: strlen() takes exactly 1 argument"),
         "the diagnostic must name column 70006: {stderr}"
     );
 }
@@ -593,4 +618,161 @@ fn test_anonymous_class_in_file_required_under_two_path_spellings() {
         "main.php",
     );
     assert_eq!(out, "[included][main]");
+}
+
+/// thecodingmachine/safe picks its per-version files with
+/// `if (str_starts_with(PHP_VERSION, "8.x.")) { require_once … }`, one `if` per minor version,
+/// and every file declares the same functions. Only the compile profile's branch may load: the
+/// others used to be included too and reported each function as declared twice. An `elseif`
+/// chain on `PHP_VERSION_ID` / `version_compare()` follows php's order. The expectations are
+/// computed from the profile itself, so the test holds under every `--php-version`.
+#[test]
+fn test_profile_dead_version_branches_do_not_load_their_includes() {
+    let version_file =
+        |prefix: &str| format!("<?php\nfunction picked(): string {{ return '{prefix}'; }}\n");
+    let tier_file = |tier: &str| format!("<?php\nfunction tier(): string {{ return '{tier}'; }}\n");
+    let (v84, v85, v86) = (version_file("8.4."), version_file("8.5."), version_file("8.6."));
+    let (new, mid, old) = (tier_file("new"), tier_file("mid"), tier_file("old"));
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                "<?php\n\
+                 if (str_starts_with(PHP_VERSION, \"8.4.\")) { require_once __DIR__ . '/v/84.php'; }\n\
+                 if (str_starts_with(PHP_VERSION, \"8.5.\")) { require_once __DIR__ . '/v/85.php'; }\n\
+                 if (str_starts_with(\\PHP_VERSION, \"8.6.\")) { require_once __DIR__ . '/v/86.php'; }\n\
+                 if (PHP_VERSION_ID >= 80600) { require __DIR__ . '/w/new.php'; }\n\
+                 elseif (version_compare(PHP_VERSION, '8.4.0', '>=')) { require __DIR__ . '/w/mid.php'; }\n\
+                 else { require __DIR__ . '/w/old.php'; }\n\
+                 echo str_starts_with(PHP_VERSION, picked()) ? 'picked-ok' : 'picked-bad', '|';\n\
+                 $tier = PHP_VERSION_ID >= 80600 ? 'new' : (PHP_VERSION_ID >= 80400 ? 'mid' : 'old');\n\
+                 echo $tier === tier() ? 'tier-ok' : 'tier-bad';\n",
+            ),
+            ("v/84.php", v84.as_str()),
+            ("v/85.php", v85.as_str()),
+            ("v/86.php", v86.as_str()),
+            ("w/new.php", new.as_str()),
+            ("w/mid.php", mid.as_str()),
+            ("w/old.php", old.as_str()),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "picked-ok|tier-ok");
+}
+
+/// Regression: `self::$prop = include 'file.php';` (StaticPropertyAssign with an
+/// IncludeValue) must be expanded by the resolver. Previously only direct
+/// `Assign`/`Return` values were handled, so this panicked in downstream passes
+/// with `ExprKind::IncludeValue must be expanded by the resolver`.
+///
+/// This is the exact shape from composer's `InstalledVersions.php`:
+/// `self::$installed = include __DIR__ . '/installed.php';`
+#[test]
+fn test_static_property_assign_with_include_value() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                class Config {
+                    public static $data = null;
+                    public static function load() {
+                        self::$data = include 'data.php';
+                    }
+                }
+                Config::load();
+                echo Config::$data;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'static-include-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "static-include-ok");
+}
+
+/// Regression: `$obj->prop = include 'file.php';` (PropertyAssign with an
+/// IncludeValue) must be expanded by the resolver, same as the StaticPropertyAssign
+/// case above.
+#[test]
+fn test_property_assign_with_include_value() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                class Holder {
+                    public $value = null;
+                }
+                $h = new Holder();
+                $h->value = include 'data.php';
+                echo $h->value;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'prop-include-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "prop-include-ok");
+}
+
+/// Regression: `include` nested inside a function call argument must be hoisted
+/// and expanded by the resolver, not passed through to downstream passes.
+#[test]
+fn test_include_value_nested_in_call_arg() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                function wrap($v) { return "[$v]"; }
+                echo wrap(include 'data.php');
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'nested-arg';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "[nested-arg]");
+}
+
+/// Regression: `include` nested inside a binary operation must be hoisted
+/// and expanded by the resolver.
+#[test]
+fn test_include_value_nested_in_binary_op() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                $result = 'prefix-' . include 'data.php' . '-suffix';
+                echo $result;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'middle';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "prefix-middle-suffix");
+}
+
+/// Regression: `include` nested inside a ternary expression must be hoisted
+/// and expanded by the resolver.
+#[test]
+fn test_include_value_nested_in_ternary() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+                $flag = true;
+                $result = $flag ? include 'data.php' : 'fallback';
+                echo $result;
+                "#,
+            ),
+            ("data.php", "<?php\nreturn 'ternary-ok';\n"),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "ternary-ok");
 }

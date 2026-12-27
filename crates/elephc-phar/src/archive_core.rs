@@ -34,11 +34,30 @@ pub(super) fn build_archive(
     format: ArchiveFormat,
     metadata: &[u8],
     stub: &[u8],
+    alias: &[u8],
     signature_flag: Option<u32>,
 ) -> Option<Vec<u8>> {
+    // Tar and zip phars keep the alias as the reserved `.phar/alias.txt` file.
+    let with_alias: Vec<ArchiveEntry>;
+    let entries = if alias.is_empty() || matches!(format, ArchiveFormat::NativePhar) {
+        entries
+    } else {
+        with_alias = entries
+            .iter()
+            .cloned()
+            .chain(std::iter::once(ArchiveEntry {
+                name: PHAR_ALIAS_ENTRY.to_vec(),
+                payload: alias.to_vec(),
+                compression: PharCompression::None,
+                metadata: Vec::new(),
+                directory: false,
+            }))
+            .collect();
+        &with_alias
+    };
     match format {
         ArchiveFormat::NativePhar => {
-            build_native_phar_archive(entries, metadata, stub, signature_flag)
+            build_native_phar_archive(entries, metadata, stub, alias, signature_flag)
         }
         ArchiveFormat::Tar => match signature_flag {
             Some(flag) => sign_tar_archive(entries, metadata, stub, flag, None),
@@ -59,6 +78,7 @@ pub(super) fn build_archive_value(archive: &Archive) -> Option<Vec<u8>> {
         archive.format,
         &archive.metadata,
         &archive.stub,
+        &archive.alias,
         archive.signature_flag,
     )
 }

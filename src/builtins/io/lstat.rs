@@ -21,6 +21,7 @@ builtin! {
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::Lstat,
     ),
+    requirements: crate::builtins::semantics::phar_stat_requirements,
 }
 
 /// Returns `assoc-array<mixed, int>|bool` reflecting that `lstat` returns a buffer or `false`.

@@ -181,6 +181,180 @@ fn test_parse_new_dynamic_expression_statement() {
     }
 }
 
+/// Verifies that `new $this->className($arg)` parses the property-access chain as the
+/// dynamic class-name expression, with the constructor argument captured separately.
+#[test]
+fn test_parse_new_dynamic_this_property_chain() {
+    let stmts = parse_source("<?php $o = new $this->className($arg);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::PropertyAccess { object, property } => {
+                        assert_eq!(property, "className");
+                        assert!(matches!(&object.kind, ExprKind::This));
+                    }
+                    other => panic!("Expected PropertyAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies that `new $classes[0]` parses the array-access chain as the dynamic
+/// class-name expression with no constructor arguments.
+#[test]
+fn test_parse_new_dynamic_array_access() {
+    let stmts = parse_source("<?php $o = new $classes[0];");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::ArrayAccess { array, index } => {
+                        assert!(matches!(&array.kind, ExprKind::Variable(name) if name == "classes"));
+                        assert!(matches!(&index.kind, ExprKind::IntLiteral(0)));
+                    }
+                    other => panic!("Expected ArrayAccess class name, got {:?}", other),
+                }
+                assert!(args.is_empty());
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies the box-project case: `new $this->constraintMap[$constraintName]($this)`
+/// parses the full property+array chain as the class-name expression and `($this)`
+/// as the constructor arguments.
+#[test]
+fn test_parse_new_dynamic_this_property_array_chain() {
+    let stmts = parse_source("<?php $o = new $this->constraintMap[$constraintName]($this);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::ArrayAccess { array, index } => {
+                        assert!(matches!(&index.kind, ExprKind::Variable(name) if name == "constraintName"));
+                        match &array.kind {
+                            ExprKind::PropertyAccess { object, property } => {
+                                assert_eq!(property, "constraintMap");
+                                assert!(matches!(&object.kind, ExprKind::This));
+                            }
+                            other => panic!("Expected PropertyAccess, got {:?}", other),
+                        }
+                    }
+                    other => panic!("Expected ArrayAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+                assert!(matches!(&args[0].kind, ExprKind::This));
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies that `new $var->prop[0]($arg)` parses a chained property+array class-name
+/// expression rooted at a plain variable.
+#[test]
+fn test_parse_new_dynamic_variable_property_array_chain() {
+    let stmts = parse_source("<?php $o = new $factory->map[0]($arg);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::ArrayAccess { array, .. } => {
+                        match &array.kind {
+                            ExprKind::PropertyAccess { object, property } => {
+                                assert_eq!(property, "map");
+                                assert!(matches!(&object.kind, ExprKind::Variable(name) if name == "factory"));
+                            }
+                            other => panic!("Expected PropertyAccess, got {:?}", other),
+                        }
+                    }
+                    other => panic!("Expected ArrayAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies that `new ($factory->className)($arg)` parses the parenthesized expression
+/// as the dynamic class name.
+#[test]
+fn test_parse_new_dynamic_parenthesized_expr() {
+    let stmts = parse_source("<?php $o = new ($factory->className)($arg);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::PropertyAccess { object, property } => {
+                        assert_eq!(property, "className");
+                        assert!(matches!(&object.kind, ExprKind::Variable(name) if name == "factory"));
+                    }
+                    other => panic!("Expected PropertyAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies that `new self::$className($arg)` parses the static-property access through
+/// the scoped receiver as the dynamic class-name expression.
+#[test]
+fn test_parse_new_dynamic_scoped_static_property() {
+    let stmts = parse_source("<?php $o = new self::$className($arg);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::StaticPropertyAccess { receiver, property } => {
+                        assert_eq!(property, "className");
+                        assert!(matches!(receiver, StaticReceiver::Self_));
+                    }
+                    other => panic!("Expected StaticPropertyAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
+/// Verifies that `new Foo::$className($arg)` parses the static-property access through
+/// a named class as the dynamic class-name expression.
+#[test]
+fn test_parse_new_dynamic_named_static_property() {
+    let stmts = parse_source("<?php $o = new Foo::$className($arg);");
+    match &stmts[0].kind {
+        StmtKind::Assign { value, .. } => match &value.kind {
+            ExprKind::NewDynamic { name_expr, args } => {
+                match &name_expr.kind {
+                    ExprKind::StaticPropertyAccess { receiver, property } => {
+                        assert_eq!(property, "className");
+                        assert!(matches!(receiver, StaticReceiver::Named(_)));
+                    }
+                    other => panic!("Expected StaticPropertyAccess class name, got {:?}", other),
+                }
+                assert_eq!(args.len(), 1);
+            }
+            other => panic!("Expected NewDynamic, got {:?}", other),
+        },
+        _ => panic!("Expected Assign"),
+    }
+}
+
 /// Verifies that `<?php class Child extends Base { ... }` parses to `ClassDecl` with the
 /// extends name set and the subclass body (method count, name) correctly captured.
 #[test]

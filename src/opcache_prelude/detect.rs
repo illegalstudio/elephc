@@ -759,6 +759,8 @@ fn expr_refs(expr: &Expr, target: Symbol<'_>) -> Option<Span> {
                     .and_then(|expr| expr_refs(expr, target))
             })
             .or_else(|| prelude.iter().find_map(|stmt| stmt_refs(stmt, target))),
+        ExprKind::ListDestructuring { value, prelude, .. } => expr_refs(value, target)
+            .or_else(|| prelude.iter().find_map(|stmt| stmt_refs(stmt, target))),
         ExprKind::ClosureCall { args, .. } => args.iter().find_map(|arg| expr_refs(arg, target)),
         ExprKind::ArrayLiteral(items) => items.iter().find_map(|item| expr_refs(item, target)),
         ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().find_map(|(key, value)| {

@@ -18,12 +18,17 @@ use super::*;
 
 /// One manifest entry of a tar PHAR: its name as php keys it, whether php takes it for a
 /// directory, the target of a hard or symbolic link, the bytes its header declares (borrowed
-/// from the archive and cut at its end), and the metadata a `.phar/.metadata/` record gave it.
+/// from the archive and cut at its end), the header's timestamp and mode (what `stat()`
+/// reports), and the metadata a `.phar/.metadata/` record gave it.
 pub(super) struct TarManifestEntry<'a> {
     pub(super) name: Vec<u8>,
     pub(super) directory: bool,
     pub(super) link: Option<Vec<u8>>,
     pub(super) payload: &'a [u8],
+    /// The header's `mtime` field, as php reports it through `stat()`.
+    pub(super) timestamp: u32,
+    /// The header's `mode` field; `stat()` reports its permission bits.
+    pub(super) mode: u32,
     pub(super) metadata: Vec<u8>,
 }
 
@@ -35,9 +40,11 @@ pub(super) struct TarSignature<'a> {
 }
 
 /// A tar PHAR's manifest as php's loader leaves it: the entries in the order their names first
-/// appeared, the global `.phar/.metadata.bin` payload and the signature record, if any.
+/// appeared, the alias its `.phar/alias.txt` record carried (empty when none), the global
+/// `.phar/.metadata.bin` payload and the signature record, if any.
 pub(super) struct TarManifest<'a> {
     pub(super) entries: Vec<TarManifestEntry<'a>>,
+    pub(super) alias: Vec<u8>,
     pub(super) metadata: Vec<u8>,
     pub(super) signature: Option<TarSignature<'a>>,
     index: std::collections::HashMap<Vec<u8>, usize>,
@@ -164,6 +171,7 @@ pub(super) fn walk_tar_manifest(data: &[u8]) -> Option<TarManifest<'_>> {
     let total = data.len();
     let mut manifest = TarManifest {
         entries: Vec::new(),
+        alias: Vec::new(),
         metadata: Vec::new(),
         signature: None,
         index: std::collections::HashMap::new(),
@@ -255,6 +263,7 @@ pub(super) fn walk_tar_manifest(data: &[u8]) -> Option<TarManifest<'_>> {
             return None;
         }
         let mode = php_tar_number(&header[100..108]);
+        let timestamp = php_tar_number(&header[136..148]);
         let mut tar_type = if old && typeflag == 0 { b'0' } else { typeflag };
         if old && tar_type == b'0' && mode & 0o170000 == 0o040000 {
             tar_type = b'5';
@@ -272,6 +281,8 @@ pub(super) fn walk_tar_manifest(data: &[u8]) -> Option<TarManifest<'_>> {
             directory: tar_type == b'5',
             link,
             payload: &data[payload_start..payload_end],
+            timestamp,
+            mode,
             metadata: Vec::new(),
         });
         if name.starts_with(PHAR_METADATA_PREFIX) {
@@ -299,6 +310,7 @@ pub(super) fn walk_tar_manifest(data: &[u8]) -> Option<TarManifest<'_>> {
             if alias.iter().any(|byte| b"/\\:;\n\r".contains(byte)) {
                 return None;
             }
+            manifest.alias = alias.to_vec();
             alias_seen = true;
             // php reads the alias into its header buffer and ends it with a NUL there.
             skip_typeflag = match alias.len() {

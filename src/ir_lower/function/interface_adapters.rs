@@ -120,6 +120,7 @@ pub(super) fn lower_interface_adapter(
         &Default::default(), // checked integer read sites
         &Default::default(), // boxed reference promotions
         &Default::default(), // first-class builtin call types
+        &Default::default(), // synthesized calls never name an undefined function
         &Default::default(), // synthesized calls have no written generic arguments
         &Default::default(), // loop storage types
         &Default::default(), // string increment/decrement locals

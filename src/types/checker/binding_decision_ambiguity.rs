@@ -415,6 +415,10 @@ fn count_expr(expr: &Expr, tally: &mut Tally) {
             }
             count_block(prelude, tally);
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            count_expr(value, tally);
+            count_block(prelude, tally);
+        }
         ExprKind::FunctionCall { name: _, args }
         | ExprKind::StaticMethodCall { receiver: _, method: _, args }
         | ExprKind::NewScopedObject { receiver: _, args }

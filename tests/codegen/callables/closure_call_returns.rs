@@ -327,3 +327,72 @@ var_dump($m("q"));
         "[hello]|[xyz]|5\narray(1) {\n  [0]=>\n  string(1) \"q\"\n}\n"
     );
 }
+
+/// Different closures flowing into one untyped parameter must not share the LAST closure's
+/// return type: the `(function, parameter)` record joins to a boxed result (it printed `1` five
+/// times, reading every result as the final closure's `bool`).
+#[test]
+fn test_untyped_callable_param_joins_return_types_of_every_closure() {
+    let out = compile_and_run(
+        r#"<?php
+function t($f) { echo $f(), "\n"; }
+t(function () { return hash("crc32b", "abc"); });
+t(function () { return 40000; });
+t(function () { return "4e4f1e68"; });
+t(function () { return 1.5; });
+t(function () { return true; });
+"#,
+    );
+    assert_eq!(out, "352441c2\n40000\n4e4f1e68\n1.5\n1\n");
+}
+
+/// The joined result keeps its dynamic type through `var_dump`, string callables, arrow
+/// functions and a method parameter; a single closure keeps its precise type.
+#[test]
+fn test_untyped_callable_param_join_across_call_shapes() {
+    let out = compile_and_run(
+        r#"<?php
+function u($f) { $r = $f(); var_dump($r); }
+u(fn() => "s"); u(fn() => 7); u(fn() => [1, 2]); u(fn() => null);
+function w($f, $x) { echo $f($x), "\n"; }
+w('strtoupper', "abc"); w('strlen', "abcd"); w(fn($x) => $x . "!", "q");
+class K { function m($f) { $r = $f(); var_dump($r); } }
+$k = new K; $k->m(fn() => "ms"); $k->m(fn() => 3); $k->m(fn() => 2.5);
+function one($f) { return $f() . "x"; }
+echo one(fn() => "only"), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"s\"\nint(7)\narray(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n}\nNULL\nABC\n4\nq!\nstring(2) \"ms\"\nint(3)\nfloat(2.5)\nonlyx\n"
+    );
+}
+
+/// A closure's own `\Closure` parameter is a fresh binding: a same-named closure another body
+/// bound (here a two-argument `$errorHandler`) must not become its signature. revolt's
+/// `AbstractDriver::createErrorCallback()` was refused with "expects 2 arguments, got 1".
+#[test]
+fn test_closure_param_does_not_inherit_same_named_callable_from_another_body() {
+    let out = compile_and_run(
+        r#"<?php
+function other(): int {
+  $errorHandler = fn (int $a, int $b): int => $a + $b;
+  return $errorHandler(1, 2);
+}
+final class D {
+  private \Closure $cb;
+  public function __construct() {
+    $this->cb = function (\Closure $errorHandler, \Throwable $exception): void { $errorHandler($exception); };
+  }
+  public function fire(\Closure $h): void { ($this->cb)($h, new Exception('boom')); }
+}
+echo other(), "\n";
+(new D)->fire(function (\Throwable $t): void { echo 'handled ', $t->getMessage(), "\n"; });
+$errorHandler = fn (string $s): string => "outer $s";
+$g = function (callable $errorHandler): string { return $errorHandler(1, 2); };
+echo $g(fn (int $a, int $b): string => "inner " . ($a + $b)), "\n";
+echo $errorHandler('kept'), "\n";
+"#,
+    );
+    assert_eq!(out, "3\nhandled boom\ninner 3\nouter kept\n");
+}

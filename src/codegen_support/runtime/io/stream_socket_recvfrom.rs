@@ -70,9 +70,10 @@ pub fn emit_stream_socket_recvfrom(emitter: &mut Emitter) {
     emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
     emitter.instruction("str x0, [sp, #24]");                                   // save the buffer pointer
 
-    // -- zero the sender sockaddr leading bytes and set the addrlen parameter --
-    emitter.instruction("str xzr, [sp, #32]");                                  // clear the first 8 bytes of the sockaddr
-    emitter.instruction("str xzr, [sp, #40]");                                  // clear the next 8 bytes of the sockaddr
+    // -- zero the whole sender sockaddr and set the addrlen parameter --
+    // PHP renders an unnamed Unix peer from bytes past what the kernel wrote; zeroing the buffer
+    // gives those bytes a defined value.
+    super::format_sockaddr::emit_zero_sockaddr_buffer(emitter, 32);
     emitter.instruction("mov w9, #128");                                        // sender sockaddr capacity
     emitter.instruction("str w9, [sp, #160]");                                  // addrlen in/out parameter = 128
 
@@ -185,9 +186,8 @@ fn emit_stream_socket_recvfrom_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the buffer as an owned string
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the buffer pointer
 
-    // -- zero the sender sockaddr leading bytes and set the addrlen parameter --
-    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // clear the first 8 bytes of the sockaddr
-    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // clear the next 8 bytes of the sockaddr
+    // -- zero the whole sender sockaddr and set the addrlen parameter --
+    super::format_sockaddr::emit_zero_sockaddr_buffer(emitter, -160);
     emitter.instruction("mov DWORD PTR [rbp - 168], 128");                      // addrlen in/out parameter = 128
 
     // -- recvfrom(fd, buf, length, flags, &sockaddr, &addrlen) --

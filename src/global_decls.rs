@@ -510,6 +510,12 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 collect_in_expr(value, scan);
             }
         }
+        ExprKind::ListDestructuring { value, prelude, .. } => {
+            collect_in_expr(value, scan);
+            for stmt in prelude {
+                collect_in_stmt(stmt, scan);
+            }
+        }
         // Leaves: literals, names, receivers and constants hold no expression a closure could
         // hide in. A static receiver names a class; the call's arguments are walked above.
         ExprKind::StringLiteral(_)

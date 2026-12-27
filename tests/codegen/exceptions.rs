@@ -1863,3 +1863,66 @@ echo "end";
     assert_eq!(out.stdout, "[d]in after [d]in after [d]in end", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A local null before a `try` and a catch variable inside it reads as nullable after the join.
+#[test]
+fn test_try_catch_join_keeps_a_nullable_local_nullable() {
+    let out = compile_and_run(r#"<?php
+function run(bool $fail): int {
+  $e = null;
+  try { if ($fail) { throw new LogicException('x'); } } catch (\Throwable $x) { $e = $x; }
+  if (null !== $e) { throw $e; }
+  return 0;
+}
+function probe(bool $fail): string {
+  $e = null;
+  try { if ($fail) { throw new LogicException('x'); } } catch (\Throwable $x) { $e = new RuntimeException('y'); }
+  return $e === null ? 'null' : get_class($e);
+}
+echo run(false), "\n";
+try { run(true); } catch (LogicException $l) { echo get_class($l), "\n"; }
+echo probe(false), "|", probe(true), "\n";
+"#);
+    assert_eq!(out, "0\nLogicException\nnull|RuntimeException\n");
+}
+
+/// The catch variable is reassigned, reset to null in a branch and rethrown after a finally.
+#[test]
+fn test_try_catch_finally_reassigned_catch_variable_is_rethrown_when_set() {
+    let out = compile_and_run(r#"<?php
+final class Ev { public function __construct(private \Throwable $e, private int $code) {} public function getError(): \Throwable { return $this->e; } public function getExitCode(): int { return $this->code; } }
+function run(int $mode): int {
+  $e = null;
+  try {
+    if ($mode > 0) { throw new RuntimeException("m$mode"); }
+    $exitCode = 0;
+  } catch (\Throwable $e) {
+    $ev = new Ev($e, $mode === 1 ? 0 : 2);
+    $e = $ev->getError();
+    if (0 === $exitCode = $ev->getExitCode()) { $e = null; }
+  } finally {
+    echo "finally\n";
+  }
+  if (null !== $e) { throw $e; }
+  return $exitCode;
+}
+echo run(0), "\n", run(1), "\n";
+try { run(2); } catch (RuntimeException $r) { echo $r->getMessage(), "\n"; }
+"#);
+    assert_eq!(out, "finally\n0\nfinally\n0\nfinally\nm2\n");
+}
+
+/// A `mixed` operand of `throw` is checked at run time: an object is thrown, anything else is an Error.
+#[test]
+fn test_throw_mixed_parameter_is_validated_at_run_time() {
+    let out = compile_and_run(r#"<?php
+function f(mixed $e): string {
+    if (null !== $e) { throw $e; }
+    return "none";
+}
+echo f(null), "\n";
+try { f(new DomainException('dom')); } catch (DomainException $d) { echo $d->getMessage(), "\n"; }
+try { f(42); } catch (Error $t) { echo get_class($t), ': ', $t->getMessage(), "\n"; }
+"#);
+    assert_eq!(out, "none\ndom\nError: Can only throw objects\n");
+}

@@ -34,7 +34,7 @@ pub(super) fn lower_list_unpack(pattern: ListPattern, value: Expr, span: Span) -
 /// no nesting. In that case the pattern can be handled by the simpler `ListUnpack` stmt form.
 /// Returns `None` if any entry involves a computed key, a non-variable target, a nested
 /// pattern, or an append target.
-fn simple_local_positional_vars(pattern: &ListPattern) -> Option<Vec<String>> {
+pub(super) fn simple_local_positional_vars(pattern: &ListPattern) -> Option<Vec<String>> {
     let mut vars = Vec::new();
     for entry in &pattern.entries {
         match entry {
@@ -53,19 +53,19 @@ fn simple_local_positional_vars(pattern: &ListPattern) -> Option<Vec<String>> {
 
 /// Stateful lowerer that accumulates `Stmt`s as it walks a `ListPattern`, generating
 /// temporary variable bindings to anchor intermediate values.
-struct ListLowerer {
+pub(super) struct ListLowerer {
     /// Source span used for synthetic temporaries and value reads.
     span: Span,
     /// Counter for generating unique temporary variable names.
     next_temp: usize,
     /// Statements emitted during lowering, in order.
-    stmts: Vec<Stmt>,
+    pub(super) stmts: Vec<Stmt>,
 }
 
 impl ListLowerer {
     /// Initialises the lowerer with the span to use for synthetic temporaries and a
     /// zero-initialized temp counter.
-    fn new(span: Span) -> Self {
+    pub(super) fn new(span: Span) -> Self {
         Self {
             span,
             next_temp: 0,
@@ -91,7 +91,7 @@ impl ListLowerer {
     /// Walks each entry of `pattern` in order. For each entry with no explicit key, emits an
     /// integer literal key based on its position. Creates an `ArrayAccess` expression from
     /// `source` and the (positional or keyed) key, then delegates to `lower_target`.
-    fn lower_pattern(&mut self, pattern: &ListPattern, source: Expr) {
+    pub(super) fn lower_pattern(&mut self, pattern: &ListPattern, source: Expr) {
         for (index, entry) in pattern.entries.iter().enumerate() {
             let ListEntry::Target { key, target } = entry else {
                 continue;
@@ -155,7 +155,7 @@ impl ListLowerer {
 /// - `StaticPropertyAccess` → `StaticPropertyAssign`
 ///
 /// Returns `None` if the target expression kind is not a supported lvalue form.
-fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt> {
+pub(crate) fn lower_assignment_target(target: Expr, value: Expr, span: Span) -> Option<Stmt> {
     let kind = match target.kind {
         ExprKind::Variable(name) => StmtKind::Assign { name, value },
         ExprKind::ArrayAccess { array, index } => match array.kind {

@@ -34,9 +34,10 @@ use crate::synthetic_class::{
     class, e_array, e_array_assoc, e_binop, e_bool, e_call, e_cast, e_class_const, e_const,
     e_float, e_index, e_instance_of, e_int, e_method_call, e_neg, e_new, e_null, e_null_coalesce,
     e_post_inc, e_prop, e_static_call, e_str, e_ternary, e_this, e_this_prop, e_var, extern_fn,
-    function, internal_declarations, method, s_array_assign, s_array_push, s_assign, s_break,
-    s_const, s_echo, s_expr, s_for, s_if, s_prop_array_push, s_prop_assign, s_return, s_switch,
-    s_reject_nul_byte, s_throw, s_try, s_while, t_array, t_class, t_mixed, t_nullable, t_union,
+    e_not, function, internal_declarations, method, s_array_assign, s_array_push, s_assign,
+    s_break, s_const, s_continue, s_echo, s_expr, s_for, s_if, s_prop_array_push, s_prop_assign,
+    s_reject_nul_byte, s_return, s_switch,
+    s_throw, s_try, s_while, t_array, t_class, t_mixed, t_nullable, t_union,
 };
 
 mod detect;
@@ -3856,12 +3857,127 @@ fn decl_fn_image_type_to_extension() -> Stmt {
         .build()
 }
 
-/// `getimagesize` — transcribed from the PHP form.
+/// `__elephc_jpeg_app_markers(string $data): array` — the `$image_info` php's `getimagesize()`
+/// fills for a JPEG: the payload of the FIRST `APPn` segment of each kind, keyed `"APP<n>"`, read
+/// from the start-of-image marker up to the first start-of-scan or end-of-image marker (php-src
+/// `php_handle_jpeg` / `php_read_APP`). Fill bytes and the length-less RSTn/TEM markers are
+/// stepped over; a truncated segment ends the walk.
+fn decl_fn_elephc_jpeg_app_markers() -> Stmt {
+    let byte_at = |offset: i64| {
+        e_call("ord", vec![e_index(e_var("data"), e_binop(e_var("pos"), BinOp::Add, e_int(offset)))])
+    };
+    function("__elephc_jpeg_app_markers")
+        .param("data", TypeExpr::Str)
+        .body(vec![
+            s_assign("markers", e_array(vec![])),
+            s_assign("len", e_call("strlen", vec![e_var("data")])),
+            s_assign("pos", e_int(2)),
+            s_while(
+                e_binop(e_binop(e_var("pos"), BinOp::Add, e_int(1)), BinOp::Lt, e_var("len")),
+                vec![
+                    s_if(
+                        e_binop(byte_at(0), BinOp::StrictNotEq, e_int(0xFF)),
+                        vec![s_assign("pos", e_binop(e_var("pos"), BinOp::Add, e_int(1))), s_continue(1)],
+                        vec![],
+                        None,
+                    ),
+                    s_assign("marker", byte_at(1)),
+                    s_if(
+                        e_binop(e_var("marker"), BinOp::StrictEq, e_int(0xFF)),
+                        vec![s_assign("pos", e_binop(e_var("pos"), BinOp::Add, e_int(1))), s_continue(1)],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_binop(
+                            e_binop(e_var("marker"), BinOp::StrictEq, e_int(0xDA)),
+                            BinOp::Or,
+                            e_binop(e_var("marker"), BinOp::StrictEq, e_int(0xD9)),
+                        ),
+                        vec![s_break(1)],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_binop(
+                            e_binop(e_var("marker"), BinOp::StrictEq, e_int(0x01)),
+                            BinOp::Or,
+                            e_binop(
+                                e_binop(e_var("marker"), BinOp::GtEq, e_int(0xD0)),
+                                BinOp::And,
+                                e_binop(e_var("marker"), BinOp::LtEq, e_int(0xD8)),
+                            ),
+                        ),
+                        vec![s_assign("pos", e_binop(e_var("pos"), BinOp::Add, e_int(2))), s_continue(1)],
+                        vec![],
+                        None,
+                    ),
+                    s_if(
+                        e_binop(e_binop(e_var("pos"), BinOp::Add, e_int(4)), BinOp::Gt, e_var("len")),
+                        vec![s_break(1)],
+                        vec![],
+                        None,
+                    ),
+                    s_assign(
+                        "seg",
+                        e_binop(e_binop(byte_at(2), BinOp::ShiftLeft, e_int(8)), BinOp::BitOr, byte_at(3)),
+                    ),
+                    s_if(
+                        e_binop(
+                            e_binop(e_var("marker"), BinOp::GtEq, e_int(0xE0)),
+                            BinOp::And,
+                            e_binop(e_var("marker"), BinOp::LtEq, e_int(0xEF)),
+                        ),
+                        vec![
+                            s_assign(
+                                "key",
+                                e_binop(
+                                    e_str("APP"),
+                                    BinOp::Concat,
+                                    e_binop(e_var("marker"), BinOp::Sub, e_int(0xE0)),
+                                ),
+                            ),
+                            s_if(
+                                e_not(e_call("array_key_exists", vec![e_var("key"), e_var("markers")])),
+                                vec![s_array_assign(
+                                    "markers",
+                                    e_var("key"),
+                                    e_call(
+                                        "substr",
+                                        vec![
+                                            e_var("data"),
+                                            e_binop(e_var("pos"), BinOp::Add, e_int(4)),
+                                            e_binop(e_var("seg"), BinOp::Sub, e_int(2)),
+                                        ],
+                                    ),
+                                )],
+                                vec![],
+                                None,
+                            ),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_assign(
+                        "pos",
+                        e_binop(e_binop(e_var("pos"), BinOp::Add, e_int(2)), BinOp::Add, e_var("seg")),
+                    ),
+                ],
+            ),
+            s_return(e_var("markers")),
+        ])
+        .build()
+}
+
+/// `getimagesize` — transcribed from the PHP form. `$image_info` is emptied first, even when the
+/// file cannot be probed, then holds a JPEG's `APPn` segments (`__elephc_jpeg_app_markers`).
 fn decl_fn_getimagesize() -> Stmt {
     function("getimagesize")
         .param("filename", TypeExpr::Str)
+        .param_by_ref_default("image_info", None, e_null())
         .body(vec![
             s_reject_nul_byte("filename", "ValueError", "getimagesize(): Argument #1 ($filename) must not contain any null bytes"),
+            s_assign("image_info", e_array(vec![])),
             s_if(
                 e_binop(e_call("elephc_img_probe_file", vec![e_var("filename")]), BinOp::StrictNotEq, e_int(0)),
                 vec![
@@ -3875,16 +3991,92 @@ fn decl_fn_getimagesize() -> Stmt {
             s_assign("type", e_call("elephc_img_probe_type", vec![])),
             s_assign("bits", e_call("elephc_img_probe_bits", vec![])),
             s_assign("channels", e_call("elephc_img_probe_channels", vec![])),
-            s_return(e_array_assoc(vec![(e_int(0), e_var("w")), (e_int(1), e_var("h")), (e_int(2), e_var("type")), (e_int(3), e_binop(e_binop(e_binop(e_binop(e_str("width=\""), BinOp::Concat, e_var("w")), BinOp::Concat, e_str("\" height=\"")), BinOp::Concat, e_var("h")), BinOp::Concat, e_str("\""))), (e_str("bits"), e_var("bits")), (e_str("channels"), e_var("channels")), (e_str("mime"), e_call("image_type_to_mime_type", vec![e_var("type")]))])),
+            // The probe already read the file, so it is readable: `(string)` only narrows
+            // `file_get_contents()`'s `string|false` for the helper's `string` parameter.
+            jpeg_app_markers_into_image_info(e_cast(
+                CastType::String,
+                e_call("file_get_contents", vec![e_var("filename")]),
+            )),
+            image_size_result(),
         ])
         .build()
 }
 
-/// `getimagesizefromstring` — transcribed from the PHP form.
+/// Returns `getimagesize()`'s array from the probed `$w`, `$h`, `$type`, `$bits` and `$channels`,
+/// in php-src's key order: `0`, `1`, `2`, `3`, `bits`, then `channels` only for the formats whose
+/// handler reports it (GIF, JPEG, JPC, JP2), `mime`, and from php 8.5 the `width_unit` /
+/// `height_unit` pair, which is `"px"` for every raster format.
+///
+/// Two array LITERALS (with and without `channels`) rather than an array built key by key: the
+/// literal is what gives callers the precise array type they index and slice. The 8.5 keys are
+/// decided here, from the compile's profile, since that is fixed for the binary.
+fn image_size_result() -> Stmt {
+    let units = crate::codegen_support::compile_php_version().version_id() >= 80500;
+    let literal = |channels: bool| {
+        let dims = e_binop(
+            e_binop(
+                e_binop(
+                    e_binop(e_str("width=\""), BinOp::Concat, e_var("w")),
+                    BinOp::Concat,
+                    e_str("\" height=\""),
+                ),
+                BinOp::Concat,
+                e_var("h"),
+            ),
+            BinOp::Concat,
+            e_str("\""),
+        );
+        let mut entries = vec![
+            (e_int(0), e_var("w")),
+            (e_int(1), e_var("h")),
+            (e_int(2), e_var("type")),
+            (e_int(3), dims),
+            (e_str("bits"), e_var("bits")),
+        ];
+        if channels {
+            entries.push((e_str("channels"), e_var("channels")));
+        }
+        entries.push((e_str("mime"), e_call("image_type_to_mime_type", vec![e_var("type")])));
+        if units {
+            entries.push((e_str("width_unit"), e_str("px")));
+            entries.push((e_str("height_unit"), e_str("px")));
+        }
+        e_array_assoc(entries)
+    };
+    let reports_channels = [1, 2, 9, 10]
+        .into_iter()
+        .map(|image_type| e_binop(e_var("type"), BinOp::StrictEq, e_int(image_type)))
+        .reduce(|left, right| e_binop(left, BinOp::Or, right))
+        .expect("four image types");
+    // One `if`/`else` statement, not a block: the return-type inference reads `if` branches, and
+    // a returning block hid both literals from it (callers then saw `false` only).
+    s_if(
+        reports_channels,
+        vec![s_return(literal(true))],
+        vec![],
+        Some(vec![s_return(literal(false))]),
+    )
+}
+
+/// `if ($type === IMAGETYPE_JPEG) { $image_info = __elephc_jpeg_app_markers(<bytes>); }`: php
+/// only fills `$image_info` for a JPEG.
+fn jpeg_app_markers_into_image_info(bytes: crate::parser::ast::Expr) -> Stmt {
+    s_if(
+        e_binop(e_var("type"), BinOp::StrictEq, e_int(2)),
+        vec![s_assign("image_info", e_call("__elephc_jpeg_app_markers", vec![bytes]))],
+        vec![],
+        None,
+    )
+}
+
+/// `getimagesizefromstring` — transcribed from the PHP form, with `getimagesize()`'s
+/// `$image_info`.
 fn decl_fn_getimagesizefromstring() -> Stmt {
     function("getimagesizefromstring")
         .param("data", TypeExpr::Str)
+        .param_by_ref_default("image_info", None, e_null())
         .body(vec![
+            s_assign("image_info", e_array(vec![])),
             s_assign("_len", e_call("strlen", vec![e_var("data")])),
             s_if(
                 e_binop(e_var("_len"), BinOp::LtEq, e_int(0)),
@@ -3917,7 +4109,8 @@ fn decl_fn_getimagesizefromstring() -> Stmt {
             s_assign("type", e_call("elephc_img_probe_type", vec![])),
             s_assign("bits", e_call("elephc_img_probe_bits", vec![])),
             s_assign("channels", e_call("elephc_img_probe_channels", vec![])),
-            s_return(e_array_assoc(vec![(e_int(0), e_var("w")), (e_int(1), e_var("h")), (e_int(2), e_var("type")), (e_int(3), e_binop(e_binop(e_binop(e_binop(e_str("width=\""), BinOp::Concat, e_var("w")), BinOp::Concat, e_str("\" height=\"")), BinOp::Concat, e_var("h")), BinOp::Concat, e_str("\""))), (e_str("bits"), e_var("bits")), (e_str("channels"), e_var("channels")), (e_str("mime"), e_call("image_type_to_mime_type", vec![e_var("type")]))])),
+            jpeg_app_markers_into_image_info(e_var("data")),
+            image_size_result(),
         ])
         .build()
 }
@@ -14290,6 +14483,7 @@ pub(crate) fn image_declarations() -> Program {
             decl_fn_gd_info(),
             decl_fn_image_type_to_mime_type(),
             decl_fn_image_type_to_extension(),
+            decl_fn_elephc_jpeg_app_markers(),
             decl_fn_getimagesize(),
             decl_fn_getimagesizefromstring(),
             decl_const_exif_use_mbstring(),

@@ -48,6 +48,32 @@ pub(super) fn collect_unresolved(
     }
 }
 
+/// Records, per declared constructor, how many leading parameters have no default and are not
+/// the variadic collector. Fewer positional arguments than that always raise
+/// `ArgumentCountError` when the `new` runs, whatever the checked signature adds.
+pub(super) fn collect_constructor_required(program: &[Stmt]) -> HashMap<String, usize> {
+    fn collect(program: &[Stmt], required: &mut HashMap<String, usize>) {
+        for statement in program {
+            match &statement.kind {
+                StmtKind::ClassDecl { name, methods, .. } => {
+                    for method in methods.iter().filter(|method| !method.is_static
+                        && method.name.eq_ignore_ascii_case("__construct"))
+                    {
+                        let leading = method.params.iter()
+                            .take_while(|(_, _, default, _)| default.is_none()).count();
+                        required.insert(method_effect_key(name, &method.name), leading);
+                    }
+                }
+                StmtKind::NamespaceBlock { body, .. } => collect(body, required),
+                _ => {}
+            }
+        }
+    }
+    let mut required = HashMap::new();
+    collect(program, &mut required);
+    required
+}
+
 /// Literal defaults need no binding metadata; other expressions may throw while being resolved.
 pub(super) fn default_requires_metadata(default: &Expr) -> bool {
     match &default.kind {

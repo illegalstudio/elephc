@@ -8,9 +8,11 @@
 //!   bracketed-form matches PHP's IPv6 socket-name representation and is
 //!   the URI form parsed by `stream_socket_client("[ipv6]:port")`.
 //! - `__rt_format_sockaddr_unix` extracts the `sun_path` from a
-//!   `sockaddr_un` (up to `addrlen - sa_family_size` bytes or the first
-//!   NUL terminator) into an owned heap string; an unbound socket lowers
-//!   to an empty string instead of garbage parsed out of zero bytes.
+//!   `sockaddr_un` into an owned heap string the way PHP's
+//!   `php_network_populate_name_from_sockaddr()` does: the path up to its NUL terminator, or,
+//!   when `sun_path` starts with a NUL byte (Linux abstract names, macOS unnamed peers), the raw
+//!   `addrlen - sizeof(sa_family_t)` bytes. Callers zero the sockaddr buffer first, so the byte
+//!   PHP reads past what the macOS kernel wrote is a defined zero here.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
@@ -19,7 +21,7 @@
 //! - `__rt_stream_socket_recvfrom` and friends dispatch on the address-family
 //!   byte of the captured sender sockaddr and call the matching renderer.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
 
 
 /// format_sockaddr_in: render a `sockaddr_in` as `A.B.C.D:port`.
@@ -534,8 +536,8 @@ fn emit_format_sockaddr_in6_linux_x86_64(emitter: &mut Emitter) {
 /// format_sockaddr_unix: render a `sockaddr_un` as its `sun_path` string.
 /// Input:  AArch64 x0 = sockaddr_un pointer, x1 = addrlen (from the syscall)
 ///         x86_64  rdi = sockaddr_un pointer, rsi = addrlen
-/// Output: an owned heap string (AArch64 x1/x2, x86_64 rax/rdx). An unbound
-///         socket (addrlen <= 2) returns an empty heap string.
+/// Output: an owned heap string (AArch64 x1/x2, x86_64 rax/rdx). An addrlen no larger than
+///         `sizeof(sa_family_t)` returns an empty heap string.
 pub fn emit_format_sockaddr_unix(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_format_sockaddr_unix_linux_x86_64(emitter);
@@ -546,15 +548,21 @@ pub fn emit_format_sockaddr_unix(emitter: &mut Emitter) {
     emitter.comment("--- runtime: format_sockaddr_unix ---");
     emitter.label_global("__rt_format_sockaddr_unix");
 
-    // Frame (32 bytes): [0]=sun_path ptr [8]=sun_path len [16]=x29 [24]=x30.
+    // Frame (32 bytes): [0]=x29 [8]=x30 [16]=sun_path ptr [24]=sun_path len.
     emitter.instruction("stp x29, x30, [sp, #-32]!");                           // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // sun_path lives at offset 2 on both Linux (`sa_family_t` is two bytes) and
-    // macOS (`sun_len` + `sun_family` are one byte each).
+    // macOS (`sun_len` + `sun_family` are one byte each). PHP's
+    // php_network_populate_name_from_sockaddr() sizes the region as
+    // `addrlen - sizeof(sa_family_t)`, which is one byte on macOS.
+    let family_size = if emitter.platform == Platform::MacOS { 1 } else { 2 };
     emitter.instruction("add x9, x0, #2");                                      // sun_path pointer
-    emitter.instruction("subs x10, x1, #2");                                    // sun_path region length (addrlen - sa_family bytes)
-    emitter.instruction("b.le __rt_fsu_unnamed");                               // unbound socket: addrlen<=2 → empty path
+    emitter.instruction(&format!("subs x10, x1, #{}", family_size));            // sun_path region length (addrlen - sizeof(sa_family_t))
+    emitter.instruction("b.le __rt_fsu_unnamed");                               // nothing past the family: empty path
+    emitter.instruction("ldrb w12, [x9]");                                      // first sun_path byte
+    emitter.instruction("mov x11, x10");                                        // an abstract or unnamed address keeps the whole region
+    emitter.instruction("cbz w12, __rt_fsu_alloc");                             // PHP copies it raw, NUL bytes included
 
     // -- find the NUL terminator (or stop at the addrlen-derived max) --
     emitter.instruction("mov x11, #0");                                         // sun_path length accumulator
@@ -569,16 +577,17 @@ pub fn emit_format_sockaddr_unix(emitter: &mut Emitter) {
     emitter.instruction("cbz x11, __rt_fsu_unnamed");                           // a zero-length path is the unnamed case
 
     // -- allocate an owned heap string for the path --
-    emitter.instruction("str x9, [sp, #0]");                                    // save the sun_path pointer across the alloc
-    emitter.instruction("str x11, [sp, #8]");                                   // save the sun_path length across the alloc
+    emitter.label("__rt_fsu_alloc");
+    emitter.instruction("str x9, [sp, #16]");                                  // save the sun_path pointer across the alloc
+    emitter.instruction("str x11, [sp, #24]");                                  // save the sun_path length across the alloc
     emitter.instruction("mov x0, x11");                                         // alloc size = sun_path length
     emitter.instruction("bl __rt_heap_alloc");                                  // x0 = persisted-string buffer pointer
     emitter.instruction("mov x9, #1");                                          // heap kind 1 = persisted elephc string
     emitter.instruction("str x9, [x0, #-8]");                                   // stamp the buffer as an owned string
 
     // -- copy sun_path into the heap string --
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the sun_path pointer
-    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the sun_path length
+    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the sun_path pointer
+    emitter.instruction("ldr x11, [sp, #24]");                                  // reload the sun_path length
     emitter.instruction("mov x6, #0");                                          // copy index
     emitter.label("__rt_fsu_copy");
     emitter.instruction("cmp x6, x11");                                         // copied every path byte?
@@ -622,6 +631,9 @@ fn emit_format_sockaddr_unix_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, rsi");                                         // addrlen
     emitter.instruction("sub r9, 2");                                           // sun_path region length (addrlen - sa_family bytes)
     emitter.instruction("jle __rt_fsu_unnamed_x86");                            // unbound socket: addrlen<=2 → empty path
+    emitter.instruction("mov rcx, r9");                                         // an abstract address keeps the whole region
+    emitter.instruction("cmp BYTE PTR [r8], 0");                                // does sun_path start with a NUL byte?
+    emitter.instruction("je __rt_fsu_alloc_x86");                               // PHP copies it raw, NUL bytes included
 
     // -- find the NUL terminator (or stop at the addrlen-derived max) --
     emitter.instruction("xor rcx, rcx");                                        // sun_path length accumulator
@@ -638,6 +650,7 @@ fn emit_format_sockaddr_unix_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_fsu_unnamed_x86");                             // treat it as the unnamed case
 
     // -- allocate an owned heap string for the path --
+    emitter.label("__rt_fsu_alloc_x86");
     emitter.instruction("mov QWORD PTR [rbp - 8], r8");                         // save the sun_path pointer across the alloc
     emitter.instruction("mov QWORD PTR [rbp - 16], rcx");                       // save the sun_path length across the alloc
     emitter.instruction("mov rax, rcx");                                        // alloc size = sun_path length
@@ -679,4 +692,19 @@ fn emit_format_sockaddr_unix_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 32");                                         // release the scratch slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the empty path string
+}
+
+/// Zeroes the 128-byte sockaddr buffer at `offset` (AArch64: from `sp`, x86_64: from `rbp`)
+/// before a syscall fills it, so the renderers never read stack garbage past the kernel's bytes.
+pub fn emit_zero_sockaddr_buffer(emitter: &mut Emitter, offset: i64) {
+    if emitter.target.arch == Arch::X86_64 {
+        for slot in 0..16 {
+            let disp = offset + slot * 8;
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {}], 0", -disp)); // clear one sockaddr word
+        }
+        return;
+    }
+    for pair in 0..8 {
+        emitter.instruction(&format!("stp xzr, xzr, [sp, #{}]", offset + pair * 16)); // clear two sockaddr words
+    }
 }

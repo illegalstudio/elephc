@@ -16,7 +16,7 @@ use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 builtin! {
-    contract: "stream_socket_recvfrom",
+    contract: "__elephc_stream_socket_recvfrom",
     check: check,
     semantics: crate::builtins::semantics::runtime_fn_semantics(
         crate::ir::RuntimeFnId::StreamSocketRecvfrom,

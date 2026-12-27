@@ -177,6 +177,34 @@ fn emit_user_wrapper_url_stat_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_uus_ret");                                      // share the common return path
 
     emitter.label("__rt_uus_nomatch");
+    // -- no registered wrapper owns the scheme: a phar:// URL is answered by the elephc-phar bridge --
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the path pointer
+    emitter.instruction("ldr x1, [sp, #24]");                                   // reload the path length
+    emitter.instruction("cmp x1, #7");                                          // is the path at least "phar://" long?
+    emitter.instruction("b.lt __rt_uus_filesystem");                            // too short → real filesystem
+    emitter.instruction("ldr w9, [x0]");                                        // first four path bytes
+    emitter.instruction("movz w10, #0x6870");                                   // low half of "phar" read as a little-endian word
+    emitter.instruction("movk w10, #0x7261, lsl #16");                          // high half of "phar" read as a little-endian word
+    emitter.instruction("cmp w9, w10");                                         // does the path start with "phar"?
+    emitter.instruction("b.ne __rt_uus_filesystem");                            // other scheme → real filesystem
+    emitter.instruction("ldrh w9, [x0, #4]");                                   // bytes 4 and 5 of the path
+    emitter.instruction("movz w10, #0x2f3a");                                   // ":/" read as a little-endian halfword
+    emitter.instruction("cmp w9, w10");                                         // is the next pair ":/"?
+    emitter.instruction("b.ne __rt_uus_filesystem");                            // not "phar:/" → real filesystem
+    emitter.instruction("ldrb w9, [x0, #6]");                                   // byte 6 of the path
+    emitter.instruction("cmp w9, #47");                                         // is it the second '/'?
+    emitter.instruction("b.ne __rt_uus_filesystem");                            // not "phar://" → real filesystem
+    abi::emit_symbol_address(emitter, "x9", "_elephc_phar_stat_fn");
+    emitter.instruction("ldr x9, [x9]");                                        // optional elephc-phar stat bridge entry
+    emitter.instruction("cbz x9, __rt_uus_filesystem");                         // bridge not published → real filesystem (as before)
+    abi::emit_symbol_address(emitter, "x10", "_url_stat_matched");
+    emitter.instruction("mov w9, #1");                                          // the phar wrapper owns this path
+    emitter.instruction("strb w9, [x10]");                                      // _url_stat_matched = 1 (never fall back to the filesystem)
+    emitter.instruction("bl __rt_phar_stat_array");                             // x0 = stat hash, or 0 when php's phar wrapper fails the stat
+    emitter.instruction("bl __rt_box_wrapper_stat_result");                     // box the hash, or false for the 0 sentinel
+    emitter.instruction("b __rt_uus_ret");                                      // share the common return path
+
+    emitter.label("__rt_uus_filesystem");
     abi::emit_symbol_address(emitter, "x10", "_url_stat_matched");
     emitter.instruction("strb wzr, [x10]");                                     // _url_stat_matched = 0 — caller falls back to the real filesystem
     emitter.instruction("mov x0, #0");                                          // return 0; the caller ignores it when the flag is 0
@@ -302,6 +330,27 @@ fn emit_user_wrapper_url_stat_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_uus_ret_x86");                                // share the common return path
 
     emitter.label("__rt_uus_nomatch_x86");
+    // -- no registered wrapper owns the scheme: a phar:// URL is answered by the elephc-phar bridge --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the path pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the path length
+    emitter.instruction("cmp rsi, 7");                                          // is the path at least "phar://" long?
+    emitter.instruction("jl __rt_uus_filesystem_x86");                          // too short → real filesystem
+    emitter.instruction("cmp DWORD PTR [rdi], 0x72616870");                     // does the path start with "phar"?
+    emitter.instruction("jne __rt_uus_filesystem_x86");                         // other scheme → real filesystem
+    emitter.instruction("cmp WORD PTR [rdi + 4], 0x2f3a");                      // is the next pair ":/"?
+    emitter.instruction("jne __rt_uus_filesystem_x86");                         // not "phar:/" → real filesystem
+    emitter.instruction("cmp BYTE PTR [rdi + 6], 47");                          // is byte 6 the second '/'?
+    emitter.instruction("jne __rt_uus_filesystem_x86");                         // not "phar://" → real filesystem
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_phar_stat_fn", 0);     // optional elephc-phar stat bridge entry
+    emitter.instruction("test r9, r9");                                         // was the bridge published?
+    emitter.instruction("jz __rt_uus_filesystem_x86");                          // bridge not published → real filesystem (as before)
+    abi::emit_symbol_address(emitter, "r10", "_url_stat_matched");              // out-flag address
+    emitter.instruction("mov BYTE PTR [r10], 1");                               // the phar wrapper owns this path (never fall back to the filesystem)
+    emitter.instruction("call __rt_phar_stat_array");                           // rax = stat hash, or 0 when php's phar wrapper fails the stat
+    emitter.instruction("call __rt_box_wrapper_stat_result");                   // box the hash, or false for the 0 sentinel
+    emitter.instruction("jmp __rt_uus_ret_x86");                                // share the common return path
+
+    emitter.label("__rt_uus_filesystem_x86");
     abi::emit_symbol_address(emitter, "r10", "_url_stat_matched");              // out-flag address
     emitter.instruction("mov BYTE PTR [r10], 0");                               // _url_stat_matched = 0 — caller falls back to the real filesystem
     emitter.instruction("xor eax, eax");                                        // return 0; the caller ignores it when the flag is 0
