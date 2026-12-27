@@ -168,7 +168,9 @@ fn emit_rewind_x86_64(emitter: &mut Emitter) {
 /// `__rt_array_cursor_unset`: x0 = hash, x1 = physical slot about to be unlinked.
 ///
 /// Removing an element before the current one shifts its ordinal down by one; removing
-/// the current one leaves the ordinal on its successor. Preserves x0-x7 and x30.
+/// the current one leaves the ordinal on its successor. The removed entry's ordinal is
+/// found by walking from it to the nearer end of the table, so removals at either end cost
+/// the same however long the table is. Preserves x0-x7 and x30.
 fn emit_unset_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: array_cursor_unset ---");
@@ -177,19 +179,34 @@ fn emit_unset_aarch64(emitter: &mut Emitter) {
     // -- a rewound pointer never moves on removal --
     emitter.instruction("ldr w11, [x9]");                                       // current ordinal
     emitter.instruction("cbz w11, __rt_acur_unset_done");                       // nothing precedes the first element
-    // -- find the removed entry's ordinal, up to the current one --
-    emitter.instruction("ldr x12, [x0, #24]");                                  // insertion-order head slot
-    emitter.instruction("mov w13, #0");                                         // ordinal being visited
-    emitter.label("__rt_acur_unset_walk");
-    emitter.instruction("cmp w13, w11");                                        // reached the current element?
-    emitter.instruction("b.hs __rt_acur_unset_done");                           // the removed entry is not before it
-    emitter.instruction("cmp x12, x1");                                         // is this the removed entry?
-    emitter.instruction("b.eq __rt_acur_unset_shift");                          // an earlier element goes away
+    // -- an invalid pointer is past every entry, so it follows the count down --
+    emitter.instruction("ldr x15, [x0]");                                       // element count, still counting the removed entry
+    emitter.instruction("cmp x11, x15");                                        // has the pointer run off the end?
+    emitter.instruction("b.hs __rt_acur_unset_shift");                          // then it stays just past the end
+    // -- walk both ways from the removed entry; the nearer end gives its ordinal --
     emitter.instruction("mov x10, #64");                                        // entry stride for the address helper
+    hash_layout::emit_entry_address(emitter, "x10", "x0", "x1");
+    emitter.instruction("ldr x12, [x10, #48]");                                 // previous slot in insertion order
+    emitter.instruction("ldr x14, [x10, #56]");                                 // next slot in insertion order
+    emitter.instruction("mov x13, #0");                                         // steps taken from the removed entry
+    emitter.label("__rt_acur_unset_walk");
+    emitter.instruction("cmp x13, x11");                                        // already as far from the head as the current element?
+    emitter.instruction("b.hs __rt_acur_unset_done");                           // then the removed entry is not before it
+    emitter.instruction("cmn x12, #1");                                         // did the backward walk pass the head?
+    emitter.instruction("b.eq __rt_acur_unset_shift");                          // its ordinal is the step count, below the pointer
+    emitter.instruction("cmn x14, #1");                                         // did the forward walk pass the tail?
+    emitter.instruction("b.eq __rt_acur_unset_from_tail");                      // count the ordinal from the end
     hash_layout::emit_entry_address(emitter, "x10", "x0", "x12");
-    emitter.instruction("ldr x12, [x10, #56]");                                 // next slot in insertion order
-    emitter.instruction("add w13, w13, #1");                                    // advance the ordinal
-    emitter.instruction("b __rt_acur_unset_walk");                              // keep searching
+    emitter.instruction("ldr x12, [x10, #48]");                                 // one step back
+    hash_layout::emit_entry_address(emitter, "x10", "x0", "x14");
+    emitter.instruction("ldr x14, [x10, #56]");                                 // one step forward
+    emitter.instruction("add x13, x13, #1");                                    // count the step
+    emitter.instruction("b __rt_acur_unset_walk");                              // keep walking
+    emitter.label("__rt_acur_unset_from_tail");
+    emitter.instruction("sub x15, x15, #1");                                    // the tail ordinal
+    emitter.instruction("sub x15, x15, x13");                                   // the removed ordinal
+    emitter.instruction("cmp x15, x11");                                        // is it before the current element?
+    emitter.instruction("b.hs __rt_acur_unset_done");                           // no, the pointer keeps its ordinal
     emitter.label("__rt_acur_unset_shift");
     emitter.instruction("sub w11, w11, #1");                                    // the current element moved down by one
     emitter.instruction("str w11, [x9]");                                       // publish the adjusted ordinal
@@ -210,28 +227,47 @@ fn emit_unset_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r9");                                             // preserve r9
     emitter.instruction("push r10");                                            // preserve r10
     emitter.instruction("push r11");                                            // preserve r11
+    emitter.instruction("push rdx");                                            // preserve rdx
+    emitter.instruction("push r8");                                             // preserve r8
     emit_slot_x86_64(emitter, "rdi", "r9", "r10", "__rt_acur_unset_done");
     // -- a rewound pointer never moves on removal --
     emitter.instruction("mov r11d, DWORD PTR [r9]");                            // current ordinal
     emitter.instruction("test r11d, r11d");                                     // is the pointer on the first element?
     emitter.instruction("jz __rt_acur_unset_done");                             // nothing precedes it
-    // -- find the removed entry's ordinal, up to the current one --
-    emitter.instruction("mov rax, QWORD PTR [rdi + 24]");                       // insertion-order head slot
-    emitter.instruction("xor ecx, ecx");                                        // ordinal being visited
+    // -- an invalid pointer is past every entry, so it follows the count down --
+    emitter.instruction("mov r8, QWORD PTR [rdi]");                             // element count, still counting the removed entry
+    emitter.instruction("cmp r11, r8");                                         // has the pointer run off the end?
+    emitter.instruction("jae __rt_acur_unset_shift");                           // then it stays just past the end
+    // -- walk both ways from the removed entry; the nearer end gives its ordinal --
+    hash_layout::emit_entry_address(emitter, "r10", "rdi", "rsi");
+    emitter.instruction("mov rax, QWORD PTR [r10 + 48]");                       // previous slot in insertion order
+    emitter.instruction("mov rdx, QWORD PTR [r10 + 56]");                       // next slot in insertion order
+    emitter.instruction("xor ecx, ecx");                                        // steps taken from the removed entry
     emitter.label("__rt_acur_unset_walk");
-    emitter.instruction("cmp ecx, r11d");                                       // reached the current element?
-    emitter.instruction("jae __rt_acur_unset_done");                            // the removed entry is not before it
-    emitter.instruction("cmp rax, rsi");                                        // is this the removed entry?
-    emitter.instruction("je __rt_acur_unset_shift");                            // an earlier element goes away
+    emitter.instruction("cmp rcx, r11");                                        // already as far from the head as the current element?
+    emitter.instruction("jae __rt_acur_unset_done");                            // then the removed entry is not before it
+    emitter.instruction("cmp rax, -1");                                         // did the backward walk pass the head?
+    emitter.instruction("je __rt_acur_unset_shift");                            // its ordinal is the step count, below the pointer
+    emitter.instruction("cmp rdx, -1");                                         // did the forward walk pass the tail?
+    emitter.instruction("je __rt_acur_unset_from_tail");                        // count the ordinal from the end
     hash_layout::emit_entry_address(emitter, "r10", "rdi", "rax");
-    emitter.instruction("mov rax, QWORD PTR [r10 + 56]");                       // next slot in insertion order
-    emitter.instruction("add ecx, 1");                                          // advance the ordinal
-    emitter.instruction("jmp __rt_acur_unset_walk");                            // keep searching
+    emitter.instruction("mov rax, QWORD PTR [r10 + 48]");                       // one step back
+    hash_layout::emit_entry_address(emitter, "r10", "rdi", "rdx");
+    emitter.instruction("mov rdx, QWORD PTR [r10 + 56]");                       // one step forward
+    emitter.instruction("add rcx, 1");                                          // count the step
+    emitter.instruction("jmp __rt_acur_unset_walk");                            // keep walking
+    emitter.label("__rt_acur_unset_from_tail");
+    emitter.instruction("sub r8, 1");                                           // the tail ordinal
+    emitter.instruction("sub r8, rcx");                                         // the removed ordinal
+    emitter.instruction("cmp r8, r11");                                         // is it before the current element?
+    emitter.instruction("jae __rt_acur_unset_done");                            // no, the pointer keeps its ordinal
     emitter.label("__rt_acur_unset_shift");
     emitter.instruction("sub r11d, 1");                                         // the current element moved down by one
     emitter.instruction("mov DWORD PTR [r9], r11d");                            // publish the adjusted ordinal
     emitter.label("__rt_acur_unset_done");
     // -- restore the caller registers --
+    emitter.instruction("pop r8");                                              // restore r8
+    emitter.instruction("pop rdx");                                             // restore rdx
     emitter.instruction("pop r11");                                             // restore r11
     emitter.instruction("pop r10");                                             // restore r10
     emitter.instruction("pop r9");                                              // restore r9

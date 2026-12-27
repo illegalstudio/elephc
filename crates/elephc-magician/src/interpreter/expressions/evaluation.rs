@@ -88,8 +88,10 @@ pub(in crate::interpreter) fn eval_comparison_rereading<V: RuntimeValueOps>(
     let strict = matches!(op, EvalBinOp::StrictEq | EvalBinOp::StrictNotEq);
     let (left_tag, right_tag) = (values.type_tag(left)?, values.type_tag(right)?);
     let number = |tag| tag == EVAL_TAG_INT || tag == EVAL_TAG_FLOAT;
-    if !strict && ((left_tag == EVAL_TAG_OBJECT && number(right_tag))
-        || (number(left_tag) && right_tag == EVAL_TAG_OBJECT))
+    // A compiled closure converts to a number like any other object.
+    let converts = |tag| tag == EVAL_TAG_OBJECT || tag == EVAL_TAG_CALLABLE;
+    if !strict && ((converts(left_tag) && number(right_tag))
+        || (number(left_tag) && converts(right_tag)))
     {
         return eval_object_number_comparison(op, left, right, context, values, reread);
     }
@@ -167,11 +169,12 @@ fn eval_object_number_comparison<V: RuntimeValueOps>(
     values: &mut V,
     reread: impl FnOnce(bool, &mut ElephcEvalContext, &mut V) -> Result<Option<RuntimeCellHandle>, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let object_is_left = values.type_tag(left)? == EVAL_TAG_OBJECT;
+    let object_is_left = matches!(values.type_tag(left)?, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE);
     let (object, number) = if object_is_left { (left, right) } else { (right, left) };
     // An enum case converts to no number, so no handler runs for it.
-    if values.object_is_enum_case(object)?
-        || super::super::runtime_ops::object_operators::has_comparison_handler(values, object)?
+    if values.type_tag(object)? == EVAL_TAG_OBJECT
+        && (values.object_is_enum_case(object)?
+            || super::super::runtime_ops::object_operators::has_comparison_handler(values, object)?)
     {
         return eval_compare_cells(op, left, right, values);
     }
