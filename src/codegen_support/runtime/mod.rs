@@ -176,3 +176,5 @@ mod memoir_lifecycle_tests;
 
 #[cfg(test)]
 mod memoir_residual_tests;
+#[cfg(test)]
+mod memoir_handle_flow_tests;

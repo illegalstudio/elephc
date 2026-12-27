@@ -64,6 +64,13 @@ pub fn publish<T>(owner: OpaqueOwner<T>) -> *mut T {
     Box::into_raw(owner.0)
 }
 
+/// Keep the allocation owned until its weak address has been registered.
+/// The callback may only record the address and must not retain it on failure.
+pub fn publish_registered<T>(mut owner: OpaqueOwner<T>, register: impl FnOnce(*mut T)) -> *mut T {
+    register(&mut *owner);
+    publish(owner)
+}
+
 /// Allocates and immediately publishes one opaque ABI owner.
 pub fn publish_new<T>(value: T) -> *mut T {
     publish(allocate(value))
@@ -110,6 +117,23 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         drop(owner);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// Registration must unwind through the owner and preserve the address on success.
+    #[test]
+    fn registration_preserves_the_owner_until_publication() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let owner = allocate(DropProbe(Arc::clone(&drops)));
+        let failure = std::panic::catch_unwind(|| {
+            publish_registered(owner, |_| panic!("registry unavailable"));
+        });
+        assert!(failure.is_err());
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+
+        let mut recorded = std::ptr::null_mut();
+        let pointer = publish_registered(allocate(42), |address| recorded = address);
+        assert_eq!(recorded, pointer);
+        drop(unsafe { reclaim(pointer) });
     }
 
     /// A null ABI handle does not fabricate an owner.

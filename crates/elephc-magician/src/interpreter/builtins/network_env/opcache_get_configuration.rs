@@ -95,7 +95,7 @@ fn build_directives(
 }
 
 /// The typed value an `ini_set()` installed for directive `name`, if any.
-fn ini_set_override(name: &str) -> Option<DirectiveValue> {
+fn ini_set_override(name: &str) -> Option<DirectiveValue<'static>> {
     use crate::script_cache::{
         directive_override, DIRECTIVE_FILE_UPDATE_PROTECTION, DIRECTIVE_REVALIDATE_FREQ,
         DIRECTIVE_VALIDATE_TIMESTAMPS,

@@ -158,16 +158,13 @@ pub unsafe extern "C" fn __elephc_eval_scope_get(
     };
     let entry = scope.entry(name);
     let detached = !out_flags.is_null() && scope.native_name_detached(name);
-    if !out_cell.is_null() {
-        *out_cell = entry
-            .filter(|entry| entry.flags().is_visible())
-            .map(|entry| entry.cell().as_ptr())
-            .unwrap_or(std::ptr::null_mut());
-    }
-    if !out_flags.is_null() {
-        *out_flags = entry.map(scope_entry_abi_flags).unwrap_or(0);
-        if detached { *out_flags |= SCOPE_FLAG_NATIVE_DETACHED; }
-    }
+    let cell = entry
+        .filter(|entry| entry.flags().is_visible())
+        .map(|entry| entry.cell().as_ptr())
+        .unwrap_or(std::ptr::null_mut());
+    let flags = entry.map(scope_entry_abi_flags).unwrap_or(0)
+        | if detached { SCOPE_FLAG_NATIVE_DETACHED } else { 0 };
+    unsafe { elephc_memoir::runtime_owner_out::publish_borrowed_scope_entry(out_cell, out_flags, cell, flags); }
     EvalStatus::Ok.code()
 }
 

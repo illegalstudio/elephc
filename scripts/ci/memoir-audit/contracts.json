@@ -36,7 +36,7 @@
   }],
   ["crates/elephc-magician/src/ffi/context.rs", {
     "function_sequences": [["eval_native_frame_called_class_override_inner", "BorrowedBytesOut::prepare(out_ptr, out_len)", "native_frame_called_class_override_bytes(", "output.publish(called_ptr, called_len)"]],
-    "required": ["RuntimeOwnerBatch", "runtime_opaque_owner::OpaqueOwner<ElephcEvalContext>", "runtime_opaque_owner::allocate(", "runtime_opaque_owner::publish(", "runtime_opaque_owner::reclaim(", "export_name = \"__elephc_eval_context_drain_owners_v1\"", "has_context_cell_owners", "resource_retirement::live_payloads(context)", "resource_retirement::has_live_cells(ctx)", "take_php_cell_owners(&live)"],
+    "required": ["RuntimeOwnerBatch", "runtime_opaque_owner::OpaqueOwner<ElephcEvalContext>", "runtime_opaque_owner::allocate(", "runtime_opaque_owner::publish_registered(context, crate::context::register_live_native_context)", "runtime_opaque_owner::publish(", "runtime_opaque_owner::reclaim(", "export_name = \"__elephc_eval_context_drain_owners_v1\"", "has_context_cell_owners", "resource_retirement::live_payloads(context)", "resource_retirement::has_live_cells(ctx)", "take_php_cell_owners(&live)"],
     "production_forbidden": ["Box<ElephcEvalContext>", "Box::new(", "Box::into_raw(", "Box::from_raw("]
   }],
   ["crates/elephc-magician/src/ffi/dynamic_destructors.rs", {
@@ -84,7 +84,7 @@
     "forbidden": ["HashMap<", ".owner(cell as u64)"]
   }],
   ["crates/elephc-magician/src/ffi/scope.rs", {
-    "function_sequences": [["__elephc_eval_scope_release_native_snapshots_v1", "scope.take_reloaded_native_snapshots()", "RuntimeOwnerOut::replace_pending(slot,", "release_native_owner_batch(owners, earlier)"]],
+    "function_sequences": [["__elephc_eval_scope_get", "scope.entry(name)", "publish_borrowed_scope_entry(out_cell, out_flags, cell, flags)"], ["__elephc_eval_scope_release_native_snapshots_v1", "scope.take_reloaded_native_snapshots()", "RuntimeOwnerOut::replace_pending(slot,", "release_native_owner_batch(owners, earlier)"]],
     "required": ["RuntimeOwnerOut::prepare(", ".publish(thrown)", "runtime_opaque_owner::publish_new(", "runtime_opaque_owner::reclaim(", "scope.take_reloaded_native_snapshots()", "release_native_owner_batch(owners, earlier)", "scope.take_native_snapshot("],
     "forbidden_regex": ["\\*throwable\\s*=", "\\*slot\\b", "RuntimeOwnerOut::prepare\\(slot\\)"],
     "production_forbidden": ["Box::new(", "Box::into_raw(", "Box::from_raw("]
@@ -830,7 +830,7 @@
     "required": ["with_mutable_owner_frame", "visit_mutable::<T>", "retire_owner_batch", "RuntimeOwnerReplacement::new(source)", "owner.finish_optional(result,", "pub unsafe fn attach_object_children<", "crate::object_owners::replace(identity, staged.take_all())", "pub unsafe fn with_evaluated_runtime_operands<", "finish(state, result, operands)"]
   }],
   ["crates/elephc-memoir/src/runtime_owner_out.rs", {
-    "exact_bodies": [["prepare", "let slot = NonNull::new(slot)?; unsafe { slot.as_ptr().write(std::ptr::null_mut()); } Some(Self { slot })"], ["publish", "assert!(!owner.is_null(), \"an owned output cannot publish a null cell\"); assert!(!owner.is_borrowed(), \"an owned output cannot publish a borrowed cell\"); unsafe { self.slot.as_ptr().write(owner.as_ptr()); }"], ["record_caught", "self.caught |= caught;"]],
+    "exact_bodies": [["publish_borrowed_scope_entry", "if !out_cell.is_null() { unsafe { out_cell.write(cell); } } if !out_flags.is_null() { unsafe { out_flags.write(flags); } }"], ["prepare", "let slot = NonNull::new(slot)?; unsafe { slot.as_ptr().write(std::ptr::null_mut()); } Some(Self { slot })"], ["publish", "assert!(!owner.is_null(), \"an owned output cannot publish a null cell\"); assert!(!owner.is_borrowed(), \"an owned output cannot publish a borrowed cell\"); unsafe { self.slot.as_ptr().write(owner.as_ptr()); }"], ["record_caught", "self.caught |= caught;"]],
     "function_sequences": [["new", "assert!(owner.is_none_or(|cell| !cell.is_null() && !cell.is_borrowed())"], ["record_caught", "self.caught |= caught"], ["replace_pending", "RuntimeCellHandle::from_raw(*slot)", "Self::prepare(slot)", "output.publish_optional(cleanup(earlier))"], ["publish", "assert!(!owner.is_null()", "assert!(!owner.is_borrowed()", "self.slot.as_ptr().write(owner.as_ptr())"]]
   }],
   ["crates/elephc-memoir/src/runtime_owners.rs", {

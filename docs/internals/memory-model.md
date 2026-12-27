@@ -255,7 +255,32 @@ pairs consumer paths with typed requirements. Duplicate consumers and unknown
 fields fail the audit. The scanner preserves byte offsets for diagnostics and
 `syn` visits complete Rust files to check imports, indirect reference-count
 operations, discarded closures, constant branches and computed pointer writes.
-It does not expand macros, resolve types or prove reachability across functions.
+This source pass also sees inactive target branches and unexpanded macro inputs.
+
+CI runs a second, isolated tool on Linux x86_64. Its pinned Rust compiler
+expands macros and resolves function and method definitions in the compiler,
+Magician and Memoir libraries. It also checks Magician with curl enabled and
+Memoir in runtime-only mode. To reproduce it from the workspace root, run
+
+```bash
+rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview
+scripts/ci/memoir-audit/semantic/check.sh
+```
+
+The driver follows raw Box and opaque handle publication through MIR copies,
+casts, direct calls, branches and explicit cleanup edges. It reports outstanding
+owners on exit, repeated retirement and dereferences of retired locals. Local
+function summaries carry fresh returns, forwarded arguments and arguments
+consumed on all normal returns. Analysis stops with a diagnostic if its state
+budget is exceeded. Indirect calls, aggregate fields, implicit unwinding and
+external implementations without contracts remain outside this model.
+The driver and its toolchain are confined to the audit workspace.
+
+The `memoir_flow` library tests check the call operand guard stack across
+a branching EIR fixture before and after optimization. They also trace
+`popen` and `opendir` handles through register and stack moves to table
+publication or close on all supported targets. These focused checks cover
+specific protocols. They do not model arbitrary assembly or all EIR programs.
 
 When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run both commands from the workspace root.

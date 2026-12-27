@@ -38,9 +38,7 @@ pub extern "C" fn __elephc_eval_context_new() -> *mut ElephcEvalContext {
 pub(super) fn publish_eval_context(
     context: runtime_opaque_owner::OpaqueOwner<ElephcEvalContext>,
 ) -> *mut ElephcEvalContext {
-    let context = runtime_opaque_owner::publish(context);
-    crate::context::register_live_native_context(context);
-    context
+    runtime_opaque_owner::publish_registered(context, crate::context::register_live_native_context)
 }
 
 /// Allocates an owned context so initialization can finish before publishing its ABI handle.

@@ -4,7 +4,7 @@ crates/elephc-magician/src/curl_ffi.rs
     easy_str_op runtime_bytes::copy_borrowed
     easy_take_body runtime_bytes::copy_borrowed
 crates/elephc-magician/src/ffi/context.rs
-    publish_eval_context runtime_opaque_owner::publish
+    publish_eval_context runtime_opaque_owner::publish_registered
     finish_eval_context runtime_opaque_owner::publish
 crates/elephc-magician/src/ffi/dynamic_destructors.rs
     dynamic_object_destruct_inner RuntimeOwnerOut::prepare

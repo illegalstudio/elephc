@@ -91,17 +91,66 @@ fn aliases<'a>(w: &[&'a str], name: &'a str) -> HashSet<&'a str> {
     out
 }
 
-/// Distinguish Rust reference bindings from direct writes through foreign slots.
-fn reference(prefix: &str, name: &str) -> bool {
-    let prefix = prefix.trim_end_matches(['(', ' ']);
-    let var = regex::escape(name);
-    let binding = regex::Regex::new(&format!(r"\blet\s+(?:mut\s+)?{var}\b")).unwrap();
-    if let Some(m) = binding.find_iter(prefix).last() {
-        if rx!(r"^\s*=\s*&mut\s+\w+\s*;[^{}]*$").is_match(&prefix[m.end()..]) {
-            return true;
+/// Check the names introduced by a pattern, including typed and nested bindings.
+fn binds(pat: &syn::Pat, name: &str) -> bool {
+    use syn::visit::Visit;
+    struct Bound<'a>(&'a str, bool);
+    impl<'ast> Visit<'ast> for Bound<'_> {
+        /// Only binding identifiers count, excluding path and struct field names.
+        fn visit_pat_ident(&mut self, pat: &'ast syn::PatIdent) {
+            self.1 |= pat.ident == self.0;
+            syn::visit::visit_pat_ident(self, pat);
         }
     }
-    regex::Regex::new(&format!(r"\blet\s+[\w:]+\s*\{{\s*{var}\s*,\s*\.\.\s*\}}\s*=\s*&mut\s+\w+\s+else\s*\{{\s*return\s+\w+\s*;\s*\}}\s*;\s*$")).unwrap().is_match(prefix)
+    let mut bound = Bound(name, false);
+    bound.visit_pat(pat);
+    bound.1
+}
+
+/// Resolve the nearest visible local from parsed statements, including let-else.
+/// The nightly pass independently checks the actual adjusted type.
+fn binding(t: &Scan, w: &[&str], at: usize, name: &str) -> Option<syn::Local> {
+    for start in (0..at).rev() {
+        if w[start] == "fn" { break; }
+        if w[start] != "let" { continue; }
+        let mut end = start + 1;
+        while end < at && w[end] != ";" {
+            if matches!(w[end], "(" | "[" | "{") && t.pairs[end] > end {
+                end = t.pairs[end];
+            }
+            end += 1;
+        }
+        if end >= at || !w[start..end].contains(&name) { continue; }
+        if (0..start).rev().any(|i| w[i] == "{" && t.pairs[i] > start && t.pairs[i] < at) {
+            continue;
+        }
+        let text = &t.source[t.tokens[start].start..t.tokens[end].end];
+        let Ok(syn::Stmt::Local(local)) = syn::parse_str(text) else { continue };
+        if binds(&local.pat, name) { return Some(local); }
+    }
+    None
+}
+
+/// Accept a file parameter only in its declaring function and before any shadow.
+fn file_parameter(t: &Scan, w: &[&str], at: usize, name: &str) -> bool {
+    if binding(t, w, at, name).is_some() { return false; }
+    let Some(start) = w[..at].iter().rposition(|&s| s == "fn") else { return false };
+    let Some(open) = (start..at).find(|&i| w[i] == "{") else { return false };
+    if t.pairs[open] <= at { return false; }
+    let Ok(sig) = syn::parse_str::<syn::Signature>(&t.source[t.tokens[start].start..t.tokens[open].start]) else {
+        return false;
+    };
+    sig.inputs.iter().any(|arg| {
+        let syn::FnArg::Typed(arg) = arg else { return false };
+        if !binds(&arg.pat, name) { return false; }
+        let ty = match &*arg.ty {
+            syn::Type::Reference(r) if r.mutability.is_some() => &*r.elem,
+            ty => ty,
+        };
+        let syn::Type::Path(p) = ty else { return false };
+        let parts: Vec<_> = p.path.segments.iter().map(|s| s.ident.to_string()).collect();
+        parts == ["File"] || parts == ["std", "fs", "File"]
+    })
 }
 
 /// Audit explicit unsafe pointer methods separately from ordinary file operations.
@@ -125,16 +174,7 @@ fn pointers(r: &mut Report, t: &Scan, w: &[&str]) {
                 let method = w[i + 1];
                 let mut io = method == "read" && w.get(i + 3) != Some(&")");
                 if method == "write" && active && !ptr.contains(recv) {
-                    let scope = code[..offset].rsplit("fn ").next().unwrap();
-                    let var = regex::escape(recv);
-                    let file =
-                        regex::Regex::new(&format!(r"\b{var}\s*:\s*(?:&\s*mut\s+)?(?:std::fs::)?File\b"))
-                            .unwrap();
-                    if let Some(binding) = file.find_iter(scope).last() {
-                        io = !regex::Regex::new(&format!(r"\blet\s+(?:mut\s+)?{var}\b"))
-                            .unwrap()
-                            .is_match(&scope[binding.end()..]);
-                    }
+                    io = file_parameter(t, w, i, recv);
                 }
                 if matches!(method, "copy_to" | "copy_from")
                     || matches!(method, "replace" | "swap") && ptr.contains(recv)
@@ -153,7 +193,10 @@ fn pointers(r: &mut Report, t: &Scan, w: &[&str]) {
                 while w.get(k) == Some(&")") {
                     k += 1
                 }
-                if w.get(k) == Some(&"=") && !reference(&code[..offset], name) {
+                if w.get(k) == Some(&"=") && !binding(t, w, i, name)
+                    .and_then(|local| local.init)
+                    .is_some_and(|init| matches!(*init.expr, syn::Expr::Reference(r) if r.mutability.is_some()))
+                {
                     r.at("raw-pointer-access", t.source, offset, "native slot write")
                 }
             }

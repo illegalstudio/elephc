@@ -1,5 +1,5 @@
 //! Purpose:
-//! Publishes one owned runtime cell through a caller-provided C ABI output slot.
+//! Publishes borrowed scope entries or an owned runtime cell through a caller-provided C ABI output slot.
 //!
 //! Called from:
 //! - Magician FFI adapters returning owned results or escaping Throwables.
@@ -7,11 +7,41 @@
 //! Key details:
 //! - Construction clears the slot before any fallible operation begins.
 //! - Publication transfers an existing cleanup obligation without changing refcounts.
-//! - Only non-null, independently owned cells can cross an output slot.
+//! - Borrowed scope outputs never transfer cleanup obligations.
 
 use std::ptr::NonNull;
 
 use crate::runtime_owners::{RuntimeCell, RuntimeCellHandle};
+
+/// Publish the requested fields of a borrowed scope lookup.
+///
+/// # Safety
+/// Each non-null output must be aligned and writable for its type.
+pub unsafe fn publish_borrowed_scope_entry(
+    out_cell: *mut *mut RuntimeCell,
+    out_flags: *mut u32,
+    cell: *mut RuntimeCell,
+    flags: u32,
+) {
+    if !out_cell.is_null() { unsafe { out_cell.write(cell); } }
+    if !out_flags.is_null() { unsafe { out_flags.write(flags); } }
+}
+
+/// Check independently optional outputs, including a missing entry.
+#[cfg(test)]
+#[test]
+fn borrowed_scope_outputs_are_independent() {
+    use std::ptr::{dangling_mut, null_mut};
+    let mut cell = dangling_mut();
+    let mut flags = 1;
+    unsafe {
+        publish_borrowed_scope_entry(&mut cell, null_mut(), null_mut(), 2);
+        assert!(cell.is_null());
+        publish_borrowed_scope_entry(null_mut(), &mut flags, dangling_mut(), 3);
+        assert_eq!(flags, 3);
+        publish_borrowed_scope_entry(null_mut(), null_mut(), null_mut(), 0);
+    }
+}
 
 /// One validated writable output slot that receives an owned runtime cell.
 ///
