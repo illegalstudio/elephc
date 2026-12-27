@@ -3504,7 +3504,8 @@ fn var_dump_descriptor_rows(class_info: &ClassInfo, class_name: &str) -> Vec<Var
             })
             .collect();
     }
-    class_info
+    // PHP lists a class's own declared properties before inherited ones in var_dump.
+    let mut rows: Vec<VarDumpRow> = class_info
         .properties
         .iter()
         .enumerate()
@@ -3522,7 +3523,15 @@ fn var_dump_descriptor_rows(class_info: &ClassInfo, class_name: &str) -> Vec<Var
             type_name: var_dump_property_type_name(prop_ty),
             typed: class_info.property_slot_is_declared(layout_index, prop_name),
         })
-        .collect()
+        .collect();
+    rows.sort_by_key(|row| {
+        class_info
+            .property_declaring_classes
+            .get(&row.plain_key)
+            .map(|owner| owner != class_name)
+            .unwrap_or(false) as u8
+    });
+    rows
 }
 
 /// Returns true for a compiler-internal property that `var_dump`/`print_r`/`var_export` must not
