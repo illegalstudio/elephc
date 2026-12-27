@@ -191,6 +191,17 @@ pub(super) fn referenced_builtin_spl_methods(module: &Module) -> Vec<(String, St
             }
         }
     }
+    // The runtime serialize/unserialize magic tables reference whitelisted intrinsic stubs for
+    // every registered class (see the `_class_*_ptrs` tables), so make sure those stubs are
+    // emitted even when no userland call site mentions them.
+    for class_name in module.class_infos.keys() {
+        for magic in ["__serialize", "__unserialize", "__sleep", "__wakeup"] {
+            let method_key = php_method_key(magic);
+            if is_supported_builtin_spl_method(class_name, &method_key) {
+                methods.push((class_name.clone(), method_key));
+            }
+        }
+    }
     methods
 }
 

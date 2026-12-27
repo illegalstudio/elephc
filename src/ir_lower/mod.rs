@@ -26,7 +26,7 @@ pub(crate) use function::dynamic_constructor_thunk_name;
 pub(crate) use function::eval_native_default_helper_name;
 pub(crate) use function::{lower_array_merge_callable, lower_boxed_usort_callable};
 mod ownership;
-mod program;
+pub(crate) mod program;
 mod property_initializers;
 mod reflection;
 mod stmt;

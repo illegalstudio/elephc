@@ -713,6 +713,34 @@ pub(crate) fn emit_runtime_data_user(
                     .map(|class_info| source_instance_method_entry(class_info, &method_key, classes))
                     .transpose()?
                     .unwrap_or_else(|| "0".to_string());
+                // Synthetic SPL methods declared with a body are marked abstract in the
+                // checker (their body lowers as a runtime intrinsic stub), so the impl-class
+                // lookup above misses them; resolve whitelisted ones through the declaration
+                // list instead so the magic-method tables point at the emitted stub.
+                let entry = if entry == "0" {
+                    class_info_by_id
+                        .get(&class_id)
+                        .and_then(|class_info| {
+                            let class_name = class_name_by_id.get(&class_id)?;
+                            let whitelisted =
+                                crate::ir_lower::program::spl_support::is_supported_builtin_spl_method(
+                                    class_name, &method_key,
+                                );
+                            if !whitelisted {
+                                return None;
+                            }
+                            class_info
+                                .method_decls
+                                .iter()
+                                .find(|decl| {
+                                    php_symbol_key(&decl.name) == method_key && decl.has_body
+                                })
+                                .map(|_| method_symbol(class_name, method))
+                        })
+                        .unwrap_or_else(|| "0".to_string())
+                } else {
+                    entry
+                };
                 out.push_str(&format!("    .quad {}\n", entry));
             }
         }

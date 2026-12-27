@@ -10,7 +10,7 @@
 use super::*;
 
 /// Returns true for builtin SPL methods intentionally lowered into EIR today.
-pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str) -> bool {
+pub(crate) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str) -> bool {
     match class_name {
         "Error" | "Exception" => method_key == "__construct",
         "SplFileInfo" => matches!(

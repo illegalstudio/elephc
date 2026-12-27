@@ -42,7 +42,7 @@ mod function_declarations;
 mod class_methods;
 mod spl_discovery;
 mod spl_metadata;
-mod spl_support;
+pub(crate) mod spl_support;
 mod spl_lowering;
 
 use metadata::*;

@@ -96,8 +96,8 @@ fn spl_object_storage_methods() -> Vec<ClassMethod> {
         method_with_body("getHash", vec![param("object", named_type("object"))], Some(TypeExpr::Str), get_hash_body()),
         method_with_body("serialize", Vec::new(), Some(TypeExpr::Str), return_body(string_expr(""))),
         method_with_body("unserialize", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Void), construct_body()),
-        method_with_body("__serialize", Vec::new(), Some(array_type()), serialize_array_body()),
-        method_with_body("__unserialize", vec![param("data", array_type())], Some(TypeExpr::Void), unserialize_array_body()),
+        method_with_body("__serialize", Vec::new(), Some(mixed_type()), serialize_array_body()),
+        method_with_body("__unserialize", vec![param("data", mixed_type())], Some(TypeExpr::Void), unserialize_array_body()),
         method_with_body("__debugInfo", Vec::new(), Some(array_type()), debug_info_body()),
         protected_method_with_body(
             "__elephcIndexOf",

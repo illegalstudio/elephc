@@ -218,7 +218,7 @@ fn spl_doubly_linked_list_methods() -> Vec<ClassMethod> {
         method_with_body(
             "__serialize",
             Vec::new(),
-            Some(array_type()),
+            Some(mixed_type()),
             dll_serialize_array_body(),
         ),
         method_with_body(
@@ -257,7 +257,7 @@ fn spl_fixed_array_methods() -> Vec<ClassMethod> {
         method_with_body(
             "__serialize",
             Vec::new(),
-            Some(array_type()),
+            Some(mixed_type()),
             vec![return_stmt(method_call(this_expr(), "toArray", Vec::new()))],
         ),
         method("__unserialize", vec![param("data", array_type())], Some(TypeExpr::Void)),
