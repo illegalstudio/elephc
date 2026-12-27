@@ -4,7 +4,7 @@ set -euo pipefail
 probe() {
     local expected=$1 source=$2 crate=${3:-elephc_memoir} output
     if output=$("$MEMOIR_DRIVER" rustc --crate-name "$crate" --edition=2024 -Awarnings \
-        --crate-type lib --emit metadata=- -Zmir-opt-level=0 - <<< "$source" 2>&1 >/dev/null); then
+        --crate-type lib -C "panic=${PROBE_PANIC:-unwind}" --emit metadata=- -Zmir-opt-level=0 - <<< "$source" 2>&1 >/dev/null); then
         [[ "$expected" == pass ]] && return 0
     elif [[ "$expected" != pass && "$output" == *"error: [memoir-$expected"* ]]; then
         return 0
@@ -72,3 +72,35 @@ probe unknown "$helpers fn maybe(p:*mut u8,b:bool){if b{panic!()}retire(p)}fn f(
 probe pass "$helpers fn maybe(p:*mut u8,b:bool){retire(p);if b{panic!()}}fn f(b:bool){maybe(make(),b)}"
 probe 'mir] double' "$helpers fn f(){let p=make();let mut s=(p,);let r=&mut s;retire(r.0);retire(p)}"
 probe pass "$helpers fn f(b:bool){let p=make();let mut cb:fn(*mut u8)=retire;if b{cb=retire}cb(p)}"
+# The inventory must reject even a new ABI that uses no known allocator.
+MEMOIR_REPORT=default probe inventory 'unsafe extern "C"{fn custom(x:*mut u8);} pub unsafe fn f(p:*mut u8){custom(p)}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub unsafe fn f(p:*const u8)->u8{*p}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub fn f(cb:extern "C" fn(*mut u8),p:*mut u8){cb(p)}' unreviewed
+probe unknown "$helpers unsafe fn f(out:*mut *mut u8){let p=make();*out=p;retire(p)}"
+probe unknown "$helpers fn f(){let p=make();let _=std::hint::black_box(&p);retire(p)}"
+for take in 'pop().unwrap()' 'remove(0)' 'swap_remove(0)'; do
+    trace="let mut v=Vec::with_capacity(2);let p=make();v.push(p);let q=v.$take;"
+    probe pass "$helpers fn f(){$trace retire(q)}"
+    probe 'mir] double' "$helpers fn f(){$trace retire(q);retire(p)}"
+    probe 'mir] unreleased' "$helpers fn f(){$trace}"
+done
+for map in HashMap BTreeMap; do
+    trace="let mut m=std::collections::$map::new();let p=make();let k=5u8;m.insert(k,p);let q=m.remove(&k).unwrap();"
+    # Isolate normal return from the allocation unwind edge tested separately.
+    PROBE_PANIC=abort probe pass "$helpers fn f(){$trace retire(q)}"
+    PROBE_PANIC=abort probe 'mir] double' "$helpers fn f(){$trace retire(q);retire(p)}"
+    probe 'mir] unreleased' "$helpers fn f(){$trace retire(q)}"
+done
+for offset in wrapping_add wrapping_sub wrapping_byte_add; do
+    probe pass "$helpers fn f(){let p=make();retire(p.$offset(0))}"
+    probe 'mir] release through' "$helpers fn f(){let p=make();retire(p.$offset(1))}"
+    probe 'mir] use after' "$helpers fn f(){let p=make();let q=p.$offset(1);retire(p);unsafe{*q=2}}"
+done
+probe pass "$helpers fn f(){let p=make();retire(p.wrapping_add(2).wrapping_sub(2))}"
+probe pass "$helpers fn f(){let p=make();let q=p.cast::<u32>().wrapping_add(1);retire(q.cast::<u8>().wrapping_sub(4))}"
+probe 'mir] release through' "$helpers fn f(){let p=make();let q=p.cast::<u32>().wrapping_add(1);retire(q.cast::<u8>().wrapping_sub(1))}"
+MEMOIR_REPORT=default probe inventory 'pub extern "C" fn transfer(handle:usize)->usize{handle}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub fn f(x:&mut u8){let _=&raw mut *x;}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub unsafe fn f(x:std::mem::MaybeUninit<u8>)->u8{x.assume_init()}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub fn f(){let _=std::mem::ManuallyDrop::new(String::new());}' unreviewed
+MEMOIR_REPORT=default probe inventory 'pub unsafe fn f(){std::arch::asm!("nop")}' unreviewed

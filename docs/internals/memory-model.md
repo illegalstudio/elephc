@@ -268,9 +268,48 @@ scripts/ci/memoir-audit/semantic/check.sh
 scripts/ci/memoir-audit/semantic/runtime.sh
 ```
 
+### Independent native memory inventory
+
+Before selecting MIR bodies, the driver inventories expanded Rust expressions
+and ABI signatures in each active library. `inventory.tsv` keys each row by
+feature variant, crate, caller, operation and resolved target. Counts must
+match exactly. Review additions and removals together, including changes
+inside closures and macro expansions. Regenerating a baseline without
+review would hide unexpected ownership changes. Run
+`MEMOIR_PRINT=1 scripts/ci/memoir-audit/semantic/check.sh` to print the
+observed rows alongside diagnostics. The same checks still run.
+
+The inventory includes raw borrows, dereferences, casts, inline assembly,
+unsafe function references, raw conversion primitives, foreign function
+values, callback invocations
+and native entry points. ABI shapes use `r` for constant pointers, `w` for
+mutable pointers and `-` for other arguments. These describe Rust types,
+not permission to mutate memory. A pointer result is marked `ptr`.
+Scalar boundaries are included to keep integer handles visible. Two
+compiler-generated patterns are excluded, the internal format argument
+constructor and argument-free inventory registration constructors,
+including their call to `inventory::ErasedNode::submit`.
+
+Each native row requires a role. Acquisition, retirement and transfer
+describe an ownership transition. Borrow, runtime-cell, callback and
+adapter describe the responsible interface. Scalar and handle distinguish
+non-pointer operations. These rows are review contracts, not evidence that
+an external implementation honors them. The driver also applies executable
+MIR rules to the protocols below. Ordinary safe Rust allocations managed
+entirely by RAII are outside the inventory.
+
+### Ownership flow and runtime verification
+
 The driver follows raw Box and opaque handle publication through MIR copies,
 casts, local references, tuple and struct fields, enum payloads and known
-array indices. Each path maintains its own bindings. Copying an aggregate
+array indices. Local vectors support push, pop, remove and swap-remove.
+Hash maps and B-tree maps support insertion and removal with known scalar
+keys. A container of raw pointers cannot discharge ownership by dropping.
+The checker follows the normal transfer separately from allocation unwind
+paths. An owner written through a foreign output slot requires review.
+Pointer offset operations preserve allocation identity for use-after-release
+checks. Retirement through an interior or unproven offset is rejected.
+Each path maintains its own bindings. Copying an aggregate
 copies its tracked fields, while overwriting a field invalidates that field
 and its descendants. Known function pointers, closure arguments and captures
 participate in call summaries. Rust resolves trait calls when the receiver
@@ -293,11 +332,15 @@ changing a floor when a function moves or a protocol changes.
 
 A verified site passed the modeled checks on the explored paths. The
 inventory covers the selected ownership protocols, not every memory access.
-Arbitrary heap containers, pointer arithmetic, external code and unknown
+Arbitrary heap containers, complex pointer arithmetic, external code and unknown
 dispatch targets can still hide aliases outside the model. The driver
 runs only during the audit. Separate Miri and AddressSanitizer runs exercise
 the opaque owner tests, including generated sequences of registration,
-republication and retirement. Instrumented objects stay in an isolated
+republication and retirement. A seeded trace generator moves owners between
+a vector, a map and the foreign release callback, checks live counts at
+each step and alternates normal return with unwinding. To reproduce a trace
+set `MEMOIR_FUZZ_SEED` to its starting seed for the native test.
+Instrumented objects stay in an isolated
 target directory.
 
 The `memoir_flow` library tests check the call operand guard stack across
@@ -306,7 +349,9 @@ a branching EIR fixture before and after optimization. They also trace
 publication or close on all supported targets. The assembly worklist visits
 both unlink paths and the backward search loop, keeping register and stack
 state separate at branches. Mutations corrupt the saved handle on the slow
-path as well as the final reload. These focused checks cover
+path as well as the final reload. Additional instruction sequence tests
+check table removal before `pclose`, fiber stack mapping and publication,
+and both zero guards before `munmap`. These focused checks cover
 specific protocols. They do not model arbitrary assembly or all EIR programs.
 
 When changing a lifetime, review each affected backend and exit before

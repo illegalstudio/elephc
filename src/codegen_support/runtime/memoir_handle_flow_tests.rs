@@ -262,3 +262,145 @@ fn memoir_flow_handles() {
         }
     }
 }
+
+/// Require an uninterrupted data dependency at a native ownership boundary.
+fn sequence(lines: &[String], expected: &[&str]) -> bool {
+    lines.windows(expected.len()).any(|window| window == expected)
+}
+
+/// Verify that a FILE pointer is removed from the descriptor table before libc receives it.
+fn takes_popen(lines: &[String], x86: bool) -> bool {
+    let transfer: &[&str] = if x86 {
+        &[
+            "mov r10, QWORD PTR [r9]",
+            "mov QWORD PTR [r9], 0",
+            "test r10, r10",
+            "jz __rt_pclose_plain_x86",
+            "mov rdi, r10",
+            "call pclose",
+        ]
+    } else {
+        &[
+            "ldr x10, [x9]",
+            "str xzr, [x9]",
+            "cbz x10, __rt_pclose_plain",
+            "mov x0, x10",
+            "bl pclose",
+        ]
+    };
+    sequence(lines, transfer) && lines.iter().filter(|l| l.ends_with(" pclose")).count() == 1
+}
+
+/// Check mapping provenance, publication of the mapping length and both unmap guards.
+fn fiber_mapping(lines: &[String], x86: bool) -> bool {
+    (if x86 {
+        sequence(
+            lines,
+            &[
+                "call mmap",
+                "cmp rax, -1",
+                "je __rt_fiber_alloc_stack_fail",
+                "mov r14, rax",
+                "mov rdi, r14",
+            ],
+        ) && sequence(
+            lines,
+            &[
+                "call mprotect",
+                "lea rdx, [r14 + r13]",
+                "and rdx, -16",
+                "mov rax, r14",
+                "mov rcx, r13",
+            ],
+        ) && sequence(
+            lines,
+            &[
+                "test rdi, rdi",
+                "jz __rt_fiber_free_stack_done",
+                "test rsi, rsi",
+                "jz __rt_fiber_free_stack_done",
+                "push rbp",
+                "mov rbp, rsp",
+                "call munmap",
+            ],
+        )
+    } else {
+        sequence(
+            lines,
+            &[
+                "bl mmap",
+                "cmn x0, #1",
+                "b.eq __rt_fiber_alloc_stack_fail",
+                "mov x21, x0",
+            ],
+        ) && sequence(
+            lines,
+            &[
+                "bl mprotect",
+                "add x1, x21, x20",
+                "and x1, x1, #-16",
+                "mov x0, x21",
+                "mov x2, x20",
+            ],
+        ) && sequence(
+            lines,
+            &[
+                "cbz x0, __rt_fiber_free_stack_done",
+                "cbz x1, __rt_fiber_free_stack_done",
+                "stp x29, x30, [sp, #-16]!",
+                "bl munmap",
+            ],
+        )
+    }) && lines.iter().filter(|l| l.ends_with(" munmap")).count() == 1
+}
+
+/// Mutate release, publication and mapping independently on every target.
+#[test]
+fn memoir_native_retirements() {
+    for name in [
+        "linux-x86_64",
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+    ] {
+        let x86 = name.ends_with("x86_64");
+        let mut emitter = Emitter::new(Target::parse(name).unwrap());
+        super::io::emit_pclose(&mut emitter);
+        elephc_memoir::stacks::emit_fiber_alloc_stack(&mut emitter);
+        elephc_memoir::stacks::emit_fiber_free_stack(&mut emitter);
+        let asm = emitter.output();
+        let lines: Vec<_> = asm
+            .lines()
+            .map(|l| {
+                l.split("//")
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .replace('\t', " ")
+                    .replace("bl _", "bl ")
+            })
+            .filter(|l| !l.is_empty())
+            .collect();
+        assert!(takes_popen(&lines, x86), "{name} {asm}");
+        assert!(fiber_mapping(&lines, x86), "{name} {asm}");
+        for (index, line) in lines.iter().enumerate() {
+            let take =
+                line == if x86 {
+                    "mov QWORD PTR [r9], 0"
+                } else {
+                    "str xzr, [x9]"
+                } && lines
+                    .get(index + 1)
+                    .is_some_and(|s| s == "test r10, r10" || s == "cbz x10, __rt_pclose_plain");
+            if take || line.ends_with(" munmap") || line.ends_with(" mprotect") || line.ends_with(" mmap") {
+                let mut broken = lines.clone();
+                broken[index] = "nop".into();
+                assert!(
+                    !(takes_popen(&broken, x86) && fiber_mapping(&broken, x86)),
+                    "{name} {line}"
+                );
+            }
+        }
+    }
+}

@@ -24,6 +24,9 @@ impl Slot {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) enum Fact {
     Owner(Origin),
+    Interior(Origin, Option<i128>),
+    Sequence(Vec<Origin>, usize),
+    Map(BTreeMap<u128, Origin>),
     Address(Slot),
     Function(DefId),
     Concrete(DefId),
@@ -60,7 +63,9 @@ impl State {
                 }
                 ProjectionElem::Deref => match self.bindings.get(&key) {
                     Some(Fact::Address(target)) => key = target.clone(),
-                    Some(Fact::Owner(o)) if self.retired.contains(o) => return Err("use after release"),
+                    Some(Fact::Owner(o) | Fact::Interior(o, _)) if self.retired.contains(o) => {
+                        return Err("use after release");
+                    }
                     _ => key = key.field(usize::MAX),
                 },
                 _ => return Err("unsupported projection"),
@@ -154,14 +159,41 @@ impl State {
                     updates.push((target.clone(), Fact::Function(def)));
                 }
             }
-            Rvalue::BinaryOp(_, pair) => {
-                for op in [&pair.0, &pair.1] {
-                    if let Some(p) = op.place() {
-                        self.slot(p)?;
+            Rvalue::BinaryOp(op, pair) => {
+                for operand in [&pair.0, &pair.1] {
+                    if let Some(p) = operand.place() {
+                        let key = self.slot(p)?;
+                        if let Some(Fact::Owner(o) | Fact::Interior(o, _)) = self.bindings.get(&key)
+                            && matches!(
+                                op,
+                                BinOp::Offset
+                                    | BinOp::Add
+                                    | BinOp::Sub
+                                    | BinOp::AddWithOverflow
+                                    | BinOp::SubWithOverflow
+                            )
+                        {
+                            let slot = if matches!(op, BinOp::AddWithOverflow | BinOp::SubWithOverflow) {
+                                target.field(0)
+                            } else {
+                                target.clone()
+                            };
+                            updates.push((slot, Fact::Interior(*o, None)));
+                        }
                     }
                 }
             }
             _ => {}
+        }
+        if target.1.contains(&usize::MAX)
+            && updates.iter().any(|(_, v)| {
+                matches!(
+                    v,
+                    Fact::Owner(_) | Fact::Interior(..) | Fact::Sequence(..) | Fact::Map(_)
+                )
+            })
+        {
+            return Err("owner escapes through a foreign slot");
         }
         self.clear(&target);
         self.bindings.extend(updates);
@@ -170,8 +202,21 @@ impl State {
 
     /// Test whether a call carries a tracked owner, directly or inside a wrapper.
     pub fn carries(&self, base: &Slot) -> bool {
-        self.bindings
-            .iter()
-            .any(|(key, value)| key.within(base) && matches!(value, Fact::Owner(_)))
+        self.bindings.iter().any(|(key, value)| {
+            key.within(base)
+                && match value {
+                    Fact::Owner(_) | Fact::Interior(..) => true,
+                    Fact::Address(other) => self.bindings.iter().any(|(k, f)| {
+                        k.within(other)
+                            && matches!(
+                                f,
+                                Fact::Owner(_) | Fact::Interior(..) | Fact::Sequence(..) | Fact::Map(_)
+                            )
+                    }),
+                    Fact::Sequence(v, _) => !v.is_empty(),
+                    Fact::Map(v) => !v.is_empty(),
+                    _ => false,
+                }
+        })
     }
 }

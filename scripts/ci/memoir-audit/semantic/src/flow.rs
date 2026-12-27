@@ -7,6 +7,7 @@ use rustc_middle::{mir::*, ty::TyCtxt};
 use rustc_span::Span;
 mod coverage;
 mod places;
+mod transfers;
 use coverage::Coverage;
 use places::{Fact, Slot};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -312,6 +313,65 @@ fn analyze(
                         callee = Some(instance.def_id());
                     }
                 }
+                if let Some(def) = callee
+                    && let Some(normal) = target
+                    && (!state.live.is_empty()
+                        || !state.retired.is_empty()
+                        || keys.iter().flatten().any(|k| state.carries(k))
+                        || tcx
+                            .opt_item_name(def)
+                            .is_some_and(|s| s.as_str() == "with_capacity"))
+                {
+                    let numbers = args
+                        .iter()
+                        .zip(&keys)
+                        .map(|(arg, key)| match &arg.node {
+                            Operand::Constant(c) => c.const_.try_to_scalar_int().map(|n| n.to_bits(n.size())),
+                            _ => match state.bindings.get(key.as_ref()?) {
+                                Some(Fact::Number(n)) => Some(*n),
+                                _ => None,
+                            },
+                        })
+                        .collect::<Vec<_>>();
+                    let mut out = state.clone();
+                    let stride = if let Some(arg) = args.first()
+                        && let rustc_middle::ty::RawPtr(ty, _) = arg.node.ty(&body.local_decls, tcx).kind()
+                    {
+                        let env = rustc_middle::ty::TypingEnv::post_analysis(tcx, id);
+                        tcx.layout_of(env.as_query_input(*ty))
+                            .ok()
+                            .map(|layout| layout.size.bytes() as i128)
+                    } else {
+                        None
+                    };
+                    match out.transfer(tcx, def, &keys, &numbers, *destination, stride) {
+                        Ok(Some(may_unwind)) => {
+                            if let Some(c) = coverage.as_deref_mut() {
+                                c.record(id, span);
+                            }
+                            pending.push((*normal, out));
+                            if may_unwind {
+                                if !state.live.is_empty()
+                                    && matches!(term.unwind(), Some(UnwindAction::Continue))
+                                    && let Some(c) = coverage.as_deref_mut()
+                                {
+                                    c.gap(tcx, id, span, "live owner across collection unwind");
+                                }
+                                for next in term.successors().filter(|n| n != normal) {
+                                    pending.push((next, state.clone()));
+                                }
+                            }
+                            continue;
+                        }
+                        Err("use after release") => error(span, "use after release"),
+                        Err(reason) => {
+                            if let Some(c) = coverage.as_deref_mut() {
+                                c.gap(tcx, id, span, reason);
+                            }
+                        }
+                        Ok(None) => {}
+                    }
+                }
                 let effect = callee.and_then(|def| effects.get(&def));
                 let actual = |i: usize| {
                     if closure && i > 0 {
@@ -337,6 +397,13 @@ fn analyze(
                     .filter(|o| !state.retired.contains(o))
                     .collect::<Vec<_>>();
                 if let Some(e) = effect {
+                    for &i in &e.consumes {
+                        if let Some(Some(k)) = keys.get(i)
+                            && matches!(state.bindings.get(k), Some(Fact::Interior(..)))
+                        {
+                            error(span, "release through non-base or unknown offset");
+                        }
+                    }
                     for &i in &e.borrows {
                         if actual(i).is_some_and(|o| state.retired.contains(&o)) {
                             error(span, "borrow after release");

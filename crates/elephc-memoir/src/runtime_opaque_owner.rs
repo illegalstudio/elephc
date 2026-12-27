@@ -166,6 +166,71 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 128);
     }
 
+    /// Reclaim a published probe through the external cleanup callback.
+    unsafe extern "C" fn retire_probe(pointer: *mut DropProbe) {
+        drop(unsafe { reclaim(pointer) });
+    }
+
+    /// Replay one byte-driven sequence and check its independent live-owner count.
+    fn fuzz_trace(seed: u64, unwind: bool) {
+        use crate::runtime_foreign_owner::ForeignOpaqueOwner;
+        let drops = Arc::new(AtomicUsize::new(0));
+        let created = AtomicUsize::new(0);
+        let result = std::panic::catch_unwind(|| {
+            let mut queue = Vec::new();
+            let mut slots = std::collections::BTreeMap::new();
+            let mut state = seed;
+            for step in 0..64 {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let key = (state >> 8) & 7;
+                match state & 7 {
+                    0..=2 => {
+                        let p = publish_new(DropProbe(drops.clone()));
+                        created.fetch_add(1, Ordering::SeqCst);
+                        queue.push(ForeignOpaqueOwner::new(p, retire_probe).unwrap());
+                    }
+                    3 if !queue.is_empty() => {
+                        slots.insert(key, queue.swap_remove(key as usize % queue.len()));
+                    }
+                    4 => {
+                        if let Some(owner) = slots.remove(&key) { queue.push(owner); }
+                    }
+                    5 => {
+                        if let Some(owner) = queue.pop() {
+                            let ptr = owner.into_raw();
+                            let original = unsafe { reclaim(ptr) }.unwrap();
+                            let restored = publish(original);
+                            assert_eq!(restored, ptr);
+                            queue.push(ForeignOpaqueOwner::new(restored, retire_probe).unwrap());
+                        }
+                    }
+                    6 => drop(queue.pop()),
+                    _ => drop(slots.remove(&key)),
+                }
+                assert_eq!(created.load(Ordering::SeqCst), drops.load(Ordering::SeqCst) + queue.len() + slots.len(),
+                    "seed {seed}, step {step}");
+            }
+            if unwind { std::panic::resume_unwind(Box::new(seed)); }
+        });
+        if unwind {
+            assert_eq!(result.unwrap_err().downcast_ref::<u64>(), Some(&seed));
+        } else {
+            result.unwrap();
+        }
+        assert_eq!(created.load(Ordering::SeqCst), drops.load(Ordering::SeqCst), "seed {seed}");
+    }
+
+    /// Run deterministic seeds under both interpreters and allow exact local reproduction.
+    #[test]
+    fn foreign_owner_fuzz_traces() {
+        let start = std::env::var("MEMOIR_FUZZ_SEED").map_or(1, |s| s.parse::<u64>().unwrap());
+        for i in 0..if cfg!(miri) { 4 } else { 512 } {
+            fuzz_trace(start.wrapping_add(i), i % 2 == 0);
+        }
+    }
+
     /// A null ABI handle does not fabricate an owner.
     #[test]
     fn null_pointer_has_no_owner() {
