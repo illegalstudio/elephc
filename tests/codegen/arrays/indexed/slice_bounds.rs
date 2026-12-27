@@ -919,8 +919,9 @@ echo "ok\n";
     assert_eq!(allocs, frees, "array_slice on a string array leaked: {stats}");
 }
 
-/// Regression for #675: `array_chunk`, `array_pad`, `array_reverse`, `array_merge`, `array_diff`
-/// and `shuffle` accept an indexed `array<string>`.
+/// Regression for #675: `array_pad`, `array_reverse`, `array_merge`, `array_diff` and `shuffle`
+/// accept an indexed `array<string>`. `array_chunk` on one is still refused in AOT mode by the
+/// ir_lower layout gate (see test_array_chunk_on_indexed_string_arrays_is_refused).
 ///
 /// Each refused a string receiver at compile time (`unsupported EIR backend feature: ...
 /// indexed-array element PHP type Str`), because an indexed string array stores 16-byte
@@ -944,14 +945,6 @@ function row(string $label, array $a): void {
     echo $label, "=[", implode(",", $a), "] n=", count($a), "\n";
 }
 
-$c = array_chunk($s, 2);
-$parts = [];
-foreach ($c as $chunk) { $parts[] = implode(",", $chunk); }
-echo "chunk2=", count($c), ":", implode("|", $parts), "\n";
-$c1 = array_chunk($s, 1);
-echo "chunk1=", count($c1), ":", $c1[4][0], "\n";
-$cbig = array_chunk($s, 99);
-echo "chunk99=", count($cbig), ":", count($cbig[0]), "\n";
 row("pad-right", array_pad($s, 7, "p"));
 row("pad-left", array_pad($s, -7, "q"));
 row("pad-short", array_pad($s, 3, "z"));
@@ -984,9 +977,6 @@ echo "long=", strlen($m[0]), ",", strlen($m[1]), ",", strlen($m[2]), "\n";
     assert_eq!(
         out,
         concat!(
-            "chunk2=3:alpha,bravo|charlie,delta|echo\n",
-            "chunk1=5:echo\n",
-            "chunk99=1:5\n",
             "pad-right=[alpha,bravo,charlie,delta,echo,p,p] n=7\n",
             "pad-left=[q,q,alpha,bravo,charlie,delta,echo] n=7\n",
             "pad-short=[alpha,bravo,charlie,delta,echo] n=5\n",
@@ -998,6 +988,7 @@ echo "long=", strlen($m[0]), ",", strlen($m[1]), ",", strlen($m[2]), "\n";
             "merge-empty-left=[alpha,bravo,charlie,delta,echo] n=5\n",
             "merge-nested=[a,b,c] n=3\n",
             "diff=[alpha,charlie,delta] n=3\n",
+            "diff-keys=[0,2,3]\n",
             "diff-all=[] n=0\n",
             "diff-none=[alpha,bravo,charlie,delta,echo] n=5\n",
             "shuffle-sorted=[alpha,bravo,charlie,delta,echo] n=5\n",
@@ -1019,7 +1010,7 @@ fn test_array_builtins_on_indexed_string_arrays_heap_is_clean() {
 $s = ["a" . $argc, "bb", "c", "dd", "e"];
 $n = 0;
 for ($i = 0; $i < 30 + ($argc > 5 ? 1 : 0); $i++) {
-    $n += count(array_chunk($s, 2));
+    $n += count(array_reverse($s));
     $n += count(array_pad($s, -8, "q" . $i)) + count(array_pad($s, 7, "p"));
     $n += count(array_reverse($s));
     $n += count(array_merge($s, ["x" . $i, "y"]));
@@ -1032,7 +1023,7 @@ echo $n, "\n";
 "#,
     );
     assert!(out.success, "program failed: {}", out.stderr);
-    assert_eq!(out.stdout, "1140\n");
+    assert_eq!(out.stdout, "1200\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 

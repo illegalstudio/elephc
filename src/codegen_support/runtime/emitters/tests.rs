@@ -817,6 +817,9 @@ fn runtime_raise_sites_initialize_the_whole_throwable_payload() {
         }
         assert!(faults.is_empty(), "{}", faults.join("\n\n"));
         assert!(sites > 20, "{name}: only {sites} raise sites were recognized");
+    }
+}
+
 /// The five string-array helpers behind `array_reverse`, `array_merge`, `array_pad`,
 /// `array_chunk` and `shuffle` are emitted for EVERY supported target (`array_diff` is
 /// key-preserving on main through the hash set-operation path and needs no `_str` twin).
