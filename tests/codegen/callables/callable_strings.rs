@@ -375,3 +375,26 @@ echo $r;
     assert_eq!(out.stdout, "QA,ZB|XiM|CbA|qq|zz", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A function name only known at run time that names no function throws PHP's `Error`, with the
+/// name as the caller wrote it, and the program goes on.
+#[test]
+fn test_calling_an_unknown_function_by_name_throws() {
+    let out = compile_and_run(
+        r#"<?php
+function call(string $name, ...$args) {
+    try { return $name(...$args); } catch (Error $e) { return get_class($e) . ':' . $e->getMessage(); }
+}
+function add_one(int $n): int { return $n + 1; }
+function expression(string $prefix) {
+    try { return ($prefix . '_one')(1); } catch (Error $e) { return $e->getMessage(); }
+}
+echo call('str' . 'len', 'abc'), call('no_such_' . $argc), "\n", call('App\Missing' . $argc);
+echo "\n", expression('add'), "|", expression('nothing_' . $argc);
+"#,
+    );
+    assert_eq!(
+        out,
+        "3Error:Call to undefined function no_such_1()\nError:Call to undefined function App\\Missing1()\n2|Call to undefined function nothing_1_one()"
+    );
+}

@@ -953,9 +953,15 @@ keys do not), and `unserialize()` rebuilds them as a single shared instance so `
 identity is preserved. This is the same machinery used to persist `Phar` global metadata
 (see [Streams](streams.md)).
 
-**Limitations:** a cyclic reference *inside an object's own properties* resolves to
-`null` on `unserialize()` (serialization itself handles cycles correctly), and the
-deprecated `Serializable` interface (`C:` wire form) is not supported.
+`unserialize()` also rebuilds PHP references from `R:<index>;`: the value at that index and the
+place holding the `R:` share one reference, so a write through either is seen by both. This works
+for array entries, `stdClass` properties and untyped or `mixed` properties, including an object
+that references itself from its own properties, and `serialize()` writes the `R:` again. A typed
+property receives a copy of the value. `unset()` of a bound property removes that property and
+leaves the other places their value. A repeated array key or property name replaces the earlier
+binding instead of writing through it, as in PHP.
+
+**Limitations:** the deprecated `Serializable` interface (`C:` wire form) is not supported.
 
 ## Regex
 

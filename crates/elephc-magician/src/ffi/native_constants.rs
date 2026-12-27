@@ -22,9 +22,10 @@ use super::native_methods::native_callable_array_default;
 use super::util::abi_name_to_string;
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
 use crate::context::{
-    EvalNativeGlobalConstant, EvalNativeUserConstant, NativeCallableArrayDefaultElement,
+    EvalNativeDefine, EvalNativeGlobalConstant, EvalNativeUserConstant, NativeCallableArrayDefaultElement,
     NativeCallableDefault,
 };
+use crate::value::RuntimeCell;
 
 const NATIVE_CONSTANT_NULL: u64 = 0;
 const NATIVE_CONSTANT_BOOL: u64 = 1;
@@ -102,6 +103,38 @@ pub unsafe extern "C" fn __elephc_eval_register_native_user_constant_array(
 ) -> i32 {
     let status = std::panic::catch_unwind(|| unsafe {
         register_native_user_constant_array_inner(ctx, name_ptr, name_len, spec_ptr, spec_len)
+    })
+    .unwrap_or(0);
+    unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }
+}
+
+/// Registers the storage of one compiled `define()` for eval lookup and introspection.
+///
+/// The constant exists in eval once the flag at `flag` is nonzero, with the value boxed at `cell`.
+///
+/// # Safety
+/// `ctx` must be a valid eval context handle and the name readable for `name_len` bytes. `flag`
+/// and `cell` must be program symbols, with a live boxed value at `cell` while the flag is set.
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_register_native_define(
+    ctx: *mut ElephcEvalContext,
+    name_ptr: *const u8,
+    name_len: u64,
+    flag: *const u64,
+    cell: *const *mut RuntimeCell,
+) -> i32 {
+    let status = std::panic::catch_unwind(|| unsafe {
+        let Some(context) = ctx.as_mut() else {
+            return 0;
+        };
+        if context.abi_version() != ABI_VERSION || flag.is_null() || cell.is_null() {
+            return 0;
+        }
+        let Ok(name) = abi_name_to_string(name_ptr, name_len) else {
+            return 0;
+        };
+        let define = EvalNativeUserConstant::Define(EvalNativeDefine::new(flag, cell));
+        i32::from(context.define_native_user_constant(&name, define))
     })
     .unwrap_or(0);
     unsafe { crate::ffi::native_catalog::record_registration_result(ctx, status) }

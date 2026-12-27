@@ -530,6 +530,19 @@ pub(crate) fn startup_time_limit_seconds() -> i64 {
     time_limit_seconds(&startup_max_execution_time())
 }
 
+/// The nesting `unserialize()` must accept for the fields a `max_input_nesting_level` above
+/// its default of 512 lets a request carry, or `None` when that default already covers them.
+/// The margin counts the arrays around the fields; the ceiling keeps the decoder, which
+/// recurses, inside the main stack.
+pub(crate) fn startup_unserialize_depth_limit() -> Option<i64> {
+    let level = ini_overrides()
+        .into_iter()
+        .rev()
+        .find(|(key, _)| key.eq_ignore_ascii_case("max_input_nesting_level"))
+        .map(|(_, value)| crate::opcache::directives::parse_ini_quantity(&value).0)?;
+    (level > 504).then(|| level.saturating_add(8).min(16384))
+}
+
 /// Reads `max_execution_time` the way php-src's `OnUpdateTimeout` and `zend_set_timeout_ex()`
 /// do: `strtol()` (leading spaces, an optional sign, then decimal digits), and a negative value
 /// or one above 999999999 arms no timer.

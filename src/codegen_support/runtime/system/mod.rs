@@ -161,7 +161,7 @@ pub(crate) use json_throw_error::emit_json_throw_error;
 pub(crate) use match_unhandled::emit_match_unhandled;
 pub(crate) use sigpipe::emit_ignore_sigpipe;
 pub(crate) use stack_guard::{
-    emit_stack_limit_init, emit_stack_overflow, STACK_GUARD_RESERVE_BYTES,
+    emit_stack_limit_init, STACK_GUARD_RESERVE_BYTES,
     STACK_LIMIT_MAIN_SYMBOL, STACK_LIMIT_SYMBOL,
 };
 pub(crate) use microtime::emit_microtime;
@@ -189,7 +189,9 @@ pub(crate) use preg_strip::emit_preg_strip;
 pub(crate) use regex_locale::emit_prepare_regex_locale;
 pub(crate) use serialize::emit_serialize;
 pub(crate) use shell_exec::emit_shell_exec;
-pub(crate) use startup_locale::{emit_startup_locale, emit_startup_locale_call, C_UTF8_LOCALE_NAME};
+pub(crate) use startup_locale::{
+    emit_request_locale_reset, emit_startup_locale, emit_startup_locale_call, C_UTF8_LOCALE_NAME,
+};
 pub(crate) use strtotime::emit_strtotime;
 pub(crate) use strtotime::emit_strtotime_data;
 pub(crate) use strtotime::STRTOTIME_ISO_PAD_BUF_LEN;

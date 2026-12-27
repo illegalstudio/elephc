@@ -11,12 +11,13 @@
 //! - Compiled code publishes its own position before each call, so interpreted code restores
 //!   the previous one whenever it returns, and republishes its own after calling out.
 //! - The runtime keeps the published file pointer (`headers_sent()` reports it later), so file
-//!   names are interned for the life of the process. Each kept name stays charged against
+//!   names are interned until the web request that used them ends. A command line program
+//!   keeps them for the life of the process. Each kept name stays charged against
 //!   `memory_limit`: nested `eval()` calls build ever longer ones.
 //! - Unit tests have no generated runtime, so they keep the position in a thread local.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard};
 
 use elephc_memory_contract::Charge;
 
@@ -160,37 +161,52 @@ pub(crate) fn set_line(line: i64) -> i64 {
     previous
 }
 
-/// The kept file names, each with the charge that accounts for it.
-type Files = HashMap<&'static str, Charge>;
+/// The kept file names, each with the allocation that backs it and the charge accounting for it.
+type Files = HashMap<&'static str, (*mut str, Charge)>;
 
-/// Locks the table of kept file names.
-fn files() -> MutexGuard<'static, Option<Files>> {
-    static FILES: Mutex<Option<Files>> = Mutex::new(None);
-    FILES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+thread_local! {
+    /// Interned file names of this thread.
+    static FILES: RefCell<Files> = RefCell::new(Files::new());
 }
 
-/// Returns a file name that lives as long as the process, or `None` for an empty name and
+/// Returns a file name that stays valid until the request ends, or `None` for an empty name and
 /// for one the host refused to charge.
 ///
-/// Each name is kept once and stays charged against `memory_limit`, with its table entry.
+/// Each name is kept once, and stays charged against `memory_limit` with its table entry. A nested `eval()` builds its name from its caller's line, so the set
+/// of names is not fixed: [`release_request_names`] returns them when a web request ends.
 pub(crate) fn intern(file: &str) -> Option<&'static str> {
     if file.is_empty() {
         return None;
     }
-    if let Some((known, _)) = files().as_ref().and_then(|files| files.get_key_value(file)) {
+    if let Some(known) = FILES.with(|files| files.borrow().get_key_value(file).map(|(name, _)| *name)) {
         return Some(known);
     }
-    // Charged outside the lock: past the limit this call ends the program, and whatever
+    // Charged outside the borrow: past the limit this call ends the program, and whatever
     // runs then may publish a position of its own. The table keeps up to two slots a name.
-    let charge = Charge::new(file.len() + 2 * std::mem::size_of::<(&str, Charge)>())?;
-    let mut files = files();
-    let files = files.get_or_insert_with(Files::new);
-    if let Some((known, _)) = files.get_key_value(file) {
-        return Some(known);
+    let charge = Charge::new(file.len() + 2 * std::mem::size_of::<(&str, *mut str, Charge)>())?;
+    FILES.with(|files| {
+        let allocation = Box::into_raw(file.to_owned().into_boxed_str());
+        // The allocation is freed only by `release_request_names`, once nothing reads it.
+        let name: &'static str = unsafe { &*allocation };
+        files.borrow_mut().insert(name, (allocation, charge));
+        Some(name)
+    })
+}
+
+/// Frees every interned name and unpublishes the one the runtime still points at.
+///
+/// # Safety
+/// No declaration, frame or runtime record that holds one of these names may be read again.
+pub(crate) unsafe fn release_request_names() {
+    let names = FILES.with(|files| std::mem::take(&mut *files.borrow_mut()));
+    let published = slots::load().0;
+    if names.keys().any(|name| name.as_ptr() == published) {
+        slots::store_file(std::ptr::null(), 0);
     }
-    let name: &'static str = Box::leak(file.to_owned().into_boxed_str());
-    files.insert(name, charge);
-    Some(name)
+    let allocations: Vec<(*mut str, Charge)> = names.into_values().collect();
+    for (allocation, _charge) in allocations {
+        drop(unsafe { Box::from_raw(allocation) });
+    }
 }
 
 /// Returns the current file as an interned name, for a declaration that remembers it.
@@ -226,6 +242,15 @@ mod tests {
         assert_eq!(DiagnosticSite::current().line(), 7);
     }
 
+    /// Releasing the request's names unpublishes an interned file and lets it be interned again.
+    #[test]
+    fn released_names_are_no_longer_published() {
+        enter_body(intern("/app/main.php(3) : eval()'d code"), 1);
+        unsafe { release_request_names() };
+        assert_eq!(DiagnosticSite::current().file(), None);
+        assert_eq!(intern("/app/main.php"), Some("/app/main.php"));
+    }
+
     /// Interning returns one address per name and refuses an empty one.
     #[test]
     fn interned_names_are_shared() {
@@ -236,7 +261,7 @@ mod tests {
     }
 
     /// A kept name stays charged against `memory_limit`, once however often it is interned,
-    /// and a name the host refuses is not kept.
+    /// until the request releases it, and a name the host refuses is not kept.
     #[test]
     fn interned_names_are_charged_once() {
         elephc_memory_contract::fake::reset();
@@ -249,6 +274,8 @@ mod tests {
         elephc_memory_contract::fake::set_limit(charged);
         assert_eq!(intern("/app/refused.php"), None);
         assert_eq!(elephc_memory_contract::fake::live(), charged);
+        unsafe { release_request_names() };
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
         elephc_memory_contract::fake::reset();
     }
 }

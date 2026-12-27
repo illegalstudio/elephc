@@ -385,6 +385,12 @@ impl ElephcEvalContext {
         self.abi_owner_count != 0
     }
 
+    /// Drops every ABI owner at once, when the request that held them is over.
+    pub(crate) fn forget_abi_owners(&mut self) {
+        self.abi_owner_count = 0;
+        self.teardown_active = false;
+    }
+
     /// Drops one opaque ABI owner and reports whether the heap context can be destroyed.
     pub(crate) fn release_abi_owner(&mut self) -> bool {
         if self.abi_owner_count == 0 {

@@ -255,9 +255,10 @@ pub(crate) fn read_request(reader: &mut impl Read) -> io::Result<HandlerRequest>
 pub(crate) unsafe fn write_response_start<'a>(
     fd: RawFd,
     status: u16,
-    headers: impl ExactSizeIterator<Item = (&'a str, &'a str)> + Clone,
+    headers: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 ) -> bool {
-    if headers.len() > MAX_HEADER_COUNT {
+    let count = headers.clone().count();
+    if count > MAX_HEADER_COUNT {
         return false;
     }
     let mut total = 0usize;
@@ -269,7 +270,7 @@ pub(crate) unsafe fn write_response_start<'a>(
     }
     if !write_all_fd(fd, &[RESPONSE_START])
         || !write_all_fd(fd, &status.to_be_bytes())
-        || !write_all_fd(fd, &(headers.len() as u32).to_be_bytes())
+        || !write_all_fd(fd, &(count as u32).to_be_bytes())
     {
         return false;
     }

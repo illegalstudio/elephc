@@ -19,9 +19,9 @@
 
 use crate::parser::ast::{BinOp, CastType, Expr, Stmt, TypeExpr};
 use crate::synthetic_class::{
-    e_binop, e_bool, e_call, e_cast, e_concat, e_concat_all, e_index, e_int, e_new_fq, e_not,
-    e_null, e_null_coalesce, e_str, e_ternary, e_var, function, s_assign, s_expr, s_for, s_if,
-    s_return, s_static, s_throw, t_mixed, t_nullable, t_union,
+    e_binop, e_bool, e_call, e_cast, e_concat, e_concat_all, e_index, e_int, e_neg, e_new_fq,
+    e_not, e_null, e_null_coalesce, e_str, e_ternary, e_var, function, s_assign, s_expr, s_for,
+    s_if, s_return, s_static, s_throw, t_mixed, t_nullable, t_union,
 };
 use crate::web_prelude::PhpVersion;
 
@@ -121,7 +121,7 @@ fn add_to_checksum() -> Stmt {
             "tail",
             e_call(
                 "substr",
-                vec![e_call("gzcompress", vec![e_var("pending"), e_int(0)]), e_int(-4)],
+                vec![e_call("gzcompress", vec![e_var("pending"), e_int(0)]), e_neg(e_int(4))],
             ),
         ),
         s_assign("size", modulo(e_call("strlen", vec![e_var("pending")]))),

@@ -40,7 +40,7 @@ use std::time::Instant;
 use super::file_io::{
     configured_session_file_path, lock_exclusive, open_session_file, parse_save_path,
 };
-use crate::multipart::extract_quoted;
+use crate::multipart::{extract_quoted, header_lines};
 
 /// Longest multipart boundary this tracker will follow, in bytes.
 ///
@@ -855,16 +855,12 @@ fn parse_part(seg: &[u8]) -> Option<(Vec<u8>, Option<Vec<u8>>, &[u8])> {
     let split = find(seg, b"\r\n\r\n")?;
     let header_bytes = &seg[..split];
     let content = &seg[split + 4..];
-    let headers = String::from_utf8_lossy(header_bytes);
     let mut name: Option<Vec<u8>> = None;
     let mut filename: Option<Vec<u8>> = None;
-    for line in headers.split("\r\n") {
-        if line
-            .to_ascii_lowercase()
-            .starts_with("content-disposition:")
-        {
-            name = extract_quoted(line, "name").map(|s| s.into_bytes());
-            filename = extract_quoted(line, "filename").map(|s| s.into_bytes());
+    for line in header_lines(header_bytes) {
+        if line.to_ascii_lowercase().starts_with(b"content-disposition:") {
+            name = extract_quoted(line, "name");
+            filename = extract_quoted(line, "filename");
         }
     }
     Some((name?, filename, content))
@@ -1128,7 +1124,7 @@ fn remove_entry_php_serialize(data: &[u8], full_key: &[u8]) -> Vec<u8> {
 
 /// Skips one complete PHP serialized value at `pos`, returning the position
 /// immediately after it (or `pos` on invalid/truncated input). Understands
-/// `N b i d s a O C`; recurses for arrays/objects. Never panics.
+/// `N b i d s a O C E r R`; recurses for arrays/objects. Never panics.
 fn skip_value(data: &[u8], pos: usize) -> usize {
     if pos >= data.len() {
         return pos;
@@ -1144,7 +1140,8 @@ fn skip_value(data: &[u8], pos: usize) -> usize {
         b'b' => scan_scalar(data, pos),
         b'i' => scan_scalar(data, pos),
         b'd' => scan_scalar(data, pos),
-        b's' => skip_string(data, pos),
+        b'r' | b'R' => scan_scalar(data, pos),
+        b's' | b'E' => skip_string(data, pos),
         b'a' => skip_collection(data, pos, false),
         b'O' => skip_collection(data, pos, true),
         b'C' => skip_custom(data, pos),

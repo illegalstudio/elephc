@@ -61,6 +61,14 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add r8, 1");                                           // next byte
     emitter.instruction("jmp __rt_obj_store_prop_cmp");                         // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // object pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // value box or reference cell
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // matched property row
+    emitter.instruction("call __rt_unser_prop_cell");                           // bind a reference cell or copy its value
+    emitter.instruction("test rax, rax");                                       // is a box left to store?
+    emitter.instruction("jz __rt_obj_store_prop_ret");                          // the property now shares the cell
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // store the resolved box
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
     // -- a null-only untyped slot has no storage for a value: drop it, but never as a dynamic property --
     emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the row pointer
     emitter.instruction("mov rax, QWORD PTR [rax + 24]");                       // row value tag and storage flags

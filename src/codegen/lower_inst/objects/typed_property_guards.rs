@@ -9,14 +9,14 @@
 
 use super::*;
 
-/// Returns whether an untyped fixed slot can carry the post-`unset()` marker.
+/// Returns whether an untyped slot can carry the post-`unset()` marker.
 ///
-/// Type checking widens only reachable untyped slots to boxed `Mixed`. Packed fields and
-/// reference-cell slots keep their distinct layouts and must never be interpreted this way.
+/// Type checking widens only reachable untyped slots to boxed `Mixed`. An inline slot keeps the
+/// marker in its high word and a reference slot in the low word of its cell, which `unset()`
+/// replaces with an uninitialized one. Packed fields keep their distinct layout.
 pub(super) fn slot_supports_untyped_unset_marker(slot: &PropertySlot) -> bool {
     !slot.is_declared
         && !slot.is_packed
-        && !slot.is_reference
         && slot.php_type.codegen_repr() == PhpType::Mixed
 }
 
@@ -90,6 +90,10 @@ pub(super) fn emit_property_read_state_guard(
         }
     }
     if mode.is_read() {
+        if let PropertyReadMissingResult::Instruction(inst) = missing_result {
+            // A reference slot's read publishes no line of its own before this warning.
+            crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+        }
         emit_undefined_property_warning(ctx, &slot.class_name, &slot.property);
     }
     match missing_result {

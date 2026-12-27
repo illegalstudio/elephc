@@ -33,12 +33,13 @@ use crate::codegen::platform::Arch;
 use crate::codegen_support::fd_tables::FdTable;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::ir::Module;
-use crate::names::{ir_global_symbol, ir_global_written_symbol};
+use crate::names::{define_seen_symbol, ir_global_symbol, ir_global_written_symbol};
 use super::runtime_metadata::static_properties_hosting_last;
 use crate::superglobals;
 use crate::types::PhpType;
 
 mod application;
+pub(super) mod shutdown_destructors;
 
 /// Minimal frame: just the x29/x30 footer (AArch64) or `push rbp` (x86_64),
 /// which keeps the stack 16-byte aligned across the runtime helper calls.
@@ -71,8 +72,9 @@ impl LabelGen {
 /// release previous owners; managed bindings also detach their cell before PHP cleanup.
 pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     let mut labels = LabelGen::new();
-    emit_web_roots_routine(emitter, module, data, &mut labels, false);
-    emit_web_roots_routine(emitter, module, data, &mut labels, true);
+    for pass in [RootPass::Release, RootPass::Forget, RootPass::Late] {
+        emit_web_roots_routine(emitter, module, data, &mut labels, pass);
+    }
     if emitter.target.arch == Arch::AArch64 {
         emitter.raw(".align 2");
     }
@@ -103,6 +105,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // The static locals and ordinary globals are released first, as the request's epilogue
     // already did; this call only reaches what a first request or an application worker left.
     abi::emit_call_label(emitter, "__rt_web_release_roots");
+    abi::emit_call_label(emitter, "__rt_web_release_late_roots");
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in static_properties {
         emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
@@ -174,6 +177,10 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(emitter, "__rt_error_clear_last");
     abi::emit_call_label(emitter, "__rt_diag_reset");
+    // php-src restores the locale a request changed (`basic_functions`' request shutdown).
+    abi::emit_call_label(emitter, "__rt_request_locale_reset");
+    // The default timezone is request state: the next date call applies UTC again.
+    abi::emit_store_zero_to_symbol(emitter, "_php_default_tz_len", 0);
     emit_gc_state_reset(emitter);
 
     // The heap arena reset MUST be the final reset step: the static/global releases
@@ -201,6 +208,12 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, &entry);
         abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
     }
+    if module.required_runtime_features.eval_bridge {
+        // Classes `eval()` declared and the registries keyed by heap addresses belong to the
+        // finished request. No cleanup after this point may run PHP.
+        let entry = emitter.target.extern_symbol("__elephc_eval_request_reset");
+        abi::emit_call_label(emitter, &entry);
+    }
     emit_heap_arena_reset(emitter);
     if module.web_application {
         abi::emit_store_imm_to_symbol(emitter, "_gc_candidates_enabled", 0, 1);
@@ -211,14 +224,174 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
 
     abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
     abi::emit_return(emitter);
+    shutdown_destructors::emit(emitter);
     if module.web_application {
         application::emit(emitter, module, data);
     }
 }
 
-/// Emits `__rt_web_release_roots` (`forget` false) or `__rt_web_forget_roots` (`forget` true).
+/// What a root routine does with the storage it walks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootPass {
+    /// `__rt_web_release_roots`: release what can run a destructor.
+    Release,
+    /// `__rt_web_forget_roots`: zero the same storage without releasing it.
+    Forget,
+    /// `__rt_web_release_late_roots`: release what the first pass left, the `define()` constants
+    /// and the scalar values, which the output handlers and the session save still read.
+    Late,
+}
+
+/// Loads the box a root holds into the result register, or branches to `empty` when it holds none.
 ///
-/// Both walk the request's function static locals and ordinary PHP globals and zero them. The
+/// With `is_ref_cell`, `symbol` holds a static local's reference cell, whose payload is the box.
+fn emit_load_root_box(emitter: &mut Emitter, symbol: &str, is_ref_cell: bool, empty: &str) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
+    abi::emit_branch_if_int_result_zero(emitter, empty);
+    if is_ref_cell {
+        abi::emit_load_from_address(emitter, result, result, 0);
+        abi::emit_branch_if_int_result_zero(emitter, empty);
+    }
+}
+
+/// Replaces the box in the result register with the value box behind it when it is the wrapper a
+/// PHP reference installs (runtime tag 7, reference marker 1).
+///
+/// With `shared`, a wrapper that another alias still holds branches there instead: php does not
+/// drop a variable whose reference something else holds.
+fn emit_follow_reference_wrapper(
+    emitter: &mut Emitter,
+    shared: Option<&str>,
+    labels: &mut LabelGen,
+) {
+    let plain = labels.next("plain_box");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x9, [x0]");                                // the box's runtime tag
+            emitter.instruction("cmp x9, #7");                                  // a reference wrapper uses the nested tag
+            emitter.instruction(&format!("b.ne {plain}"));                      // an ordinary value box
+            emitter.instruction("ldr x9, [x0, #16]");                           // the persistent reference marker
+            emitter.instruction("cmp x9, #1");                                  // an ordinary nested box is a value
+            emitter.instruction(&format!("b.ne {plain}"));                      // not a reference
+            if let Some(shared) = shared {
+                emitter.instruction("ldr w9, [x0, #-12]");                      // holders of the wrapper
+                emitter.instruction("cmp w9, #1");                              // does another alias hold it?
+                emitter.instruction(&format!("b.hi {shared}"));                 // then the variable stays
+            }
+            emitter.instruction("ldr x0, [x0, #8]");                            // the value box the wrapper shares
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp QWORD PTR [rax], 7");                      // a reference wrapper uses the nested tag
+            emitter.instruction(&format!("jne {plain}"));                       // an ordinary value box
+            emitter.instruction("cmp QWORD PTR [rax + 16], 1");                 // an ordinary nested box is a value
+            emitter.instruction(&format!("jne {plain}"));                       // not a reference
+            if let Some(shared) = shared {
+                emitter.instruction("cmp DWORD PTR [rax - 12], 1");             // does another alias hold the wrapper?
+                emitter.instruction(&format!("ja {shared}"));                   // then the variable stays
+            }
+            emitter.instruction("mov rax, QWORD PTR [rax + 8]");                // the value box the wrapper shares
+        }
+    }
+    emitter.label(&plain);
+}
+
+/// Branches to `keep` when the boxed value at `symbol` is a scalar, a string or null: it can run
+/// no destructor, and an output handler such as `ob_gzhandler()` still needs it.
+fn emit_keep_boxed_scalar(
+    emitter: &mut Emitter,
+    symbol: &str,
+    is_ref_cell: bool,
+    keep: &str,
+    labels: &mut LabelGen,
+) {
+    let release = labels.next("release_boxed");
+    emit_load_root_box(emitter, symbol, is_ref_cell, &release);
+    emit_follow_reference_wrapper(emitter, None, labels);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x9, [x0]");                                // x9 = the boxed value's runtime tag
+            emitter.instruction("cmp x9, #4");                                  // tags below 4 are int, string, float and bool
+            emitter.instruction(&format!("b.lo {keep}"));                       // keep a scalar for the late pass
+            emitter.instruction("cmp x9, #8");                                  // tag 8 is null
+            emitter.instruction(&format!("b.eq {keep}"));                       // keep null for the late pass
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp QWORD PTR [rax], 4");                      // tags below 4 are int, string, float and bool
+            emitter.instruction(&format!("jb {keep}"));                         // keep a scalar for the late pass
+            emitter.instruction("cmp QWORD PTR [rax], 8");                      // tag 8 is null
+            emitter.instruction(&format!("je {keep}"));                         // keep null for the late pass
+        }
+    }
+    emitter.label(&release);
+}
+
+/// Branches to `keep` when php still holds `symbol` while it saves the session.
+///
+/// php keeps arrays, every static, and a global object that something else holds too. It drops
+/// only the global that is an object's last holder. The destructors of the kept objects run with
+/// every other live object's, and the late pass releases the storage.
+fn emit_keep_array(
+    emitter: &mut Emitter,
+    symbol: &str,
+    ty: &PhpType,
+    is_static: bool,
+    is_ref_cell: bool,
+    keep: &str,
+    labels: &mut LabelGen,
+) {
+    match ty {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => abi::emit_jump(emitter, keep),
+        PhpType::Object(_) if is_static => abi::emit_jump(emitter, keep),
+        PhpType::Mixed => {
+            let release = labels.next("release_root");
+            emit_load_root_box(emitter, symbol, is_ref_cell, &release);
+            emit_follow_reference_wrapper(emitter, Some(keep), labels);
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction("ldr x9, [x0]");                        // x9 = the boxed value's runtime tag
+                    emitter.instruction("sub x9, x9, #4");                      // tags 4 and 5 are arrays, 6 is an object
+                    emitter.instruction("cmp x9, #1");                          // is it an array?
+                    emitter.instruction(&format!("b.ls {keep}"));               // keep the array
+                    emitter.instruction("cmp x9, #2");                          // is it an object?
+                    emitter.instruction(&format!("b.ne {release}"));            // anything else is released now
+                    if is_static {
+                        emitter.instruction(&format!("b {keep}"));              // statics keep their objects
+                    }
+                    emitter.instruction("ldr w9, [x0, #-12]");                  // holders of the box
+                    emitter.instruction("cmp w9, #1");                          // does another variable share it?
+                    emitter.instruction(&format!("b.hi {keep}"));               // then the global stays
+                    emitter.instruction("ldr x9, [x0, #8]");                    // the object it holds
+                    emitter.instruction("ldr w9, [x9, #-12]");                  // holders of the object
+                    emitter.instruction("cmp w9, #1");                          // does anything else hold it?
+                    emitter.instruction(&format!("b.hi {keep}"));               // then the global stays
+                }
+                Arch::X86_64 => {
+                    emitter.instruction("mov r10, QWORD PTR [rax]");            // the boxed value's runtime tag
+                    emitter.instruction("sub r10, 4");                          // tags 4 and 5 are arrays, 6 is an object
+                    emitter.instruction("cmp r10, 1");                          // is it an array?
+                    emitter.instruction(&format!("jbe {keep}"));                // keep the array
+                    emitter.instruction("cmp r10, 2");                          // is it an object?
+                    emitter.instruction(&format!("jne {release}"));             // anything else is released now
+                    if is_static {
+                        emitter.instruction(&format!("jmp {keep}"));            // statics keep their objects
+                    }
+                    emitter.instruction("cmp DWORD PTR [rax - 12], 1");         // does another variable share the box?
+                    emitter.instruction(&format!("ja {keep}"));                 // then the global stays
+                    emitter.instruction("mov r10, QWORD PTR [rax + 8]");        // the object it holds
+                    emitter.instruction("cmp DWORD PTR [r10 - 12], 1");         // does anything else hold it?
+                    emitter.instruction(&format!("ja {keep}"));                 // then the global stays
+                }
+            }
+            emitter.label(&release);
+        }
+        _ => {}
+    }
+}
+
+/// Emits one of the routines that release the roots of a request, as `pass` selects.
+///
+/// The release and forget routines walk the request's function static locals and ordinary PHP globals and zero them. The
 /// release routine also decrefs what they own, so the destructors run while the request's frame
 /// and output are alive: the epilogue calls it, and `__rt_web_reset` calls it again as a backstop.
 /// The forget routine only zeroes: the epilogue's exit landing uses it after a destructor called
@@ -229,9 +402,15 @@ fn emit_web_roots_routine(
     module: &Module,
     data: &DataSection,
     labels: &mut LabelGen,
-    forget: bool,
+    pass: RootPass,
 ) {
-    let name = if forget { "__rt_web_forget_roots" } else { "__rt_web_release_roots" };
+    let name = match pass {
+        RootPass::Release => "__rt_web_release_roots",
+        RootPass::Forget => "__rt_web_forget_roots",
+        RootPass::Late => "__rt_web_release_late_roots",
+    };
+    let forget = pass == RootPass::Forget;
+    let late = pass == RootPass::Late;
     if emitter.target.arch == Arch::AArch64 {
         emitter.raw(".align 2");
     }
@@ -240,7 +419,29 @@ fn emit_web_roots_routine(
     emitter.label_global(name);
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
     for record in data.static_locals() {
+        let ty = record.php_type.codegen_repr();
+        if !late
+            && matches!(
+                ty,
+                PhpType::Str
+                    | PhpType::Int
+                    | PhpType::Float
+                    | PhpType::Bool
+                    | PhpType::TaggedScalar
+                    | PhpType::Void
+            )
+        {
+            continue;
+        }
+        let keep = labels.next("keep_static");
+        if !late && ty == PhpType::Mixed {
+            emit_keep_boxed_scalar(emitter, &record.symbol, record.is_ref_cell, &keep, labels);
+        }
+        if pass == RootPass::Release {
+            emit_keep_array(emitter, &record.symbol, &ty, true, record.is_ref_cell, &keep, labels);
+        }
         emit_static_local_reset(emitter, record, labels, forget);
+        emitter.label(&keep);
     }
     for name in &module.data.global_names {
         if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
@@ -253,7 +454,24 @@ fn emit_web_roots_routine(
         if !data.has_comm(&symbol) {
             continue;
         }
+        // A constant lasts one request: without this, the next request's `define()` would find
+        // it "already defined" and keep the previous value.
+        let constant = crate::names::define_value_global_constant(name);
+        if !late && constant.is_some() {
+            continue;
+        }
+        if let Some(constant) = constant {
+            abi::emit_store_zero_to_symbol(emitter, &define_seen_symbol(constant), 0);
+        }
+        let keep = labels.next("keep_global");
+        if !late {
+            emit_keep_boxed_scalar(emitter, &symbol, false, &keep, labels);
+        }
+        if pass == RootPass::Release {
+            emit_keep_array(emitter, &symbol, &PhpType::Mixed, false, false, &keep, labels);
+        }
         emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
+        emitter.label(&keep);
     }
     abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
     abi::emit_return(emitter);
@@ -333,7 +551,7 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_ser_value_counter",
         "_ser_legacy_active",
         "_unser_legacy_active",
-        "_ser_obj_count",
+        "_ser_obj_map",
         "_unser_count",
         "_unser_active",
         "_http_active_host_ptr",
@@ -492,6 +710,12 @@ fn emit_heap_arena_reset(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_heap_off", 0);
     abi::emit_store_zero_to_symbol(emitter, "_heap_free_list", 0);
     abi::emit_call_label(emitter, "__rt_heap_bins_clear");
+    // Every object is gone, so object ids start again at 1, as in a new PHP request. An object that
+    // was still alive would otherwise keep its id for good.
+    abi::emit_store_zero_to_symbol(emitter, "_obj_handle_free_top", 0);
+    let first = abi::int_result_reg(emitter);
+    abi::emit_load_int_immediate(emitter, first, 1);
+    abi::emit_store_reg_to_symbol(emitter, first, "_obj_handle_next", 0);
     // A request that called `ini_set('memory_limit', …)` moved `_heap_limit`; the next
     // request must start from the compile-time ceiling again, exactly like PHP's INI reset.
     abi::emit_load_symbol_to_reg(
@@ -789,6 +1013,9 @@ fn emit_static_property_release(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 8);
     emit_branch_if_equals_sentinel(emitter, &skip_label);
     emit_release_symbol_value(emitter, symbol, &ty);
+    // The next request's initializer releases what it finds here before it stores. Its
+    // allocations replay this request's addresses, so a stale pointer would free the new value.
+    abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     emitter.label(&skip_label);
 }
 

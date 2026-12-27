@@ -92,6 +92,10 @@ fn eval_const_lookup(
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     // php-src raises a predefined constant's deprecation from the fetch that finds it, so a
     // name that is not defined here (an extension the program does not load) only throws.
+    // A compiled `--web` host decides `SID` per request.
+    if name.trim_start_matches('\\') == "SID" && context.native_function("__elephc_session_sid").is_some() {
+        return eval_host_prelude_values_result("__elephc_session_sid", &[], context, values).map(Some);
+    }
     if let Some(value) = context.native_global_constant(name) {
         let value = eval_native_global_constant(value, values)?;
         return eval_report_found_constant_deprecation(name, value, context, values);
@@ -164,6 +168,10 @@ pub(in crate::interpreter) fn eval_native_user_constant<V: RuntimeValueOps>(
                 values,
                 eval_native_user_constant_element::<V>,
             )
+        }
+        EvalNativeUserConstant::Define(define) => {
+            // The program storage keeps its own reference; the caller gets another one.
+            values.retain(define.value().ok_or(EvalStatus::RuntimeFatal)?)
         }
     }
 }

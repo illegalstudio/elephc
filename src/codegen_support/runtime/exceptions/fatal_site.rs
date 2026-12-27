@@ -4,6 +4,7 @@
 //! `#<n> {main}` line.
 //!
 //! Called from:
+//! - `__rt_stack_overflow` (`super::stack_fatal`), for the trace block alone.
 //! - `__rt_memory_fatal_report` (`super::memory_fatal`) and `__rt_ob_handler_fatal`
 //!   (`crate::codegen_support::runtime::io::ob_handler_fatal`), once the message is written.
 //!
@@ -26,8 +27,10 @@ pub fn emit_fatal_site_trace(emitter: &mut Emitter) {
     emitter.label_global("__rt_fatal_site_trace");
     if emitter.target.arch == Arch::X86_64 {
         emit_x86_64(emitter);
+        emit_trace_block_x86_64(emitter);
     } else {
         emit_aarch64(emitter);
+        emit_trace_block_aarch64(emitter);
     }
 }
 
@@ -62,8 +65,22 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_stdout_write");                                // write the site file
     write_symbol_aarch64(emitter, "_uncaught_exc_on_line", 9);                  // " on line "
     write_number_aarch64(emitter, "_php_diagnostic_line");
-    // -- the trace block: live frames, then the closing {main} line --
     emitter.label("__rt_fatal_site_trace_block");
+    emitter.instruction("bl __rt_fatal_trace_block");                           // the trace block: live frames, then the closing {main} line
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the frame
+    emitter.instruction("ret");                                                 // back to the report, which exits
+}
+
+/// Emits `__rt_fatal_trace_block` for AArch64: the live frames, then the closing `{main}` line.
+fn emit_trace_block_aarch64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_trace_block ---");
+    emitter.label_global("__rt_fatal_trace_block");
+    emitter.instruction("sub sp, sp, #32");                                     // reserve the frame count slot and linkage
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the frame pointer
+    // -- the trace block: live frames, then the closing {main} line --
     write_symbol_aarch64(emitter, "_uncaught_exc_stack_trace", 14);             // "\nStack trace:\n"
     emitter.instruction("mov x0, #0");                                          // no synthetic builtin frame: numbering starts at zero
     emitter.instruction("bl __rt_uncaught_write_trace");                        // one `#n file(line): call(args)` line per live frame; x0 = frame count
@@ -113,8 +130,21 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_stdout_write");                              // write the site file (pointer in rdi, length in rsi)
     write_symbol_x86_64(emitter, "_uncaught_exc_on_line", 9);                   // " on line "
     write_number_x86_64(emitter, "_php_diagnostic_line");
-    // -- the trace block: live frames, then the closing {main} line --
     emitter.label("__rt_fatal_site_trace_block");
+    emitter.instruction("call __rt_fatal_trace_block");                         // the trace block: live frames, then the closing {main} line
+    emitter.instruction("leave");                                               // release the frame
+    emitter.instruction("ret");                                                 // back to the report, which exits
+}
+
+/// Emits `__rt_fatal_trace_block` for x86_64: the live frames, then the closing `{main}` line.
+fn emit_trace_block_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: fatal_trace_block ---");
+    emitter.label_global("__rt_fatal_trace_block");
+    emitter.instruction("push rbp");                                            // save the frame pointer; also restores 16-byte alignment for calls
+    emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
+    emitter.instruction("sub rsp, 16");                                         // reserve the frame count slot, alignment intact
+    // -- the trace block: live frames, then the closing {main} line --
     write_symbol_x86_64(emitter, "_uncaught_exc_stack_trace", 14);              // "\nStack trace:\n"
     emitter.instruction("xor eax, eax");                                        // no synthetic builtin frame: numbering starts at zero
     emitter.instruction("call __rt_uncaught_write_trace");                      // one `#n file(line): call(args)` line per live frame; rax = frame count

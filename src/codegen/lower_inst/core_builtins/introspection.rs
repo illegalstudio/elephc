@@ -136,6 +136,8 @@ pub(super) fn lower_get_defined_functions(
             !internal_keys.contains(&key)
                 && !variant_keys.contains(&key)
                 && !key.starts_with("__elephc")
+                // Adapters behind retired vtable slots are compiler bodies, not declarations.
+                && !key.starts_with("_vtnarrow_")
         })
         .map(|function| php_symbol_key(function.name.trim_start_matches('\\')))
         .collect::<Vec<_>>();

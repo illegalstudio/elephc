@@ -34,6 +34,49 @@ pub enum EvalNativeUserConstant {
     Scalar(EvalNativeGlobalConstant),
     /// A recursively nested array constant, keyed exactly as AOT materialized it.
     Array(Vec<NativeCallableArrayDefaultElement>),
+    /// A constant a compiled `define()` creates when it runs, read through its program storage.
+    Define(EvalNativeDefine),
+}
+
+/// Addresses of the program storage one compiled `define()` fills.
+///
+/// Both symbols live as long as the program; the boxed cell is only valid while the flag is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EvalNativeDefine {
+    flag: *const u64,
+    cell: *const *mut crate::value::RuntimeCell,
+}
+
+impl EvalNativeDefine {
+    /// Records the storage of one compiled `define()`.
+    ///
+    /// # Safety
+    /// Both addresses must stay readable for the life of the program, and `cell` must hold a
+    /// live boxed value whenever `flag` is nonzero.
+    pub unsafe fn new(flag: *const u64, cell: *const *mut crate::value::RuntimeCell) -> Self {
+        Self { flag, cell }
+    }
+
+    /// Returns the constant's boxed value, or `None` while its `define()` has not run.
+    pub fn value(&self) -> Option<RuntimeCellHandle> {
+        // SAFETY: `new` requires both addresses to stay readable and the cell to be live here.
+        unsafe {
+            if *self.flag == 0 || (*self.cell).is_null() {
+                return None;
+            }
+            Some(RuntimeCellHandle::borrowed(RuntimeCellHandle::from_raw(*self.cell)))
+        }
+    }
+}
+
+impl EvalNativeUserConstant {
+    /// Returns whether PHP code can see the constant now.
+    fn is_defined(&self) -> bool {
+        match self {
+            Self::Scalar(_) | Self::Array(_) => true,
+            Self::Define(define) => define.value().is_some(),
+        }
+    }
 }
 
 impl ElephcEvalContext {
@@ -102,6 +145,7 @@ impl ElephcEvalContext {
     pub fn native_user_constant(&self, name: &str) -> Option<&EvalNativeUserConstant> {
         self.native_user_constants
             .get(&normalize_constant_name(name))
+            .filter(|constant| constant.is_defined())
     }
 
     /// Returns whether an AOT user constant is registered under the requested name.
@@ -114,6 +158,7 @@ impl ElephcEvalContext {
         let mut entries = self
             .native_user_constants
             .iter()
+            .filter(|(_, constant)| constant.is_defined())
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect::<Vec<_>>();
         entries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -126,7 +171,7 @@ impl ElephcEvalContext {
         if key.is_empty()
             || self.constants.contains_key(&key)
             || self.native_global_constants.contains_key(&key)
-            || self.native_user_constants.contains_key(&key)
+            || self.has_native_user_constant(&key)
         {
             return false;
         }

@@ -79,7 +79,7 @@ fn ini_restore_decl() -> Stmt {
             s_global("__elephc_zip_open_basedir"),
             crate::shared_ini_prelude::memory_limit_restore(),
             crate::shared_ini_prelude::directive(
-                elephc_builtin_contract::mbstring_abi::ini::INI_RESTORE,
+                elephc_builtin_contract::mbstring_abi::ini::INI_RESTORE, false
             ),
             s_assign("option", e_cast(CastType::String, e_var("option"))),
         ])
@@ -99,6 +99,13 @@ fn dynamic_constant_decl() -> Stmt {
             s_assign(
                 "name",
                 e_call("ltrim", vec![e_var("name"), e_str("\\")]),
+            ),
+            // Name resolution turns this `SID` read into the request's value under `--web`.
+            s_if(
+                e_binop(e_var("name"), BinOp::StrictEq, e_str("SID")),
+                vec![s_return(e_const("SID"))],
+                vec![],
+                None,
             ),
             s_assign("all", e_call("get_defined_constants", vec![e_bool(false)])),
             s_if(

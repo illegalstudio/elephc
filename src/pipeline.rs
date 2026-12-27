@@ -939,8 +939,8 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     let ast = crate::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     timings.record_since("dom-html-prelude", phase_started);
 
-    // Inject `headers_sent()`, `setcookie()`, `setrawcookie()` and `ob_gzhandler()` when the
-    // program, a file of its autoload closure or an `eval()` left to the interpreter can call
+    // Inject `headers_sent()`, the cookie functions, `ob_gzhandler()` and `request_parse_body()`
+    // when the program, a file of its autoload closure or an `eval()` left to the interpreter can call
     // them. Runs before the web prelude, which must see the superglobal `ob_gzhandler()` reads.
     crate::progress::phase("response-prelude");
     let phase_started = Instant::now();
@@ -997,6 +997,13 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
             ast, web, php_version, &ini_overrides, &mut prelude_inventory,
             preload_startup_path.as_deref(),
         )
+    };
+    // The request preparation names the entry script with `__FILE__` and `__DIR__`; the user's
+    // own were resolved when each file was parsed.
+    let ast = if web || web_application {
+        crate::magic_constants::substitute_file_constants(ast, Path::new(filename))
+    } else {
+        ast
     };
     timings.record_since("web-prelude", phase_started);
 
@@ -1145,6 +1152,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     // A namespaced `--web` program gets its catch-all here, its namespaces flattened and
     // its autoloaded classes in: the injection could not wrap it across namespace blocks.
     let ast = if web && !web_application { web_prelude::wrap_resolved_catch_all(ast) } else { ast };
+    let ast = if web { web_prelude::dispatch_exception_handlers(ast) } else { ast };
 
     // Transaction boundaries outside HTTP (Messenger's messages, the methods
     // `--apm-transaction` names), in a build that counts transactions. After
@@ -1380,6 +1388,11 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     // was for, and the preload simply never runs.
     if preload_startup_path.is_some() {
         exported_function_names.insert(crate::web_prelude::PRELOAD_STARTUP_FN.to_string());
+    }
+    // The request epilogue calls these two, in assembly, to save the session.
+    if web && !web_application {
+        exported_function_names
+            .extend([web_prelude::SESSION_SHUTDOWN_FN, web_prelude::SESSION_END_FN].map(str::to_string));
     }
     if web_application {
         exported_function_names.extend([

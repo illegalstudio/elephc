@@ -74,9 +74,9 @@ impl EvalPropertySlot {
     }
 }
 
-/// Returns whether the fixed slot can carry the untyped-property removed marker.
+/// Returns whether the slot, inline or a reference cell, can carry the removed marker.
 fn slot_supports_untyped_unset_marker(slot: &EvalPropertySlot) -> bool {
-    !slot.is_declared && !slot.is_reference && slot.ty.codegen_repr() == PhpType::Mixed
+    !slot.is_declared && slot.ty.codegen_repr() == PhpType::Mixed
 }
 
 /// Emits eval property helpers when any lowered function owns an eval context.

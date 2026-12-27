@@ -27,6 +27,10 @@ pub(super) fn function_has_eval_metadata(function: &Function) -> bool {
             | "__elephc_setcookie_strict"
             | "__elephc_setrawcookie_strict"
             | "__elephc_ob_gzhandler_strict"
+            // The request's `SID`, which an evaluated read asks the web host for.
+            | crate::web_prelude::SID_FUNCTION
+            | crate::web_prelude::SID_DEFINED_FUNCTION
+            | crate::web_prelude::SID_LISTING_FUNCTION
     ) {
         return true;
     }

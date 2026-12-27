@@ -45,7 +45,11 @@ mod legacy_context;
 mod parser_owners;
 mod property_cleanup;
 mod reference_registry;
+mod rebind_key;
+mod rebound;
+mod reference_slot;
 mod refused_classes;
+mod registry;
 mod storage_aarch64;
 mod storage_x86_64;
 mod temporaries;
@@ -82,6 +86,7 @@ fn emit_wire_validator_entry(emitter: &mut Emitter) {
 pub(crate) fn emit_unserialize(emitter: &mut Emitter, eval_bridge: bool) {
     temporaries::emit_unserialize_temporaries(emitter);
     legacy_context::emit(emitter);
+    registry::emit(emitter);
     reference_registry::emit_register_array(emitter);
     match emitter.target.arch {
         Arch::AArch64 => allowed_classes_aarch64::emit(emitter),
@@ -95,6 +100,8 @@ pub(crate) fn emit_unserialize(emitter: &mut Emitter, eval_bridge: bool) {
     diagnostics::emit_unserialize_object_to_string_helper(emitter, eval_bridge);
     refused_classes::emit_refuse_class(emitter);
     duplicate_keys::emit(emitter);
+    reference_slot::emit(emitter);
+    rebound::emit(emitter);
     property_cleanup::emit(emitter);
 
     match emitter.target.arch {

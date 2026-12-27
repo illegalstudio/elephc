@@ -143,6 +143,10 @@ pub(super) fn push_eval_process_superglobal(
 
 /// Returns one unambiguous codegen type used for a program global, if available.
 pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
+    // The cell of a `define()`d constant is not a PHP variable.
+    if crate::names::define_value_global_constant(name).is_some() {
+        return None;
+    }
     let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
     let mut inferred = None;
     for function in ctx
@@ -168,7 +172,12 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
                 // written as scalars and read back as Mixed after a barrier.
                 return Some(PhpType::Mixed);
             }
-            let candidate = global_instruction_value_type(function, inst)?;
+            let candidate = if inst.op == Op::LoadGlobalRefCell {
+                // A reference borrows the symbol itself, whose payload keeps the fixed type.
+                crate::superglobals::superglobal_type()
+            } else {
+                global_instruction_value_type(function, inst)?
+            };
             let candidate = candidate.codegen_repr();
             if !eval_sync_global_type_supported(&candidate) {
                 return None;

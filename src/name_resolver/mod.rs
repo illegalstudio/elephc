@@ -14,6 +14,8 @@ mod generic_calls;
 mod names;
 mod promoted_attributes;
 mod declarations;
+mod define_arguments;
+mod session_sid;
 mod statements;
 mod symbols;
 

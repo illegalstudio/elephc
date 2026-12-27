@@ -523,6 +523,12 @@ pub(super) fn global_constant_value_type_for_ir(
     name: &str,
     span: crate::span::Span,
 ) -> Option<PhpType> {
+    // A constant read from its `define()` cell has no initializer to type: use the read's type.
+    if crate::ir_lower::program_eval::is_runtime_define(name)
+        && !crate::ir_lower::program_eval::reads_define_inline(name)
+    {
+        return Some(ir_array_storage_type(crate::ir_lower::program_eval::define_type(name)));
+    }
     let (value, recorded) = ctx.constant_value(name)?;
     if matches!(value, ExprKind::Null) || recorded == PhpType::Int {
         return Some(constant_initializer_type_for_ir(ctx, &Expr::new(value, span)));

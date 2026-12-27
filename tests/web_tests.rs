@@ -23,6 +23,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "web/request_surface.rs"]
+mod request_surface;
+
 #[path = "web/apm.rs"]
 mod apm;
 
@@ -35,8 +38,20 @@ mod exit;
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
+#[path = "web/request_isolation.rs"]
+mod request_isolation;
+
+#[path = "web/request_parse_body.rs"]
+mod request_parse_body;
+
+#[path = "web/response_defaults.rs"]
+mod response_defaults;
+
 #[path = "web/response_headers.rs"]
 mod response_headers;
+
+#[path = "web/superglobal_references.rs"]
+mod superglobal_references;
 
 #[path = "web/trusted_proxy.rs"]
 mod trusted_proxy;
@@ -1365,11 +1380,10 @@ Worker::register(new LogApplication());
     }
 }
 
-/// Verifies state created by a destructor during the request reset cannot survive into
-/// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
-/// this destructor re-opens an output buffer and publishes a fresh stream context after
-/// the early clears, so only the final clear before `emit_heap_arena_reset` prevents the
-/// next request from observing pointers into the arena it is about to reclaim.
+/// Verifies state created by a destructor at the end of a request cannot survive into the next
+/// handler. The object a static property holds is destructed with its request, as in php; its
+/// destructor opens an output buffer, which that response still flushes, and publishes a stream
+/// context the next request must not see.
 #[test]
 fn web_reset_clears_state_created_by_destructors_during_reset() {
     let dir = make_test_dir("web_reset_destructor_residue");
@@ -1402,17 +1416,13 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
     let r2 = http_get(&addr, "/check");
     let _ = child.kill();
     let _ = child.wait();
-    assert!(r1.ends_with("first"), "first response body: {:?}", r1);
+    assert!(r1.ends_with("firstRESIDUE"), "first response body: {:?}", r1);
     assert!(
-        r2.ends_with("level=0;stale=;opts=[]") || r2.ends_with("level=0;stale=;opts={}"),
-        "second request inherited state created by the reset destructor: {:?}",
+        r2.ends_with("level=0;stale=;opts=[]RESIDUE") || r2.ends_with("level=0;stale=;opts={}RESIDUE"),
+        "second request inherited state created by the previous destructor: {:?}",
         r2
     );
-    assert!(
-        !r2.contains("RESIDUE") && !r2.contains("X-Residue"),
-        "second request leaked reset-destructor state: {:?}",
-        r2
-    );
+    assert!(!r2.contains("X-Residue"), "second request leaked destructor state: {:?}", r2);
 }
 
 /// Verifies the tick functions die with the request that registered them: the destructor of
@@ -3034,11 +3044,11 @@ fn web_setcookie_emits_header() {
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
 }
 
-/// Verifies $_ENV (A7) is populated from the process environment.
+/// Verifies $_ENV (A7) is populated from the process environment and `$_SERVER` is not (`php -n -S`).
 #[test]
 fn web_env_superglobal_populated() {
     let dir = make_test_dir("web_env");
-    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?');";
+    let src = "<?php echo ($_ENV['ELEPHC_WEB_TEST_ENV'] ?? '?').'|'.($_SERVER['ELEPHC_WEB_TEST_ENV'] ?? '?');";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -3051,7 +3061,11 @@ fn web_env_superglobal_populated() {
     let resp = http_request(&addr, "GET", "/", &[], "");
     let _ = child.kill();
     let _ = child.wait();
-    assert!(resp.ends_with("present"), "$_ENV not populated: {:?}", resp);
+    assert!(
+        resp.ends_with("present|?"),
+        "process environment must reach $_ENV and stay out of $_SERVER, like php -S: {:?}",
+        resp
+    );
 }
 
 /// Verifies the produced binary answers --help and --version (exit 0) (D4).
@@ -3498,6 +3512,61 @@ fn web_multipart_post_and_files() {
     let _ = child.kill();
     let _ = child.wait();
     assert!(resp.ends_with("hello|up.txt|text/plain|12"), "multipart parse: {:?}", resp);
+}
+
+/// Verifies multipart field and file names that are not UTF-8 keep their bytes and stay distinct,
+/// in the superglobals and in `request_parse_body()`, as under `php -S`.
+#[test]
+fn web_multipart_names_keep_every_byte() {
+    let dir = make_test_dir("web_multipart_bytes");
+    let src = "<?php [$post, $files] = $_SERVER['REQUEST_METHOD'] === 'PUT' ? request_parse_body() : [$_POST, $_FILES];
+        foreach ($post as $k => $v) { echo bin2hex($k), '=', $v, ';'; }
+        foreach ($files as $k => $f) { echo bin2hex($k), ':', bin2hex($f['name']), ';'; }";
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let _child = spawn_server(&bin, &addr, "1");
+    let mut body = Vec::new();
+    for (head, data) in [
+        (&b"name=\"a\xff\""[..], "1"),
+        (b"name=\"a\xfe\"", "2"),
+        (b"name=\"u\xff\"; filename=\"\xfe.txt\"", "x"),
+    ] {
+        body.extend_from_slice(b"--B\r\nContent-Disposition: form-data; ");
+        body.extend_from_slice(head);
+        body.extend_from_slice(format!("\r\n\r\n{data}\r\n").as_bytes());
+    }
+    body.extend_from_slice(b"--B--\r\n");
+    // The superglobals first, then the same body through `request_parse_body()`.
+    for method in ["POST", "PUT"] {
+        http_request(&addr, "GET", "/", &[], "");
+        let mut stream = std::net::TcpStream::connect(&addr).unwrap();
+        let head = format!(
+            "{method} / HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary=B\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.write_all(&body).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.ends_with("61ff=1;61fe=2;75ff:fe2e747874;"), "{method}: {response:?}");
+    }
+}
+
+/// Verifies `session_decode()` into a session that already holds entries keeps the references
+/// the decoded entries share, as php does.
+#[test]
+fn web_session_decode_into_entries_keeps_references() {
+    let dir = make_test_dir("web_session_decode_refs");
+    let src = "<?php session_start(); $_SESSION = []; $_SESSION['kept'] = 1; $_SESSION['a'] = 0;
+        session_decode('a|i:1;b|R:1;'); $_SESSION['a'] = 5; echo session_encode();";
+    let bin = compile_web(&dir, src, "app");
+    let port = free_port();
+    let addr = format!("127.0.0.1:{}", port);
+    let _child = spawn_server(&bin, &addr, "1");
+    let response = http_request(&addr, "GET", "/", &[], "");
+    assert!(response.ends_with("kept|i:1;a|i:5;b|R:2;"), "{response:?}");
 }
 
 /// Verifies an uploaded file can be READ back via file_get_contents on its

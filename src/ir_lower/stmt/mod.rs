@@ -86,7 +86,7 @@ mod static_property_helpers;
 mod string_offset_writes;
 
 use statement_basics::*;
-use local_assignments::*;
+pub(super) use local_assignments::lower_assign;
 pub(super) use local_assignments::lower_ref_assign;
 pub(super) use local_assignments::retype_value_for_pointer_local;
 pub(super) use local_assignments::union_local_storage_type;

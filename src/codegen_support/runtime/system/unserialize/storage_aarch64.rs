@@ -47,6 +47,12 @@ pub(super) fn emit_object_storage(emitter: &mut Emitter) {
     emitter.instruction("add x6, x6, #1");                                      // next byte
     emitter.instruction("b __rt_obj_store_prop_cmp");                           // continue comparing
     emitter.label("__rt_obj_store_prop_match");
+    emitter.instruction("str x30, [sp, #-16]!");                                // keep the return address across the reference adapter
+    emitter.instruction("bl __rt_unser_prop_cell");                             // bind a reference cell or copy its value
+    emitter.instruction("ldr x30, [sp], #16");                                  // restore the return address
+    emitter.instruction("cbnz x3, __rt_obj_store_prop_value");                  // a box remains to be stored
+    emitter.instruction("ret");                                                 // the property now shares the cell
+    emitter.label("__rt_obj_store_prop_value");
     // -- a null-only untyped slot has no storage for a value: drop it, but never as a dynamic property --
     emitter.instruction("ldr x7, [x14, #24]");                                  // row value tag and storage flags
     emitter.instruction("and x7, x7, #255");                                    // storage flags never participate in value dispatch

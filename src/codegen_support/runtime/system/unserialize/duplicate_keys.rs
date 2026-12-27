@@ -5,7 +5,8 @@
 //! - `super::emit_unserialize()` alongside the recursive decoders.
 //!
 //! Key details:
-//! - A duplicate key reuses the existing box instead of letting `__rt_hash_set` release it.
+//! - A duplicate key that names a reference, or receives one, is rebound (`rebind_key`).
+//!   Otherwise it reuses the existing box instead of letting `__rt_hash_set` release it.
 //!   Later `R:`/`r:` slots keep addressing live storage, matching PHP's slot semantics.
 //! - The replaced payload is retained in a context-owned box, so its destructor runs after
 //!   the parser finishes instead of during a hash update.
@@ -20,6 +21,9 @@ pub(super) fn emit(emitter: &mut Emitter) {
         Arch::AArch64 => emit_store_entry_aarch64(emitter),
         Arch::X86_64 => emit_store_entry_x86_64(emitter),
     }
+    // Must stay between the two: the continuation branches to the store's local labels,
+    // so no global label may separate them (macOS `-dead_strip` splits atoms there).
+    super::rebind_key::emit(emitter);
     match emitter.target.arch {
         Arch::AArch64 => emit_release_payload_aarch64(emitter),
         Arch::X86_64 => emit_release_payload_x86_64(emitter),
@@ -47,6 +51,22 @@ fn emit_store_entry_aarch64(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, "x2", 24);
     abi::store_at_offset(emitter, "x3", 32);
 
+    // -- a reference cell takes a tag-11 entry; a repeated key is rebound to it --
+    emitter.instruction("ldrb w9, [x3, #-8]");                                  // heap kind of the incoming value
+    emitter.instruction("cmp w9, #8");                                          // is it a reference cell?
+    emitter.instruction("b.ne __rt_unser_store_value");                         // ordinary boxes follow the plain path
+    abi::emit_call_label(emitter, "__rt_hash_get");
+    emitter.instruction("cbnz x0, __rt_unser_store_rebind");                    // a repeated key drops its earlier binding
+    abi::load_at_offset(emitter, "x0", 8);
+    abi::load_at_offset(emitter, "x1", 16);
+    abi::load_at_offset(emitter, "x2", 24);
+    abi::load_at_offset(emitter, "x3", 32);
+    emitter.instruction("mov x4, #0");                                          // reference entries carry no high payload word
+    emitter.instruction("mov x5, #11");                                         // value tag = managed reference cell
+    abi::emit_call_label(emitter, "__rt_hash_set");
+    emitter.instruction("b __rt_unser_store_done");                             // return the possibly grown hash
+    emitter.label("__rt_unser_store_value");
+
     // -- look up the destination key before mutating the hash --
     abi::load_at_offset(emitter, "x0", 8);
     abi::load_at_offset(emitter, "x1", 16);
@@ -68,6 +88,9 @@ fn emit_store_entry_aarch64(emitter: &mut Emitter) {
 
     // -- duplicate key: keep the existing box so every published reference stays live --
     emitter.label("__rt_unser_store_duplicate");
+    emitter.instruction("ldr x9, [x4, #40]");                                   // raw entry tag (the lookup reads through cells)
+    emitter.instruction("cmp x9, #11");                                         // is the existing entry a shared reference?
+    emitter.instruction("b.eq __rt_unser_store_rebind");                        // PHP detaches it instead of writing through it
     abi::store_at_offset(emitter, "x1", 40);
     abi::load_at_offset(emitter, "x9", 40);
     ins(emitter, "ldr x10, [x9]", "mov r10, QWORD PTR [r9]", "previous value tag");
@@ -173,6 +196,25 @@ fn emit_store_entry_x86_64(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, "rdx", 24);
     abi::store_at_offset(emitter, "rcx", 32);
 
+    // -- a reference cell takes a tag-11 entry; a repeated key is rebound to it --
+    emitter.instruction("cmp BYTE PTR [rcx - 8], 8");                           // is the incoming value a reference cell?
+    emitter.instruction("jne __rt_unser_store_value_x");                        // ordinary boxes follow the plain path
+    abi::emit_call_label(emitter, "__rt_hash_get");
+    emitter.instruction("test rax, rax");                                       // did the key already exist?
+    emitter.instruction("jnz __rt_unser_store_rebind_x");                       // a repeated key drops its earlier binding
+    abi::load_at_offset(emitter, "rdi", 8);
+    abi::load_at_offset(emitter, "rsi", 16);
+    abi::load_at_offset(emitter, "rdx", 24);
+    abi::load_at_offset(emitter, "rcx", 32);
+    emitter.instruction("mov r8, 0");                                           // reference entries carry no high payload word
+    emitter.instruction("mov r9, 11");                                          // value tag = managed reference cell
+    abi::emit_call_label(emitter, "__rt_hash_set");
+    emitter.instruction("jmp __rt_unser_store_done_x");                         // return the possibly grown hash
+    emitter.label("__rt_unser_store_value_x");
+    abi::load_at_offset(emitter, "rdi", 8);
+    abi::load_at_offset(emitter, "rsi", 16);
+    abi::load_at_offset(emitter, "rdx", 24);
+
     abi::load_at_offset(emitter, "rdi", 8);
     abi::load_at_offset(emitter, "rsi", 16);
     abi::load_at_offset(emitter, "rdx", 24);
@@ -191,6 +233,8 @@ fn emit_store_entry_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_unser_store_done_x");                         // return the possibly grown hash
 
     emitter.label("__rt_unser_store_duplicate_x");
+    emitter.instruction("cmp QWORD PTR [r8 + 40], 11");                         // is the entry a shared reference? (the lookup reads through cells)
+    emitter.instruction("je __rt_unser_store_rebind_x");                        // PHP detaches it instead of writing through it
     abi::store_at_offset(emitter, "rdi", 40);
     abi::load_at_offset(emitter, "r9", 40);
     emitter.instruction("mov r10, QWORD PTR [r9]");                             // previous value tag
