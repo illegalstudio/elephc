@@ -765,6 +765,13 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "hash",
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
+    # `preg_replace_callback_array` is `PhpModule::Pcre` but lives in its own embedded
+    # PHP-source prelude rather than the AST-built `pcre_prelude.rs`.
+    "preg_replace_callback_array": (
+        "preg_replace_callback_array_prelude.rs",
+        "PCRE",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
 }
 
 

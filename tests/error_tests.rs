@@ -100,6 +100,9 @@ fn check_source_with_defines_and_options(
     let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::compiler_stack::with_compiler_stack(|| {
+        elephc::preg_replace_callback_array_prelude::inject_if_used(ast)
+    });
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     // The curl prelude's OpenBaseDir guard reads ini_get/ini_set; the ini wrappers are
     // pay-for-use prelude functions the production pipeline injects for a program that
@@ -158,6 +161,9 @@ fn check_source_full(src: &str) -> Result<elephc::types::CheckResult, elephc::er
     let ast = elephc::pgsql_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut prelude_inventory);
     let ast = elephc::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = elephc::compiler_stack::with_compiler_stack(|| {
+        elephc::preg_replace_callback_array_prelude::inject_if_used(ast)
+    });
     let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = elephc::name_resolver::resolve(ast)?;
     let ast = elephc::object_cast_prelude::inject_if_used(ast, &mut prelude_inventory)?;

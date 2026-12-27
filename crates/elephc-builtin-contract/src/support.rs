@@ -469,7 +469,9 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 599;
+    /// Raised for `preg_replace_callback_array`, whose eval home is still pending; AOT
+    /// reaches it through the injected PHP prelude.
+    const EVAL_PENDING_CEILING: usize = 600;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

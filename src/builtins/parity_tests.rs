@@ -237,7 +237,7 @@ fn parsed_curl_prelude() -> crate::parser::ast::Program {
 /// `BackendImplementation::Prelude` contract to be declared by exactly one of these, so a
 /// second prelude quietly redeclaring a name is a failure, not a coin toss.
 fn prelude_sources() -> Vec<(&'static str, String)> {
-    injected_prelude_programs()
+    let mut sources: Vec<(&'static str, String)> = injected_prelude_programs()
         .into_iter()
         .map(|(name, program)| {
             let source = if name == "curl_prelude" {
@@ -259,7 +259,12 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
             };
             (name, source)
         })
-        .collect()
+        .collect();
+    sources.push((
+        "preg_replace_callback_array_prelude",
+        crate::preg_replace_callback_array_prelude::PREG_REPLACE_CALLBACK_ARRAY_PRELUDE_SRC.to_string(),
+    ));
+    sources
 }
 
 /// Every injected prelude, each with whether this build's catalog publishes its PHP surface.

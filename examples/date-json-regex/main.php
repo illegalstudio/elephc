@@ -98,6 +98,22 @@ $tagged = preg_replace_callback("/(\d+)/", function($matches) {
 }, "order 42, item 7");
 echo "Callback replace: " . $tagged . "\n";
 
+$callbackArrayMap = [];
+$callbackArrayMap["/([a-z]+)/"] = function($matches) {
+    return "<" . $matches[1] . ">";
+};
+$callbackArrayMap["/(\d+)/"] = function($matches) {
+    return "[" . $matches[1] . "]";
+};
+$callbackArrayTagged = preg_replace_callback_array(
+    $callbackArrayMap,
+    ["first" => "ab12"],
+    1,
+    $callbackArrayCount
+);
+echo "Callback array replace: " . $callbackArrayTagged["first"]
+    . " (" . $callbackArrayCount . " replacements)\n";
+
 print_regex_tag((new RegexTagger("descriptor:"))->tag(...));
 
 // Split

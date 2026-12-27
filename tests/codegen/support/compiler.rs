@@ -600,6 +600,9 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let resolved = elephc::ffi_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, heap_size, false, &mut prelude_inventory);
     let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::compiler_stack::with_compiler_stack(|| {
+        elephc::preg_replace_callback_array_prelude::inject_if_used(resolved)
+    });
     let resolved = elephc::dom_html_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     // Mirrors `pipeline::compile`'s OPcache ini block for non-web binaries: the ini
     // wrappers are pay-for-use prelude functions, and a curl test's in-process compile

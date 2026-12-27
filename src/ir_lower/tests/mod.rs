@@ -358,6 +358,11 @@ fn try_lower_source_at_for_target_with_reachability(
         &mut prelude_inventory,
     );
     let ast = crate::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    // Mirrors `pipeline::compile`: `preg_replace_callback_array()` is declared by its own
+    // PHP-source prelude right after the pcre prelude.
+    let ast = crate::compiler_stack::with_compiler_stack(|| {
+        crate::preg_replace_callback_array_prelude::inject_if_used(ast)
+    });
     let ast = if needs_pgsql {
         let ast = crate::pgsql_prelude::inject_if_used(ast, true, &mut prelude_inventory);
         crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory)

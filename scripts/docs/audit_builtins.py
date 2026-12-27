@@ -149,8 +149,9 @@ def _check_backend_contracts(
         # functions and the 123 PostgreSQL functions, all implemented by injected
         # preludes. The version prelude also declares `uniqid`, `get_debug_type` and the
         # deprecated `socket_set_timeout`, and the ini prelude `ini_alter`, the alias of the
-        # injected `ini_set()`.
-        "prelude": 547 + 123 + 137 + 19,
+        # injected `ini_set()`. +1 over upstream's 547: the PCRE bridge's prelude-provided
+        # `preg_replace_callback_array`.
+        "prelude": 548 + 123 + 137 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,
         # The date/calendar procedural families the name resolver rewrites onto the

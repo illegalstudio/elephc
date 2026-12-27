@@ -444,6 +444,9 @@ pub(crate) fn compile_expect_type_error(source: &str) -> String {
     let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
     let resolved = elephc::tokenizer_prelude::inject_if_used_with_web(resolved, false, 8_388_608, false, &mut prelude_inventory);
     let resolved = elephc::pcre_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::compiler_stack::with_compiler_stack(|| {
+        elephc::preg_replace_callback_array_prelude::inject_if_used(resolved)
+    });
     let resolved = elephc::testing_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
     let resolved = elephc::tidy_prelude::inject_if_used(
         resolved,
