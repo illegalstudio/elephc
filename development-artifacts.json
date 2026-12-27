@@ -1,7 +1,12 @@
 {
   "schema": 1,
-  "checkpoint": "0f66267cf69868b61dd76a7891ecf1f1278a3112",
-  "pending": {},
+  "checkpoint": "cf786610b90eda4b63249970057a55d88257ec53",
+  "pending": {
+    "cf786610b90eda4b63249970057a55d88257ec53": {
+      "first_seen": 1798342198,
+      "attempts": 0
+    }
+  },
   "completed": [
     {
       "sha": "3fe5be09c2bbf8729928b6bc3859706a792fd03f",
