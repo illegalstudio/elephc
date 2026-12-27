@@ -200,12 +200,13 @@ impl ElephcEvalContext {
     pub fn define_function(
         &mut self,
         name: impl Into<String>,
-        function: EvalFunction,
+        mut function: EvalFunction,
     ) -> Result<(), EvalFunction> {
         let name = name.into();
         if self.functions.contains_key(&name) || self.native_functions.contains_key(&name) {
             return Err(function);
         }
+        function.declared_in(crate::diagnostic_site::current_file());
         self.functions.insert(name, function);
         Ok(())
     }
@@ -282,7 +283,14 @@ impl ElephcEvalContext {
 
     /// Returns a native AOT function callback by its lowercase PHP function name.
     pub fn native_function(&self, name: &str) -> Option<NativeFunction> {
-        self.native_functions.get(name).cloned()
+        let function = self.native_functions.get(name).cloned()?;
+        // A strict response entry point stands in for the builtin, which argument errors name.
+        Some(match name {
+            "__elephc_setcookie_strict" => function.with_public_name("setcookie"),
+            "__elephc_setrawcookie_strict" => function.with_public_name("setrawcookie"),
+            "__elephc_ob_gzhandler_strict" => function.with_public_name("ob_gzhandler"),
+            _ => function,
+        })
     }
 
     /// Records the explicit PHP signature shape for an already registered native AOT callback.

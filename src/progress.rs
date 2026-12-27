@@ -247,6 +247,7 @@ pub(crate) fn phase_label(name: &str) -> &str {
         "hash-prelude" => "Configuring hash support",
         "web-prelude" => "Configuring web runtime",
         "version-prelude" => "Applying PHP version profile",
+        "response-prelude" => "Configuring response headers",
         "pcre-prelude" => "Configuring preg_grep()",
         "name-resolve" => "Resolving names",
         "autoload-run" => "Discovering autoloaded symbols",

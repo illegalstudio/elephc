@@ -83,27 +83,35 @@ fn is_assignment_operator(token: &TokenKind) -> bool {
     )
 }
 
+/// Returns the only statement of a submission, whatever lines it spans.
+fn single_statement(program: &EvalProgram) -> Option<&EvalStmt> {
+    let mut statements = program.statements().iter().filter(|stmt| !matches!(stmt, EvalStmt::Line(_)));
+    let first = statements.next()?;
+    statements.next().is_none().then_some(first)
+}
+
 /// Displays simple assignment results by reading the assigned variable without repeating its RHS.
 fn ready(mut source: String, program: &EvalProgram, simple_assignment: bool) -> Input {
-    if matches!(program.statements(), [EvalStmt::Expr(_)]) {
+    let single = single_statement(program);
+    if matches!(single, Some(EvalStmt::Expr(_))) {
         if let Some(expression) = expression_source(&source) {
             return Input::Ready { source: expression, display: true };
         }
     }
     if simple_assignment {
-        if let [EvalStmt::StoreVar { name, .. }] = program.statements() {
+        if let Some(EvalStmt::StoreVar { name, .. }) = single {
             source.push_str(&format!("\nreturn ${name};"));
             return Input::Ready { source, display: true };
         }
     }
-    Input::Ready { source, display: matches!(program.statements(), [EvalStmt::Return(Some(_))]) }
+    Input::Ready { source, display: matches!(single, Some(EvalStmt::Return(Some(_)))) }
 }
 
 /// Captures one expression, keeping a trailing line comment clear of the terminator.
 fn expression_source(source: &str) -> Option<String> {
     let expression = format!("return {source}\n;");
     let program = parse_fragment(expression.as_bytes()).ok()?;
-    matches!(program.statements(), [EvalStmt::Return(Some(_))]).then_some(expression)
+    matches!(single_statement(&program), Some(EvalStmt::Return(Some(_)))).then_some(expression)
 }
 
 #[cfg(test)]

@@ -247,6 +247,7 @@ impl Checker {
             program_contains_eval: false,
             program_can_hydrate_objects: false,
             program_names_unserialize: false,
+            program_names_output_observer: false,
             promoted_property_arg_seen: HashSet::new(),
             null_written_properties: HashSet::new(),
             native_defined_constants: HashSet::new(),

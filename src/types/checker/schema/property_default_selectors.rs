@@ -37,6 +37,7 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
     let mut scanned = DefineFacts::default();
     collect_defines(program, &mut scanned);
     let scanned_names_unserialize = scanned.can_hydrate;
+    checker.program_names_output_observer = scanned.names_output_observer;
     let can_hydrate = scanned.can_hydrate || scanned.contains_eval;
     let program_calls_eval = scanned.contains_eval;
     let defines = if needs_defines { scanned } else { DefineFacts::default() };
@@ -209,6 +210,9 @@ struct DefineFacts {
     /// `array_map('unserialize', …)` or `call_user_func`) or as a first-class callable, or the
     /// session decoder the web prelude injects. See [`widen_untyped_properties_for_hydration`].
     can_hydrate: bool,
+    /// Whether user code names a builtin that reports where output started, by a call, a callable
+    /// string or a first-class callable.
+    names_output_observer: bool,
 }
 
 /// Types every untyped instance property of every user class as boxed `Mixed`.
@@ -443,6 +447,7 @@ fn collect_defines_stmt(statement: &Stmt, defines: &mut DefineFacts) {
 fn collect_defines_expr(expr: &Expr, defines: &mut DefineFacts) {
     // The spellings of `unserialize` come from the one predicate the reachability scan shares.
     defines.can_hydrate |= crate::types::hydration::expr_names_unserialize(expr);
+    defines.names_output_observer |= crate::types::hydration::expr_names_output_observer(expr);
     match &expr.kind {
         ExprKind::FunctionCall { name, args } => {
             let key = crate::names::php_symbol_key(name.as_str().trim_start_matches('\\'));

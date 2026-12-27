@@ -459,9 +459,12 @@ fn execute_program_include_uses_call_site_and_returns_file_result() {
         "elephc-magician-include-{}-call-site",
         std::process::id()
     ));
-    let path = dir.join("piece.php");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create include fixture directory");
+    // An include resolves symlinks as PHP does (macOS's temporary directory is one), so
+    // `__DIR__` and `__FILE__` name the real location.
+    let dir = std::fs::canonicalize(&dir).expect("resolve include fixture directory");
+    let path = dir.join("piece.php");
     std::fs::write(
             &path,
             format!(

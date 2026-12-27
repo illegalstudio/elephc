@@ -957,6 +957,9 @@ pub(crate) struct Checker {
     /// lowering and codegen use to keep every declared class and the SPL hooks. Evaluated code
     /// has its own demand tracking.
     pub program_names_unserialize: bool,
+    /// Whether user code names `headers_sent()`, `header()`, `header_remove()` or
+    /// `http_response_code()` by any spelling: output then publishes where it started.
+    pub program_names_output_observer: bool,
     /// Untyped constructor-promoted properties (declaring class, name) that a `new` site has
     /// already typed from its arguments or from a parameter default. A later site with another
     /// type widens the slot to `Mixed` instead of overwriting it.
@@ -1969,6 +1972,7 @@ fn check_types_on_compiler_stack(
         program_contains_eval: checker.program_contains_eval,
         program_can_hydrate_objects: checker.program_can_hydrate_objects,
         program_names_unserialize: checker.program_names_unserialize,
+        program_names_output_observer: checker.program_names_output_observer,
         native_defined_constants: checker.native_defined_constants,
         global_env,
         functions: checker.functions,

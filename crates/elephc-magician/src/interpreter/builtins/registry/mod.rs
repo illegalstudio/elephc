@@ -456,7 +456,13 @@ fn call_shared_runtime_builtin(
             }
         }
     }
-    match values.runtime_builtin_call(id, args) {
+    // The response adapters cast whatever they receive, so PHP's parameter types apply here.
+    let checked = eval_response_arguments(id, args, context, values)?;
+    let result = values.runtime_builtin_call(id, checked.as_ref().map_or(args, |checked| &checked.args));
+    for cell in checked.into_iter().flat_map(|checked| checked.owned) {
+        values.release(cell)?;
+    }
+    match result {
         Err(EvalStatus::UncaughtThrowable) => {
             if let Some(thrown) = values.take_pending_runtime_throwable()? {
                 context.set_pending_throw(thrown);

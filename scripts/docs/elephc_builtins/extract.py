@@ -733,6 +733,27 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     # `get_debug_type` is `Area::Types`, `socket_set_timeout` is `Area::Io`.
     "get_debug_type": PRELUDE_SOURCES["system"],
     "socket_set_timeout": PRELUDE_SOURCES["system"],
+    # The response prelude serves three contract modules: standard/system, web and zlib.
+    "headers_sent": (
+        "response_prelude.rs",
+        "response",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "setcookie": (
+        "response_prelude.rs",
+        "response",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "setrawcookie": (
+        "response_prelude.rs",
+        "response",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
+    "ob_gzhandler": (
+        "response_prelude/gzip.rs",
+        "response",
+        "crates/elephc-builtin-contract/src/catalog_data.rs",
+    ),
     "pack": (
         "pack_prelude.rs",
         "pack",

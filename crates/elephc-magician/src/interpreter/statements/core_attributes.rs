@@ -85,7 +85,13 @@ pub(super) fn eval_discarded_core_expr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // Compiled code publishes its own position, so take ours back once it returns.
+    let _site = SiteGuard::new();
     match expression {
+        EvalExpr::AtLine { line, value, .. } => {
+            diagnostic_site::set_line(*line);
+            eval_discarded_core_expr(value, context, scope, values)
+        }
         EvalExpr::MethodCall { object, method, args }
         | EvalExpr::NullsafeMethodCall { object, method, args } => {
             with_eval_operands(&[object], context, scope, values, |receiver, context, scope, values| {
@@ -149,6 +155,10 @@ pub(super) fn warn_eval_discarded_call(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let selected = match expression {
+        EvalExpr::AtLine { line, value, .. } => {
+            diagnostic_site::set_line(*line);
+            return warn_eval_discarded_call(value, context, values);
+        }
         EvalExpr::Call { name, .. } => return warn_eval_discarded_function_call(name, context, values),
         EvalExpr::NamespacedCall { name, fallback_name, .. } => context.function(name).or_else(|| context.function(fallback_name))
             .map(|function| (function.name().to_string(), function.attributes().to_vec())),

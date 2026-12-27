@@ -173,6 +173,8 @@ macro_rules! impl_lifecycle_scalar_ops {
             terminated = format!("{message}\n");
             &terminated
         };
+        // A handler written in PHP publishes its own position.
+        let _site = crate::diagnostic_site::SiteGuard::new();
         unsafe {
             __elephc_eval_warning(message.as_ptr(), message.len() as u64);
         }

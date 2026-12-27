@@ -107,6 +107,22 @@ fn publish_span_site(ctx: &mut FunctionContext<'_>, span: Option<crate::span::Sp
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
 }
 
+/// Saves the published site ahead of an implicit `__toString()` call, in a program that observes
+/// where output started. Returns whether anything was pushed.
+pub(super) fn push_output_site(ctx: &mut FunctionContext<'_>) -> bool {
+    if ctx.output_start_observed {
+        crate::codegen_support::runtime::emit_push_site(ctx.emitter);
+    }
+    ctx.output_start_observed
+}
+
+/// Restores the site saved by `push_output_site()`.
+pub(super) fn pop_output_site(ctx: &mut FunctionContext<'_>, pushed: bool) {
+    if pushed {
+        crate::codegen_support::runtime::emit_pop_site(ctx.emitter);
+    }
+}
+
 /// Publishes the caller's source line before a nested PHP call so the callee's activation can record it.
 pub(super) fn prepare_call_site(
     ctx: &mut FunctionContext<'_>,
@@ -158,7 +174,10 @@ fn publish_call_site(
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
     let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
-    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
+    // The first output's line is what `headers_sent()` and the late-header warnings report.
+    let may_start_output = ctx.output_start_observed
+        && matches!(inst.op, Op::EchoValue | Op::PrintValue | Op::WriteStrStdout | Op::WriteStdout);
+    if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site || may_start_output {
         // The callee (or the warning handler) publishes its own sites over this one.
         ctx.alloc_site_line = None;
         if !compiler_generated {
