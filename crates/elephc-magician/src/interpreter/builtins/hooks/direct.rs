@@ -242,6 +242,12 @@ pub(in crate::interpreter) enum EvalDirectHook {
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
     PregReplaceCallback,
+    /// Dispatches `preg_replace_callback_array(...)`.
+    PregReplaceCallbackArray,
+    /// Dispatches `preg_filter(...)`.
+    PregFilter,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `preg_grep(...)`.
     PregGrep,
     /// Dispatches `preg_last_error(...)`.
@@ -534,6 +540,11 @@ impl EvalDirectHook {
             Self::PregReplaceCallback => {
                 eval_builtin_preg_replace_callback(args, context, scope, values)
             }
+            Self::PregReplaceCallbackArray => {
+                eval_builtin_preg_replace_callback_array(args, context, scope, values)
+            }
+            Self::PregFilter => eval_builtin_preg_filter(args, context, scope, values),
+            Self::PregQuote => eval_builtin_preg_quote(args, context, scope, values),
             Self::PregGrep => eval_builtin_preg_grep(args, context, scope, values),
             Self::PregLastError => eval_builtin_preg_last_error(args, values),
             Self::PregLastErrorMsg => eval_builtin_preg_last_error_msg(args, values),

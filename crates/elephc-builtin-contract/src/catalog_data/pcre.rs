@@ -16,6 +16,49 @@ use crate::{
 
 /// This group's contracts, sorted by canonical lowercase PHP name.
 pub(crate) static CONTRACTS: &[BuiltinContract] = &[
+BuiltinContract {
+        id: BuiltinId::from_canonical_name("preg_filter"),
+        name: "preg_filter",
+        area: Area::System,
+        module: PhpModule::Pcre,
+        since: None,
+        kind: BuiltinKind::Function,
+        params: &[
+            ParamSpec {
+                name: "pattern",
+                ty: TypeSpec::Str,
+                default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "replacement",
+                ty: TypeSpec::Str,
+                default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "subject",
+                ty: TypeSpec::Str,
+                default: None,
+                by_ref: false,
+            },
+        ],
+        variadic: None,
+        variadic_by_ref: false,
+        min_args: None,
+        max_args: None,
+        arity_error: None,
+        returns: TypeSpec::Mixed,
+        by_ref_return: false,
+        summary: "Performs a regular expression search and replace, returning only matches.",
+        examples: &[
+        ],
+        php_manual: Some("function.preg-filter"),
+        deprecation: None,
+        extension: false,
+        internal: false,
+        requirements: &[],
+    },
     BuiltinContract {
         id: BuiltinId::from_canonical_name("preg_grep"),
         name: "preg_grep",
@@ -219,6 +262,43 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         internal: false,
         requirements: &[],
     },
+BuiltinContract {
+        id: BuiltinId::from_canonical_name("preg_quote"),
+        name: "preg_quote",
+        area: Area::System,
+        module: PhpModule::Pcre,
+        since: None,
+        kind: BuiltinKind::Function,
+        params: &[
+            ParamSpec {
+                name: "string",
+                ty: TypeSpec::Str,
+                default: None,
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "delimiter",
+                ty: TypeSpec::Str,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
+        ],
+        variadic: None,
+        variadic_by_ref: false,
+        min_args: None,
+        max_args: None,
+        arity_error: None,
+        returns: TypeSpec::Str,
+        by_ref_return: false,
+        summary: "Quotes regular expression characters.",
+        examples: &[
+        ],
+        php_manual: Some("function.preg-quote"),
+        deprecation: None,
+        extension: false,
+        internal: false,
+        requirements: &[],
+    },
     BuiltinContract {
         id: BuiltinId::from_canonical_name("preg_replace"),
         name: "preg_replace",
@@ -360,7 +440,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         internal: false,
         requirements: &[],
     },
-    BuiltinContract {
+            BuiltinContract {
         id: BuiltinId::from_canonical_name("preg_split"),
         name: "preg_split",
         area: Area::System,

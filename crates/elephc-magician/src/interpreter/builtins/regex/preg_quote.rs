@@ -9,15 +9,10 @@
 //!   plus the optional delimiter character.
 
 use super::super::super::*;
-use super::super::spec::EvalBuiltinDefaultValue;
 
 eval_builtin! {
-    name: "preg_quote",
+    contract: "preg_quote",
     area: Regex,
-    params: [
-        string,
-        delimiter = EvalBuiltinDefaultValue::Null,
-    ],
     direct: PregQuote,
     values: PregQuote,
 }
