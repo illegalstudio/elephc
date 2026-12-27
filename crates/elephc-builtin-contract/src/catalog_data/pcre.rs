@@ -22,7 +22,7 @@ BuiltinContract {
         area: Area::System,
         module: PhpModule::Pcre,
         since: None,
-        kind: BuiltinKind::Function,
+        kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
                 name: "pattern",
@@ -268,7 +268,7 @@ BuiltinContract {
         area: Area::System,
         module: PhpModule::Pcre,
         since: None,
-        kind: BuiltinKind::Function,
+        kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
                 name: "string",
