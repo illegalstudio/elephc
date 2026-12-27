@@ -82,7 +82,7 @@ pub(in crate::interpreter) fn eval_preg_match_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let subject = eval_preg_subject_bytes(subject, values)?;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         return values.bool_value(false);
     };
@@ -105,7 +105,7 @@ pub(in crate::interpreter) fn eval_preg_match_capture_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let subject = eval_preg_subject_bytes(subject, values)?;
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & EVAL_PREG_UNMATCHED_AS_NULL != 0;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
@@ -119,13 +119,22 @@ pub(in crate::interpreter) fn eval_preg_match_capture_result(
             Some(&captures),
             offset_capture,
             unmatched_as_null,
+            regex.names(),
+            regex.marks(),
             values,
         )?;
         let matched = values.int(1)?;
         return Ok((matched, matches));
     }
-    let matches =
-        eval_preg_capture_array(&subject, None, offset_capture, unmatched_as_null, values)?;
+    let matches = eval_preg_capture_array(
+        &subject,
+        None,
+        offset_capture,
+        unmatched_as_null,
+        regex.names(),
+        regex.marks(),
+        values,
+    )?;
     // A match error (malformed UTF-8, exhausted limits) is PHP `false` with `[]`.
     let matched = if eval_preg_failed() { values.bool_value(false)? } else { values.int(0)? };
     Ok((matched, matches))

@@ -58,7 +58,7 @@ pub(in crate::interpreter) fn eval_preg_filter_values_result(
             with_eval_value_lease(key, context, values, |key, context, values| {
                 let value = values.array_get(subject, key)?;
                 with_eval_value_lease(value, context, values, |value, context, values| {
-                    let bytes = values.string_bytes(value)?;
+                    let bytes = eval_preg_subject_bytes(value, values)?;
                     if !regex.is_match(&bytes) || eval_preg_failed() {
                         return Ok(());
                     }
@@ -73,7 +73,7 @@ pub(in crate::interpreter) fn eval_preg_filter_values_result(
         }
         Ok(*result)
     } else {
-        let subject = values.string_bytes(subject)?;
+        let subject = eval_preg_subject_bytes(subject, values)?;
         if !regex.is_match(&subject) || eval_preg_failed() {
             return values.null();
         }

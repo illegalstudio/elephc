@@ -84,7 +84,7 @@ pub(in crate::interpreter) fn eval_preg_match_all_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let subject = eval_preg_subject_bytes(subject, values)?;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         return values.bool_value(false);
     };
@@ -108,7 +108,7 @@ pub(in crate::interpreter) fn eval_preg_match_all_capture_result(
 ) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
     let regex = eval_preg_regex(pattern, values)?;
     let capture_count = regex.captures_len();
-    let subject = values.string_bytes(subject)?;
+    let subject = eval_preg_subject_bytes(subject, values)?;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         let matches = values.array_new(0)?;
         let result = values.bool_value(false)?;
@@ -121,9 +121,9 @@ pub(in crate::interpreter) fn eval_preg_match_all_capture_result(
         values.int(i64::try_from(captures.len()).map_err(|_| EvalStatus::RuntimeFatal)?)?
     };
     let matches = if flags & EVAL_PREG_SET_ORDER != 0 {
-        eval_preg_match_all_set_order_array(&subject, &captures, capture_count, flags, values)?
+        eval_preg_match_all_set_order_array(&subject, &captures, capture_count, flags, &regex, values)?
     } else {
-        eval_preg_match_all_pattern_order_array(&subject, &captures, capture_count, flags, values)?
+        eval_preg_match_all_pattern_order_array(&subject, &captures, capture_count, flags, &regex, values)?
     };
     Ok((count, matches))
 }
@@ -168,11 +168,15 @@ fn eval_preg_match_all_flags_supported(flags: i64) -> bool {
 }
 
 /// Builds PHP's default `preg_match_all()` pattern-order capture matrix.
+///
+/// Each outer row holds one capture group across all matches; named groups also get a
+/// string key in front of their numeric key, like php-src's final assembly loop.
 pub(in crate::interpreter) fn eval_preg_match_all_pattern_order_array(
     subject: &[u8],
     captures: &[Captures<'_>],
     capture_count: usize,
     flags: i64,
+    regex: &Regex,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
@@ -193,6 +197,14 @@ pub(in crate::interpreter) fn eval_preg_match_all_pattern_order_array(
             )?;
             row = values.array_set(row, key, value)?;
         }
+        if let Some((name, _)) = regex
+            .names()
+            .iter()
+            .find(|(_, capture)| *capture == capture_index)
+        {
+            let key = values.string_bytes_value(name)?;
+            outer = values.array_set(outer, key, row)?;
+        }
         let key =
             values.int(i64::try_from(capture_index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         outer = values.array_set(outer, key, row)?;
@@ -206,6 +218,7 @@ pub(in crate::interpreter) fn eval_preg_match_all_set_order_array(
     captures: &[Captures<'_>],
     capture_count: usize,
     flags: i64,
+    regex: &Regex,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
@@ -216,8 +229,6 @@ pub(in crate::interpreter) fn eval_preg_match_all_set_order_array(
         let row_len = eval_preg_visible_capture_len(capture, unmatched_as_null).min(capture_count);
         let mut row = values.array_new(row_len)?;
         for capture_index in 0..row_len {
-            let key =
-                values.int(i64::try_from(capture_index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
             let value = eval_preg_capture_value(
                 subject,
                 capture,
@@ -226,6 +237,16 @@ pub(in crate::interpreter) fn eval_preg_match_all_set_order_array(
                 unmatched_as_null,
                 values,
             )?;
+            if let Some((name, _)) = regex
+                .names()
+                .iter()
+                .find(|(_, capture)| *capture == capture_index)
+            {
+                let key = values.string_bytes_value(name)?;
+                row = values.array_set(row, key, value)?;
+            }
+            let key =
+                values.int(i64::try_from(capture_index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
             row = values.array_set(row, key, value)?;
         }
         let key = values.int(i64::try_from(match_index).map_err(|_| EvalStatus::RuntimeFatal)?)?;

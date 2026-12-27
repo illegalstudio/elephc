@@ -641,7 +641,7 @@ impl EvalValuesHook {
             },
             Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
-            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
+            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, context, values),
             Self::PregReplaceCallback => {
                 eval_preg_replace_callback_values_result(
                     evaluated_args,

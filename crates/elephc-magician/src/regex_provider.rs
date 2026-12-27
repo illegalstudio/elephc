@@ -111,6 +111,25 @@ mod test_provider {
     const REG_STARTEND: u32 = 0x0080;
     const ELEPHC_PCRE2_GLOBAL_NEXT: u32 = 1 << 16;
     const PCRE2_NOTEMPTY_ATSTART: u32 = 0x00000008;
+    // Shim statuses mirroring the managed shim's, so eval records PHP's PREG_*_ERROR codes:
+    // PCRE2's NOMATCH, MATCHLIMIT, DEPTHLIMIT, BADUTFOFFSET, and UTF8_ERR1..=21.
+    const SHIM_NOMATCH: i32 = 17;
+    const SHIM_MATCH_LIMIT: i32 = 14;
+    const SHIM_BAD_UTF8: i32 = 16;
+    const SHIM_DEPTH_LIMIT: i32 = 0x103;
+    const SHIM_BAD_UTF_OFFSET: i32 = 0x105;
+
+    /// Maps a `pcre2_match_8` failure to the shim status the managed wrapper returns.
+    fn shim_exec_status(result: i32) -> i32 {
+        match result {
+            -1 => SHIM_NOMATCH,
+            -47 => SHIM_MATCH_LIMIT,
+            -53 => SHIM_DEPTH_LIMIT,
+            -36 => SHIM_BAD_UTF_OFFSET,
+            -23..=-3 => SHIM_BAD_UTF8,
+            _ => REG_BADPAT,
+        }
+    }
 
     /// PCRE2 POSIX `regex_t` layout for the supported host wrapper ABI.
     #[repr(C)]
@@ -256,13 +275,13 @@ mod test_provider {
                 let (previous_start, previous_end) = unsafe { (*vector, *vector.add(1)) };
                 start = previous_end;
                 if previous_start == previous_end {
-                    if start >= end { return 17; }
+                    if start >= end { return SHIM_NOMATCH; }
                     options = PCRE2_NOTEMPTY_ATSTART;
                 }
             }
             let result = unsafe { pcre2_match_8(handle.regex.re_pcre2_code, subject.cast(), end,
                 start, options, handle.regex.re_match_data, std::ptr::null_mut()) };
-            if result < 0 { return if result == -1 { 17 } else { REG_BADPAT }; }
+            if result < 0 { return shim_exec_status(result); }
             let vector = unsafe { pcre2_get_ovector_pointer_8(handle.regex.re_match_data) };
             let returned = if result == 0 { handle.slots } else { result as usize };
             for index in 0..returned.min(effective_slots) {

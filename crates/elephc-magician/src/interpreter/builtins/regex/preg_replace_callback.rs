@@ -68,7 +68,7 @@ fn eval_preg_replace_callback_result_from_scope(
                 return Err(EvalStatus::RuntimeFatal);
             }
         };
-        let subject = values.string_bytes(subject)?;
+        let subject = eval_preg_subject_bytes(subject, values)?;
         let mut result = Vec::with_capacity(subject.len());
         let mut cursor = 0;
         let mut matches_iter = regex.captures_iter(&subject);
@@ -91,7 +91,15 @@ fn eval_preg_replace_callback_result_from_scope(
                 continue;
             };
             result.extend_from_slice(&subject[cursor..matched.start()]);
-            let matches = eval_preg_capture_array(&subject, Some(&captures), false, false, values)?;
+            let matches = eval_preg_capture_array(
+                &subject,
+                Some(&captures),
+                false,
+                false,
+                regex.names(),
+                regex.marks(),
+                values,
+            )?;
             let callback_result =
                 eval_evaluated_callable_with_values(&callback, vec![matches], context, values)?;
             let callback_result = values.cast_string(callback_result)?;
