@@ -920,15 +920,15 @@ echo "ok\n";
 }
 
 /// Regression for #675: `array_pad`, `array_reverse`, `array_merge`, `array_diff` and `shuffle`
-/// accept an indexed `array<string>`. `array_chunk` on one is still refused in AOT mode by the
-/// ir_lower layout gate (see test_array_chunk_on_indexed_string_arrays_is_refused).
+/// accept an indexed `array<string>`. `array_chunk` on one stays refused in AOT mode by the
+/// ir_lower layout gate, exactly as on main.
 ///
 /// Each refused a string receiver at compile time (`unsupported EIR backend feature: ...
 /// indexed-array element PHP type Str`), because an indexed string array stores 16-byte
 /// `{pointer, length}` slots and their helpers copy 8 bytes per element. The `_str` twins copy the
 /// pair through `__rt_array_push_str`, the same ownership rule as `__rt_array_slice_str`: the
-/// result owns its bytes, so mutating it leaves the source intact. The rows cover chunk sizes of
-/// 1, 2 and more than the array; padding on both sides and a size that needs no padding; merging
+/// result owns its bytes, so mutating it leaves the source intact. The rows cover padding on
+/// both sides and a size that needs no padding; merging
 /// with an empty array on either side; and diffs that remove some, all or none of the strings.
 /// The long-string row forces real heap buffers.
 ///
@@ -1000,9 +1000,9 @@ echo "long=", strlen($m[0]), ",", strlen($m[1]), ",", strlen($m[2]), "\n";
     );
 }
 
-/// The six string-array builtins of #675 leave the heap clean over a loop: every duplicated
-/// string, every chunk and the outer chunk array are released with their owners, and the pad
-/// value, borrowed by `__rt_array_pad_str`, is freed by its own owner.
+/// The five string-array builtins of #675 leave the heap clean over a loop: every duplicated
+/// string is released with its owner, and the pad value, borrowed by `__rt_array_pad_str`,
+/// is freed by its own owner.
 #[test]
 fn test_array_builtins_on_indexed_string_arrays_heap_is_clean() {
     let out = compile_and_run_with_heap_debug(
