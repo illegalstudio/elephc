@@ -109,7 +109,11 @@ pub(super) fn lower_reflection_class_new_instance(
     if args.iter().any(is_spread_arg)
         || (crate::types::call_args::has_named_args(&args) && constructor_sig.is_none())
     {
-        return lower_reflection_class_new_instance_unsupported(ctx, expr);
+        // A runtime spread, or a named argument no statically known constructor can plan, still
+        // has PHP semantics when the receiver is chosen at run time: bind the arguments through
+        // the descriptor container exactly like `new $class(...$args)`, while keeping the
+        // reflection refusal semantics (issue #3237).
+        return lower_reflection_class_new_instance_container(ctx, object, &args, expr);
     }
     let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
     let result_type = PhpType::Mixed;
@@ -171,6 +175,57 @@ pub(super) fn lower_reflection_class_new_instance(
         crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
     }
     take_prepublished_call_result(ctx, result_staging, object, expr.span)
+}
+
+/// Lowers `ReflectionClass::newInstance()` whose arguments bind at run time (a runtime spread or
+/// a named argument without a statically known constructor) through the descriptor arg container.
+fn lower_reflection_class_new_instance_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    args: &[Expr],
+    expr: &Expr,
+) -> LoweredValue {
+    let class_name = lower_property_get_from_value(ctx, object, "__name", Op::PropGet, expr);
+    let result_type = PhpType::Mixed;
+    let result_staging = prepublish_user_call_result(
+        ctx,
+        None,
+        &ReturnArgAlias::None,
+        &result_type,
+        expr.span,
+    );
+    let class_name_pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
+    // Reflection invokes the constructor as an internal caller: php-src keeps coercive
+    // binding there even when the file calling `newInstance*` declared strict_types.
+    crate::ir_lower::expr::object_construction::publish_call_strictness_value(
+        ctx,
+        expr.span,
+        false,
+    );
+    let arg_container =
+        super::descriptor_calls::lower_untyped_descriptor_invoker_arg_container(ctx, args, expr.span);
+    let owns_container = ctx.value_is_owning_temporary(arg_container);
+    if owns_container && !ctx.has_call_argument_guard(arg_container.value) {
+        super::descriptor_calls::guard_descriptor_container(ctx, arg_container, expr.span);
+    }
+    let new_object = ctx.emit_value(
+        Op::DynamicObjectNewMixed,
+        vec![class_name.value, arg_container.value],
+        Some(Immediate::ReflectionConstructionContainer),
+        result_type,
+        Op::DynamicObjectNewMixed.default_effects(),
+        Some(expr.span),
+    );
+    stage_call_result(ctx, result_staging.as_ref(), new_object, expr.span);
+    if owns_container {
+        ctx.unguard_call_argument(arg_container.value, expr.span);
+        crate::ir_lower::ownership::release_if_owned(ctx, arg_container, Some(expr.span));
+    }
+    unpin_in_flight_owners(ctx, class_name_pins, expr.span);
+    if ctx.value_is_owning_temporary(class_name) {
+        crate::ir_lower::ownership::release_if_owned(ctx, class_name, Some(expr.span));
+    }
+    take_prepublished_call_result(ctx, result_staging, new_object, expr.span)
 }
 
 /// Lowers `ReflectionClass::newInstanceArgs()` by unpacking one static argument array.
