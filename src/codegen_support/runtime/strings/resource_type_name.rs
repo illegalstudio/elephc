@@ -32,6 +32,12 @@
 //!   `ret` is correct and the AArch64 LR-clobber rule does not apply.
 //! - ONE PLACE, NOT TWO. The implicit default stream context has a reserved payload so it
 //!   can be distinguished without consulting the mutable resource inventory.
+//! - EVAL-OWNED PAYLOADS. An `eval()`-created resource carries magician's
+//!   `EVAL_RESOURCE_PAYLOAD_BASE` (`1 << 62`) in its payload word, a bit no host address
+//!   can reach, and magician stamps the CREATION KIND into the Mixed subtype: 10 for a
+//!   stream context, -1 once the eval side closed it (`stream filter` reuses the global
+//!   subtype 9). Bit 62 therefore routes to an eval arm that names subtype 10
+//!   `stream-context` and a negative subtype `Unknown`, everything else staying `stream`.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
@@ -55,6 +61,15 @@ const RESOURCE_TYPE_PROCESS_LEN: i64 = 7;
 /// It sits past the PostgreSQL legacy subtypes 11..=14, which `__rt_mixed_free_deep` treats
 /// as object-backed.
 pub const PROCESS_RESOURCE_KIND: u64 = 15;
+
+/// Bit 62 of a resource payload marks a payload owned by `eval()` (magician's
+/// `EVAL_RESOURCE_PAYLOAD_BASE = 1 << 62`). Canonical user-space addresses stop well
+/// below it on both targets, so no host resource can set it.
+pub const EVAL_RESOURCE_PAYLOAD_BIT: u32 = 62;
+
+/// Subtype magician stamps into an `eval()`-created stream context's Mixed cell, so the
+/// compiled side can name it `stream-context` instead of falling through to `stream`.
+pub const EVAL_STREAM_CONTEXT_SUBTYPE: i64 = 10;
 
 use elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES;
 
@@ -82,7 +97,10 @@ fn emit_pgsql_names(e: &mut Emitter) {
 ///
 /// # Inputs
 /// - `x0` / `rax`: native resource payload, or the `-id` sentinel of a closed handle.
-/// - `x3` / `rcx`: resource subtype, where 9 identifies a stream filter and 11 a process.
+///   Bit 62 set marks an `eval()`-owned payload (`EVAL_RESOURCE_PAYLOAD_BIT`).
+/// - `x3` / `rcx`: resource subtype, where 9 identifies a stream filter, 15 a process
+///   and 10 an eval-created stream context; a negative subtype on an eval payload means
+///   the eval side closed the handle.
 ///
 /// # Outputs
 /// - `x1` / `rax`: pointer to the type-name bytes (the target's string-result pointer register)
@@ -110,9 +128,13 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("b.eq __rt_resource_type_name_filter");                 // preserve PHP's distinct stream filter resource name
     emitter.instruction(&format!("cmp x3, #{PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
     emitter.instruction("b.eq __rt_resource_type_name_process");                // report PHP's process resource name
+    emitter.instruction(&format!(
+        "tbnz x0, #{EVAL_RESOURCE_PAYLOAD_BIT}, __rt_resource_type_name_eval"
+    ));                                                                         // an eval-owned payload names itself from the magician subtype
     if pgsql {
         emit_pgsql_names(emitter);
     }
+    emitter.label("__rt_resource_type_name_stream");
     abi::emit_symbol_address(emitter, "x1", "_resource_type_stream");
     abi::emit_load_int_immediate(emitter, "x2", RESOURCE_TYPE_STREAM_LEN);       // an open resource reports the type it was created with
     emitter.instruction("ret");                                                 // return the open type name without touching any other register
@@ -136,6 +158,12 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_symbol_address(emitter, "x1", "_resource_type_process");
     abi::emit_load_int_immediate(emitter, "x2", RESOURCE_TYPE_PROCESS_LEN);     // byte length of process
     emitter.instruction("ret");                                                 // return the open process type name
+
+    emitter.label("__rt_resource_type_name_eval");
+    emitter.instruction(&format!("cmp x3, #{EVAL_STREAM_CONTEXT_SUBTYPE}"));      // magician stamps an eval stream context with subtype 10
+    emitter.instruction("b.eq __rt_resource_type_name_context");                // name it stream-context like the host default context
+    emitter.instruction("tbnz x3, #63, __rt_resource_type_name_closed");        // a negative subtype is an eval-side close: report Unknown
+    abi::emit_jump(emitter, "__rt_resource_type_name_stream");                  // any other eval payload is a plain stream
 }
 
 /// x86_64 counterpart of `emit_resource_type_name`.
@@ -156,9 +184,12 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
     emitter.instruction(&format!("cmp rcx, {PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
     emitter.instruction("je __rt_resource_type_name_process_x86");              // report PHP's process resource name
+    emitter.instruction(&format!("bt rax, {EVAL_RESOURCE_PAYLOAD_BIT}"));         // bit 62 marks an eval-owned payload
+    emitter.instruction("jc __rt_resource_type_name_eval_x86");                   // an eval-owned payload names itself from the magician subtype
     if pgsql {
         emit_pgsql_names(emitter);
     }
+    emitter.label("__rt_resource_type_name_stream_x86");
     abi::emit_symbol_address(emitter, "rax", "_resource_type_stream");
     abi::emit_load_int_immediate(emitter, "rdx", RESOURCE_TYPE_STREAM_LEN);     // an open resource reports the type it was created with
     emitter.instruction("ret");                                                 // return the open type name without touching any other register
@@ -182,6 +213,13 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_symbol_address(emitter, "rax", "_resource_type_process");
     abi::emit_load_int_immediate(emitter, "rdx", RESOURCE_TYPE_PROCESS_LEN);    // byte length of process
     emitter.instruction("ret");                                                 // return the open process type name
+
+    emitter.label("__rt_resource_type_name_eval_x86");
+    emitter.instruction(&format!("cmp rcx, {EVAL_STREAM_CONTEXT_SUBTYPE}"));      // magician stamps an eval stream context with subtype 10
+    emitter.instruction("je __rt_resource_type_name_context_x86");              // name it stream-context like the host default context
+    emitter.instruction("test rcx, rcx");                                        // a negative subtype is an eval-side close
+    emitter.instruction("js __rt_resource_type_name_closed_x86");               // report Unknown
+    abi::emit_jump(emitter, "__rt_resource_type_name_stream_x86");               // any other eval payload is a plain stream
 }
 
 #[cfg(test)]
@@ -243,6 +281,8 @@ mod tests {
             "    b.eq __rt_resource_type_name_filter\n",
             "    cmp x3, #15\n",
             "    b.eq __rt_resource_type_name_process\n",
+            "    tbnz x0, #62, __rt_resource_type_name_eval\n",
+            "__rt_resource_type_name_stream:\n",
             "    adrp x1, _resource_type_stream@PAGE\n",
             "    add x1, x1, _resource_type_stream@PAGEOFF\n",
             "    mov x2, #6\n",
@@ -267,6 +307,11 @@ mod tests {
             "    add x1, x1, _resource_type_process@PAGEOFF\n",
             "    mov x2, #7\n",
             "    ret\n",
+            "__rt_resource_type_name_eval:\n",
+            "    cmp x3, #10\n",
+            "    b.eq __rt_resource_type_name_context\n",
+            "    tbnz x3, #63, __rt_resource_type_name_closed\n",
+            "    b __rt_resource_type_name_stream\n",
         );
         assert!(asm.contains(expected), "expected resource labels missing:\n{asm}");
     }
@@ -289,6 +334,9 @@ mod tests {
             "    je __rt_resource_type_name_filter_x86\n",
             "    cmp rcx, 15\n",
             "    je __rt_resource_type_name_process_x86\n",
+            "    bt rax, 62\n",
+            "    jc __rt_resource_type_name_eval_x86\n",
+            "__rt_resource_type_name_stream_x86:\n",
             "    lea rax, [rip + _resource_type_stream]\n",
             "    mov rdx, 6\n",
             "    ret\n",
@@ -308,6 +356,12 @@ mod tests {
             "    lea rax, [rip + _resource_type_process]\n",
             "    mov rdx, 7\n",
             "    ret\n",
+            "__rt_resource_type_name_eval_x86:\n",
+            "    cmp rcx, 10\n",
+            "    je __rt_resource_type_name_context_x86\n",
+            "    test rcx, rcx\n",
+            "    js __rt_resource_type_name_closed_x86\n",
+            "    jmp __rt_resource_type_name_stream_x86\n",
         );
         assert!(asm.contains(expected), "expected resource labels missing:\n{asm}");
     }
@@ -384,6 +438,51 @@ mod tests {
         let asm = emitter.output();
         assert!(!asm.contains("    bl "), "must contain no nested call:\n{asm}");
         assert!(asm.contains("    ret\n"), "must return with ret:\n{asm}");
+    }
+
+    /// An eval-owned payload (bit 62 set) must dispatch on the magician-stamped subtype:
+    /// 10 names `stream-context`, a negative subtype names `Unknown`, anything else stays
+    /// `stream`. Without this arm, `eval("return stream_context_create();")` would report
+    /// `stream` where host PHP reports `stream-context`.
+    #[test]
+    fn eval_owned_payloads_dispatch_on_the_magician_subtype_on_either_target() {
+        for (target, gate, eval_label, expected_arm) in [
+            (
+                Target::new(Platform::MacOS, Arch::AArch64),
+                "    tbnz x0, #62, __rt_resource_type_name_eval\n",
+                "__rt_resource_type_name_eval:\n",
+                concat!(
+                    "    cmp x3, #10\n",
+                    "    b.eq __rt_resource_type_name_context\n",
+                    "    tbnz x3, #63, __rt_resource_type_name_closed\n",
+                    "    b __rt_resource_type_name_stream\n",
+                ),
+            ),
+            (
+                Target::new(Platform::Linux, Arch::X86_64),
+                "    bt rax, 62\n    jc __rt_resource_type_name_eval_x86\n",
+                "__rt_resource_type_name_eval_x86:\n",
+                concat!(
+                    "    cmp rcx, 10\n",
+                    "    je __rt_resource_type_name_context_x86\n",
+                    "    test rcx, rcx\n",
+                    "    js __rt_resource_type_name_closed_x86\n",
+                    "    jmp __rt_resource_type_name_stream_x86\n",
+                ),
+            ),
+        ] {
+            let mut emitter = Emitter::new(target);
+            emit_resource_type_name(&mut emitter, false);
+            let asm = emitter.output();
+            assert!(asm.contains(gate), "missing eval bit-62 gate ({target:?}):\n{asm}");
+            let (_, eval_arm) = asm
+                .split_once(eval_label)
+                .unwrap_or_else(|| panic!("missing eval arm ({target:?}):\n{asm}"));
+            assert!(
+                eval_arm.contains(expected_arm),
+                "eval arm must name context/Unknown/stream from the subtype ({target:?}):\n{eval_arm}"
+            );
+        }
     }
 
     /// The helper must never consult the resource-id registry: reading `_resource_id_next`

@@ -578,3 +578,33 @@ var_dump($n);
          resource(6) of type (stream)\n",
     );
 }
+
+/// Verifies an eval-created STREAM CONTEXT is named `stream-context` in COMPILED code.
+///
+/// Captured from PHP 8.5.10 running this exact program. Magician mints every eval
+/// resource with `EVAL_RESOURCE_PAYLOAD_BASE` (`1 << 62`) in the payload word and
+/// stamps the creation kind into the Mixed subtype (10 = stream context, -1 = closed by
+/// the eval side); `__rt_resource_type_name` routes bit-62 payloads to an eval arm that
+/// maps subtype 10 to the `stream-context` literal. Before that arm existed, every
+/// eval-owned payload whose subtype was not a filter/process fell through to `stream`.
+///
+/// The assertions use `get_resource_type()` rather than `var_dump()` because the
+/// resource ID differs between the hosts by design (elephc reserves id 4 for its
+/// implicit default context, so the first eval context reports 5 where PHP reports 4);
+/// the TYPE NAME is what this test pins. The third line reads the same value back from
+/// inside `eval()` to prove the interpreter still agrees with the compiled side.
+#[test]
+fn an_eval_created_stream_context_is_named_stream_context_in_compiled_code() {
+    let source = r#"<?php
+$c = eval("return stream_context_create();");
+echo get_resource_type($c), "\n";
+$f = eval("return fopen('php://memory', 'r+');");
+echo get_resource_type($f), "\n";
+eval('echo get_resource_type($c), "\n";');
+"#;
+    assert_program_output(
+        "elephc_eval_res_type_ctx",
+        source,
+        "stream-context\nstream\nstream-context\n",
+    );
+}
