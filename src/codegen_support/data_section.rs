@@ -110,7 +110,7 @@ pub struct DataSection {
     static_local_dedup: HashMap<String, usize>,
     extern_callback_slots: Vec<String>,
     invoker_owner_visitors: HashMap<usize, String>,
-    shared_helpers: std::collections::HashSet<&'static str>,
+    shared_helpers: std::collections::HashSet<String>,
     dense_words: std::collections::HashSet<String>,
 }
 
@@ -139,8 +139,8 @@ impl DataSection {
     }
 
     /// Claims the right to emit one module-level helper routine; true only for the first caller.
-    pub(crate) fn claim_shared_helper(&mut self, label: &'static str) -> bool {
-        self.shared_helpers.insert(label)
+    pub(crate) fn claim_shared_helper(&mut self, label: &str) -> bool {
+        self.shared_helpers.insert(label.to_string())
     }
 
     /// Shares one physical-slot visitor among invokers with the same argument count.

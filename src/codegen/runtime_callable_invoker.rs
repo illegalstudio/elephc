@@ -41,6 +41,7 @@ mod reference_args;
 pub(super) mod reference_return;
 mod string_return;
 mod scalar_param_args;
+mod scalar_union_args;
 mod tagged_args;
 
 pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
@@ -143,7 +144,7 @@ pub(super) struct RuntimeCallableInvoker<'a> {
     /// A declared default that could not be folded into a materializable value stays `None`, and
     /// the invoker keeps its fatal diagnostic for that slot rather than inventing a value.
     pub(super) defaults: &'a [Option<InvokerDefaultValue>],
-    /// Set for a user callable: boxed arguments bound to its declared non-nullable scalar
+    /// Set for a user callable: boxed arguments bound to its declared scalar and scalar-union
     /// parameters are checked like a direct call's (`scalar_param_args`).
     pub(super) scalar_guards: Option<InvokerScalarGuards>,
 }
@@ -217,6 +218,15 @@ impl InvokerEmitContext {
             .is_some()
             .then(|| scalar_param_args::select(sig, index))
             .flatten();
+    }
+
+    /// Reports whether binding a boxed argument to `target_ty` yields a new owner of a boxed
+    /// value: the parameter is a checked union of scalars held as a Mixed cell.
+    fn binds_boxed_scalar_union(&self, target_ty: Option<&PhpType>) -> bool {
+        self.scalar_guards.is_some()
+            && target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
+            && self.scalar_parameter.as_ref()
+                .is_some_and(|parameter| parameter.declared.codegen_repr() == PhpType::Mixed)
     }
 
     /// Allocates a deterministic local label for generated branches.
@@ -2717,11 +2727,13 @@ fn push_materialized_mixed_hash_value_arg(
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
 ) -> PhpType {
+    // A checked scalar union returns an owner of its own, so an owned source is retired too.
     let release_mixed_after_coerce = release_source_mixed_after_coerce
-        && target_ty.is_some_and(|target_ty| {
-            !matches!(target_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
-                && can_coerce_result_to_type(&PhpType::Mixed, target_ty)
-        });
+        && (ctx.binds_boxed_scalar_union(target_ty)
+            || target_ty.is_some_and(|target_ty| {
+                !matches!(target_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+                    && can_coerce_result_to_type(&PhpType::Mixed, target_ty)
+            }));
     if release_mixed_after_coerce {
         ctx.argument_owners.record_coercion_source(emitter);
         abi::emit_push_reg(emitter, abi::int_result_reg(emitter));

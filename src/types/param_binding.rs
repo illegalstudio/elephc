@@ -142,6 +142,36 @@ pub(crate) fn runtime_scalar_guard_param(
     Some(declared)
 }
 
+/// Returns the scalar or union of scalars a descriptor invoker binds parameter `index` to.
+///
+/// Extends [`runtime_scalar_guard_param`] with the unions whose default is `null`: the invoker
+/// still converts or refuses every other value for them. PHP makes such a declaration
+/// implicitly nullable, so the returned union always names `null`.
+pub(crate) fn descriptor_scalar_param(
+    sig: &crate::types::FunctionSig,
+    index: usize,
+) -> Option<PhpType> {
+    if let Some(declared) = runtime_scalar_guard_param(sig, index) {
+        return Some(declared.clone());
+    }
+    if index >= crate::types::call_args::regular_param_count(sig)
+        || !sig.declared_params.get(index).copied().unwrap_or(false)
+        || sig.ref_params.get(index).copied().unwrap_or(false)
+    {
+        return None;
+    }
+    let declared = &sig.params.get(index)?.1;
+    let PhpType::Union(members) = declared else { return None };
+    if !strict_scalar_declaration(declared) {
+        return None;
+    }
+    let mut members = members.clone();
+    if !members.contains(&PhpType::Void) {
+        members.push(PhpType::Void);
+    }
+    Some(PhpType::Union(members))
+}
+
 /// Returns whether an argument of static type `actual` can hold a value PHP rejects for a
 /// declared scalar parameter, so the runtime check must run.
 ///

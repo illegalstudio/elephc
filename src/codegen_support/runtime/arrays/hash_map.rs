@@ -6,8 +6,7 @@
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::arrays`.
 //!
 //! Key details:
-//! - The indexed-array counterparts live in `array_map.rs` / `array_map_str.rs` /
-//!   `array_map_mixed.rs`. Those build a LIST; php-src's single-array `array_map()` preserves
+//! - The indexed-array counterparts live in `array_map.rs`. Those build a LIST; php-src's single-array `array_map()` preserves
 //!   string keys, so an associative source needs a hash destination instead — that is this
 //!   module.
 //! - One helper covers every callback result shape. The caller passes a RESULT KIND selector

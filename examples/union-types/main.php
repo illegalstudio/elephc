@@ -22,6 +22,12 @@ function trimmed_or_null(string $value): string|null {
     return $value === "" ? null : $value;
 }
 
+// Called through `array_map()`, a union converts like a direct call: "5" becomes int 5 and
+// "2.5" float 2.5.
+function numeric(int|float $x): int|float {
+    return $x;
+}
+
 show_union_state();
 echo ":";
 $pos = index_of("elephant", "ph");
@@ -31,3 +37,7 @@ echo trimmed_or_null("  hi  ") ?? "none";
 echo ":";
 echo trimmed_or_null("   ") ?? "none";
 echo "\n";
+$inputs = $argc > 0 ? ["5", "2.5", 7] : [];
+foreach (array_map('numeric', $inputs) as $number) {
+    echo gettype($number), " ", $number, "\n";
+}
