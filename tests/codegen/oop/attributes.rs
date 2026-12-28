@@ -3733,10 +3733,16 @@ $p = $ref->newInstanceArgs([...$none, "y" => 2]);
 echo $p->x, ",", $p->y, ":";
 $dup = ["y" => 9, "x" => 5];
 $q = $ref->newInstanceArgs([...$dup, "y" => 2]);
-echo $q->x, ",", $q->y;
+echo $q->x, ",", $q->y, ":";
+class ByRef3240 {
+    public $x; public int $y;
+    public function __construct(&$x, int $y = 0) { $this->x = &$x; $this->y = $y; }
+}
+$br = (new ReflectionClass("ByRef3240"))->newInstanceArgs([...([7]), "y" => 2]);
+echo $br->x, ",", $br->y;
 "#,
     );
-    assert_eq!(out, "0,2:5,2");
+    assert_eq!(out, "0,2:5,2:7,2");
 }
 
 /// Verifies that `ReflectionClass::newInstance()` accepts zero constructor

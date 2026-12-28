@@ -78,6 +78,83 @@ pub(super) fn reflection_class_new_instance_args_value_without_locals(arg: &Expr
     }
 }
 
+/// Expands a mixed array literal into direct call arguments when every entry is static.
+///
+/// Integer-keyed entries become positional arguments in iteration order and string-keyed
+/// entries become named arguments; a duplicate string key keeps its last value, exactly like
+/// the array itself. Returns `None` when any spread source is not a static array literal or
+/// any entry is a reference, so callers can keep the runtime spread path instead.
+pub(super) fn expand_mixed_literal_args(expr: &Expr) -> Option<Vec<Expr>> {
+    let ExprKind::ArrayLiteralMixed(entries) = &expr.kind else {
+        return None;
+    };
+    let mut positional: Vec<Expr> = Vec::new();
+    let mut named: Vec<(String, Expr)> = Vec::new();
+    for entry in entries {
+        match entry {
+            crate::parser::ast::ArrayEntry::Spread(src) => {
+                // The parser can wrap a parenthesized spread source in a nested `Spread`.
+                let mut src = src;
+                while let ExprKind::Spread(inner) = &src.kind {
+                    src = inner;
+                }
+                match &src.kind {
+                    ExprKind::ArrayLiteral(items) => positional.extend(items.iter().cloned()),
+                    ExprKind::ArrayLiteralAssoc(entries) => {
+                        for (key, value) in entries {
+                            push_static_entry(key, value, &mut positional, &mut named)?;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            crate::parser::ast::ArrayEntry::Value(value) => positional.push(value.clone()),
+            crate::parser::ast::ArrayEntry::Keyed(key, value) => {
+                push_static_entry(key, value, &mut positional, &mut named)?;
+            }
+            crate::parser::ast::ArrayEntry::Reference(_)
+            | crate::parser::ast::ArrayEntry::KeyReference(..) => return None,
+        }
+    }
+    let mut args = positional;
+    for (name, value) in named {
+        args.push(Expr::new(
+            ExprKind::NamedArg {
+                name,
+                value: Box::new(value),
+            },
+            expr.span,
+        ));
+    }
+    Some(args)
+}
+
+/// Pushes one static array entry into the positional or named argument lists.
+fn push_static_entry(
+    key: &Expr, value: &Expr, positional: &mut Vec<Expr>, named: &mut Vec<(String, Expr)>,
+) -> Option<()> {
+    match &key.kind {
+        ExprKind::IntLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::FloatLiteral(_) => {
+            positional.push(value.clone());
+            Some(())
+        }
+        ExprKind::StringLiteral(name) if crate::types::is_php_integer_array_key(name) => {
+            positional.push(value.clone());
+            Some(())
+        }
+        ExprKind::StringLiteral(name) => {
+            // A duplicate string key keeps the last value at its first position, like the array.
+            if let Some(slot) = named.iter_mut().find(|(existing, _)| existing == name) {
+                slot.1 = value.clone();
+            } else {
+                named.push((name.clone(), value.clone()));
+            }
+            Some(())
+        }
+        _ => None,
+    }
+}
+
 /// Converts a static associative argument array into positional and named call arguments.
 pub(super) fn reflection_class_new_instance_assoc_args(entries: &[(Expr, Expr)]) -> Option<Vec<Expr>> {
     entries

@@ -220,15 +220,22 @@ pub(super) fn lower_assoc_spread_only_args(
     let mut operands = Vec::with_capacity(sig.params.len());
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
         let default = sig.defaults.get(idx).and_then(|default| default.as_ref());
-        let param_expr = assoc_spread_param_expr(&spread_expr, param_name, default, arg.span);
+        let param_expr = assoc_spread_param_expr(&spread_expr, idx, param_name, default, arg.span);
         operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
     }
     Some(operands)
 }
 
-/// Builds an expression that reads one named parameter from an associative spread.
+/// Builds an expression that reads one parameter from a mixed (assoc-or-indexed) spread.
+///
+/// PHP binds a spread's string keys to the matching named parameters and its integer keys to
+/// positional parameters in iteration order, so a parameter is read by name first and falls
+/// back to its positional slot (`array_values($spread)[index]`) when the name is absent —
+/// previously only the name was read, which lost positional entries of a mixed array
+/// (issue #3240 follow-up: a by-reference constructor parameter takes this path).
 pub(super) fn assoc_spread_param_expr(
     spread_expr: &Expr,
+    param_index: usize,
     param_name: &str,
     default: Option<&Expr>,
     span: crate::span::Span,
@@ -241,10 +248,40 @@ pub(super) fn assoc_spread_param_expr(
         },
         span,
     );
-    let Some(default) = default else {
-        return access;
-    };
-    Expr::new(
+    // The param_index-th positional entry of the spread, if the spread is that long.
+    let positional = Expr::new(
+        ExprKind::ArrayAccess {
+            array: Box::new(Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("array_values"),
+                    args: vec![spread_expr.clone()],
+                },
+                span,
+            )),
+            index: Box::new(Expr::new(
+                ExprKind::IntLiteral(param_index as i64),
+                span,
+            )),
+        },
+        span,
+    );
+    let positional_exists = Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::unqualified("array_key_exists"),
+            args: vec![
+                Expr::new(ExprKind::IntLiteral(param_index as i64), span),
+                Expr::new(
+                    ExprKind::FunctionCall {
+                        name: Name::unqualified("array_values"),
+                        args: vec![spread_expr.clone()],
+                    },
+                    span,
+                ),
+            ],
+        },
+        span,
+    );
+    let by_name = Expr::new(
         ExprKind::Ternary {
             condition: Box::new(Expr::new(
                 ExprKind::FunctionCall {
@@ -254,10 +291,21 @@ pub(super) fn assoc_spread_param_expr(
                 span,
             )),
             then_expr: Box::new(access),
-            else_expr: Box::new(default.clone()),
+            else_expr: Box::new(Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(positional_exists),
+                    then_expr: Box::new(positional),
+                    else_expr: Box::new(match default {
+                        Some(default) => default.clone(),
+                        None => Expr::new(ExprKind::Null, span),
+                    }),
+                },
+                span,
+            )),
         },
         span,
-    )
+    );
+    by_name
 }
 
 /// Builds an expression that reads one materialized spread element from a hidden temp.
