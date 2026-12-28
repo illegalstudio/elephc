@@ -531,8 +531,11 @@ fn lower_descriptor_invoker_assoc_arg_array(
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let value_expr = reference_source.unwrap_or(value);
         let key = lower_expr(ctx, key);
+        let staged = reference_source
+            .and_then(|source| super::assoc_array_literals::stage_reference_literal_source(ctx, source));
+        let reference_source = staged.as_ref().or(reference_source);
+        let value_expr = reference_source.unwrap_or(value);
         let value = if reference_source.is_some() {
             ctx.begin_quiet_undefined_reads(value_expr);
             let value = super::assoc_array_literals::lower_reference_literal_value(ctx, value_expr)
@@ -559,6 +562,7 @@ fn lower_descriptor_invoker_assoc_arg_array(
                 value_expr.span,
             );
         }
+        super::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
         ctx.refresh_argument_array_guard(hash, entry_span);
     }
     take_container_below(ctx, owner, released_first, hash_ty, expr.span)

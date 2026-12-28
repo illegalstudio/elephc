@@ -774,6 +774,7 @@ Each instruction has:
 | `LoadGlobal(name)` | none | declared type | `reads_global` |
 | `LoadGlobalRefCell(name)` | none | `Pointer` to the boxed global symbol | `reads_global` |
 | `StoreGlobal(name, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
+| `DetachGlobalReference(name)` | none | `Void` | all; drops the global's share of a reference set before `unset` stores null |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |
 | `StoreStaticLocal(slot, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
 | `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects |

@@ -100,6 +100,7 @@ pub(super) fn lower(
         RuntimeCallTarget::AutoVivifyArray => lower_auto_vivify_array(ctx, inst, false),
         RuntimeCallTarget::AutoVivifyHash => lower_auto_vivify_array(ctx, inst, true),
         RuntimeCallTarget::HashEntryBindReference => lower_hash_entry_bind_reference(ctx, inst),
+        RuntimeCallTarget::ReferenceCellShareStorage => lower_reference_cell_share_storage(ctx, inst),
         RuntimeCallTarget::HashEntrySetReference => {
             super::hashes::lower_hash_reference_set(ctx, inst)
         }
@@ -633,6 +634,22 @@ fn lower_unary_string(
         abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
         ctx.emitter.label(&ready);
     }
+    store_if_result(ctx, inst)
+}
+
+/// Returns an owned managed cell sharing the PHP reference stored at a boxed Mixed address.
+///
+/// The operand addresses storage without a heap header, such as a program global's symbol, so
+/// that address can never be retained itself. The runtime helper installs a persistent
+/// reference wrapper there when it still holds a plain box, and gives the new cell its own
+/// share of the wrapper.
+fn lower_reference_cell_share_storage(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let address = expect_operand(inst, 0)?;
+    ctx.load_value_to_reg(address, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
     store_if_result(ctx, inst)
 }
 
