@@ -34,6 +34,31 @@ echo callEvalOnlyMixed(new EvalOnlyMixedReceiver());');
     }
 }
 
+/// A typed property asks the eval bridge about an object before it reads class ids, although no
+/// compiled class has a `__toString()`, and only when the program links the bridge.
+#[test]
+fn typed_string_property_probes_eval_tostring_on_all_targets() {
+    let native = r#"<?php
+class Plain {}
+class Holder { public string $s = ""; }
+function store(Holder $h, mixed $v): void { $h->s = $v; }
+store(new Holder(), $argc > 5 ? new Plain() : "x");
+"#;
+    let eval = format!("{native}eval('class Adds extends Plain {{}} //' . $argc);");
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        for (source, expected) in [(native, false), (eval.as_str(), true)] {
+            let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
+                std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+            let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+            let body = assembly.split_once("@fn name=store symbol=").unwrap().1
+                .split_once("@endfn name=store").unwrap().0;
+            for probe in ["__elephc_eval_dynamic_object_has_to_string", "__elephc_eval_dynamic_object_class_name"] {
+                assert_eq!(body.contains(probe), expected, "{target}: {probe} with eval={expected}");
+            }
+        }
+    }
+}
+
 /// Collects the lowered class method names of a module.
 fn lowered_methods(module: &crate::ir::Module) -> HashSet<String> {
     module

@@ -424,10 +424,14 @@ parent's method. Every native object-to-string route therefore asks
 `__elephc_eval_dynamic_object_has_to_string` first
 (`abi::emit_eval_object_has_to_string`) and uses the string-context bridge when
 it answers yes: the shared casts, the compiled `__toString` dispatch, explicit
-`__toString()` calls on a typed receiver, and `unserialize()`'s
-`allowed_classes`. The uncaught-exception report asks
-`__elephc_eval_dynamic_object_class_name` for the class name for the same
-reason. The probes are emitted only when the eval bridge is linked, and not for
+`__toString()` calls on a typed receiver, `unserialize()`'s
+`allowed_classes`, the weak-mode guard of a typed property with a `string`
+member, and `assert()`'s description. The guard first asks
+`__elephc_eval_object_is_a` about the class members of a union, because an
+object that satisfies one is stored, not converted. The uncaught-exception
+report and the `TypeError` of a refused property value or `assert()`
+description ask `__elephc_eval_dynamic_object_class_name` for the class name
+for the same reason. The probes are emitted only when the eval bridge is linked, and not for
 a receiver whose static class is final.
 
 Scope setters retain the value stored in the context; getters expose borrowed
