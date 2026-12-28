@@ -161,3 +161,32 @@ var_dump(openlog("strict", LOG_PERROR, LOG_USER), syslog(LOG_ERR, "strict"), clo
          ");
     assert_logged(&out.stderr, "strict: strict\n", &["strict"], &[]);
 }
+
+/// Verifies a prefix with a NUL byte: php 8.6 throws `ValueError` before it binds the next
+/// argument and releases a `Stringable`'s text, and earlier versions open the log.
+#[test]
+fn test_core_syslog_prefix_with_a_nul_byte_by_version() {
+    use elephc::php_version::PhpVersion;
+    let source = r##"<?php
+class Name { public function __toString(): string { return "a\0b" . str_repeat("c", 3); } }
+function pick(mixed $v): mixed { return $v; }
+$open = openlog(...);
+foreach (["a\0b", new Name(), "ok"] as $prefix) {
+    try { var_dump(openlog($prefix, 0, LOG_USER)); } catch (\Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($open($prefix, 0, LOG_USER)); } catch (\Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+try { openlog("a\0b", pick("x"), LOG_USER); } catch (\Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"##;
+    let refused = "ValueError: openlog(): Argument #1 ($prefix) must not contain any null bytes\n";
+    assert_eq!(
+        compile_and_run_with_php_version(source, PhpVersion::Php86),
+        format!("{}bool(true)\nbool(true)\n{refused}", refused.repeat(4))
+    );
+    assert_eq!(
+        compile_and_run_with_php_version(source, PhpVersion::Php85),
+        format!(
+            "{}TypeError: openlog(): Argument #2 ($flags) must be of type int, string given\n",
+            "bool(true)\n".repeat(6)
+        )
+    );
+}

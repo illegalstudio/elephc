@@ -10,7 +10,8 @@
 //!   another object throws `TypeError`, and coercive mode converts a scalar and deprecates
 //!   `null`. A callable wrapper passes them as `mixed` so the invoker casts nothing first.
 //! - The `string` keeps its NUL bytes, as php's `Z_PARAM_STRING` and `Z_PARAM_STR` do: the
-//!   C library reads a prefix up to the first one, and `syslog()` writes them as `\x00`.
+//!   C library reads a prefix up to the first one, and `syslog()` writes them as `\x00`. From
+//!   php 8.6 on, the prefix is a `Z_PARAM_PATH`, which throws `ValueError` for one.
 //! - A `Stringable` argument's text is a fresh heap string: a cleanup record releases it if a
 //!   later argument throws, and the lowering frees it after the call.
 //! - The three answer `true`.
@@ -104,6 +105,23 @@ fn call_and_release(ctx: &mut FunctionContext<'_>, inst: &Instruction, runtime_l
     store_if_result(ctx, inst)
 }
 
+/// Throws php 8.6's `ValueError` when the prefix bound at `ARG_TEXT` holds a NUL byte.
+fn refuse_prefix_nul(ctx: &mut FunctionContext<'_>) {
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
+    let scan = ctx.next_label("openlog_nul_scan");
+    let nul = ctx.next_label("openlog_nul");
+    let clean = ctx.next_label("openlog_no_nul");
+    crate::codegen::lower_inst::str_nul_guard::emit_nul_scan(ctx, &scan, &nul, &clean);
+    ctx.emitter.label(&nul);
+    crate::codegen::lower_inst::exceptions::emit_value_error(
+        ctx,
+        "openlog(): Argument #1 ($prefix) must not contain any null bytes",
+    );
+    ctx.emitter.label(&clean);
+}
+
 /// Lowers `openlog($prefix, $flags, $facility)`.
 pub(crate) fn lower_openlog(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let name = "openlog";
@@ -113,6 +131,9 @@ pub(crate) fn lower_openlog(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     abi::emit_reserve_temporary_stack(ctx.emitter, ARG_AREA);
     // -- the arguments bind left to right, so the first one php refuses is the one named --
     bind_text(ctx, inst, name, 0, "prefix")?;
+    if crate::codegen::compile_php_version() >= crate::php_version::PhpVersion::Php86 {
+        refuse_prefix_nul(ctx);
+    }
     bind_int(ctx, inst, name, 1, "flags", ARG_FIRST_INT)?;
     bind_int(ctx, inst, name, 2, "facility", ARG_SECOND_INT)?;
     let target = ctx.emitter.target;
