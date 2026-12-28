@@ -36,6 +36,7 @@ mod codegen {
     mod lfc;
     mod benchmarks;
     mod operators;
+    mod builtin_argument_types;
     mod string_bitwise;
     mod control_flow;
     mod callables;

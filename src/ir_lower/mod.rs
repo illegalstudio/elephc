@@ -43,6 +43,7 @@ mod object_boundary_checks;
 mod program;
 mod program_eval;
 mod boxed_operators;
+mod builtin_helpers;
 mod string_bitwise;
 mod reference_property_validators;
 mod reference_storage;

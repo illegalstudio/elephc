@@ -167,7 +167,7 @@ pub(super) fn builtin_returns_owned_string(name: &str) -> bool {
         ) || matches!(
             semantics.runtime_functions,
             crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
-                if target.uses_mbstring_runtime()
+                if target.uses_mbstring_runtime() || target.callable_wrapper_reads_caller_strict_types()
         ) || matches!(
             semantics.lowering,
             crate::builtins::semantics::BuiltinLowering::Runtime(

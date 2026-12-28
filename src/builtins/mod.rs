@@ -17,6 +17,7 @@ pub mod spec;
 pub mod registry;
 pub mod docs;
 pub(crate) mod convert;
+pub(crate) mod argument_helpers;
 mod requirements;
 mod array;
 mod callables;

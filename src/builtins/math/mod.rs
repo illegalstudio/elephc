@@ -114,6 +114,8 @@ pub(crate) fn min_max_array_element_type(
         // A bare `array` reaches the runtime as the `array<mixed>` list of its values
         // (`BuiltinArgumentLowering::BareArrayValues`), so its element type is `mixed`.
         other if other.is_php_array() => Ok(PhpType::Mixed),
+        // A runtime-typed argument is checked where the call runs.
+        other if may_hold_array(&other) => Ok(PhpType::Mixed),
         other => Err(CompileError::new(
             cx.span,
             &format!(
@@ -121,5 +123,14 @@ pub(crate) fn min_max_array_element_type(
                 name, other
             ),
         )),
+    }
+}
+
+/// Returns whether a value of this type may be an array at run time.
+fn may_hold_array(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Mixed | PhpType::Array(_) | PhpType::AssocArray { .. } => true,
+        PhpType::Union(members) => members.iter().any(may_hold_array),
+        other => other.is_php_array(),
     }
 }

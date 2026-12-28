@@ -135,6 +135,7 @@ echo filesize("{filename}") . ":";
 echo file_get_contents("{missing}") === false ? "missing-false" : "bad"; echo ":";
 echo call_user_func("file_exists", "{filename}") ? "call-exists" : "bad"; echo ":";
 echo call_user_func_array("filesize", ["filename" => "{filename}"]) . ":";
+echo file_put_contents("{filename}", ["a", "b", 3]) . file_get_contents("{filename}") . ":";
 echo unlink("{filename}") ? "unlinked" : "bad"; echo ":";
 echo file_exists("{filename}") ? "bad" : "gone"; echo ":";
 echo function_exists("file_get_contents"); echo function_exists("file_put_contents");
@@ -152,7 +153,7 @@ return function_exists("unlink");"#
     let _ = std::fs::remove_file(&filename);
     assert_eq!(
             values.output,
-            "5:hello:exists:file:dir:readable:writable:writeable:5:missing-false:call-exists:5:unlinked:gone:111111111"
+            "5:hello:exists:file:dir:readable:writable:writeable:5:missing-false:call-exists:5:3ab3:unlinked:gone:111111111"
         );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

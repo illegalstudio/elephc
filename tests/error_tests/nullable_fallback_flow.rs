@@ -1583,10 +1583,9 @@ fn test_nullable_fallback_flow_review_return_boundary_catches() {
 #[test]
 fn test_nullable_fallback_flow_review_nullable_container_reads() {
     for write in ["$value[] = 5;", "$value[0] = 5;", "$ignored = ($value[0] = 5);"] {
-        // `max()` reads the still-boxed nullable storage and has no runtime array guard, so
-        // elephc reports PHP's known non-array argument at compile time.
+        // `max()` checks the still-boxed nullable storage at run time.
         let source = format!("<?php function run(?array $value): void {{ {write} max($value); }}");
-        expect_error(&source, "must be of type array");
+        check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
         // `array_map()` admits the boxed source at compile time and raises PHP's exact
         // `Argument #2 ($array) must be of type array, <type> given` TypeError at run time.
         let source = format!(
@@ -1599,8 +1598,8 @@ fn test_nullable_fallback_flow_review_nullable_container_reads() {
         "if ($flag) { $value[] = 5; } else { $value = null; }",
         "$value[] = 5; resetArray($value);",
     ] {
-        let source = format!("<?php function resetArray(?array &$value): void {{ $value = null; }} function run(?array $value, bool $flag): int {{ try {{ if ($value === null) {{ return 0; }} }} finally {{ {body} }} return max($value); }}");
-        expect_error(&source, "must be of type array");
+        let source = format!("<?php function resetArray(?array &$value): void {{ $value = null; }} function run(?array $value, bool $flag): int {{ try {{ if ($value === null) {{ return 0; }} }} finally {{ {body} }} return array_key_last($value); }}");
+        expect_error(&source, "argument must be array");
     }
 }
 

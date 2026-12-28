@@ -74,8 +74,8 @@ pub(crate) fn lower_number_format(
     abi::emit_push_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
 
     push_decimal_count(ctx, inst)?;
-    push_separator_byte(ctx, inst, 2, 46, false, "decimal separator")?;
-    push_separator_byte(ctx, inst, 3, 44, true, "thousands separator")?;
+    push_separator_byte(ctx, inst, 2, 46, "decimal separator")?;
+    push_separator_byte(ctx, inst, 3, 44, "thousands separator")?;
     pop_number_format_args(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_number_format");
     store_if_result(ctx, inst)
@@ -92,18 +92,21 @@ pub(super) fn push_decimal_count(ctx: &mut FunctionContext<'_>, inst: &Instructi
     Ok(())
 }
 
-/// Pushes a one-byte separator argument, using `default_byte` when it is omitted.
+/// Pushes a one-byte separator argument, using `default_byte` when it is omitted or null.
 pub(super) fn push_separator_byte(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     operand_index: usize,
     default_byte: i64,
-    empty_string_means_zero: bool,
     name: &str,
 ) -> Result<()> {
-    if inst.operands.len() > operand_index {
-        let value = expect_operand(inst, operand_index)?;
-        load_separator_byte(ctx, value, empty_string_means_zero, name)?;
+    let value = inst.operands.get(operand_index).copied();
+    let is_null = match value {
+        Some(value) => matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Void | PhpType::Never),
+        None => true,
+    };
+    if let Some(value) = value.filter(|_| !is_null) {
+        load_separator_byte(ctx, value, name)?;
     } else {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), default_byte);
     }
@@ -115,7 +118,6 @@ pub(super) fn push_separator_byte(
 pub(super) fn load_separator_byte(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
-    empty_string_means_zero: bool,
     name: &str,
 ) -> Result<()> {
     if ctx.value_php_type(value)? != PhpType::Str {
@@ -127,46 +129,38 @@ pub(super) fn load_separator_byte(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_string_value_to_regs(value, "x1", "x2")?;
-            if empty_string_means_zero {
-                emit_aarch64_empty_separator_guard(ctx);
-            } else {
-                ctx.emitter.instruction("ldrb w0, [x1]");                       // load the first byte of the separator string
-            }
+            emit_aarch64_empty_separator_guard(ctx);
         }
         Arch::X86_64 => {
             ctx.load_string_value_to_regs(value, "rax", "rdx")?;
-            if empty_string_means_zero {
-                emit_x86_64_empty_separator_guard(ctx);
-            } else {
-                ctx.emitter.instruction("movzx eax, BYTE PTR [rax]");           // load the first byte of the separator string
-            }
+            emit_x86_64_empty_separator_guard(ctx);
         }
     }
     Ok(())
 }
 
-/// Emits the AArch64 empty-string fallback for the optional thousands separator.
+/// Emits the AArch64 empty-string fallback for an optional separator.
 pub(super) fn emit_aarch64_empty_separator_guard(ctx: &mut FunctionContext<'_>) {
-    let use_zero = ctx.next_label("nf_sep_zero");
+    let use_marker = ctx.next_label("nf_sep_zero");
     let done = ctx.next_label("nf_sep_done");
-    ctx.emitter.instruction(&format!("cbz x2, {}", use_zero));                  // use the no-separator sentinel when the separator string is empty
+    ctx.emitter.instruction(&format!("cbz x2, {}", use_marker));                // use the no-separator sentinel when the separator string is empty
     ctx.emitter.instruction("ldrb w0, [x1]");                                   // load the first byte of the non-empty separator string
     ctx.emitter.instruction(&format!("b {}", done));                            // skip the empty-string separator fallback
-    ctx.emitter.label(&use_zero);
-    abi::emit_load_int_immediate(ctx.emitter, "x0", 0);
+    ctx.emitter.label(&use_marker);
+    abi::emit_load_int_immediate(ctx.emitter, "x0", crate::codegen_support::runtime::EMPTY_SEPARATOR);
     ctx.emitter.label(&done);
 }
 
-/// Emits the x86_64 empty-string fallback for the optional thousands separator.
+/// Emits the x86_64 empty-string fallback for an optional separator.
 pub(super) fn emit_x86_64_empty_separator_guard(ctx: &mut FunctionContext<'_>) {
-    let use_zero = ctx.next_label("nf_sep_zero");
+    let use_marker = ctx.next_label("nf_sep_zero");
     let done = ctx.next_label("nf_sep_done");
     ctx.emitter.instruction("test rdx, rdx");                                   // check whether the separator string is empty
-    ctx.emitter.instruction(&format!("jz {}", use_zero));                       // use the no-separator sentinel for an empty separator
+    ctx.emitter.instruction(&format!("jz {}", use_marker));                     // use the no-separator sentinel for an empty separator
     ctx.emitter.instruction("movzx eax, BYTE PTR [rax]");                       // load the first byte of the non-empty separator string
     ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the empty-string separator fallback
-    ctx.emitter.label(&use_zero);
-    abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
+    ctx.emitter.label(&use_marker);
+    abi::emit_load_int_immediate(ctx.emitter, "rax", crate::codegen_support::runtime::EMPTY_SEPARATOR);
     ctx.emitter.label(&done);
 }
 

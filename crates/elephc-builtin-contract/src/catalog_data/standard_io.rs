@@ -842,7 +842,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "data",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Mixed,
                 default: None,
                 by_ref: false,
             },

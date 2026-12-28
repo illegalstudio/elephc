@@ -971,6 +971,24 @@ impl crate::builtins::semantics::BuiltinLoweringContext
         result
     }
 
+    /// Releases the lowering-owned operands after the call. A wrapper body converts nothing
+    /// through helpers, so it reaches this with an empty `owned` and needs no unwind guard.
+    fn emit_runtime_call_owning(
+        &mut self,
+        target: crate::ir::RuntimeCallTarget,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
+        php_type: PhpType,
+        effects: crate::ir::Effects,
+        span: Option<crate::span::Span>,
+    ) -> crate::builtins::semantics::LoweredBuiltinValue {
+        let result = self.emit_runtime_call(target, operands, php_type, effects, span);
+        for value in owned {
+            self.emit_void(Op::Release, vec![*value], None, Op::Release.default_effects(), span);
+        }
+        result
+    }
+
     /// A wrapper's operands are its own parameters, never a caller's locals, so there is
     /// no by-reference output to write; the composing builtin reports the failure.
     fn store_operand_local(

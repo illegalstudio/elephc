@@ -178,6 +178,7 @@ pub use str_to_int::emit_str_to_int;
 pub use str_to_int_base::emit_str_to_int_base;
 /// Emit PHP string-to-integer cast helper.
 pub use number_format::emit_number_format;
+pub(crate) use number_format::EMPTY_SEPARATOR;
 /// Emit number formatting helper.
 pub use atoi::emit_atoi;
 /// Emit ASCII-to-integer conversion.

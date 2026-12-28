@@ -1218,13 +1218,16 @@ pub(super) fn spread_source_storage_type_for_ir(
         if let Some(list) = super::positional_spreads::int_keyed_hash_values_type(ctx, canonical, args) {
             return list;
         }
+        // `range()` returns integers or boxed elements, which only the checked call tells apart.
+        let checked = (php_symbol_key(canonical) == "range")
+            .then(|| ctx.builtin_call_types.get(&source.span).cloned()).flatten();
         if let Some(result) = super::function_calls::resolve_registry_builtin_result_type(
             ctx,
             canonical,
             args,
             &[],
             Span::dummy(),
-            None,
+            checked,
         ) {
             return ir_array_storage_type(result);
         }

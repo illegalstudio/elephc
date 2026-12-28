@@ -6487,6 +6487,19 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
             .any(|declared| declared.eq_ignore_ascii_case(name))
     }
 
+    /// Reads the operand's defining instruction. Overflow checks box an `int|float` result.
+    fn is_arithmetic_result(&self, operand: ValueId) -> bool {
+        matches!(self.builder.value_defining_op(operand),
+            Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul))
+    }
+
+    /// Bodies lowered during codegen (`_eir_*` callable wrappers) come after the module's
+    /// helpers were materialized, one for each function name interned until then.
+    fn accepts_helper(&self, symbol: &str) -> bool {
+        !self.builder.function().name.starts_with("_eir_")
+            || self.data.function_names.iter().any(|name| name == symbol)
+    }
+
     /// Interns a class-name literal through the module data pool.
     fn intern_class_name(&mut self, value: &str) -> DataId {
         LoweringContext::intern_class_name(self, value)
@@ -6662,6 +6675,28 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         let pins = crate::ir_lower::expr::call_operand_owners::pin_in_flight_owners(self, owned, at);
         let lowered = crate::builtins::semantics::BuiltinLoweringContext::emit_user_call(
             self, name, operands, php_type, span,
+        );
+        crate::ir_lower::expr::unpin_in_flight_owners(self, pins, at);
+        for value in owned {
+            LoweringContext::emit_void(self, Op::Release, vec![*value], None, Op::Release.default_effects(), span);
+        }
+        lowered
+    }
+
+    /// Pins the lowering-owned temporaries around the runtime call, then releases them.
+    fn emit_runtime_call_owning(
+        &mut self,
+        target: crate::ir::RuntimeCallTarget,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
+        php_type: PhpType,
+        effects: Effects,
+        span: Option<Span>,
+    ) -> crate::builtins::semantics::LoweredBuiltinValue {
+        let at = span.unwrap_or_else(Span::dummy);
+        let pins = crate::ir_lower::expr::call_operand_owners::pin_in_flight_owners(self, owned, at);
+        let lowered = crate::builtins::semantics::BuiltinLoweringContext::emit_runtime_call(
+            self, target, operands, php_type, effects, span,
         );
         crate::ir_lower::expr::unpin_in_flight_owners(self, pins, at);
         for value in owned {

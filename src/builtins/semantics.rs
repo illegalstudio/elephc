@@ -391,6 +391,17 @@ pub trait BuiltinLoweringContext {
         false
     }
 
+    /// Reports whether the `crate::builtins::argument_helpers` helper named `symbol` can be
+    /// called: callable wrappers built during codegen only reach those already in the module.
+    fn accepts_helper(&self, _symbol: &str) -> bool {
+        false
+    }
+
+    /// Reports whether a boxed operand is the result of arithmetic, which is always a number.
+    fn is_arithmetic_result(&self, _operand: ValueId) -> bool {
+        false
+    }
+
     /// Interns a class-name literal for EIR operations such as `ConstClassName`.
     fn intern_class_name(&mut self, value: &str) -> crate::ir::DataId;
 
@@ -450,6 +461,18 @@ pub trait BuiltinLoweringContext {
         operands: Vec<ValueId>,
         owned: &[ValueId],
         php_type: PhpType,
+        span: Option<Span>,
+    ) -> LoweredBuiltinValue;
+
+    /// Emits [`Self::emit_runtime_call`] for a lowering that created and owns `owned`, with the
+    /// ownership contract of [`Self::emit_user_call_owning`].
+    fn emit_runtime_call_owning(
+        &mut self,
+        target: RuntimeCallTarget,
+        operands: Vec<ValueId>,
+        owned: &[ValueId],
+        php_type: PhpType,
+        effects: Effects,
         span: Option<Span>,
     ) -> LoweredBuiltinValue;
 

@@ -74,6 +74,8 @@ pub(crate) use strings::HTTP_QUERY_DEFAULT_SEPARATOR;
 /// Status words `__rt_unpack` reports to the `unpack()` lowering.
 pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
+/// What `__rt_number_format` takes for an empty separator.
+pub(crate) use strings::EMPTY_SEPARATOR;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
 pub(crate) use system::GETOPT_REST_INDEX;

@@ -34,6 +34,9 @@ const RAW_BUFFER_BYTES: i64 = 384;
 
 /// Bytes reserved through `__rt_concat_reserve` for the grouped result.
 ///
+/// Separator value for an empty string, outside the byte range so that `"\0"` stays a separator.
+pub(crate) const EMPTY_SEPARATOR: i64 = 256;
+
 /// The widest raw render plus one thousands separator per three integer digits.
 const GROUPED_RESULT_BYTES: i64 = 512;
 
@@ -50,7 +53,7 @@ const MAX_FORMAT_PRECISION: i64 = 40;
 /// writing the result into storage reserved through `__rt_concat_reserve` and publishing the
 /// written length through `__rt_concat_publish`. Dispatches to target-specific implementations.
 ///
-/// Input registers (ARM64): `d0` = number, `x1` = decimals, `x2` = dec_point char, `x3` = thousands_sep (0=none)
+/// Input registers (ARM64): `d0` = number, `x1` = decimals, `x2` = dec_point char, `x3` = thousands_sep
 /// Output registers (ARM64): `x1` = string pointer, `x2` = string length
 /// Input registers (x86_64 SysV): `xmm0` = number, `rdi` = decimals, `rsi` = dec_point, `rdx` = thousands_sep
 /// Output registers (x86_64 SysV): `rax` = string pointer, `rdx` = string length
@@ -63,8 +66,8 @@ const MAX_FORMAT_PRECISION: i64 = 40;
 ///   `[sp+80]`     raw snprintf length
 ///   `[sp+88]`     number (double)
 ///   `[sp+96]`     decimals
-///   `[sp+104]`    dec_point char (one byte)
-///   `[sp+105]`    thousands_sep char (one byte)
+///   `[sp+104]`    dec_point char or `EMPTY_SEPARATOR` (halfword)
+///   `[sp+106]`    thousands_sep char or `EMPTY_SEPARATOR` (halfword)
 ///   `[sp+112]`    saved x29, x30
 ///   `[sp+128..511]` snprintf buffer (`RAW_BUFFER_BYTES`)
 pub fn emit_number_format(emitter: &mut Emitter) {
@@ -81,8 +84,8 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     //   [sp+80]     raw_len
     //   [sp+88]     number (d0)
     //   [sp+96]     decimals
-    //   [sp+104]    dec_point char (one byte)
-    //   [sp+105]    thousands_sep char (one byte)
+    //   [sp+104]    dec_point char or `EMPTY_SEPARATOR` (halfword)
+    //   [sp+106]    thousands_sep char or `EMPTY_SEPARATOR` (halfword)
     //   [sp+112]    saved x29, x30
     //   [sp+128..511] snprintf buffer (RAW_BUFFER_BYTES)
     emitter.blank();
@@ -97,8 +100,8 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     // -- save input arguments --
     emitter.instruction("str x1, [sp, #96]");                                   // save decimals count
     emitter.instruction("str d0, [sp, #88]");                                   // save the floating-point number
-    emitter.instruction("strb w2, [sp, #104]");                                 // save decimal point character as a byte so it cannot overlap the decimals slot
-    emitter.instruction("strb w3, [sp, #105]");                                 // save thousands separator character as its own byte
+    emitter.instruction("strh w2, [sp, #104]");                                 // save the decimal point character, or the empty-separator marker
+    emitter.instruction("strh w3, [sp, #106]");                                 // save the thousands separator character, or the empty-separator marker
 
     // -- negative $decimals: pre-round the magnitude to that power of ten, then use no decimals --
     emitter.instruction("ldr x9, [sp, #96]");                                   // load the requested decimals count
@@ -222,8 +225,9 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("cbz x16, __rt_nf_no_sep");                             // skip separator before first digit
     emitter.instruction("cmp x14, #0");                                         // check if current group is exhausted
     emitter.instruction("b.ne __rt_nf_no_sep");                                 // group not done, no separator yet
-    emitter.instruction("ldrb w9, [sp, #105]");                                 // load thousands separator char
-    emitter.instruction("cbz x9, __rt_nf_no_sep_reset");                        // skip if separator is 0 (none)
+    emitter.instruction("ldrh w9, [sp, #106]");                                 // load thousands separator char
+    emitter.instruction(&format!("cmp w9, #{EMPTY_SEPARATOR}"));                // is the thousands separator empty?
+    emitter.instruction("b.eq __rt_nf_no_sep_reset");                           // an empty separator writes nothing
     emitter.instruction("strb w9, [x10], #1");                                  // write separator to output, advance dest
     emitter.label("__rt_nf_no_sep_reset");
     emitter.instruction("mov x14, #3");                                         // reset group counter for next 3 digits
@@ -243,9 +247,12 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x15], #1");                                  // load next decimal char, advance source
     emitter.instruction("cmp w9, #46");                                         // check if it's '.' (snprintf decimal point)
     emitter.instruction("b.ne __rt_nf_dec_store");                              // if not '.', store as-is
-    emitter.instruction("ldrb w9, [sp, #104]");                                 // replace with custom decimal point char
+    emitter.instruction("ldrh w9, [sp, #104]");                                 // replace with custom decimal point char
+    emitter.instruction(&format!("cmp w9, #{EMPTY_SEPARATOR}"));                // is the decimal separator empty?
+    emitter.instruction("b.eq __rt_nf_dec_skip");                               // an empty decimal separator writes nothing
     emitter.label("__rt_nf_dec_store");
     emitter.instruction("strb w9, [x10], #1");                                  // write char to output, advance dest
+    emitter.label("__rt_nf_dec_skip");
     emitter.instruction("sub x12, x12, #1");                                    // decrement remaining chars
     emitter.instruction("b __rt_nf_copy_dec");                                  // continue copying decimal part
 
@@ -394,8 +401,8 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test r8, r8");                                         // has the current thousands group been exhausted exactly at this copy position?
     emitter.instruction("jnz __rt_nf_no_sep_linux_x86_64");                     // skip separator insertion until the current thousands group has been exhausted
     emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the configured thousands-separator byte before deciding whether to emit it
-    emitter.instruction("test r9, r9");                                         // is thousands grouping disabled because the configured separator byte is zero?
-    emitter.instruction("jz __rt_nf_no_sep_reset_linux_x86_64");                // skip emitting a separator when the caller requested no thousands separator
+    emitter.instruction(&format!("cmp r9, {EMPTY_SEPARATOR}"));                 // is the thousands separator empty?
+    emitter.instruction("je __rt_nf_no_sep_reset_linux_x86_64");                // an empty separator writes nothing
     emitter.instruction("mov BYTE PTR [rbx], r9b");                             // append the configured thousands-separator byte to the concat buffer
     emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after inserting one thousands separator byte
     emitter.label("__rt_nf_no_sep_reset_linux_x86_64");
@@ -420,9 +427,12 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jne __rt_nf_store_dec_linux_x86_64");                  // copy non-decimal-point bytes directly into the concat buffer without translation
     emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the configured decimal-separator byte before replacing the snprintf decimal point
     emitter.instruction("mov eax, r9d");                                        // replace the raw snprintf decimal-point byte with the configured decimal-separator byte
+    emitter.instruction(&format!("cmp r9, {EMPTY_SEPARATOR}"));                 // is the decimal separator empty?
+    emitter.instruction("je __rt_nf_skip_dec_linux_x86_64");                    // an empty decimal separator writes nothing
     emitter.label("__rt_nf_store_dec_linux_x86_64");
     emitter.instruction("mov BYTE PTR [rbx], al");                              // append the current decimal-part byte to the concat buffer after any separator translation
     emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after copying one decimal-part byte
+    emitter.label("__rt_nf_skip_dec_linux_x86_64");
     emitter.instruction("sub rcx, 1");                                          // decrement the remaining raw decimal-part byte count after copying one byte
     emitter.instruction("jmp __rt_nf_copy_dec_linux_x86_64");                   // continue copying the decimal part until every remaining raw byte has been emitted
 

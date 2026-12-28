@@ -83,7 +83,15 @@ pub(in crate::interpreter) fn eval_file_put_contents_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let path = eval_path_string(filename, values)?;
-    let data = values.string_bytes(data)?;
+    // PHP writes an array as its joined elements.
+    let data = if matches!(values.type_tag(data)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
+        let joined = eval_implode_result("implode", None, data, context, values)?;
+        let bytes = values.string_bytes(joined)?;
+        values.release(joined)?;
+        bytes
+    } else {
+        values.string_bytes(data)?
+    };
     if stream_wrappers::is_phar_stream(&path) {
         // A phar entry is rewritten whole, so FILE_APPEND has nothing to append to and
         // LOCK_EX has no descriptor to lock. Report failure rather than truncating what the

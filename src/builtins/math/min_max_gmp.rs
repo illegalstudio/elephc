@@ -28,6 +28,7 @@ use crate::builtins::semantics::{
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
 use crate::ir::{Effects, Immediate, MinMaxRule, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::parser::ast::ExprKind;
 use crate::types::PhpType;
 
 /// Returns the checked result type of `min()` / `max()`.
@@ -39,6 +40,15 @@ use crate::types::PhpType;
 /// object) is `mixed`: which argument wins, and therefore the result's type, is only known
 /// at run time.
 pub(super) fn check(cx: &mut BuiltinCheckCtx, name: &str) -> Result<PhpType, CompileError> {
+    // An unpacked list of unknown length can hold the lone array or any number of values.
+    if cx.args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+        && crate::types::call_args::expand_planned_positional_spreads(cx.args).is_none()
+    {
+        for arg in cx.args {
+            cx.checker.infer_type(arg, cx.env)?;
+        }
+        return Ok(PhpType::Mixed);
+    }
     if cx.args.len() == 1 {
         return super::min_max_array_element_type(cx, name);
     }
