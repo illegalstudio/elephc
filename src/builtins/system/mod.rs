@@ -243,6 +243,8 @@ pub mod strtotime;
 pub mod sys_getloadavg;
 pub mod system;
 pub mod time;
+pub mod time_nanosleep;
+pub mod time_sleep_until;
 pub mod trigger_error;
 pub mod unregister_tick_function;
 pub mod unserialize;
