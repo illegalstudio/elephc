@@ -212,27 +212,24 @@ pub(super) fn lower_assoc_spread_only_args(
         return None;
     }
     let spread = lower_expr(ctx, inner);
-    let spread = root_evaluated_call_argument(ctx, spread, inner.span);
+    // Stage the source once, without a second root on top of the staged temp (see
+    // positional_spreads.rs): the temp's lease is published for the unwind chain and retired
+    // before the call (issue #3236).
     let spread_type = ctx.builder.value_php_type(spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, arg.span);
-    // Publish the staged source in the call's evaluation ledger like the root above it, so the
-    // ledger retires its reference with the call's intermediates instead of leaving it to frame
-    // teardown (issue #3236).
-    if ctx
-        .call_argument_evaluation_scopes
-        .last()
-        .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
-    {
-        publish_scoped_value_local(ctx, &temp_name, arg.span);
-    }
-    let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
+    register_owned_call_operand(ctx, ctx.local_slots[&temp_name], arg.span);
+    let spread_expr = Expr::new(ExprKind::Variable(temp_name.clone()), inner.span);
     let mut operands = Vec::with_capacity(sig.params.len());
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
         let default = sig.defaults.get(idx).and_then(|default| default.as_ref());
         let param_expr = assoc_spread_param_expr(&spread_expr, param_name, default, arg.span);
         operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
     }
+    // Retire the staged source before the call: the operands already hold their own references,
+    // and releasing the source here — not after the call — keeps its destructor window off the
+    // post-call cleanup where the call result is already exposed (issue #3236).
+    retire_owned_call_operand(ctx, ctx.local_slots[&temp_name], arg.span);
     Some(operands)
 }
 
