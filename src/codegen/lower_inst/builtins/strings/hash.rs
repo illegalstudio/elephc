@@ -163,7 +163,8 @@ pub(crate) fn lower_md5(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
 /// Lowers `crypt(string, salt)`: both strings go to `__rt_crypt`, which asks the crypto bridge
 /// through the `_elephc_crypto_crypt_fn` slot published here.
 ///
-/// The slot is published only when the compilation links the bridge: an open-name callable
+/// The slot is published only when the compilation links the bridge, on its own or embedded in
+/// Magician: an open-name callable
 /// selector (the one `ini_set()` lowers, for instance) emits this call in programs that never
 /// name `crypt()`, and naming the bridge's symbol there would fail their link.
 pub(crate) fn lower_crypt(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {

@@ -68,8 +68,8 @@ pub(crate) fn publish_elephc_crypto_function_pointers(emitter: &mut Emitter) {
 }
 
 /// Publishes `elephc_crypto_crypt` into `_elephc_crypto_crypt_fn` for `__rt_crypt`. The call
-/// site runs it only when the compilation links the crypto bridge, so no other program names
-/// the symbol. Clobbers `x9`/`x10` on AArch64 and `r9` (plus `r11` for a PIC store) on x86_64.
+/// site runs it only when the compilation links the crypto bridge or Magician, which embeds it,
+/// so no other program names the symbol. Clobbers `x9`/`x10` on AArch64 and `r9` (plus `r11` for a PIC store) on x86_64.
 pub(crate) fn publish_elephc_crypto_crypt_function_pointer(emitter: &mut Emitter) {
     let extern_sym = emitter.target.extern_symbol("elephc_crypto_crypt");
     // -- store the bridge's crypt entry into the runtime slot __rt_crypt calls --

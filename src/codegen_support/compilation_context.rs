@@ -186,7 +186,8 @@ pub struct LinkedStreamReaders {
     /// The `elephc_tokenizer` bridge, whose highlight scan `highlight_string()`,
     /// `highlight_file()`, `show_source()` and `php_strip_whitespace()` read.
     pub tokenizer: bool,
-    /// The `elephc_crypto` bridge, whose `elephc_crypto_crypt` `crypt()` calls.
+    /// The `elephc_crypto` bridge, on its own or embedded in Magician, whose
+    /// `elephc_crypto_crypt` `crypt()` calls.
     pub crypto: bool,
 }
 

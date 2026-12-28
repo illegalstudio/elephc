@@ -250,7 +250,10 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         zlib: links("z"),
         bz2: links("bz2"),
         tokenizer: links("elephc_tokenizer"),
-        crypto: links("elephc_crypto"),
+        // Magician embeds the crypto bridge, so an eval program resolves its entry too.
+        crypto: planned_link_libraries
+            .iter()
+            .any(|library| crate::link_plan::library_provides_bridge(library, "elephc_crypto")),
     });
 
     // Report the bridges actually linked into THIS compilation to

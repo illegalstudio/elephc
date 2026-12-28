@@ -1712,8 +1712,9 @@ the allocator hot paths, heap-debug output and GC statistics never see foreign b
   (an FFI `CData`) stays charged until it is freed.
 
 Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
-`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), and the
-highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
+`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), the
+password-sized P and S sequences of `crypt()`'s SHA-256 and SHA-512 schemes (compiled and `eval`),
+and the highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
 `php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
 links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
 scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and

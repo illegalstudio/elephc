@@ -76,6 +76,18 @@ rl.3StKT.4T8M 123\n"
     );
 }
 
+/// A program that links Magician for `eval()` resolves the crypto bridge through it: a call by
+/// run-time name must hash like PHP rather than answer the unlinked-bridge failure string.
+#[test]
+fn test_crypt_by_name_hashes_beside_eval() {
+    let out = compile_and_run(r#"<?php
+eval('class ElephcCryptEvalProbe {}');
+$name = $argc > 0 ? "crypt" : "strlen";
+echo $name("rasmuslerdorf", "rl"), "\n";
+"#);
+    assert_eq!(out, "rl.3StKT.4T8M\n");
+}
+
 /// A program that never names `crypt()` still links without the crypto bridge when it lowers
 /// an open-name callable selector, as `ini_set()` does to validate `assert.callback`: the
 /// selector's `crypt` wrapper must not name the bridge's entry point.
