@@ -205,3 +205,32 @@ bytecode_warning_result();
     assert_eq!(results.len(), 1);
     assert_eq!(values.cell_owners.get(results[0].0), Some(&0));
 }
+
+/// An undefined by-value argument warns once on the fast VM call and on the retained-callee fallback,
+/// while a retained by-reference callee binds the variable silently.
+#[test]
+fn bytecode_slice_call_warns_once_for_undefined_by_value_argument() {
+    for (setup, expected) in [
+        ("", 1),
+        ("function bytecode_take($v, $w = 1) { return 7; }", 1),
+        ("function bytecode_take(&$v) { return 7; }", 0),
+    ] {
+        let mut context = ElephcEvalContext::new();
+        let mut scope = ElephcEvalScope::new();
+        let mut values = FakeOps::default();
+        let source = if setup.is_empty() {
+            "function bytecode_take($v) { return 7; } return bytecode_take($undef);"
+        } else {
+            let setup = parse_fragment(setup.as_bytes()).unwrap();
+            execute_program_with_context(&mut context, &setup, &mut scope, &mut values).unwrap();
+            "if (false) { function bytecode_take($v) { return 0; } } return bytecode_take($undef);"
+        };
+        let program = parse_fragment(source.as_bytes()).unwrap();
+        assert!(bytecode::compile_program(&program).is_ok());
+        let result = execute_program_with_context(&mut context, &program, &mut scope, &mut values).unwrap();
+        assert!(bytecode::last_execution_used_vm());
+        assert_eq!(values.get(result), FakeValue::Int(7));
+        let expected = vec!["Warning: Undefined variable $undef\n"; expected];
+        assert_eq!(values.warnings, expected, "{setup}");
+    }
+}

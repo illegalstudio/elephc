@@ -113,10 +113,12 @@ fn eval_source_call_argument(
         _ => None,
     };
     let source = resolved.as_ref().unwrap_or(argument.value());
-    if let Some(EvalExpr::LoadVar(name)) = &resolved {
-        // Only a by-reference parameter may name an undefined global without a warning.
+    if let EvalExpr::LoadVar(name) = source {
+        // Only a by-reference parameter may name an undefined variable without a warning. A `global`
+        // statement defines its variable as null in PHP, so an alias without a cell is not undefined.
         if modes.known_by_value(argument.name(), position)
             && visible_scope_cell(context, scope, name).is_none()
+            && (resolved.is_some() || scope.global_alias_target(name).is_none())
         {
             values.warning(&undefined_variable_warning(name))?;
         }
