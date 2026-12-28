@@ -14,9 +14,8 @@
 //!   library keeps the pointer; `syslog()` opens the log as `php` with `LOG_USER` (the defaults
 //!   of `syslog.ident` and `syslog.facility`) when nothing opened it; `closelog()` and the
 //!   release clear the open flag (php's `PG(have_called_openlog)`) and free the copy.
-//! - php 8.1 to 8.3 leave the opening to the C library, which goes on with the options and the
-//!   facility of the last `openlog()` after a `closelog()` and names the entries `php`, after
-//!   the program. For those profiles the implicit open repeats the values it kept.
+//! - php 8.1 to 8.3 leave that opening to the C library, which names the entries after the
+//!   program and, after a `closelog()`, goes on with the last options and facility.
 //! - php 8.0 reads the message as a C string, up to its first NUL byte.
 //! - A message goes through php's default `syslog.filter=no-ctrl`: printable ASCII and bytes
 //!   from 0x80 pass, each `\n` ends an entry, and every other byte is written as `\xNN`. The
@@ -33,11 +32,6 @@ use crate::php_version::PhpVersion;
 const OPENED: &str = "_rt_syslog_opened";
 /// The C copy of the prefix `openlog()` passed, php-src's `BG(syslog_device)`, or 0.
 const DEVICE: &str = "_rt_syslog_device";
-/// The options of the last `openlog()`, which only php 8.1 to 8.3 programs keep.
-const LAST_FLAGS: &str = "_rt_syslog_last_flags";
-/// The facility of the last `openlog()`, kept likewise. It starts at `LOG_USER`, the C library's
-/// own default: current glibc and musl take 0 as `LOG_KERN`.
-const LAST_FACILITY: &str = "_rt_syslog_last_facility";
 
 /// The texts the helpers pass to the C library: their symbols and contents.
 const TEXTS: [(&str, &str); 3] = [
@@ -72,8 +66,8 @@ const L_FILL: usize = 48;
 const L_VARARG: usize = 64;
 const LOG_FRAME: usize = L_VARARG + 16;
 
-/// Returns whether a `syslog()` on a closed log goes on with the last options and facility.
-fn keeps_last_options() -> bool {
+/// Returns whether `syslog()` leaves a closed log for the C library to open.
+fn library_opens_log() -> bool {
     (PhpVersion::Php81..PhpVersion::Php84).contains(&compile_php_version())
 }
 
@@ -87,10 +81,9 @@ pub fn emit_syslog(emitter: &mut Emitter) {
 
 /// Emits the logger state and the texts.
 pub(crate) fn emit_syslog_data(out: &mut String, target: Target) {
-    for symbol in [OPENED, DEVICE, LAST_FLAGS] {
+    for symbol in [OPENED, DEVICE] {
         out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
     }
-    out.push_str(&format!(".p2align 3\n.globl {LAST_FACILITY}\n{LAST_FACILITY}:\n    .quad {LOG_USER}\n"));
     for (symbol, text) in TEXTS {
         let escaped = text.replace('\0', "\\0");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
@@ -151,12 +144,6 @@ fn emit_openlog(emitter: &mut Emitter) {
     a.load(facility, O_FACILITY);
     a.e.bl_c("openlog");
     mark_opened(&mut a, 1);
-    if keeps_last_options() {
-        for (slot, symbol) in [(O_FLAGS, LAST_FLAGS), (O_FACILITY, LAST_FACILITY)] {
-            a.load(t1, slot);
-            abi::emit_store_reg_to_symbol(a.e, t1, symbol, 0);
-        }
-    }
     let block = a.arg(0);
     a.load(block, O_OLD);
     a.e.bl_c("free");
@@ -200,21 +187,18 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.store(message, L_MESSAGE);
     a.store(length, L_LENGTH);
 
-    a.note("-- php-src opens the log with syslog.ident and syslog.facility when nothing did --");
-    abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
-    a.bri(Cond::Ne, t1, 0, "opened");
-    let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
-    a.symbol(ident, "_rt_syslog_ident");
-    if keeps_last_options() {
-        abi::emit_load_symbol_to_reg(a.e, option, LAST_FLAGS, 0);
-        abi::emit_load_symbol_to_reg(a.e, facility, LAST_FACILITY, 0);
-    } else {
+    if !library_opens_log() {
+        a.note("-- php-src opens the log with syslog.ident and syslog.facility when nothing did --");
+        abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
+        a.bri(Cond::Ne, t1, 0, "opened");
+        let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
+        a.symbol(ident, "_rt_syslog_ident");
         a.li(option, 0);
         a.li(facility, LOG_USER);
+        a.e.bl_c("openlog");
+        mark_opened(&mut a, 1);
+        a.label("opened");
     }
-    a.e.bl_c("openlog");
-    mark_opened(&mut a, 1);
-    a.label("opened");
 
     a.note("-- the filtered entry: at most four bytes per byte of the message, and a NUL --");
     let size = a.arg(0);
@@ -394,17 +378,6 @@ mod tests {
                 before_open.trim_end().ends_with(expected.trim_end()),
                 "{name}: the implicit open must load php, 0 and LOG_USER right before openlog():\n{before_open}"
             );
-        }
-    }
-
-    /// Verifies the facility kept for php 8.1 to 8.3 starts at `LOG_USER`: a `syslog()` that no
-    /// `openlog()` precedes passes it on, and no output shows a wrong one.
-    #[test]
-    fn kept_facility_starts_at_log_user() {
-        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-            let mut out = String::new();
-            emit_syslog_data(&mut out, Target::parse(name).expect("supported target"));
-            assert!(out.contains("_rt_syslog_last_facility:\n    .quad 8\n"), "{name}: {out}");
         }
     }
 

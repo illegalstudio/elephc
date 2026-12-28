@@ -163,9 +163,9 @@ var_dump(openlog("strict", LOG_PERROR, LOG_USER), syslog(LOG_ERR, "strict"), clo
 }
 
 /// Verifies what older versions log: php 8.0 ends the message at a NUL byte, and php 8.1 to 8.3
-/// go on with the options of the last `openlog()` after `closelog()`, so `LOG_PERROR` still
-/// copies the entry to stderr, under the name `php`. PHP 8.5.10, whose `syslog()` is still that
-/// of 8.1 to 8.3, prints the lines expected for them.
+/// leave the opening to the C library, so after `closelog()` the `LOG_PERROR` of the last
+/// `openlog()` still copies the entry to stderr, under the name of the program (`test` here).
+/// PHP 8.5.10, whose `syslog()` is still that of 8.1 to 8.3, prints it as `php`, its own name.
 #[test]
 fn test_core_syslog_entries_by_version() {
     use elephc::php_version::PhpVersion;
@@ -178,8 +178,8 @@ syslog(LOG_ERR, "after close");
 "##;
     for (version, linux) in [
         (PhpVersion::Php80, "t: a\n"),
-        (PhpVersion::Php81, "t: a\\x00b\nt: c\nphp: after close\n"),
-        (PhpVersion::Php83, "t: a\\x00b\nt: c\nphp: after close\n"),
+        (PhpVersion::Php81, "t: a\\x00b\nt: c\ntest: after close\n"),
+        (PhpVersion::Php83, "t: a\\x00b\nt: c\ntest: after close\n"),
         (PhpVersion::Php84, "t: a\\x00b\nt: c\n"),
         (PhpVersion::Php85, "t: a\\x00b\nt: c\n"),
     ] {
