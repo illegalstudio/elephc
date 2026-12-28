@@ -472,24 +472,23 @@ pub trait BuiltinLoweringContext {
     /// of `getopt()` outlives its `$rest_index` store this way). The returned pins must be
     /// handed to [`Self::unpin_unwind_owners`] once the store completed; on the normal path
     /// the values keep their existing owner and are released by their ordinary consumer.
-    fn pin_unwind_owners(
-        &mut self,
-        values: &[ValueId],
-        span: Span,
-    ) -> Vec<crate::ir_lower::PinnedInFlightOwner> {
+    fn pin_unwind_owners(&mut self, values: &[ValueId], span: Span) -> UnwindPins {
         let _ = (values, span);
-        Vec::new()
+        UnwindPins(Vec::new())
     }
 
     /// Clears pins created by [`Self::pin_unwind_owners`] once the throwing window closed.
-    fn unpin_unwind_owners(
-        &mut self,
-        pins: Vec<crate::ir_lower::PinnedInFlightOwner>,
-        span: Span,
-    ) {
+    fn unpin_unwind_owners(&mut self, pins: UnwindPins, span: Span) {
         let _ = (pins, span);
     }
 }
+
+/// Opaque handle over the unwind-chain pins returned by
+/// [`BuiltinLoweringContext::pin_unwind_owners`]; the wrapped records are an
+/// `ir_lower` implementation detail and must not leak into this public trait's
+/// signatures (a crate-private type in a `pub fn` signature trips the
+/// `private_interfaces` lint, which CI rejects).
+pub struct UnwindPins(pub(crate) Vec<crate::ir_lower::PinnedInFlightOwner>);
 
 /// Normalized builtin call consumed by backend-neutral EIR lowering.
 pub struct NormalizedBuiltinCall<'a> {
