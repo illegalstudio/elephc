@@ -1075,3 +1075,21 @@ echo gettype($float), ':', $float, "\n";
         out.stderr
     );
 }
+
+/// String-pair payloads preserve their bytes through all extracted storage helpers.
+#[test]
+fn test_memoir_string_array_storage_helpers() {
+    let output=compile_and_run_with_heap_debug(
+        r#"<?php
+$a = ["aa", "bb"];
+echo implode(",", array_merge($a, ["cc"])), "|";
+echo implode(",", array_pad($a, 4, "xx")), "|";
+echo implode(",", array_reverse($a)), "|";
+shuffle($a);
+sort($a);
+echo implode(",", $a);
+"#,
+    );
+    assert_eq!(output.stdout, "aa,bb,cc|aa,bb,xx,xx|bb,aa|aa,bb");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

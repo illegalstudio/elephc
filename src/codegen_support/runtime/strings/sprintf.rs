@@ -442,7 +442,7 @@ fn emit_string_conversion(emitter: &mut Emitter) {
     if crate::codegen_support::runtime::nan_bool_coercion_warning_enabled() {
         // A warning handler may concatenate into scratch: publish the bytes already
         // written so nested concat users start after the partial sprintf result.
-        abi::emit_symbol_address(emitter, "x9", "_concat_buf");
+        elephc_memoir::strings::concat_cursor::emit_base_address(emitter, "x9");
         emitter.instruction("sub x10, x23, x9");                                // bytes already written before the warning
         emitter.instruction("str x10, [x25]");                                  // publish them before any handler runs
     }

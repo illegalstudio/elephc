@@ -129,3 +129,11 @@ pub mod builtin_diagnostic_frame;
 pub mod serialize_registry;
 
 pub mod iterator_storage;
+
+pub mod array_merge_str;
+
+pub mod array_pad_str;
+
+pub mod array_reverse_str;
+
+pub mod shuffle_str;
