@@ -1190,3 +1190,30 @@ function sliceEvaluationOwner(string $source): string {
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }
+
+/// A refused scalar-union parameter of an unpacked call leaves the value to the slot that owns
+/// it: releasing the loaded value too would free it before the unwinder releases the slot.
+#[test]
+fn refused_unpacked_union_value_stays_owned_by_its_slot() {
+    use crate::ir::Op;
+    let source = r#"<?php
+function acceptUnion(int|string $value): void {}
+function unpackUnion(mixed $values): void { acceptUnion(...$values); }
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_for(source, target);
+        let function = module.functions.iter()
+            .find(|function| function.name == "unpackUnion").unwrap();
+        let rejected = function.blocks.iter()
+            .find(|block| block.name.starts_with("union.arg.rejected"))
+            .unwrap_or_else(|| panic!("{target}: the union parameter must be guarded"));
+        for id in &rejected.instructions {
+            let inst = function.instruction(*id).unwrap();
+            let releases_slot_value = inst.op == Op::Release
+                && function.instructions.iter().any(|producer| {
+                    producer.op == Op::LoadLocal && producer.result == Some(inst.operands[0])
+                });
+            assert!(!releases_slot_value, "{target}: the slot still owns the refused value");
+        }
+    }
+}

@@ -1698,7 +1698,7 @@ impl Checker {
                         .copied()
                         .unwrap_or(false)
                     {
-                        self.require_strict_types_param_binding(
+                        self.require_strict_types_variadic_binding(
                             expected_ty,
                             &actual_ty,
                             arg.span,

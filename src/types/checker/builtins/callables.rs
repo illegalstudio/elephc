@@ -2249,7 +2249,11 @@ pub(crate) fn check_function_exists(
                 // The previous membership is restored rather than cleared, so a probe that
                 // follows a genuine call cannot erase that call's mark.
                 let was_called_directly = checker.functions_called_directly.contains(&cb_name);
-                let _ = checker.check_function_call(&cb_name, &dummy_args, span, env);
+                // The result is discarded, so a failed body must not leave its provisional
+                // signature behind for the next real call to read.
+                checker.with_speculative_calls(|checker| {
+                    let _ = checker.check_function_call(&cb_name, &dummy_args, span, env);
+                });
                 if !was_called_directly {
                     checker.functions_called_directly.remove(&cb_name);
                 }
@@ -2257,7 +2261,9 @@ pub(crate) fn check_function_exists(
         } else if checker.function_variant_groups.contains_key(cb_name.as_str())
             && !checker.functions.contains_key(cb_name.as_str())
         {
-            let _ = checker.ensure_function_variant_group_signature(&cb_name, span);
+            checker.with_speculative_calls(|checker| {
+                let _ = checker.ensure_function_variant_group_signature(&cb_name, span);
+            });
         }
     }
     Ok(PhpType::Bool)

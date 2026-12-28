@@ -156,6 +156,7 @@ fn guard_declared_scalar_return(
             diagnostic_span: span,
             complete: false,
             dispatch_receiver: None,
+            position: None,
         },
     );
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);

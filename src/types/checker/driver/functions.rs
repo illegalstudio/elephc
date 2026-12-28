@@ -477,6 +477,7 @@ impl Checker {
         {
             return Ok(());
         }
+        self.record_speculative_walk(name);
         let variants = self
             .function_variant_groups
             .get(name)

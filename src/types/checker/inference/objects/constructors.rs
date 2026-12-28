@@ -49,6 +49,7 @@ impl Checker {
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         let class_name = class_name.to_string();
+        self.promote_spread_method_variadics("__construct", args, env);
         // `new Box(5)` on a generic class, BEFORE the unknown-class check below: a template is
         // stripped from the program, so the class table has no entry for it and the ordinary
         // path would report it as undefined. Written arguments never reach here — those were

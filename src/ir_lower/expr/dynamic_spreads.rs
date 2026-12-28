@@ -7,6 +7,8 @@
 //!
 //! Key details:
 //! - Consumes the shared source plan, then binds runtime keys without discarding named arguments.
+//! - A declared scalar variadic (`string ...$r`) collects its surplus boxed; once the regular
+//!   parameters are checked, `spread_scalar_tail` converts the collected values in order.
 //! - A user callee binds its omitted defaults here and ignores surplus positional values, as PHP
 //!   does, keeping them alive until the call returns; a builtin and a compiler-internal class's
 //!   method refuse them.
@@ -29,6 +31,8 @@ struct SpreadBindings {
     named: String,
     actual: String,
     collector: Option<String>,
+    /// Set once the collector took a name no parameter declares; `None` when it refuses names.
+    extra_name: Option<String>,
     /// Surplus positional values: a user callee ignores them and holds them until it returns, a
     /// builtin refuses them once every argument is evaluated.
     surplus: Option<String>,
@@ -110,18 +114,32 @@ fn unpacks_at_run_time(
     preserve_values: bool,
     user_callee: bool,
 ) -> bool {
-    let hidden = crate::func_args::sig_collects_surplus_args(sig);
-    !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
-        || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
+    let collects = crate::func_args::sig_collects_surplus_args(sig)
+        || bound_scalar_variadic(ctx, sig, args, preserve_values).is_some();
+    !(sig.variadic.is_some() && !collects || sig.ref_params.iter().any(|by_ref| *by_ref)
+        || !collects && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
-                hidden || preserve_values
+                collects || preserve_values
                     || spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
                     || nested_spread_assoc_literal(source)
             }
             _ => false,
         }))
+}
+
+/// Returns the element of the declared scalar variadic this binder fills for the call, if any.
+fn bound_scalar_variadic(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    preserve_values: bool,
+) -> Option<PhpType> {
+    if preserve_values || crate::func_args::sig_collects_surplus_args(sig) {
+        return None;
+    }
+    super::spread_scalar_tail::runtime_bound_element(ctx, sig, args)
 }
 
 /// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
@@ -150,11 +168,17 @@ fn bind_boxed_spread_args(
         return None;
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
+    let scalar_variadic = bound_scalar_variadic(ctx, sig, args, preserve_values);
+    let collects = hidden || scalar_variadic.is_some();
+    // Only a user signature declares a scalar variadic.
+    let user_callee = user_callee || scalar_variadic.is_some();
+    let keeps_names = scalar_variadic.as_ref()
+        .is_some_and(|element| variadic_tail_value_type(sig).codegen_repr() != *element);
     let span = args.first()?.span;
     let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
-    let surplus = (!hidden).then(|| initialize_owned_slot(
+    let surplus = (!collects).then(|| initialize_owned_slot(
         ctx,
         PhpType::Array(Box::new(PhpType::Mixed)),
         &Expr::new(ExprKind::ArrayLiteral(Vec::new()), span),
@@ -164,10 +188,12 @@ fn bind_boxed_spread_args(
         next: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
         named: initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span)),
         actual: initialize_slot(ctx, PhpType::Int, &Expr::new(ExprKind::IntLiteral(0), span)),
-        collector: hidden.then(|| initialize_owned_slot(ctx, variadic_array_type(sig),
+        collector: collects.then(|| initialize_owned_slot(ctx, PhpType::Array(Box::new(PhpType::Mixed)),
             &Expr::new(ExprKind::ArrayLiteral(if crate::func_args::sig_collects_optional_arg_count(sig) {
                 vec![Expr::new(ExprKind::IntLiteral(0), span)]
             } else { Vec::new() }), span))),
+        extra_name: keeps_names.then(|| initialize_slot(ctx, PhpType::Bool,
+            &Expr::new(ExprKind::BoolLiteral(false), span))),
         surplus,
         builtin_unknown: variadic_builtin.then(|| {
             initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
@@ -215,7 +241,7 @@ fn bind_boxed_spread_args(
         .rposition(Option::is_none).map_or(0, |last| last + 1);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
-    if !hidden && (!user_callee || internal_method.is_some()) {
+    if !collects && (!user_callee || internal_method.is_some()) {
         let count = ctx.load_local(&state.next, Some(span));
         let max = emit_i64_at_span(ctx, state.slots.len() as i64, span);
         let valid = compare_ints(ctx, count.value, max.value, CmpPredicate::Sle, span);
@@ -342,6 +368,19 @@ fn bind_boxed_spread_args(
             }
         }
     }
+    // PHP binds the variadic after every regular parameter.
+    let tail_slot = scalar_variadic.as_ref().zip(state.collector.as_ref()).map(|(element, collector)| {
+        let values = Expr::new(ExprKind::Variable(collector.clone()), span);
+        let tail = super::spread_scalar_tail::lower_converted_tail(
+            ctx, sig, element, &values, 0, state.slots.len() + 1,
+        );
+        let tail_ty = variadic_array_type(sig);
+        let slot = ctx.declare_owned_hidden_temp(tail_ty.clone());
+        ctx.store_local(&slot, tail, tail_ty, Some(span));
+        register_owned_call_operand(ctx, ctx.local_slots[&slot], span);
+        release_slot_keeping_owner(ctx, collector, span);
+        slot
+    });
     if string_slots.iter().any(Option::is_some) {
         // A converted `Stringable` is no longer an operand, so releasing it can run a destructor
         // that throws. Release it here, while every slot is still published: the release clears
@@ -366,7 +405,10 @@ fn bind_boxed_spread_args(
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
     }
-    if let Some(collector) = &state.collector {
+    if let Some(slot) = &tail_slot {
+        unregister_owned_call_operand(ctx, ctx.local_slots[slot], span);
+        operands.push(take_owned_temp(ctx, slot, span).value);
+    } else if let Some(collector) = &state.collector {
         if crate::func_args::sig_collects_optional_arg_count(sig) {
             let update = Stmt::new(StmtKind::ArrayAssign {
                 array: collector.clone(),
@@ -575,12 +617,12 @@ fn nested_spread_assoc_literal(source: &Expr) -> bool {
 }
 
 /// Stores an expression in a rooted slot whose boxed layout does not depend on its current value.
-fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
+pub(super) fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
     initialize_owned_slot(ctx, PhpType::Mixed, expr)
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.
-fn initialize_owned_slot(
+pub(super) fn initialize_owned_slot(
     ctx: &mut LoweringContext<'_, '_>,
     ty: PhpType,
     expr: &Expr,
@@ -591,14 +633,14 @@ fn initialize_owned_slot(
 }
 
 /// Creates a compiler-private local and initializes it using ordinary retaining-store semantics.
-fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
+pub(super) fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
     let slot = ctx.declare_hidden_temp(ty.clone());
     store_expr_into_temp(ctx, &slot, ty, expr, expr.span);
     slot
 }
 
 /// Retires one published temporary after all consumers have acquired their own references.
-fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     retire_owned_call_operand(ctx, ctx.local_slots[slot], span);
 }
 
@@ -708,6 +750,9 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         set_flag(ctx, unknown, state.span);
         set_flag(ctx, &state.named, state.span);
         branch(ctx, done);
+    } else if let Some((collector, extra_name)) = state.collector.as_ref().zip(state.extra_name.as_ref()) {
+        collect_name(ctx, state, collector, extra_name, &key_slot, &value_slot);
+        branch(ctx, done);
     } else {
         let message = Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
@@ -725,6 +770,44 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
     if let Some(slot) = iterator_owner {
         ctx.retire_iter_start_owner(slot, state.span);
     }
+}
+
+/// Stores a name no parameter declares in the variadic's `array<mixed>` collector, as PHP does,
+/// unless an earlier source already passed it.
+fn collect_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &SpreadBindings,
+    collector: &str,
+    extra_name: &str,
+    key_slot: &str,
+    value_slot: &str,
+) {
+    let span = state.span;
+    let key = Expr::new(ExprKind::Variable(key_slot.to_string()), span);
+    let passed = Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("array_key_exists"),
+        args: vec![key.clone(), Expr::new(ExprKind::Variable(collector.to_string()), span)],
+    }, span);
+    let passed = lower_expr(ctx, &passed);
+    let taken = ctx.builder.create_named_block("spread.name.taken", Vec::new());
+    let free = ctx.builder.create_named_block("spread.name.free", Vec::new());
+    conditional(ctx, passed.value, taken, free);
+    ctx.builder.position_at_end(taken);
+    let concat = super::enum_argument_guards::concat;
+    let text = |text: &str| Expr::new(ExprKind::StringLiteral(text.to_string()), span);
+    let message = concat(
+        concat(text("Named parameter $"), key, span),
+        text(" overwrites previous argument"),
+        span,
+    );
+    throw_expression(ctx, "Error", message, span);
+    ctx.builder.position_at_end(free);
+    let array = ctx.load_local(collector, Some(span));
+    let name = ctx.load_local(key_slot, Some(span));
+    let value = ctx.load_local(value_slot, Some(span));
+    crate::ir_lower::stmt::lower_mixed_key_array_set(ctx, collector, array, name, value, span, false);
+    set_flag(ctx, &state.named, span);
+    set_flag(ctx, extra_name, span);
 }
 
 /// Binds a string-keyed value after checking that the parameter has not already been populated.
@@ -769,6 +852,13 @@ fn bind_positional(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, va
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
+    if let Some(extra_name) = &state.extra_name {
+        // The collector is ordered, and PHP puts every positional value before the names.
+        let extra = ctx.load_local(extra_name, Some(state.span));
+        let zero = emit_i64_at_span(ctx, 0, state.span);
+        let allowed = compare_ints(ctx, extra.value, zero.value, CmpPredicate::Eq, state.span);
+        require(ctx, allowed, "Error", "Cannot use positional argument after named argument during unpacking", state.span);
+    }
     if let Some(collector) = state.collector.as_ref().or(state.surplus.as_ref()) {
         let array = ctx.load_local(collector, Some(state.span));
         let value = ctx.load_local(value, Some(state.span));
@@ -806,12 +896,12 @@ fn bind_slot(ctx: &mut LoweringContext<'_, '_>, state: &SpreadBindings, index: u
 }
 
 /// Marks a boolean bookkeeping slot without affecting user-visible type state.
-fn set_flag(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn set_flag(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     store_expr_into_temp(ctx, slot, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(true), span), span);
 }
 
 /// Compares scalar bookkeeping values with a typed EIR predicate.
-fn compare_ints(ctx: &mut LoweringContext<'_, '_>, left: ValueId, right: ValueId, predicate: CmpPredicate, span: Span) -> LoweredValue {
+pub(super) fn compare_ints(ctx: &mut LoweringContext<'_, '_>, left: ValueId, right: ValueId, predicate: CmpPredicate, span: Span) -> LoweredValue {
     ctx.emit_value(Op::ICmp, vec![left, right], Some(Immediate::CmpPredicate(predicate)),
         PhpType::Bool, Op::ICmp.default_effects(), Some(span))
 }
@@ -832,7 +922,7 @@ fn require_expression(ctx: &mut LoweringContext<'_, '_>, valid: LoweredValue, cl
 }
 
 /// Constructs a catchable binding error whose message includes a runtime argument name.
-fn throw_expression(ctx: &mut LoweringContext<'_, '_>, class: &str, message: Expr, span: Span) {
+pub(super) fn throw_expression(ctx: &mut LoweringContext<'_, '_>, class: &str, message: Expr, span: Span) {
     let exception = Expr::new(ExprKind::NewObject {
         class_name: Name::unqualified(class),
         args: vec![message],
@@ -842,12 +932,12 @@ fn throw_expression(ctx: &mut LoweringContext<'_, '_>, class: &str, message: Exp
 }
 
 /// Connects a completed materialization branch to its continuation.
-fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
+pub(super) fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
     ctx.builder.terminate(Terminator::Br { target, args: Vec::new() });
 }
 
 /// Splits materialization control flow using a boolean EIR value.
-fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
+pub(super) fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
     ctx.builder.terminate(Terminator::CondBr {
         cond, then_target, then_args: Vec::new(), else_target, else_args: Vec::new(),
     });

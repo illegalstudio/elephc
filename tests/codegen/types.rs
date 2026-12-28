@@ -49,12 +49,16 @@ mod param_coercion;
 mod implicit_nullable_params;
 #[path = "types/mixed_scalar_param_guards.rs"]
 mod mixed_scalar_param_guards;
+#[path = "types/scalar_variadic_binding.rs"]
+mod scalar_variadic_binding;
 #[path = "types/mixed_scalar_return_guards.rs"]
 mod mixed_scalar_return_guards;
 mod mixed_object_boundaries;
 mod mixed_array_param_boundaries;
 #[path = "types/declare_groups.rs"]
 mod declare_groups;
+#[path = "types/spread_scalar_variadics.rs"]
+mod spread_scalar_variadics;
 #[path = "types/strict_types.rs"]
 mod strict_types;
 #[path = "types/named_arguments/mod.rs"]

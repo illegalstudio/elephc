@@ -102,6 +102,11 @@ pub(super) fn lower_positional_spread_args_with_signature(
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
     let spread_value = lower_expr(ctx, &spread_expr);
+    let spread_storage = ctx.builder.value_php_type(spread_value.value);
+    let converted_element = super::spread_scalar_tail::converted_tail_element(sig, &spread_storage);
+    // The unpacked tail's own checks run here, before the callee's: a `callable` parameter the
+    // callee would check on entry is then checked here too, to be refused first.
+    let checks_tail = !capture_values && converted_element.is_some();
     // The prefix parameters come before the unpacked ones, so their checks run before the
     // unpacked count is checked, as PHP's parameter-order binding does.
     if (!capture_values || !prefix_object_checks.is_empty()) && spread_idx > 0 {
@@ -114,8 +119,8 @@ pub(super) fn lower_positional_spread_args_with_signature(
             })
             .collect::<Vec<_>>();
         let sources = (!capture_values).then_some(sources.as_slice());
-        operands = super::call_arg_coercion::coerce_operands_to_params_with_checks(
-            ctx, sig, operands, sources, true, &prefix_object_checks,
+        operands = super::call_arg_coercion::coerce_operands_to_params_before(
+            ctx, sig, operands, sources, true, &prefix_object_checks, checks_tail,
         );
         // A deferred check converts without rooting its result (a `Stringable`'s string), but
         // the spread elements and defaults lowered next can still throw: root what it made.
@@ -154,7 +159,7 @@ pub(super) fn lower_positional_spread_args_with_signature(
             && element_idx >= required_len
             && default.is_some_and(|default| !super::call_arg_coercion::default_is_inert(default))
         {
-            check_bound_operands_before_default(ctx, sig, &mut operands, args[spread_idx].span);
+            check_bound_operands(ctx, sig, &mut operands, &[], args[spread_idx].span);
         }
         let expr = if let Some(default) = default {
             if element_idx < required_len {
@@ -188,6 +193,16 @@ pub(super) fn lower_positional_spread_args_with_signature(
     }
     ctx.scalar_guard_deferral = previous_deferral;
 
+    if converted_element.is_some() && regular_param_count > spread_idx {
+        // Converting the tail can throw: check the regular parameters first, as PHP's
+        // parameter-order binding does, and root what they hold.
+        let span = args[spread_idx].span;
+        let callable_checks = super::call_arg_coercion::unpacked_callable_param_checks(
+            ctx, sig, &operands, spread_idx..regular_param_count, span,
+        );
+        check_bound_operands(ctx, sig, &mut operands, &callable_checks, span);
+    }
+
     if sig.variadic.is_some() {
         let tail_offset = regular_param_count.saturating_sub(spread_idx);
         let actual_count = positional_spread_actual_count_expr(
@@ -212,6 +227,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
                 args[spread_idx].span,
             );
             lower_expr(ctx, &tail)
+        } else if let Some(element) = &converted_element {
+            super::spread_scalar_tail::lower_converted_tail(
+                ctx, sig, element, &spread_expr, tail_offset, spread_idx + 1,
+            )
         } else {
             lower_positional_spread_tail(
                 ctx,
@@ -225,26 +244,29 @@ pub(super) fn lower_positional_spread_args_with_signature(
         operands.push(tail.value);
     }
 
-    Some({
-        let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
-        coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), true)
-    })
+    let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
+    Some(coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), true))
 }
 
 /// Checks the operands a positional spread call has bound so far, then roots them, before an
-/// omitted default that can throw is evaluated.
+/// omitted default that can throw is evaluated or the variadic tail is converted.
+/// `callable_checks` lists the unpacked `callable` parameters to check with them.
 ///
 /// The deferral left the unpacked elements boxed and unchecked; their checks run here from the
 /// values (the elements have no checker record), so a refused element throws its `TypeError`
 /// before the default. A converted string is rooted with the rest while the default runs.
-fn check_bound_operands_before_default(
+fn check_bound_operands(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     operands: &mut Vec<ValueId>,
+    callable_checks: &[crate::ir_lower::context::DeferredObjectParamCheck],
     span: Span,
 ) {
     let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
-    let checked = coerce_operands_to_params_guarded(ctx, sig, std::mem::take(operands), Some(&sources), true);
+    let checked = super::call_arg_coercion::coerce_operands_to_params_before(
+        ctx, sig, std::mem::take(operands), Some(&sources), true, callable_checks,
+        !callable_checks.is_empty(),
+    );
     *operands = checked;
     for index in 0..operands.len() {
         if sig.ref_params.get(index).copied().unwrap_or(false) {

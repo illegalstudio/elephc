@@ -175,6 +175,7 @@ impl Checker {
             }
         }
 
+        self.promote_spread_function_variadic(name, args, caller_env)?;
         if let Some(mut sig) = self.functions.get(name).cloned() {
             if let Some(reason) = sig.deprecation.as_deref() {
                 let message = if reason.is_empty() {
@@ -485,6 +486,10 @@ impl Checker {
                         param_types.push((decl.params[i].clone(), ty.clone()));
                     }
                 }
+                // So is one collected by a declared variadic.
+                if decl.variadic_type.is_some() && !decl.variadic_by_ref {
+                    self.record_scalar_guard_arg_site(arg.span);
+                }
                 arg_idx = decl.params.len();
             } else if arg_idx < decl.params.len() {
                 let supplied_reference = decl.ref_params.get(arg_idx).copied().unwrap_or(false)
@@ -775,7 +780,7 @@ impl Checker {
                     // PHP applies `strict_types` to a variadic element exactly like a regular
                     // declared parameter, so the strict rejection runs here too; the coercive
                     // widenings `require_compatible_arg_type` allows are unchanged otherwise.
-                    self.require_strict_types_param_binding(
+                    self.require_strict_types_variadic_binding(
                         &elem_ty,
                         &ty,
                         arg.span,
@@ -848,7 +853,7 @@ impl Checker {
                     decl.span,
                     &format!("Variadic parameter ${}", vp),
                 )?;
-                param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
+                param_types.push((vp.clone(), crate::types::signatures::declared_variadic_storage(elem_ty)));
             } else {
                 // Every collected argument decides the storage, not only the first: a body
                 // compiled for the first one's type reads the others as raw words of it. A call
@@ -866,7 +871,9 @@ impl Checker {
             }
         }
 
-        self.resolve_function_signature(name, &decl, param_types)
+        let return_type = self.resolve_function_signature(name, &decl, param_types)?;
+        self.promote_spread_function_variadic(name, args, caller_env)?;
+        Ok(self.functions.get(name).map_or(return_type, |sig| sig.return_type.clone()))
     }
 }
 
@@ -946,6 +953,7 @@ impl Checker {
         if has_untyped_defaulted_by_value_param {
             return Ok(());
         }
+        self.record_speculative_walk(name);
         self.rewalk_failed_body_at_next_call.remove(name);
         let param_types = self.list_value_param_types(name, &decl, list_value_ty)?;
         let outer_walk = self.refreshed_inferred_callees.is_none();
@@ -1049,6 +1057,7 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        self.record_speculative_walk(name);
         self.rewalk_failed_body_at_next_call.remove(name);
         let provisional = self.remove_function_signature(name);
         let outer_walk = self.refreshed_inferred_callees.is_none();
